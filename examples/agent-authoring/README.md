@@ -163,7 +163,7 @@ agent's label.
 2. It calls `proposeWorkflow`. The server stamps the namespace and the
    `kworkflow.dev/authored-by: gitops-assistant` label and leaves `suspend` out. It
    commits `<directory>/jira-dashboard-watch.yaml` to the branch
-   `kworkflow/gitops-assistant/jira-dashboard-watch` and opens a pull request. The
+   `kagent-workflows/gitops-assistant/jira-dashboard-watch` and opens a pull request. The
    agent gives you its URL. If you ask for a change before you merge, the next proposal
    updates the same pull request.
 3. Before you merge, check that `authoring.policy.agents` holds every agent the Workflow's
@@ -204,7 +204,7 @@ other host, so an authored tool carries no credential. No agent can call the too
 add it to that agent's `tools`.
 
 In GitOps mode, `gitops-assistant` calls `proposeTool`, which opens a pull request for
-`<directory>/tools/jira.yaml` on the branch `kworkflow-tools/gitops-assistant/jira`.
+`<directory>/tools/jira.yaml` on the branch `kagent-workflows-tools/gitops-assistant/jira`.
 `listMine` lists tools under `tools`, and `deleteTool` removes one.
 
 ## Give the watch an agent that can do the work

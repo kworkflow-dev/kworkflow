@@ -22,8 +22,7 @@ The demo takes about 30 minutes and shows these steps:
 - An LLM provider key for kagent.
 - A GitHub fine-grained token with read-only Pull requests and Contents permissions on one
   repository, and a pull request in that repository.
-- The repository and its images are private today, so build the image locally as step 2
-  does.
+- Nothing in this demo pulls a published image. Step 2 builds the image locally.
 
 ## 1. A cluster and Temporal
 

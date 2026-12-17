@@ -100,8 +100,10 @@ func (s shelf) path(name string) string { return path.Join(s.dir, name+".yaml") 
 func (s shelf) branch(agent, name string) string { return s.prefix + "/" + agent + "/" + name }
 
 func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps {
+	// The branch prefixes keep the names earlier releases used, so their open pull requests
+	// are still found (TestGitOpsMode and TestGitOpsModeTools).
 	return &gitOps{gh: gh, repo: repo,
-		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kworkflow", read: func(content string) (string, string) {
+		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kagent-workflows", read: func(content string) (string, string) {
 			wf, trig, err := decode(content)
 			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
 				return "", ""
@@ -114,7 +116,7 @@ func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps
 		}},
 		// A subdirectory and a branch prefix of their own, so no watch name collides with a
 		// tool's path or branch.
-		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kworkflow-tools", read: func(content string) (string, string) {
+		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kagent-workflows-tools", read: func(content string) (string, string) {
 			var t Tool
 			if yaml.Unmarshal([]byte(content), &t) != nil || t.GroupVersionKind() != toolGVK {
 				return "", ""

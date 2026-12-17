@@ -1101,7 +1101,7 @@ decision on a trigger that a person took over or gave to another agent, and only
 says so.
 
 An approval open at the upgrade is not carried over. Older releases ran it on the authoring
-server's own task queue, `kworkflow-authoring`, which nothing polls now. After it
+server's own task queue, `kagent-workflows-authoring`, which nothing polls now. After it
 starts, the new authoring server terminates every approval still running on that queue,
 and with it the task in the inbox. It writes nothing to the cluster, and a suspended
 trigger stays suspended. `listMine` reads the terminate reason, `approvals moved to the
@@ -1123,7 +1123,7 @@ logs that approvals may stay open, terminate them yourself, with the same reason
 
 ```sh
 temporal workflow terminate --namespace kworkflow \
-  --query "TaskQueue = 'kworkflow-authoring' AND ExecutionStatus = 'Running'" \
+  --query "TaskQueue = 'kagent-workflows-authoring' AND ExecutionStatus = 'Running'" \
   --reason "approvals moved to the worker"
 ```
 

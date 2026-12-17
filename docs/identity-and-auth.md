@@ -22,8 +22,8 @@ an MCP client such as Claude Code.
 
 [Authentication and authorization](auth.md) describes the code as it is, and this page
 doesn't repeat it. Its [findings](auth.md#findings) are the starting point.
-[#37](https://github.com/kworkflow-dev/kworkflow/issues/37) audits the code against both
-pages.
+[#37](https://github.com/kworkflow-dev/kworkflow/issues/37) tracks a decision on each design
+risk in its [Decisions needed](auth.md#decisions-needed) list.
 
 Versions read: kagent v1.0.1 (`558e3d76`) and kagent main (`68b2d197`, 2026-11-24), the MCP
 specification 2025-11-25 and 2026-07-28, the Go MCP SDK v1.8.0, the version in `go.mod`
@@ -737,4 +737,3 @@ The rules that keep a person to their own account:
 | `connectAccount`, `listMyTasks` and `disconnectAccount` on our MCP server, with URL elicitation and the text fallback | New |
 | ID-JAG through `EnterpriseHandler` for `idp` servers | Later, once an IdP and a server support it |
 | A person's identity through the Slack bridge and the inbox issuers | The Slack bridge and more than one OIDC issuer, in the [roadmap](../ROADMAP.md) |
-| End-to-end audit of the code against auth.md and this page | [#37](https://github.com/kworkflow-dev/kworkflow/issues/37) |

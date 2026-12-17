@@ -33,7 +33,8 @@ func (k ResponseKeys) Verify(task workflow.Execution, r Response) bool {
 }
 
 // signed is what a signature covers: the task's workflow and run IDs and every field of
-// the response but the signature.
+// the response but the signature. The prefix keeps the name earlier releases used, so a
+// worker accepts what an older inbox signed (TestAResponseTheLastReleaseSignedVerifies).
 func signed(task workflow.Execution, r Response) []byte {
 	r.Signature = nil
 	body, _ := json.Marshal(struct {
@@ -41,7 +42,7 @@ func signed(task workflow.Execution, r Response) []byte {
 		Run      string   `json:"run"`
 		Response Response `json:"response"`
 	}{task.ID, task.RunID, r})
-	return append([]byte("kworkflow respond v1\n"), body...)
+	return append([]byte("kagent-workflows respond v1\n"), body...)
 }
 
 // LoadSigningKey reads the inbox's Ed25519 private key from a PKCS #8 PEM file, as

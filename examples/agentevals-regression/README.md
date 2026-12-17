@@ -156,10 +156,11 @@ push to `main` also publishes the tags `sha-<commit>` and `main`. Until a releas
 the scorer, the version tag in `scorer.yaml` doesn't exist yet, so set the image to
 `:main` or `:sha-<commit>`.
 
-The package is private while this repository is. Once its owner makes the package public
-in its GitHub package settings, the image pulls without a secret. Until then, create a pull
-secret from a GitHub token with `read:packages`, and uncomment `imagePullSecrets` in
-`scorer.yaml`:
+The image pulls without a secret once the package is public. A new package starts private,
+and an owner makes it public once, as
+[CONTRIBUTING.md](../../CONTRIBUTING.md#make-a-new-package-public) describes. If a pull
+fails with an authorization error, create a pull secret from a GitHub token with
+`read:packages`, and uncomment `imagePullSecrets` in `scorer.yaml`:
 
 ```sh
 kubectl create namespace agentevals

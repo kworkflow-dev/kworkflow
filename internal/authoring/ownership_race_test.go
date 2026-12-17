@@ -258,7 +258,7 @@ func TestDroppingAFieldFromANewToolAsksForApproval(t *testing.T) {
 func TestAWriteAfterACreateThatStoppedShortRemovesAField(t *testing.T) {
 	admin, _, worker := clusterWithWorker(t)
 	created := remoteMCPServer(t, "jira", "  labels:\n    kworkflow.dev/authored-by: assistant\nspec:\n  description: x\n  url: https://mcp.example.com/jira\n  timeout: 5s\n")
-	require.NoError(t, worker.Create(t.Context(), created, client.FieldOwner("kworkflow-authoring")))
+	require.NoError(t, worker.Create(t.Context(), created, client.FieldOwner("kagent-workflows-authoring")))
 
 	tool, err := authoring.ParseTool(jiraTool, "assistant", testNS, toolHosts)
 	require.NoError(t, err)
@@ -401,7 +401,7 @@ func TestAHandOverLeavesATakenNameAlone(t *testing.T) {
 		require.NoError(t, admin.Get(t.Context(), client.ObjectKeyFromObject(got), got))
 		var ops []metav1.ManagedFieldsOperationType
 		for _, m := range got.GetManagedFields() {
-			if m.Manager == "kworkflow-authoring" {
+			if m.Manager == "kagent-workflows-authoring" {
 				ops = append(ops, m.Operation)
 			}
 		}

@@ -58,7 +58,7 @@ groups:
           description: Usually the kagent controller is unreachable or restarting.
 
       - alert: KworkflowTaskQueueBacklog
-        expr: max by (task_type) (approximate_backlog_age_seconds{exported_namespace="kworkflow", taskqueue="kworkflow"}) > 60
+        expr: max by (task_type) (approximate_backlog_age_seconds{exported_namespace="kworkflow", taskqueue="kagent_workflows"}) > 60
         for: 5m
         labels:
           severity: warning

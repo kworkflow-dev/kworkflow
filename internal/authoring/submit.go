@@ -36,14 +36,16 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
-// fieldOwner is the server-side apply manager of every field an agent authors.
-const fieldOwner = "kworkflow-authoring"
+// fieldOwner is the server-side apply manager of every field an agent authors. It keeps the
+// name earlier releases used, or an edit couldn't remove the fields they applied
+// (TestAnEditRemovesWhatTheLastReleaseApplied).
+const fieldOwner = "kagent-workflows-authoring"
 
 // markOwner is a second manager of the Workflow's mark. A server-side apply removes a field
 // only when no manager that applied it applies it any more, so an apply as fieldOwner that
 // omits the mark, such as a release up to 0.14 makes, leaves it in place, as
-// TestAnOldServerCannotStripTheMark shows.
-const markOwner = "kworkflow-authoring-mark"
+// TestAnOldServerCannotStripTheMark shows. It keeps the name earlier releases used.
+const markOwner = "kagent-workflows-authoring-mark"
 
 // State is where a watch stands.
 type State string

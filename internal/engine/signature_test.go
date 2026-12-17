@@ -3,6 +3,7 @@ package engine_test
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +169,23 @@ func TestResponseKeysRefuseTextThatIsNotAKey(t *testing.T) {
 				t.Errorf("loaded %d keys, err %v; want an error naming key-1.pem", len(keys), err)
 			}
 		})
+	}
+}
+
+// The inbox and the workers upgrade one at a time, so a worker must accept what the last
+// release's inbox signed.
+func TestAResponseTheLastReleaseSignedVerifies(t *testing.T) {
+	r := engine.Response{Responder: "alice", Answers: [][]string{{"A"}}, At: time.Unix(1700000000, 0).UTC()}
+	body, err := json.Marshal(struct {
+		Task     string          `json:"task"`
+		Run      string          `json:"run"`
+		Response engine.Response `json:"response"`
+	}{testTask.ID, testTask.RunID, r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Signature = ed25519.Sign(inboxkey.Key, append([]byte("kagent-workflows respond v1\n"), body...))
+	if !inboxkey.Keys.Verify(testTask, r) {
+		t.Error("a response signed the way release 0.21 signs doesn't verify")
 	}
 }

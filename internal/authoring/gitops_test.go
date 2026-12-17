@@ -22,7 +22,7 @@ import (
 
 const (
 	watchFile   = "clusters/production/workflows/jira-dashboard-watch.yaml"
-	watchBranch = "kworkflow/assistant/jira-dashboard-watch"
+	watchBranch = "kagent-workflows/assistant/jira-dashboard-watch"
 )
 
 func tools(t *testing.T, srv *authoring.Server) []string {
@@ -202,7 +202,7 @@ func TestGitOpsMode(t *testing.T) {
 // Tools in GitOps mode: the same pull request flow as watches, under their own directory and
 // branches, so a tool and a watch may share a name.
 func TestGitOpsModeTools(t *testing.T) {
-	const toolFile, toolBranch = "workflows/tools/jira.yaml", "kworkflow-tools/assistant/jira"
+	const toolFile, toolBranch = "workflows/tools/jira.yaml", "kagent-workflows-tools/assistant/jira"
 	repo := fakegithub.New("example", "gitops", "main", "token")
 	gh := httptest.NewServer(repo)
 	t.Cleanup(gh.Close)

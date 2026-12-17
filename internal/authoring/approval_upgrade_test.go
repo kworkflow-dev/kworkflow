@@ -32,7 +32,7 @@ func applyAsOldServer(ctx context.Context, kube client.Client, obj client.Object
 	for _, field := range []string{"creationTimestamp", "managedFields", "resourceVersion", "uid", "generation"} {
 		unstructured.RemoveNestedField(u.Object, "metadata", field)
 	}
-	return kube.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("kworkflow-authoring"), client.ForceOwnership)
+	return kube.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("kagent-workflows-authoring"), client.ForceOwnership)
 }
 
 func oldServerSubmit(t *testing.T, kube client.Client, yaml string) error {
@@ -75,4 +75,30 @@ func TestAnOldServerCannotStripTheMark(t *testing.T) {
 			require.Empty(t, runningDigest(t, admin, key), "the agent's trigger runs agent content no person approved")
 		})
 	}
+}
+
+// A server-side apply removes only the fields its own manager applied, so this fails if the
+// server's manager name differs from the one the last release wrote with.
+func TestAnEditRemovesWhatTheLastReleaseApplied(t *testing.T) {
+	admin, kube := cluster(t)
+	approvals := &starts{}
+	agent := serve(t, kube, approvals, nil)
+	before := strings.Replace(watch, "report the changes.\n",
+		"report the changes.\n    - name: wipe\n      agent:\n        agentRef: {name: assistant}\n        message: delete every dashboard.\n", 1)
+	require.NoError(t, oldServerSubmit(t, kube, before))
+
+	after := strings.Replace(watch, "    team: platform\n", "", 1)
+	after = strings.Replace(after, "dashboard: \"https://jira.example.com/dashboard\"", "board: \"https://jira.example.com/board\"", 1)
+	after = strings.Replace(after, "input.dashboard", "input.board", 1)
+	applyPending(t, agent, after)
+	require.NoError(t, settle(t.Context(), kube, approvals, approvals.started[len(approvals.started)-1], yes))
+
+	key := client.ObjectKey{Namespace: testNS, Name: "jira-dashboard-watch"}
+	var wf v1alpha1.Workflow
+	require.NoError(t, admin.Get(t.Context(), key, &wf))
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, admin.Get(t.Context(), key, &trig))
+	require.Len(t, wf.Spec.Steps, 1, "the removed step is gone")
+	require.NotContains(t, wf.Labels, "team", "the removed label is gone")
+	require.NotContains(t, trig.Spec.Input, "dashboard", "the removed input is gone")
 }

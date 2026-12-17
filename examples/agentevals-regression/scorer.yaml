@@ -7,7 +7,7 @@ metadata:
   name: agentevals-scorer
   namespace: agentevals
 automountServiceAccountToken: false
-# The image's package is private while the repository is. See Install in README.md.
+# Uncomment this only while the image's package is private. See Install in README.md.
 # imagePullSecrets:
 #   - name: ghcr-pull
 ---

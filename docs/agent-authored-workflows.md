@@ -222,7 +222,7 @@ workflow, the generations of both objects, the digest and the reason. The receip
 `proposeWorkflow` parses and compiles the YAML and stamps the namespace and the label. It
 refuses an annotation that starts with `kworkflow.dev/`, as direct mode does. It leaves
 `suspend` unset, because the merge is the approval. It writes both objects to
-`<directory>/<name>.yaml` on the branch `kworkflow/<agent>/<name>`, so a name in the
+`<directory>/<name>.yaml` on the branch `kagent-workflows/<agent>/<name>`, so a name in the
 namespace is a path in the repository. It refuses these:
 
 - A name that is not a Kubernetes object name, which keeps the path inside the directory.
@@ -307,7 +307,7 @@ with no userinfo. The server parses it as the API server's `url()` does, so
 label and drops every other label and annotation.
 
 In GitOps mode the file is `<directory>/tools/<name>.yaml` on the branch
-`kworkflow-tools/<agent>/<name>`, with the same rules as a watch. The subdirectory
+`kagent-workflows-tools/<agent>/<name>`, with the same rules as a watch. The subdirectory
 and prefix keep a tool apart from a watch of the same name.
 
 In direct mode nothing reaches the cluster before approval. A `RemoteMCPServer` has no

@@ -15,8 +15,10 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
-// TaskQueue is the Temporal task queue for all workflows and activities.
-const TaskQueue = "kworkflow"
+// TaskQueue is the Temporal task queue for all workflows and activities. It keeps the name
+// earlier releases used, or their open runs would wait on a queue no worker polls
+// (TestUpgradeWithInFlightRuns in test/e2e).
+const TaskQueue = "kagent-workflows"
 
 // Workflow type names. Breaking changes get a new suffix, and old types stay registered
 // until no open run uses them.

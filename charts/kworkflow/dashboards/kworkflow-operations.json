@@ -151,7 +151,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(approximate_backlog_age_seconds{exported_namespace=\"kworkflow\", taskqueue=\"kworkflow\"})",
+          "expr": "max(approximate_backlog_age_seconds{exported_namespace=\"kworkflow\", taskqueue=\"kagent_workflows\"})",
           "refId": "A",
           "instant": true,
           "range": false
@@ -330,7 +330,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (task_type) (approximate_backlog_age_seconds{exported_namespace=\"kworkflow\", taskqueue=\"kworkflow\"})",
+          "expr": "max by (task_type) (approximate_backlog_age_seconds{exported_namespace=\"kworkflow\", taskqueue=\"kagent_workflows\"})",
           "refId": "A",
           "legendFormat": "{{task_type}}"
         }

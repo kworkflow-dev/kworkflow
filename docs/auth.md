@@ -548,7 +548,7 @@ flowchart TB
 	subgraph temporalNs["Temporal's namespace"]
 		policy{{"NetworkPolicy on the frontend"}}
 		frontend["Temporal frontend"]
-		queue[("Task queue kworkflow")]
+		queue[("Task queue kagent-workflows")]
 	end
 	subgraph kagentNs["kagent's namespace"]
 		a2a["kagent A2A gateway"]
@@ -608,7 +608,7 @@ nothing in Temporal and no Role for kagent.
 
 "Proven" means a test or a throwaway test showed the behavior. "Read" means the finding comes from reading the code.
 
-### Fixed since the first audit
+### Fixed findings
 
 | Gap |
 |---|

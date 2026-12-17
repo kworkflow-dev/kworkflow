@@ -70,8 +70,8 @@ lychee --offline '**/*.md'
 `hack/check.sh` runs it along with most of CI's other checks.
 [AGENTS.md](AGENTS.md#run-the-checks-with-hackchecksh) lists them.
 
-Both checks are advisory. This repository is private, and its GitHub plan has no branch
-protection, so a red check doesn't block the merge button. Whoever merges, a person or an
+Both checks are advisory. `main` has no branch protection, so a red check doesn't block the
+merge button. Whoever merges, a person or an
 agent, must not merge a pull request while either check is red.
 
 ## Generated references
@@ -143,11 +143,13 @@ GITHUB_REPOSITORY=kworkflow-dev/kworkflow python3 hack/build_skill_images.py /tm
 
 ### Make a new package public
 
-The repository is private, so a package that the workflow creates is private too. The
-cluster pulls skill images without credentials. After the first publish of a new skill, an
-owner opens `skills/<skill>` under **Packages** on the repository's page, goes to
-**Package settings**, and changes the visibility to **Public**. Do this once per package.
-The API can't change a package's visibility. Until then, the cluster can't pull the image.
+A package that a workflow creates in the organization starts private, even though this
+repository is public. Clusters pull the images and the chart without credentials. So after
+the first publish of each package, an owner opens it under **Packages** on the
+organization's page, goes to **Package settings**, and changes the visibility to
+**Public**. Do this once for each of `kworkflow`, `charts/kworkflow`,
+`kworkflow/agentevals-scorer` and every `skills/<skill>`. The API can't change a package's
+visibility. Until then, a cluster can't pull the package.
 
 ## Lint
 
@@ -245,8 +247,8 @@ comparison for the past week to the issue titled "PR classification report": the
 of each closed pull request, whether `would-merge` agreed with how it ended, and how often
 each rule matched.
 
-This repository has no branch protection, because rulesets need GitHub Pro on a private
-repository. So GitHub enforces nothing on `main`, and any token with Contents write can
+This repository has no branch protection and no ruleset yet. So GitHub enforces nothing
+on `main`, and any token with Contents write can
 push to it. A merger that acts on `would-merge` is then the only gate. It must do all of
 these:
 

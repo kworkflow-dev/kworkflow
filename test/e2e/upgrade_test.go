@@ -223,8 +223,13 @@ func buildRef(t *testing.T, ref, dir string) string {
 	if out, err := export.CombinedOutput(); err != nil {
 		t.Fatalf("export %s: %v\n%s", ref, err, out)
 	}
-	bin := filepath.Join(dir, "kworkflow")
-	if out, err := exec.Command("go", "build", "-C", src, "-o", bin, "./cmd/kworkflow").CombinedOutput(); err != nil {
+	bin, cmd := filepath.Join(dir, "kworkflow"), "./cmd/kworkflow"
+	// shortcut: releases up to 0.21.0 keep the command in cmd/kagent-workflows; drop this once
+	// the previous release is 0.22.0 or later.
+	if _, err := os.Stat(filepath.Join(src, cmd)); err != nil {
+		cmd = "./cmd/kagent-workflows"
+	}
+	if out, err := exec.Command("go", "build", "-C", src, "-o", bin, cmd).CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", ref, err, out)
 	}
 	return bin

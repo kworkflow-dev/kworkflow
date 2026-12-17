@@ -10,8 +10,8 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY deploy/crds ./deploy/crds
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" -o /out/kagent-workflows ./cmd/kagent-workflows
+    go build -trimpath -ldflags="-s -w" -o /out/kworkflow ./cmd/kworkflow
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /out/kagent-workflows /kagent-workflows
-ENTRYPOINT ["/kagent-workflows"]
+COPY --from=build /out/kworkflow /kworkflow
+ENTRYPOINT ["/kworkflow"]

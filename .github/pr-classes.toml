@@ -47,9 +47,9 @@ min_lines = 11
 depth = "standard"
 merge = "human"
 
-# AGENTS.md makes the kagent-workflows skill part of the API.
+# AGENTS.md makes the kworkflow skill part of the API.
 [[rule]]
-reason = "The kagent-workflows skill"
+reason = "The kworkflow skill"
 paths = ["skills/**"]
 depth = "standard"
 merge = "human"

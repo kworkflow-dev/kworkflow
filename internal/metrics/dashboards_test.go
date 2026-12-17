@@ -29,11 +29,11 @@ func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 		}
 	}
 
-	files, err := filepath.Glob("../../charts/kagent-workflows/dashboards/*.json")
+	files, err := filepath.Glob("../../charts/kworkflow/dashboards/*.json")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no dashboards found: %v", err)
 	}
-	files = append(files, "../../charts/kagent-workflows/files/alerts.yaml")
+	files = append(files, "../../charts/kworkflow/files/alerts.yaml")
 	queried := regexp.MustCompile(`kw_[a-z_]+`)
 	series := regexp.MustCompile(`_(bucket|count|sum)$`)
 	for _, f := range files {

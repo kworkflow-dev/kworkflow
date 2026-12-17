@@ -9,7 +9,7 @@
       "extra-files": [
         {
           "type": "generic",
-          "path": "charts/kagent-workflows/Chart.yaml"
+          "path": "charts/kworkflow/Chart.yaml"
         },
         {
           "type": "generic",

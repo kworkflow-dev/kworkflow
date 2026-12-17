@@ -42,7 +42,7 @@ server, not the YAML, sets `suspend` and the label.
   refuses to render without the public key. For direct mode:
 
   ```sh
-  helm upgrade --install kagent-workflows ./charts/kagent-workflows --namespace kagent-workflows \
+  helm upgrade --install kworkflow ./charts/kworkflow --namespace kworkflow \
     --set-file 'responseSigning.publicKeys[0]=public.pem' \
     --set authoring.namespace=kagent \
     --set authoring.identity.actorJwt.issuer=https://idp.ate-system.svc \
@@ -80,7 +80,7 @@ server, not the YAML, sets `suspend` and the label.
   - `authoring.policy.toolHosts` lists the hosts an authored `RemoteMCPServer` may reach.
     Both servers refuse any other host, with or without the policy. An empty list means
     agents can author no tools.
-- For GitOps mode, create the Secret `github-authoring` in `kagent-workflows` with the key
+- For GitOps mode, create the Secret `github-authoring` in `kworkflow` with the key
   `token`. On that one repository only, the token needs Contents read and write and Pull
   requests read and write. A fine-grained personal access token works for a test. For the
   long term, see "The GitOps authoring credential" in
@@ -163,7 +163,7 @@ agent's label.
 2. It calls `proposeWorkflow`. The server stamps the namespace and the
    `kworkflow.dev/authored-by: gitops-assistant` label and leaves `suspend` out. It
    commits `<directory>/jira-dashboard-watch.yaml` to the branch
-   `kagent-workflows/gitops-assistant/jira-dashboard-watch` and opens a pull request. The
+   `kworkflow/gitops-assistant/jira-dashboard-watch` and opens a pull request. The
    agent gives you its URL. If you ask for a change before you merge, the next proposal
    updates the same pull request.
 3. Before you merge, check that `authoring.policy.agents` holds every agent the Workflow's
@@ -204,7 +204,7 @@ other host, so an authored tool carries no credential. No agent can call the too
 add it to that agent's `tools`.
 
 In GitOps mode, `gitops-assistant` calls `proposeTool`, which opens a pull request for
-`<directory>/tools/jira.yaml` on the branch `kagent-workflows-tools/gitops-assistant/jira`.
+`<directory>/tools/jira.yaml` on the branch `kworkflow-tools/gitops-assistant/jira`.
 `listMine` lists tools under `tools`, and `deleteTool` removes one.
 
 ## Give the watch an agent that can do the work

@@ -6,7 +6,7 @@ each number. They come from `test/load`, a Go test behind the `load` build tag, 
 
 ## What the harness measures
 
-The test builds `cmd/kagent-workflows` and starts `server` and `worker` with the chart's
+The test builds `cmd/kworkflow` and starts `server` and `worker` with the chart's
 default flags against the Temporal that `TEMPORAL_ADDRESS` and `TEMPORAL_NAMESPACE` name. It
 does not need a dev server. The Kubernetes API is envtest's `kube-apiserver` and `etcd`,
 which the test starts with `UseExistingCluster` off, so it touches no cluster. The gateway
@@ -163,7 +163,7 @@ were in use.
 
 The table is the second of two full runs on 2026-11-12, and `docs/load/devserver.json` holds
 its full result. The first run differed only in that it recorded neither task queues nor
-the Go heap. The recorded commit, `c83804b`, is this harness before its rebase onto `main`.
+the Go heap. It ran this harness before its rebase onto `main`.
 That harness took percentiles one rank high. So in this table the run start p99 and the list
 p95 are the maximum of their samples, and the 25 events/s step traced 108 events instead of
 100.
@@ -239,7 +239,7 @@ These numbers come from a cluster built for cost and failover, not for speed. It
 4-core nodes with 32 GB each. Temporal 1.32.2 runs with 4 history shards on one Postgres 12
 pod with the default 128 MB `shared_buffers`. That pod's volume is Longhorn, which replicates
 every write to other nodes over the same 1 GbE link that carries pod traffic. The harness ran
-at commit `efac2a3` in a pod on one of those nodes and reached Temporal over the cluster
+in a pod on one of those nodes and reached Temporal over the cluster
 network. The run was on 2026-11-13, and `docs/load/cluster.json` holds its full result.
 
 Temporal 1.32.2 on postgres12, visibility on postgres12, history shards: 4, namespace `kw-load`.
@@ -318,8 +318,7 @@ tasks (`KW_LOAD_PARK=1000`), not 10,000.
 
 These runs measure how the worker's memory grows with open human tasks under a container
 memory limit, with and without `GOMEMLIMIT`, and with a smaller sticky cache. They ran on
-2026-11-18 on the branch of [PR #171](https://github.com/jayaras/kagent-workflows/pull/171),
-which sets `GOMEMLIMIT` from the cgroup limit and adds `STICKY_CACHE_SIZE`.
+2026-11-18 on the branch of the change that sets `GOMEMLIMIT` from the cgroup limit and adds `STICKY_CACHE_SIZE`.
 `docs/load/worker-memory` holds each run's `result.json`, its memory samples and the
 scripts.
 
@@ -486,14 +485,14 @@ TEMPORAL_ADDRESS=127.0.0.1:17233 TEMPORAL_NAMESPACE=kw-load \
 
 ### Results on a dev server
 
-These ran on 2026-12-09 at commit `7ce9f9e`, with a fresh dev server (SQLite, one history
+These ran on 2026-12-09, with a fresh dev server (SQLite, one history
 shard) for each of three runs, on the same laptop as the binaries, envtest, the brokers and
 the test. Other work kept its load average at 4 to 6 on 10 cores. So, as in the [dev server
 section](#dev-server-sqlite-harness-check-only), these numbers name limiters and check that
 nothing breaks at 1000 triggers. They are not the platform's capacity.
 
 Every trigger pointed at one Workflow. With one Workflow each (`KW_FANOUT_OWN_WORKFLOWS=1`),
-no event started. In a run at commit `b5526ae`, Temporal's history service logged the
+no event started. In one run, Temporal's history service logged the
 start's input as 2,097,725 bytes, 573 bytes over the 2 MiB limit, or about 2.1 KB per
 trigger. The figure is the `wf-size` field of its "Blob data size exceeds the warning
 limit" line. The gateway answered every try with a 503, as [Many triggers on one source](operations.md#many-triggers-on-one-source)
@@ -515,7 +514,7 @@ Each cell is the median of the three runs, with the range in brackets.
 
 The heaps are medians of each case's highest sample.
 
-`docs/load/fanout.json` holds a fourth run, at commit `b5526ae`, which fixed how the test
+`docs/load/fanout.json` holds a fourth run, after a change that fixed how the test
 measures sizes and waits for runs. That run's dev server kept its SQLite database in a file.
 The recipe above keeps it in memory. Its runs started up to 5 times slower than in the
 three runs, so the tables here leave out its times. Its sizes don't depend on time:
@@ -542,9 +541,9 @@ Some events started 999 runs. In one case of the third run, one of two events di
 server skipped trigger `wf-0757` with `trigger skipped: its expressions ran past the
 deadline`, though the request took about 76 ms. In the fourth run, with four workers and
 four events at once, three of the four events did.
-[#378](https://github.com/jayaras/kagent-workflows/issues/378) tracks it. The test fails when
+[#4](https://github.com/kworkflow-dev/kworkflow/issues/4) tracks it. The test fails when
 a reply names fewer runs than there are triggers, so it would fail the fourth run today, and it
-fails any run that hits #378.
+fails any run that hits #4.
 
 ### What limits each number
 
@@ -569,7 +568,7 @@ started, though all its runs had started within 11 s. Its last workflow task tim
 the sticky queue and then waited on the normal queue behind about 4,000 workflow tasks of the
 runs it had started. Here only the close waited, because all 16 activities fit in the first
 workflow task. With a larger event, the dispatch holds activities back and each one waits
-behind that backlog. [#379](https://github.com/jayaras/kagent-workflows/issues/379) tracks it.
+behind that backlog. [#5](https://github.com/kworkflow-dev/kworkflow/issues/5) tracks it.
 
 Memory stays far below the chart's 512 MiB limit. The server's heap peaked at 84 MiB and
 its resident set at 170 MiB with four 1000-match events at once. `TestFanOutCost` measured

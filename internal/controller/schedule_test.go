@@ -22,10 +22,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 type fakeSchedules struct {

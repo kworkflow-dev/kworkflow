@@ -11,7 +11,7 @@ spec:
     brokers: [kafka.kafka.svc:9092]
     topic: orders.created
     # The consumer group whose committed offsets the server resumes from.
-    group: kagent-workflows
+    group: kworkflow
     maxDeliver: 5
     deadLetterTopic: orders.dead
     # A Secret with keys username and password, for SCRAM-SHA-512 unless saslMechanism says

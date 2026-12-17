@@ -40,9 +40,9 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 const (
@@ -60,7 +60,7 @@ func env(name, fallback string) string { return cmp.Or(os.Getenv(name), fallback
 
 var (
 	temporalAddr = env("TEMPORAL_ADDRESS", "localhost:7233")
-	temporalNS   = env("TEMPORAL_NAMESPACE", "kagent-workflows")
+	temporalNS   = env("TEMPORAL_NAMESPACE", "kworkflow")
 	kagentURL    = env("KAGENT_URL", "http://localhost:18083")
 	agentName    = env("KW_E2E_AGENT", "kw-e2e")
 )
@@ -245,8 +245,8 @@ func (p *process) end(sig os.Signal) {
 
 func buildBinary(t *testing.T, dir string) string {
 	t.Helper()
-	bin := filepath.Join(dir, "kagent-workflows")
-	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/kagent-workflows").CombinedOutput(); err != nil {
+	bin := filepath.Join(dir, "kworkflow")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/kworkflow").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	return bin

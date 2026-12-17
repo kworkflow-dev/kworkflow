@@ -15,9 +15,9 @@ import (
 
 	standardwebhooks "github.com/standard-webhooks/standard-webhooks/libraries/go"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 // ingress says how a source's deliveries are authenticated and read. Neither step does

@@ -41,7 +41,7 @@ func signed(task workflow.Execution, r Response) []byte {
 		Run      string   `json:"run"`
 		Response Response `json:"response"`
 	}{task.ID, task.RunID, r})
-	return append([]byte("kagent-workflows respond v1\n"), body...)
+	return append([]byte("kworkflow respond v1\n"), body...)
 }
 
 // LoadSigningKey reads the inbox's Ed25519 private key from a PKCS #8 PEM file, as

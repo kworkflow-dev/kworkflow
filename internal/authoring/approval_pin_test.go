@@ -20,10 +20,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 func serve(t *testing.T, kube client.Client, approvals authoring.Approvals, auto *authoring.AutoApprove) *mcp.ClientSession {

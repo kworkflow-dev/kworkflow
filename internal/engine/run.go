@@ -17,9 +17,9 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/expr"
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // Register adds every workflow and activity to a worker. Human tasks accept responses

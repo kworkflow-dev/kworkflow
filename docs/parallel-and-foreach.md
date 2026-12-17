@@ -233,7 +233,7 @@ every iteration, so an agent review that already passed would run again.
 | Items per `forEach` | 200 (`ir.MaxItems`) | The interpreter, inside the local activity that evaluates `items`, so history never records a refused list |
 | In flight per run | 50 | Top-level steps run one at a time, so one fan-out is active at once |
 | Calls to kagent across runs | Worker activity slots | The worker flag `--max-concurrent-activities` (chart value `worker.maxConcurrentActivities`), unset by default |
-| Open agent sessions across runs | Not capped yet | #44 |
+| Open agent sessions across runs | Not capped yet | [Roadmap](../ROADMAP.md) |
 
 The caps live in the definition, not in worker flags. A worker flag that changed how many
 coroutines start before one blocks would change the order of commands, and an open run would

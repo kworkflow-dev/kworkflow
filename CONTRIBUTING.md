@@ -28,13 +28,13 @@ version. Pull request titles use the same form.
 
 ## Chart and diagram checks
 
-The chart's unit tests in `charts/kagent-workflows/tests` use
+The chart's unit tests in `charts/kworkflow/tests` use
 [helm-unittest](https://github.com/helm-unittest/helm-unittest). Install the version CI
 uses, then run them:
 
 ```shell
 helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.2.1 --verify=false
-helm unittest charts/kagent-workflows
+helm unittest charts/kworkflow
 ```
 
 On macOS, the plugin's install hook fails at its checksum step, because it passes
@@ -78,14 +78,14 @@ agent, must not merge a pull request while either check is red.
 
 Three references come from their sources, and CI fails when a committed copy is stale:
 
-- `charts/kagent-workflows/README.md`, from the comments in `values.yaml`, by
+- `charts/kworkflow/README.md`, from the comments in `values.yaml`, by
   [helm-docs](https://github.com/norwoodj/helm-docs). helm-docs reads only a comment whose
   first line starts with `# --`. A key without one gets an empty description only when no
   parent key has one. Under a commented parent, helm-docs leaves the key out, and its default
   shows only in the parent's JSON. Give each key a user sets its own `# --` comment.
 - `docs/api-reference.md`, from `api/v1alpha1`, by
   [crd-ref-docs](https://github.com/elastic/crd-ref-docs) with `hack/crd-ref-docs.yaml`.
-- The flag table in `docs/operations.md`, from the flags in `cmd/kagent-workflows`, by
+- The flag table in `docs/operations.md`, from the flags in `cmd/kworkflow`, by
   `TestFlagTable`. Each flag's environment variable is in `flagEnv` in `main.go`.
 
 Regenerate all three from the repository root:
@@ -93,10 +93,10 @@ Regenerate all three from the repository root:
 ```shell
 go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
 go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
-go test ./cmd/kagent-workflows -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
+go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
 ```
 
-`skills/kagent-workflows/references/schema.md` is not generated. It tells agents what each
+`skills/kworkflow/references/schema.md` is not generated. It tells agents what each
 field does at run time, which the Go doc comments don't, and `internal/compiler/skill_test.go`
 fails when it misses a CRD field.
 
@@ -104,9 +104,9 @@ fails when it misses a CRD field.
 
 kagent agents load a skill from an OCI image pinned by digest. The
 [Skill images](.github/workflows/skills.yaml) workflow publishes each directory under
-`skills/` that has a `SKILL.md` as `ghcr.io/jayaras/skills/<skill>`, tagged
+`skills/` that has a `SKILL.md` as `ghcr.io/kworkflow-dev/skills/<skill>`, tagged
 `sha-<commit>`. The `skills/` prefix keeps the skill's package apart from the
-`ghcr.io/jayaras/kagent-workflows` server image.
+`ghcr.io/kworkflow-dev/kworkflow` server image.
 
 The workflow runs on pushes to `main` that change `skills/`, and on manual dispatch. A
 dispatch can name a ref to publish, but the workflow publishes only commits on `main`. Tags don't
@@ -138,7 +138,7 @@ repository root. Each image's source label names the repository, so set the one 
 in:
 
 ```shell
-GITHUB_REPOSITORY=jayaras/kagent-workflows python3 hack/build_skill_images.py /tmp/skill-images
+GITHUB_REPOSITORY=kworkflow-dev/kworkflow python3 hack/build_skill_images.py /tmp/skill-images
 ```
 
 ### Make a new package public

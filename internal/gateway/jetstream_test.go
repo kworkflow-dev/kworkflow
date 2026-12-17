@@ -27,9 +27,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 // bus is an in-process NATS server with an EVENTS stream on events.> and a DEAD stream on
@@ -52,7 +52,7 @@ func newBus(t *testing.T, starter *fakeStarter, mutate func(*v1alpha1.NATSSource
 
 // newBusWith is newBus with setup applied to the server's options and the EVENTS stream
 // before either starts. Changing them once the gateway consumes races inside nats-server
-// v2.15.3 (#432).
+// v2.15.3.
 func newBusWith(t *testing.T, setup func(*server.Options, *jetstream.StreamConfig), starter *fakeStarter, mutate func(*v1alpha1.NATSSource), objects ...ctrlclient.Object) *bus {
 	t.Helper()
 	opts := &server.Options{
@@ -142,7 +142,7 @@ func (b *bus) gatewayUser() string {
 	connz, err := b.server.Connz(&server.ConnzOptions{Username: true})
 	require.NoError(b.t, err)
 	for _, c := range connz.Conns {
-		if strings.HasPrefix(c.Name, "kagent-workflows ") {
+		if strings.HasPrefix(c.Name, "kworkflow ") {
 			return c.AuthorizedUser
 		}
 	}
@@ -155,7 +155,7 @@ func (b *bus) gatewayConn() uint64 {
 	connz, err := b.server.Connz(&server.ConnzOptions{})
 	require.NoError(b.t, err)
 	for _, c := range connz.Conns {
-		if strings.HasPrefix(c.Name, "kagent-workflows ") {
+		if strings.HasPrefix(c.Name, "kworkflow ") {
 			return c.Cid
 		}
 	}
@@ -192,7 +192,7 @@ func (b *bus) restart() {
 }
 
 // setPassword restarts the server with a new password for the gateway's user. A reload
-// would race inside nats-server with the connection it rejects (#257).
+// would race inside nats-server with the connection it rejects.
 func (b *bus) setPassword(password string) {
 	b.t.Helper()
 	opts := *b.opts
@@ -617,7 +617,7 @@ func TestJetStreamNakedMessagesDoNotHoldUpOthers(t *testing.T) {
 }
 
 // A reconnect while a message is in hand can pull one more to wait behind it, but no more,
-// and reconnects must not add up: once that settles the gateway holds one again (#160).
+// and reconnects must not add up: once that settles the gateway holds one again.
 func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
@@ -649,7 +649,7 @@ func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 }
 
 // A reconnect while idle must not leave a second pull waiting. Each would deliver one more
-// message to wait behind the first (#160).
+// message to wait behind the first.
 func TestJetStreamIdleReconnectsLeaveOnePull(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
@@ -836,7 +836,7 @@ func TestJetStreamLogsInAgainOnceThePasswordWorks(t *testing.T) {
 
 // A password change with a message in hand: the server takes the new password, the message
 // settles, and then the Secret takes it too. The ack lands once the gateway logs in with it,
-// instead of the message waiting out the ack deadline (#180).
+// instead of the message waiting out the ack deadline.
 func TestJetStreamAckAfterAPasswordChangeLands(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}

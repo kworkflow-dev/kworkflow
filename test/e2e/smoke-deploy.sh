@@ -10,8 +10,8 @@ case "$(kubectl config current-context)" in
   kind-* | vcluster_*) ;;
   *) echo "the current context of $KUBECONFIG must be a kind cluster (kind-...) or a vcluster (vcluster_...)" >&2; exit 1 ;;
 esac
-IMAGE=kagent-workflows:smoke
-NS=kagent-workflows
+IMAGE=kworkflow:smoke
+NS=kworkflow
 TOKEN=smoke-alice
 KEY=smoke-webhook-key
 PF=""
@@ -31,7 +31,7 @@ post_event() { # delivery-id body
 }
 port_forward() {
   kill $PF 2>/dev/null || true
-  kubectl -n "$NS" port-forward svc/kagent-workflows-server 18090:8080 >/dev/null 2>&1 &
+  kubectl -n "$NS" port-forward svc/kworkflow-server 18090:8080 >/dev/null 2>&1 &
   PF=$!
   retry 20 curl -fs -o /dev/null http://localhost:18090/healthz || true
 }
@@ -48,12 +48,12 @@ openssl genpkey -algorithm ed25519 -out "$KEYS/key.pem"
 openssl pkey -in "$KEYS/key.pem" -pubout -out "$KEYS/public.pem"
 kubectl -n "$NS" create secret generic response-signing --from-file=key.pem="$KEYS/key.pem" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-helm upgrade --install kagent-workflows charts/kagent-workflows -n "$NS" \
+helm upgrade --install kworkflow charts/kworkflow -n "$NS" \
   --set image.repository="${IMAGE%:*}",image.tag="${IMAGE#*:}",temporal.address="$TEMPORAL:7233" \
   --set-file 'responseSigning.publicKeys[0]'="$KEYS/public.pem" >/dev/null
 rm -r "$KEYS"
 for d in controller worker server; do
-  kubectl -n "$NS" rollout status "deploy/kagent-workflows-$d" --timeout=120s >/dev/null || fail "$d did not become ready"
+  kubectl -n "$NS" rollout status "deploy/kworkflow-$d" --timeout=120s >/dev/null || fail "$d did not become ready"
 done
 echo "ok: all components ready"
 
@@ -112,10 +112,10 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${auth[@]}" http://local
 echo "ok: approval recorded"
 
 for d in controller worker server; do
-  non_root="$(kubectl -n "$NS" get deploy "kagent-workflows-$d" -o jsonpath='{.spec.template.spec.securityContext.runAsNonRoot}')"
+  non_root="$(kubectl -n "$NS" get deploy "kworkflow-$d" -o jsonpath='{.spec.template.spec.securityContext.runAsNonRoot}')"
   [ "$non_root" = true ] || fail "$d is not set to run as non-root"
 done
-if kubectl -n "$NS" auth can-i get secrets -n kagent --as="system:serviceaccount:$NS:kagent-workflows-worker" 2>/dev/null | grep -qx yes; then
+if kubectl -n "$NS" auth can-i get secrets -n kagent --as="system:serviceaccount:$NS:kworkflow-worker" 2>/dev/null | grep -qx yes; then
   fail "worker can read secrets, but only server should"
 fi
 echo "ok: worker has no access to secrets"

@@ -17,7 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // kafkaBus is an in-process Kafka cluster with one-partition topics events and dead, and

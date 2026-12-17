@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jayaras/kagent-workflows/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 )
 
 func TestMatchEventTestsPendingEventsUnderOneBudget(t *testing.T) {

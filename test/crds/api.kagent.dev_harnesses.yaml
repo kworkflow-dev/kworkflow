@@ -1,5 +1,5 @@
 # kagent's Harness CRD, from the kagent-crds chart 1.0.1, for the tests that read the models an
-# agent's Harness adds. kagent-workflows does not install it.
+# agent's Harness adds. kworkflow does not install it.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

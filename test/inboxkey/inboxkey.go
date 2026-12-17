@@ -12,7 +12,7 @@ import (
 
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // Key signs responses, and Keys verify them.

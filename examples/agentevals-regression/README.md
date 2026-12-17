@@ -81,7 +81,7 @@ The gate passes only on a verdict event that the server took from the scorer, ab
 
 - **The sender.** `agentevals-verdicts` has no `secretRef`, so it accepts only Kubernetes
   tokens. The server checks each token with a TokenReview for the audience
-  `kagent-workflows`, then asks the API server whether that identity may `create`
+  `kworkflow`, then asks the API server whether that identity may `create`
   `eventsources/events` on the source. The Role in `scorer.yaml` allows that only for the
   scorer's ServiceAccount. The scorer sends a projected token with that audience, which the
   kubelet rotates, and reads it again for each verdict.
@@ -137,9 +137,9 @@ These don't protect the gate:
   `agentevals-values.yaml`. Set your Tempo and Loki endpoints in `collector-values.yaml`
   first. agentevals keeps sessions in memory, at most 100 of them, each for two hours after it
   completes.
-- kagent-workflows with `kagent` in `server.namespaces`, and inbox users in the `oncall` group.
+- kworkflow with `kagent` in `server.namespaces`, and inbox users in the `oncall` group.
   For people who sign in with OIDC, the inbox names the issuer's group `oidc:oncall`, so list
-  that in the policies instead. The scorer's token audience, `kagent-workflows`, is the
+  that in the policies instead. The scorer's token audience, `kworkflow`, is the
   server's default `--event-token-audience`. If you changed it, change the audience in
   `scorer.yaml` too.
 - Keep the worker's default sampler. The sampler decides on each agent trace separately,
@@ -150,7 +150,7 @@ These don't protect the gate:
 ## Install
 
 Each release publishes the scorer image as
-`ghcr.io/jayaras/kagent-workflows/agentevals-scorer:<version>`, for `linux/amd64` and
+`ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:<version>`, for `linux/amd64` and
 `linux/arm64`. Each release PR sets the tag in `scorer.yaml` to the release version. Every
 push to `main` also publishes the tags `sha-<commit>` and `main`. Until a release includes
 the scorer, the version tag in `scorer.yaml` doesn't exist yet, so set the image to
@@ -175,8 +175,8 @@ docker build -f examples/agentevals-regression/scorer/Dockerfile -t registry.exa
 docker push registry.example.com/agentevals-scorer:v1
 ```
 
-If your kagent-workflows server isn't the release `kagent-workflows` in namespace
-`kagent-workflows`, change `-events-url` in `scorer.yaml`. Then install the Collector and
+If your kworkflow server isn't the release `kworkflow` in namespace
+`kworkflow`, change `-events-url` in `scorer.yaml`. Then install the Collector and
 agentevals, and apply the files. Skip `kubectl create namespace` if you created it for the
 pull secret:
 
@@ -206,7 +206,7 @@ agent. Replace it with one from your own agent:
    ```sh
    id=$(kubectl -n kagent get workflowtrigger agentevals-regression -o jsonpath='{.status.schedules[0]}')
    temporal schedule trigger --schedule-id "$id" \
-     --namespace kagent-workflows --address temporal-frontend.temporal.svc:7233
+     --namespace kworkflow --address temporal-frontend.temporal.svc:7233
    ```
 
 2. Find the session ID. The run alerts, because the golden doesn't describe your agent yet,
@@ -270,7 +270,7 @@ restart it after a change.
   replace the golden. Reject it, or let the 12-hour deadline pass, and the run fails.
 - When the agent under test fails, times out or asks a question, the alert opens at once,
   titled with the agent step's status, such as `failed`.
-- A failed run shows in the chart's `KagentWorkflowsRunsFailing` alert.
+- A failed run shows in the chart's `KworkflowRunsFailing` alert.
 - The scorer logs every verdict as a `scored session` line with the session, the eval set,
   `passed`, the scores and any error, and a refused send as `verdict not delivered`.
 - agentevals also records each score as a `gen_ai.evaluation.result` log record with the

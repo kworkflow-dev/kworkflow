@@ -16,8 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 )
 
 // racer runs gets[n] after its n-th Get of kind, writes[n] after its n-th non-dry-run Create
@@ -258,7 +258,7 @@ func TestDroppingAFieldFromANewToolAsksForApproval(t *testing.T) {
 func TestAWriteAfterACreateThatStoppedShortRemovesAField(t *testing.T) {
 	admin, _, worker := clusterWithWorker(t)
 	created := remoteMCPServer(t, "jira", "  labels:\n    kworkflow.dev/authored-by: assistant\nspec:\n  description: x\n  url: https://mcp.example.com/jira\n  timeout: 5s\n")
-	require.NoError(t, worker.Create(t.Context(), created, client.FieldOwner("kagent-workflows-authoring")))
+	require.NoError(t, worker.Create(t.Context(), created, client.FieldOwner("kworkflow-authoring")))
 
 	tool, err := authoring.ParseTool(jiraTool, "assistant", testNS, toolHosts)
 	require.NoError(t, err)
@@ -401,7 +401,7 @@ func TestAHandOverLeavesATakenNameAlone(t *testing.T) {
 		require.NoError(t, admin.Get(t.Context(), client.ObjectKeyFromObject(got), got))
 		var ops []metav1.ManagedFieldsOperationType
 		for _, m := range got.GetManagedFields() {
-			if m.Manager == "kagent-workflows-authoring" {
+			if m.Manager == "kworkflow-authoring" {
 				ops = append(ops, m.Operation)
 			}
 		}

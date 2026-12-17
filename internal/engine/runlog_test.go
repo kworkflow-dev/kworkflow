@@ -10,10 +10,10 @@ import (
 
 	sdklog "go.temporal.io/sdk/log"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // The runbook finds a failed run by one ERROR line naming the failed step.

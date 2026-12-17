@@ -22,14 +22,14 @@ import (
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // These tests need what the SDK's test environment can't give: activity slots, resets,
 // terminations and histories to replay. They skip without a dev server at TEMPORAL_ADDRESS.
 
-const devNamespace = "kagent-workflows"
+const devNamespace = "kworkflow"
 
 func devClient(t *testing.T) client.Client {
 	t.Helper()
@@ -370,7 +370,7 @@ type dispatchInputV1 struct {
 	Mailboxes []engine.MailboxKey `json:",omitempty"`
 }
 
-// dispatchBeforeLanes is EventDispatch_v1 before lanes existed, at b27a2a7. Every target
+// dispatchBeforeLanes is EventDispatch_v1 before lanes existed. Every target
 // went through StartRun.
 func dispatchBeforeLanes(ctx workflow.Context, in dispatchInputV1) (*engine.DispatchResult, error) {
 	var a *engine.Activities
@@ -394,7 +394,7 @@ func dispatchBeforeLanes(ctx workflow.Context, in dispatchInputV1) (*engine.Disp
 	return res, nil
 }
 
-// dispatchV1 is EventDispatch_v1 as the release before EventDispatch_v2 ran it, at 3706780.
+// dispatchV1 is EventDispatch_v1 as the release before EventDispatch_v2 ran it.
 func dispatchV1(ctx workflow.Context, in dispatchInputV1) (*engine.DispatchResult, error) {
 	var a *engine.Activities
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{

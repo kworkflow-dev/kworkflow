@@ -31,7 +31,7 @@ class PlanTest(unittest.TestCase):
 
     def test_a_package_change_tests_its_importers(self):
         pkgs = go_test_packages(self.plan("internal/ids/ids.go"))
-        for pkg in ("./internal/ids", "./internal/engine", "./cmd/kagent-workflows"):
+        for pkg in ("./internal/ids", "./internal/engine", "./cmd/kworkflow"):
             self.assertIn(pkg, pkgs)
         self.assertNotIn("./...", pkgs)
 
@@ -48,8 +48,8 @@ class PlanTest(unittest.TestCase):
 
     def test_files_go_tests_read_test_everything(self):
         for f in ("api/v1alpha1/types.go", "deploy/crds/x.yaml", "examples/pr-review/workflow.yaml",
-                  "internal/engine/testdata/x.json", "charts/kagent-workflows/files/alerts.yaml",
-                  "skills/kagent-workflows/SKILL.md", "test/crds/x.yaml", "go.mod", "go.sum"):
+                  "internal/engine/testdata/x.json", "charts/kworkflow/files/alerts.yaml",
+                  "skills/kworkflow/SKILL.md", "test/crds/x.yaml", "go.mod", "go.sum"):
             self.assertEqual(go_test_packages(self.plan(f)), ["./..."], f)
 
     def test_end_to_end_tests_are_left_to_ci(self):

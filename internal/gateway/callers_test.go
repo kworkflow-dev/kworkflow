@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 // callersAllow is a callerCheck: a token is allowed as the identity it names.
@@ -117,9 +117,9 @@ func TestCallersAskTheAPIServer(t *testing.T) {
 		return req.Status.Token
 	}
 	source := func(name string) *v1alpha1.EventSource { return &v1alpha1.EventSource{Namespace: ns, Name: name} }
-	c := &Callers{Kube: kube, Audience: "kagent-workflows"}
+	c := &Callers{Kube: kube, Audience: "kworkflow"}
 
-	user, err := c.authorize(ctx, token("ci", "kagent-workflows"), source("builds"))
+	user, err := c.authorize(ctx, token("ci", "kworkflow"), source("builds"))
 	require.NoError(t, err)
 	require.Equal(t, "system:serviceaccount:"+ns+":ci", user)
 	// The API server refuses to review an empty token, and that must not read as an outage.
@@ -127,11 +127,11 @@ func TestCallersAskTheAPIServer(t *testing.T) {
 	require.ErrorIs(t, err, errBadToken, "no token")
 	for name, check := range map[string]func() error{
 		"another source": func() error {
-			_, err := c.authorize(ctx, token("ci", "kagent-workflows"), source("deploys"))
+			_, err := c.authorize(ctx, token("ci", "kworkflow"), source("deploys"))
 			return err
 		},
 		"another identity": func() error {
-			_, err := c.authorize(ctx, token("stranger", "kagent-workflows"), source("builds"))
+			_, err := c.authorize(ctx, token("stranger", "kworkflow"), source("builds"))
 			return err
 		},
 		"another audience": func() error {
@@ -158,7 +158,7 @@ func TestCallersRefuseAReviewWithoutOurAudience(t *testing.T) {
 				return nil
 			},
 		}).Build()
-		c := &Callers{Kube: kube, Audience: "kagent-workflows"}
+		c := &Callers{Kube: kube, Audience: "kworkflow"}
 		_, err := c.authorize(context.Background(), "api-server-token", &v1alpha1.EventSource{Namespace: ns, Name: "builds"})
 		require.ErrorIs(t, err, errBadToken, name)
 	}
@@ -179,7 +179,7 @@ func TestAKeptAnswerIsForOneSource(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	c := &Callers{Kube: kube, Audience: "kagent-workflows"}
+	c := &Callers{Kube: kube, Audience: "kworkflow"}
 	for _, src := range []string{ns + "/builds", ns + "/deploys", "team-b/builds", ns + "/builds", ns + "/deploys", "team-b/builds"} {
 		namespace, name, _ := strings.Cut(src, "/")
 		_, err := c.authorize(t.Context(), "ci-token", &v1alpha1.EventSource{Namespace: namespace, Name: name})
@@ -218,7 +218,7 @@ func testAFailedReviewIsNotKept(t *testing.T, failure error) {
 			return nil
 		},
 	}).Build()
-	c := &Callers{Kube: kube, Audience: "kagent-workflows"}
+	c := &Callers{Kube: kube, Audience: "kworkflow"}
 	src := &v1alpha1.EventSource{Namespace: ns, Name: "builds"}
 	_, err := c.authorize(t.Context(), "ci-token", src)
 	require.ErrorIs(t, err, failure)
@@ -253,7 +253,7 @@ func TestRefusedSendersDontSpendAPICalls(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Gateway{
 		Kube: kube, Cache: newKube(t), Temporal: &fakeStarter{}, Logger: slog.New(slog.DiscardHandler),
-		Callers: &Callers{Kube: kube, Audience: "kagent-workflows"},
+		Callers: &Callers{Kube: kube, Audience: "kworkflow"},
 	}).Routes(mux)
 	for token, status := range map[string]int{"garbage": http.StatusUnauthorized, "a-stranger": http.StatusForbidden} {
 		post := func() int {
@@ -291,7 +291,7 @@ func TestNewTokensShareOneReviewBudget(t *testing.T) {
 		},
 	}).Build()
 	mux := http.NewServeMux()
-	callers := &Callers{Kube: kube, Audience: "kagent-workflows"}
+	callers := &Callers{Kube: kube, Audience: "kworkflow"}
 	(&Gateway{
 		Kube: newKube(t), Temporal: &fakeStarter{}, Logger: slog.New(slog.DiscardHandler),
 		Callers: callers,
@@ -347,7 +347,7 @@ func TestAKeptAnswerExpires(t *testing.T) {
 		},
 	}).Build()
 	clock := clocktesting.NewFakeClock(time.Now())
-	c := &Callers{Kube: kube, Audience: "kagent-workflows", clock: clock}
+	c := &Callers{Kube: kube, Audience: "kworkflow", clock: clock}
 	src := &v1alpha1.EventSource{Namespace: ns, Name: "builds"}
 	_, err := c.authorize(t.Context(), "ci-token", src)
 	require.Error(t, err)
@@ -462,7 +462,7 @@ func TestAKeptAllowCountsFromTheReview(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	c := &Callers{Kube: kube, Audience: "kagent-workflows", clock: clock}
+	c := &Callers{Kube: kube, Audience: "kworkflow", clock: clock}
 	src := &v1alpha1.EventSource{Namespace: ns, Name: "builds"}
 	start := clock.Now()
 	allowed.Store(true)
@@ -494,7 +494,7 @@ func TestConcurrentRequestsWithOneTokenShareAReview(t *testing.T) {
 			return nil
 		},
 	}).Build()
-	c := &Callers{Kube: kube, Audience: "kagent-workflows"}
+	c := &Callers{Kube: kube, Audience: "kworkflow"}
 	src := &v1alpha1.EventSource{Namespace: ns, Name: "builds"}
 	var wg sync.WaitGroup
 	var failed atomic.Int32

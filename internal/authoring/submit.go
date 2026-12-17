@@ -30,20 +30,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // fieldOwner is the server-side apply manager of every field an agent authors.
-const fieldOwner = "kagent-workflows-authoring"
+const fieldOwner = "kworkflow-authoring"
 
 // markOwner is a second manager of the Workflow's mark. A server-side apply removes a field
 // only when no manager that applied it applies it any more, so an apply as fieldOwner that
 // omits the mark, such as a release up to 0.14 makes, leaves it in place, as
 // TestAnOldServerCannotStripTheMark shows.
-const markOwner = "kagent-workflows-authoring-mark"
+const markOwner = "kworkflow-authoring-mark"
 
 // State is where a watch stands.
 type State string

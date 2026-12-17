@@ -1,6 +1,6 @@
-# The two authoring servers of the kagent-workflows chart, one per mode. kagent adds a
+# The two authoring servers of the kworkflow chart, one per mode. kagent adds a
 # short-lived actor JWT for the calling agent to each request, and the server reads the
-# agent's name from it. kagent-workflows-authoring is the servers' own audience, and
+# agent's name from it. kworkflow-authoring is the servers' own audience, and
 # kagent-agent-info lets a server pass the token back to kagent to resolve the agent's name.
 # An agent gets a mode by which of the two it is bound to. The URLs use the full
 # cluster.local name because an agent's sandbox resolves no shorter one, and kagent drops
@@ -13,10 +13,10 @@ metadata:
 spec:
   description: Compiles Workflows and WorkflowTriggers and applies them suspended for the calling agent
   protocol: STREAMABLE_HTTP
-  url: http://kagent-workflows-authoring.kagent-workflows.svc.cluster.local:8080/mcp
+  url: http://kworkflow-authoring.kworkflow.svc.cluster.local:8080/mcp
   timeout: 30s
   actorJwt:
-    audiences: [kagent-workflows-authoring, kagent-agent-info]
+    audiences: [kworkflow-authoring, kagent-agent-info]
     expirationSeconds: 900
 ---
 apiVersion: api.kagent.dev/v1alpha3
@@ -27,8 +27,8 @@ metadata:
 spec:
   description: Compiles Workflows and WorkflowTriggers and proposes them as a pull request for the calling agent
   protocol: STREAMABLE_HTTP
-  url: http://kagent-workflows-authoring-gitops.kagent-workflows.svc.cluster.local:8080/mcp
+  url: http://kworkflow-authoring-gitops.kworkflow.svc.cluster.local:8080/mcp
   timeout: 30s
   actorJwt:
-    audiences: [kagent-workflows-authoring, kagent-agent-info]
+    audiences: [kworkflow-authoring, kagent-agent-info]
     expirationSeconds: 900

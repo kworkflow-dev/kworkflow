@@ -11,8 +11,8 @@ import (
 
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // refusedThenDecided sends bad at one minute and a valid response at two, and checks

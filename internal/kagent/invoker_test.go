@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
 // Each namespace's agents see that namespace's invoker, and a minted token is reused.

@@ -16,7 +16,7 @@ case "${1:-}" in
     if ! docker ps --format '{{.Names}}' | grep -qx "$TEMPORAL"; then
       docker rm -f "$TEMPORAL" >/dev/null 2>&1 || true
       docker run -d --name "$TEMPORAL" -p 7233:7233 -p 8233:8233 "$TEMPORAL_IMAGE" \
-        server start-dev --ip 0.0.0.0 --namespace kagent-workflows \
+        server start-dev --ip 0.0.0.0 --namespace kworkflow \
         --search-attribute KwNamespace=Keyword --search-attribute KwWorkflow=Keyword \
         --search-attribute KwStep=Keyword --search-attribute KwKind=Keyword \
         --search-attribute KwAssignees=KeywordList --search-attribute KwDeadline=Datetime \

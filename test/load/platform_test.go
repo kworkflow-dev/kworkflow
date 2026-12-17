@@ -25,9 +25,9 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 const (
@@ -118,8 +118,8 @@ func newPlatform(t *testing.T, cfg config) *platform {
 			t.Fatal(err)
 		}
 	}
-	p.bin = filepath.Join(dir, "kagent-workflows")
-	if out, err := exec.Command("go", "build", "-o", p.bin, "../../cmd/kagent-workflows").CombinedOutput(); err != nil {
+	p.bin = filepath.Join(dir, "kworkflow")
+	if out, err := exec.Command("go", "build", "-o", p.bin, "../../cmd/kworkflow").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	signingKey, keys := inboxkey.Files(t)

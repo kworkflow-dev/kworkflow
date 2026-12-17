@@ -15,9 +15,9 @@ lists.
 | [`home-assistant-approvals`](home-assistant-approvals/) | Any human task | none | A Home Assistant package that sends tasks to the companion app and answers approvals from its buttons through the inbox |
 | [`release-review`](release-review/) | A CloudEvent on a `direct` source | GitHub's hosted server, from `pr-review` | A `forEach` over a release's pull requests: a review, an approval and a CI wait per item, five at a time, then notes from every result |
 | [`agentevals-regression`](agentevals-regression/) | Cron schedule | kagent's built-in tool server, read tools only | An agent step scored in agentevals against a golden EvalSet. A scorer built from this directory sends the verdict to a `direct` source with its ServiceAccount token, and a `waitEvent` alerts on-call unless it passed |
-| [`agent-authoring`](agent-authoring/) | A person's request to an agent | The kagent-workflows authoring server | An agent that writes a `Workflow` and `WorkflowTrigger`, which go live after an inbox approval or a merged pull request |
+| [`agent-authoring`](agent-authoring/) | A person's request to an agent | The kworkflow authoring server | An agent that writes a `Workflow` and `WorkflowTrigger`, which go live after an inbox approval or a merged pull request |
 | [`web-research`](web-research/) | A CloudEvent on a `direct` source | Microsoft's Playwright MCP in the cluster, driving a browserless Chromium, behind agentgateway | An agent that browses the public web and replies with a summary and citations as JSON. agentgateway limits its tools and URLs, NetworkPolicies keep the browser off the cluster's network, and runs go one at a time |
-| [`temporal-network-policy`](temporal-network-policy/) | none | none | A NetworkPolicy that admits only kagent-workflows and Temporal's own services to Temporal's frontend, so other pods can't poll the worker's task queue |
+| [`temporal-network-policy`](temporal-network-policy/) | none | none | A NetworkPolicy that admits only kworkflow and Temporal's own services to Temporal's frontend, so other pods can't poll the worker's task queue |
 
 ## What every scenario needs
 
@@ -25,7 +25,7 @@ lists.
   creates the `default-model-config` ModelConfig, the `kagent-default` WorkerPool and the
   `kagent-tool-server` RemoteMCPServer that the agents use. To list them, run
   `kubectl -n kagent get modelconfigs,workerpools,remotemcpservers`.
-- kagent-workflows, installed from [the chart](../charts/kagent-workflows) with `kagent` in
+- kworkflow, installed from [the chart](../charts/kworkflow) with `kagent` in
   `server.namespaces`.
 - Inbox users and groups that match the `humanPolicies` of the workflow you apply, from an
   `inbox-tokens` Secret or from OIDC with `server.oidc`. The installation section of the
@@ -45,5 +45,5 @@ to the inbox as a `tool_approval` task for the step's `policy`, with the tool na
 arguments. A `Workflow` step names the agent and the message. An `EventSource` or a
 `schedule` on the `WorkflowTrigger` starts the run.
 
-Apply the files in the order each README lists. The kagent-workflows objects can go in any order,
+Apply the files in the order each README lists. The kworkflow objects can go in any order,
 because the controller recompiles a trigger when its workflow appears.

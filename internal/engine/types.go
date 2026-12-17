@@ -10,13 +10,13 @@ import (
 
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
 // TaskQueue is the Temporal task queue for all workflows and activities.
-const TaskQueue = "kagent-workflows"
+const TaskQueue = "kworkflow"
 
 // Workflow type names. Breaking changes get a new suffix, and old types stay registered
 // until no open run uses them.

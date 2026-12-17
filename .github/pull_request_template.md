@@ -10,4 +10,4 @@
       What it changed:
 - [ ] `/pstack:unslop` ran on all prose: docs, comments, commit messages, this title and body.
       What it changed:
-- [ ] Docs and `skills/kagent-workflows` match the change, or nothing user-facing changed.
+- [ ] Docs and `skills/kworkflow` match the change, or nothing user-facing changed.

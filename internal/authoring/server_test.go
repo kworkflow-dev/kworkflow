@@ -41,17 +41,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const (
 	testNS      = "kagent"
-	authoringSA = "system:serviceaccount:kagent-workflows:kagent-workflows-authoring"
-	workerSA    = "system:serviceaccount:kagent-workflows:kagent-workflows-worker"
+	authoringSA = "system:serviceaccount:kworkflow:kworkflow-authoring"
+	workerSA    = "system:serviceaccount:kworkflow:kworkflow-worker"
 )
 
 type starts struct {
@@ -198,8 +198,8 @@ func renderAuthoring(t *testing.T, values ...string) []unstructured.Unstructured
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
-	args := []string{"template", "kagent-workflows", filepath.Join("..", "..", "charts", "kagent-workflows"),
-		"--namespace", "kagent-workflows", "-s", "templates/authoring.yaml",
+	args := []string{"template", "kworkflow", filepath.Join("..", "..", "charts", "kworkflow"),
+		"--namespace", "kworkflow", "-s", "templates/authoring.yaml",
 		"--set", "authoring.enabled=true,authoring.namespace=" + testNS + ",authoring.policy.enabled=true,authoring.policy.agents={assistant},authoring.policy.eventSources={github},authoring.policy.toolHosts={mcp.example.com}",
 		"--set", "authoring.identity.agentTokensSecret=agent-tokens,authoring.approvers.users={alice},authoring.policy.assignees.users={alice},authoring.policy.assignees.groups={oidc:platform},responseSigning.publicKeys={k}"}
 	// The chart refuses direct mode without the policy, so a test without it renders the

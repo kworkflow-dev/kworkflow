@@ -1,5 +1,5 @@
 // Command scorer scores each completed agentevals session of the agents named in its gates
-// against a golden EvalSet, and sends each verdict to a kagent-workflows direct EventSource
+// against a golden EvalSet, and sends each verdict to a kworkflow direct EventSource
 // as an agentevals.verdict event, so a workflow can gate on one agent step's score without
 // trusting a model to report it.
 package main
@@ -19,8 +19,8 @@ import (
 
 func main() {
 	agentevals := flag.String("agentevals-url", "http://agentevals.agentevals.svc.cluster.local:8001", "agentevals' REST API")
-	events := flag.String("events-url", "", "the direct EventSource that receives verdicts, such as http://kagent-workflows-server.kagent-workflows.svc:8080/v1/events/kagent/agentevals-verdicts")
-	tokenFile := flag.String("token-file", "/var/run/secrets/kagent-workflows/token", "projected ServiceAccount token sent to the EventSource, reread for each verdict")
+	events := flag.String("events-url", "", "the direct EventSource that receives verdicts, such as http://kworkflow-server.kworkflow.svc:8080/v1/events/kagent/agentevals-verdicts")
+	tokenFile := flag.String("token-file", "/var/run/secrets/kworkflow/token", "projected ServiceAccount token sent to the EventSource, reread for each verdict")
 	gates := flag.String("gates", "/etc/scorer/gates.json", "JSON list of gates, each {agent, evalSet, thresholds}")
 	evalSets := flag.String("eval-sets", "/eval-sets", "directory of golden EvalSets, one <name>.json each")
 	every := flag.Duration("poll", 5*time.Second, "how often to list agentevals' sessions")

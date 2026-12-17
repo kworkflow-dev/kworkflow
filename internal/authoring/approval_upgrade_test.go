@@ -12,9 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 )
 
 func applyAsOldServer(ctx context.Context, kube client.Client, obj client.Object) error {
@@ -32,7 +32,7 @@ func applyAsOldServer(ctx context.Context, kube client.Client, obj client.Object
 	for _, field := range []string{"creationTimestamp", "managedFields", "resourceVersion", "uid", "generation"} {
 		unstructured.RemoveNestedField(u.Object, "metadata", field)
 	}
-	return kube.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("kagent-workflows-authoring"), client.ForceOwnership)
+	return kube.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("kworkflow-authoring"), client.ForceOwnership)
 }
 
 func oldServerSubmit(t *testing.T, kube client.Client, yaml string) error {

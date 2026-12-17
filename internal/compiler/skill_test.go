@@ -21,10 +21,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
-const skillDir = "../../skills/kagent-workflows"
+const skillDir = "../../skills/kworkflow"
 
 // fenceRE matches a yaml code block. The info string "yaml invalid" marks a counterexample,
 // which must fail with the text of its "# error: " comment.

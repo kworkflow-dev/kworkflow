@@ -519,8 +519,7 @@ These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
 (`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the
 activities it runs at once, and so the calls to kagent in flight. Unset, it keeps the
 Temporal SDK's default of 1000. It does not cap open kagent sessions, because an agent task
-holds no slot between polls. [#44](https://github.com/jayaras/kagent-workflows/issues/44)
-tracks a cap on sessions.
+holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md).
 
 Upgrade the worker before using either step. An older worker fails it with `unknown step
 kind`.

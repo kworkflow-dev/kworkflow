@@ -15,11 +15,11 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/gateway"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestAlertmanagerNotificationStartsARunThroughTheBinaries posts Alertmanager notifications
@@ -87,7 +87,7 @@ func TestAlertmanagerNotificationStartsARunThroughTheBinaries(t *testing.T) {
 
 	const group = `{}/{severity="critical"}:{alertname="KubePodCrashLooping"}`
 	body := func(fingerprint string) string {
-		return `{"version":"4","status":"firing","receiver":"kagent-workflows","groupKey":` + quoted(group) + `,` +
+		return `{"version":"4","status":"firing","receiver":"kworkflow","groupKey":` + quoted(group) + `,` +
 			`"truncatedAlerts":0,"groupLabels":{"alertname":"KubePodCrashLooping"},` +
 			`"commonLabels":{"alertname":"KubePodCrashLooping","severity":"critical","namespace":"shop"},` +
 			`"commonAnnotations":{"summary":"A pod in shop is crash looping"},"externalURL":"http://alertmanager.monitoring:9093",` +

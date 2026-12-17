@@ -6,7 +6,7 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/jayaras/kagent-workflows/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // Value sums the series of name whose labels include these: a counter's or gauge's

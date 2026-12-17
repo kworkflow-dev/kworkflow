@@ -14,6 +14,6 @@ curl -sSfL -o "$work/kagent/api/v1/agent_identity.proto" \
   "https://raw.githubusercontent.com/kagent-dev/kagent/$tag/proto/kagent/api/v1/agent_identity.proto"
 
 PATH="$work/bin:$PATH" protoc -I "$work" \
-  --go_out=. --go_opt=module=github.com/jayaras/kagent-workflows \
-  --go_opt=Mkagent/api/v1/agent_identity.proto=github.com/jayaras/kagent-workflows/internal/kagent/apiv1 \
+  --go_out=. --go_opt=module=github.com/kworkflow-dev/kworkflow \
+  --go_opt=Mkagent/api/v1/agent_identity.proto=github.com/kworkflow-dev/kworkflow/internal/kagent/apiv1 \
   kagent/api/v1/agent_identity.proto

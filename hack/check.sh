@@ -141,13 +141,13 @@ step "controller-gen object" go run sigs.k8s.io/controller-tools/cmd/controller-
 step "controller-gen crd" go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd paths=./api/... output:crd:artifacts:config=deploy/crds
 step "helm-docs" go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
 step "crd-ref-docs" go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
-step "flag table" go test ./cmd/kagent-workflows -run 'TestFlag|TestEnvironmentVariablesDocumented' -update -count=1
+step "flag table" go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update -count=1
 step "generated files are committed" committed
 
 if ! $plan; then
   if $temporal; then
     port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')
-    temporal server start-dev --namespace kagent-workflows --headless --port "$port" >"$tmp/temporal.log" 2>&1 &
+    temporal server start-dev --namespace kworkflow --headless --port "$port" >"$tmp/temporal.log" 2>&1 &
     temporal_pid=$!
     timeout 60 bash -c "until (echo > /dev/tcp/localhost/$port) 2>/dev/null; do sleep 1; done"
     export TEMPORAL_ADDRESS=localhost:$port
@@ -168,9 +168,9 @@ step "go test${short:+ $short} ${pkgs[*]}" go test -race $short -count=1 -timeou
 step "go test ./internal/expr without -race" go test ./internal/expr -count=1
 $plan || echo "The test/e2e and test/load tests don't run here. CI runs them, and test/e2e/README.md says how to run them yourself."
 
-step "helm unittest" helm unittest charts/kagent-workflows
+step "helm unittest" helm unittest charts/kworkflow
 step "hack script tests" python3 -B -m unittest discover -s hack
-! touched '^skills/|^hack/build_skill_images\.py$' || step "skill images" env GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-local/kagent-workflows}" python3 -B hack/build_skill_images.py "$tmp/skills"
+! touched '^skills/|^hack/build_skill_images\.py$' || step "skill images" env GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-local/kworkflow}" python3 -B hack/build_skill_images.py "$tmp/skills"
 # lychee reads every Markdown file, because a renamed heading or a deleted file breaks links in files the change left alone.
 ! $lychee || step "lychee" lychee --offline --no-progress '**/*.md'
 ! $actionlint || step "actionlint ${workflows[*]}" actionlint "${workflows[@]}"

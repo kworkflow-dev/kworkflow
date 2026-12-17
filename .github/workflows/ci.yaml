@@ -133,13 +133,13 @@ jobs:
           set -o pipefail
           hack/coverage.sh coverage.out | tee -a "$GITHUB_STEP_SUMMARY"
       # This server suggests continue-as-new after 24 history events, far sooner than the
-      # default (#266).
+      # default.
       - name: Test the lanes on a dev server that continues them as new early
         if: github.event_name == 'schedule'
         env:
           TEMPORAL_ADDRESS: localhost:7234
         run: |
-          nohup temporal server start-dev --port 7234 --headless --namespace kagent-workflows \
+          nohup temporal server start-dev --port 7234 --headless --namespace kworkflow \
             --dynamic-config-value limit.historyCount.suggestContinueAsNew=24 > "$RUNNER_TEMP/temporal-can.log" 2>&1 &
           timeout 60 bash -c 'until (echo > /dev/tcp/localhost/7234) 2>/dev/null; do sleep 1; done'
           go test ./internal/engine -race -count=1 -run 'TestLane.*OnTheDevServer'
@@ -232,16 +232,16 @@ jobs:
       - uses: helm/chart-testing-action@v2
       # release-please bumps the chart version in its release PR, not in each change.
       - name: Lint the chart
-        run: ct lint --charts charts/kagent-workflows --check-version-increment=false
+        run: ct lint --charts charts/kworkflow --check-version-increment=false
       - name: Check the alert rules
         working-directory: ${{ runner.temp }}
         run: |
           curl -sSfLO https://github.com/prometheus/prometheus/releases/download/v3.15.1/prometheus-3.15.1.linux-amd64.tar.gz
           echo "6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  prometheus-3.15.1.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.1.linux-amd64.tar.gz --strip-components=1 prometheus-3.15.1.linux-amd64/promtool
-          ./promtool check rules "$GITHUB_WORKSPACE/charts/kagent-workflows/files/alerts.yaml"
+          ./promtool check rules "$GITHUB_WORKSPACE/charts/kworkflow/files/alerts.yaml"
       - name: Check the dashboards match their generator
-        working-directory: charts/kagent-workflows
+        working-directory: charts/kworkflow
         run: python3 dashboards/generate.py dashboards && git diff --exit-code
       - name: Install kubeconform
         run: |
@@ -255,7 +255,7 @@ jobs:
           set -o pipefail
           for mode in 'authoring.enabled=true,authoring.approvers.users={alice}' \
             'authoring.gitops.enabled=true,authoring.gitops.repository=example/gitops,authoring.gitops.tokenSecret=github-authoring'; do
-            helm template kagent-workflows charts/kagent-workflows --include-crds --set "$mode" \
+            helm template kworkflow charts/kworkflow --include-crds --set "$mode" \
               --set authoring.policy.enabled=true,authoring.identity.agentTokensSecret=agent-tokens \
               --set podMonitor.enabled=true,prometheusRule.enabled=true,dashboards.enabled=true \
               --set 'responseSigning.publicKeys={k}' \
@@ -282,7 +282,7 @@ jobs:
       - name: Install helm-unittest
         run: helm plugin install https://github.com/helm-unittest/helm-unittest.git --version v1.2.1 --verify=false
       - name: Run the chart's unit tests
-        run: helm unittest charts/kagent-workflows
+        run: helm unittest charts/kworkflow
 
   docs:
     runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
@@ -459,17 +459,17 @@ jobs:
         run: |
           timeout 180 bash -c 'until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 2; done'
           kubectl create namespace kagent
-          kubectl create namespace kagent-workflows
-          kubectl -n kagent-workflows create secret generic inbox-tokens --from-literal=tokens.json='{}'
-          kubectl -n kagent-workflows create secret docker-registry ghcr \
+          kubectl create namespace kworkflow
+          kubectl -n kworkflow create secret generic inbox-tokens --from-literal=tokens.json='{}'
+          kubectl -n kworkflow create secret docker-registry ghcr \
             --docker-server=ghcr.io --docker-username="$ACTOR" --docker-password="$TOKEN"
           openssl genpkey -algorithm ed25519 -out "$RUNNER_TEMP/key.pem"
           openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -out "$RUNNER_TEMP/public.pem"
-          kubectl -n kagent-workflows create secret generic response-signing --from-file=key.pem="$RUNNER_TEMP/key.pem"
+          kubectl -n kworkflow create secret generic response-signing --from-file=key.pem="$RUNNER_TEMP/key.pem"
       - name: Install the chart
         timeout-minutes: 15
         run: >-
-          ct install --charts charts/kagent-workflows --namespace kagent-workflows
+          ct install --charts charts/kworkflow --namespace kworkflow
           --helm-extra-set-args "--set=image.repository=$IMAGE --set=image.tag=$TAG
           --set=imagePullSecrets[0].name=ghcr --set=nodeSelector.kubernetes\.io/arch=amd64
           --set=temporal.address=$TEMPORAL_HOST:7233
@@ -484,7 +484,7 @@ jobs:
           kubectl apply -f deploy/crds -f test/crds
           kubectl wait --for=condition=Established crd --all --timeout=60s
           # Each test builds the binary inside its own time limit, so build it once first.
-          go build -o /dev/null ./cmd/kagent-workflows
+          go build -o /dev/null ./cmd/kworkflow
           go test -tags e2e ./test/e2e -race -count=1 -timeout 10m \
             -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestTwoTenantsAreIsolated'
       # Each cleanup runs only if the step that made what it deletes ran, so an early failure
@@ -539,7 +539,7 @@ jobs:
         run: |
           go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
           go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
-          go test ./cmd/kagent-workflows -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
+          go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
           git diff --exit-code
 
   # Builds the image that release.yaml publishes for the agentevals example's scorer, without

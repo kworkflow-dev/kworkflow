@@ -1,7 +1,7 @@
 # End-to-end demo
 
 Status: written for someone new to the project
-([#91](https://github.com/jayaras/kagent-workflows/issues/91)). Each step uses a script or
+([#40](https://github.com/kworkflow-dev/kworkflow/issues/40)). Each step uses a script or
 example the end-to-end tests run, but nobody has yet run the whole walkthrough from these
 instructions alone. Fix this page where it is wrong.
 
@@ -33,10 +33,10 @@ bash test/e2e/env.sh up "$KUBECONFIG"
 ```
 
 The script starts Temporal's dev server in Docker with the namespace and search attributes
-kagent-workflows needs. It also creates a kind cluster with the CRDs and a `kagent`
+kworkflow needs. It also creates a kind cluster with the CRDs and a `kagent`
 namespace.
 
-## 2. kagent and kagent-workflows
+## 2. kagent and kworkflow
 
 Install kagent v1.0.1 into the cluster by its install guide, with ServiceAccount auth on
 (`config.server.auth.serviceAccount.authority: kubernetes`) and a ModelConfig for your
@@ -52,8 +52,8 @@ installed, with an inbox token for the user `alice`. Check that the pods are rea
 the token:
 
 ```sh
-kubectl -n kagent-workflows get pods
-kubectl -n kagent-workflows get secret inbox-tokens -o jsonpath='{.data.tokens\.json}' | base64 -d
+kubectl -n kworkflow get pods
+kubectl -n kworkflow get secret inbox-tokens -o jsonpath='{.data.tokens\.json}' | base64 -d
 ```
 
 ## 3. The review workflow
@@ -69,7 +69,7 @@ token's user.
 GitHub can't reach a kind cluster, so replay a real pull request as a signed delivery:
 
 ```sh
-kubectl -n kagent-workflows port-forward svc/kagent-workflows-server 8080:8080 &
+kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080 &
 GITHUB_WEBHOOK_SECRET=$(kubectl -n kagent get secret github-hook -o jsonpath='{.data.current}' | base64 -d) \
   bash test/e2e/send-github-pr.sh <owner/repo> <number> http://localhost:8080
 ```
@@ -97,7 +97,7 @@ bash test/e2e/send-github-check-suite.sh <owner/repo> <head sha> http://localhos
 At any point while the run waits, delete the worker pod:
 
 ```sh
-kubectl -n kagent-workflows delete pod -l app.kubernetes.io/component=worker
+kubectl -n kworkflow delete pod -l app.kubernetes.io/component=worker
 ```
 
 The Deployment replaces the pod, and the run continues from where it was. It opens no
@@ -107,7 +107,7 @@ shows the run's history, with each step once.
 ## 8. Who decided what
 
 ```sh
-kubectl -n kagent-workflows logs deploy/kagent-workflows-worker | grep '"audit":true'
+kubectl -n kworkflow logs deploy/kworkflow-worker | grep '"audit":true'
 ```
 
 Each line names the task, the responder, the decision and when.

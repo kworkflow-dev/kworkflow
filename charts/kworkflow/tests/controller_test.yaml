@@ -1,0 +1,55 @@
+suite: controller
+templates:
+  - templates/controller.yaml
+release:
+  name: kw
+  namespace: kworkflow
+tests:
+  - it: renders the controller by default
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: kw-controller
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: subjects[0]
+          value: {kind: ServiceAccount, name: kw-controller, namespace: kworkflow}
+        documentSelector:
+          path: kind
+          value: ClusterRoleBinding
+
+  - it: renders nothing when disabled
+    set:
+      controller.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: tells the controller which systems the inbox maps
+    set:
+      server.oidc.issuer: https://idp.example.com
+      server.oidc.clientID: kworkflow
+      server.oidc.accountClaims: {kubernetes: email, github: github_login}
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MAPPED_SYSTEMS, value: "github,kubernetes"}
+
+  - it: maps no system without an OIDC issuer
+    set:
+      server.oidc.accountClaims: {github: github_login}
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MAPPED_SYSTEMS}
+          any: true

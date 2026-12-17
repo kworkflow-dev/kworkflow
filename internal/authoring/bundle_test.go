@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jayaras/kagent-workflows/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 )
 
 const watch = `

@@ -12,9 +12,9 @@ import (
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/jayaras/kagent-workflows/internal/encryption"
-	"github.com/jayaras/kagent-workflows/internal/inbox"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/encryption"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const origin = "https://temporal.example.com"

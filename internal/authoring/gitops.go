@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 )
 
 // GitHub is the repository GitOps mode proposes changes to.
@@ -101,7 +101,7 @@ func (s shelf) branch(agent, name string) string { return s.prefix + "/" + agent
 
 func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps {
 	return &gitOps{gh: gh, repo: repo,
-		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kagent-workflows", read: func(content string) (string, string) {
+		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kworkflow", read: func(content string) (string, string) {
 			wf, trig, err := decode(content)
 			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
 				return "", ""
@@ -114,7 +114,7 @@ func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps
 		}},
 		// A subdirectory and a branch prefix of their own, so no watch name collides with a
 		// tool's path or branch.
-		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kagent-workflows-tools", read: func(content string) (string, string) {
+		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kworkflow-tools", read: func(content string) (string, string) {
 			var t Tool
 			if yaml.Unmarshal([]byte(content), &t) != nil || t.GroupVersionKind() != toolGVK {
 				return "", ""
@@ -344,7 +344,7 @@ func (g *gitOps) propose(ctx context.Context, s shelf, agent, name, verb string,
 		pr, _, err = g.gh.PullRequests.Edit(ctx, owner, repo, pr.GetNumber(), &github.PullRequest{Title: &title})
 		return pr.GetHTMLURL(), err
 	}
-	body := fmt.Sprintf("The agent `%s` proposed this through the kagent-workflows authoring server. Merging it lands the change; closing it drops the proposal.", agent)
+	body := fmt.Sprintf("The agent `%s` proposed this through the kworkflow authoring server. Merging it lands the change; closing it drops the proposal.", agent)
 	pr, _, err = g.gh.PullRequests.Create(ctx, owner, repo, github.CreatePullRequest{Title: &title, Head: branch, Base: g.repo.Branch, Body: &body})
 	return pr.GetHTMLURL(), err
 }

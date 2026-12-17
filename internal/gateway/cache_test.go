@@ -31,17 +31,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/expr"
-	"github.com/jayaras/kagent-workflows/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // serverRBAC renders the chart's server Role for namespace and applies it with its binding.
 func serverRBAC(t *testing.T, admin ctrlclient.Client, namespace string) {
 	t.Helper()
-	out, err := exec.Command("helm", "template", "kagent-workflows", filepath.Join("..", "..", "charts", "kagent-workflows"),
-		"--namespace", "kagent-workflows", "-s", "templates/server.yaml",
+	out, err := exec.Command("helm", "template", "kworkflow", filepath.Join("..", "..", "charts", "kworkflow"),
+		"--namespace", "kworkflow", "-s", "templates/server.yaml",
 		"--set", "server.namespaces={"+namespace+"},responseSigning.publicKeys={k}").Output()
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		t.Fatal(string(exit.Stderr))
@@ -246,7 +246,7 @@ func TestTriggersFollowTheInformer(t *testing.T) {
 }
 
 // serverAccount is the ServiceAccount serverRBAC binds.
-const serverAccount = "system:serviceaccount:kagent-workflows:kagent-workflows-server"
+const serverAccount = "system:serviceaccount:kworkflow:kworkflow-server"
 
 // The server starts when the API server is unreachable, and isn't ready until it has
 // listed the WorkflowTriggers and Workflows.

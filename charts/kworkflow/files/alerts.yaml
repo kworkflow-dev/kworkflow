@@ -1,0 +1,107 @@
+# The PrometheusRule's spec, used verbatim by templates/prometheusrule.yaml. Metric names
+# and labels are the contract in docs/operations.md ("Metrics").
+groups:
+  - name: kworkflow
+    rules:
+      - alert: KworkflowTargetDown
+        expr: up{job="kworkflow"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.pod }} has not answered a scrape for 5 minutes"
+
+      - alert: KworkflowSessionLocked
+        expr: sum by (method) (increase(kw_kagent_calls_total{reason="SESSION_LOCKED"}[10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A kagent session is locked (kagent #3312) and an answer is waiting to be delivered
+          description: >-
+            The decision is safe in the workflow and delivery retries a minute apart for 30
+            minutes. Find the task and session in the worker's WARN line "session is locked".
+
+      - alert: KworkflowGatewayUnavailable
+        expr: sum by (namespace, source) (increase(kw_events_total{outcome="unavailable"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: The event gateway answered 503; senders that don't retry lose events
+
+      - alert: KworkflowInboxUnavailable
+        expr: sum(increase(kw_inbox_responses_total{outcome="unavailable"}[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: The inbox could not reach Temporal to record a decision
+
+      - alert: KworkflowStepsFailing
+        expr: sum by (namespace, workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_out"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Step {{ $labels.workflow }}/{{ $labels.step }} {{ $labels.status }} in the last 15 minutes"
+
+      - alert: KworkflowRunsFailing
+        expr: sum by (namespace, workflow) (increase(kw_runs_total{status="failed"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workflow {{ $labels.namespace }}/{{ $labels.workflow }} had a failed run in the last 15 minutes"
+
+      - alert: KworkflowKagentErrors
+        expr: sum by (method) (increase(kw_kagent_calls_total{reason="unknown"}[10m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "kagent {{ $labels.method }} calls failing with unclassified errors"
+          description: Usually the kagent controller is unreachable or restarting.
+
+      - alert: KworkflowTaskQueueBacklog
+        expr: max by (task_type) (approximate_backlog_age_seconds{exported_namespace="kworkflow", taskqueue="kworkflow"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.task_type }} tasks are waiting over a minute for the worker"
+          description: The worker is down, stuck, or out of slots.
+
+      - alert: KworkflowHumanTasksOverdue
+        expr: max(kw_human_tasks_overdue) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} human tasks are past their deadline and still open"
+          description: >-
+            A task's deadline timer closes it, so one that stays overdue means the worker is
+            stuck or down. A few seconds over is normal while the timer and the audit line run.
+
+      - alert: KworkflowEventWaitsOverdue
+        expr: max(kw_event_waits_overdue) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} waitEvent steps are past their timeout and still open"
+          description: >-
+            A wait's timer ends it, so one that stays overdue means the worker is stuck or
+            down. A few seconds over is normal while the timer fires.
+
+      - alert: KworkflowLaneEventAbandoned
+        # The counter's first sample is already 1, and increase() needs two samples, so the
+        # second term catches a series that is new within the hour. The first term is filtered
+        # to > 0 so its 0 for that new series doesn't hide the second term.
+        expr: >-
+          sum by (namespace, group) (
+            (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
+            or (kw_lane_events_total{outcome="abandoned"} unless kw_lane_events_total{outcome="abandoned"} offset 1h)
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A lane in {{ $labels.namespace }}/{{ $labels.group }} dropped an event whose run never started"
+          description: >-
+            The lane tried to start the event's run for a day and no start landed, so the event
+            never ran. Find the run ID in the worker's ERROR line "run abandoned" under
+            WorkflowID=lane/... .

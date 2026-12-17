@@ -22,5 +22,5 @@ env KUBEBUILDER_ASSETS="$(cat /root/.cache/kubebuilder-assets-path)" KW_LOAD_OUT
 echo "test exit $?" >> "$out/test.log"
 kill $mover $sampler $watchdog 2>/dev/null
 # A test stopped by the watchdog leaves its children running.
-pkill -9 -f '^/[^ ]*/kagent-workflows (worker|server)'; pkill -9 -x etcd; pkill -9 -x kube-apiserver
+pkill -9 -f '^/[^ ]*/kworkflow (worker|server)'; pkill -9 -x etcd; pkill -9 -x kube-apiserver
 cat $G/memory.peak $G/memory.events > "$out/cgroup-final.txt"

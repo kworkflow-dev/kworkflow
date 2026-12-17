@@ -87,7 +87,7 @@ func (a *stubAgentevals) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// stubEvents is the kagent-workflows events endpoint. It answers each POST with the next
+// stubEvents is the kworkflow events endpoint. It answers each POST with the next
 // status in codes, then with 202.
 type stubEvents struct {
 	mu       sync.Mutex

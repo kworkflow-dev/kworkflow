@@ -7,7 +7,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // StartSignal carries a DispatchTarget to its lane.
@@ -307,7 +307,7 @@ func (st *LaneState) count(ctx workflow.Context, outcome string) {
 // writes each signal to the lane's history when it arrives, and the lane doesn't continue as
 // new while a signal waits (TestLaneContinuesAsNewWithItsState and
 // TestLaneCarriesACancelAcrossContinueAsNew), so many events to one key that arrive together
-// can pass the 50 MB history limit, which terminates the lane (#361).
+// can pass the 50 MB history limit, which terminates the lane (#12).
 const LaneBurstBytes = 2 << 20
 
 // LaneBytes is what in sends each lane: the encoded size of each of its targets' signals.

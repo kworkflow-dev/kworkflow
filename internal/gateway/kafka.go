@@ -16,7 +16,7 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/plain"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // Messages are handled one at a time, so the last of a polled batch waits for the others. A
@@ -45,7 +45,7 @@ func (g *Gateway) newKafkaConsumer(ctx context.Context, src *v1alpha1.EventSourc
 	spec := src.Spec.Kafka
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(spec.Brokers...),
-		kgo.ClientID("kagent-workflows"),
+		kgo.ClientID("kworkflow"),
 		kgo.ConsumerGroup(spec.Group),
 		kgo.ConsumeTopics(spec.Topic),
 		kgo.DisableAutoCommit(),

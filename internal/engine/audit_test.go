@@ -9,7 +9,7 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/testsuite"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 func TestAuditLineIsOneObjectWithTemporalTags(t *testing.T) {

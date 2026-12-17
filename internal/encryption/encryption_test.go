@@ -11,7 +11,7 @@ import (
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/sdk/converter"
 
-	"github.com/jayaras/kagent-workflows/internal/encryption"
+	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 )
 
 const secret = "summarise the incident for the on-call channel"

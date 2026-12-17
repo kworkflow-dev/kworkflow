@@ -1,11 +1,11 @@
-# Publishes ghcr.io/<owner>/kagent-workflows for every commit on main, tagged sha-<short>
-# and main, and the chart oci://ghcr.io/<owner>/charts/kagent-workflows at version
+# Publishes ghcr.io/<owner>/kworkflow for every commit on main, tagged sha-<short>
+# and main, and the chart oci://ghcr.io/<owner>/charts/kworkflow at version
 # 0.1.0-sha-<short>, which installs that image.
 # release-please keeps a release PR open from the Conventional Commits on main. Merging
 # it tags v<version> and creates the GitHub Release, and the release job then tags that
 # commit's image <version> and publishes the chart at <version>, which installs it.
 # The scorer-image and scorer-release jobs do the same for the agentevals example's scorer,
-# ghcr.io/<owner>/kagent-workflows/agentevals-scorer. No server job needs them, so a scorer
+# ghcr.io/<owner>/kworkflow/agentevals-scorer. No server job needs them, so a scorer
 # failure leaves the server image and chart published.
 name: Release image
 
@@ -73,9 +73,9 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sha="${GITHUB_SHA::7}"
-          helm package charts/kagent-workflows --version "0.1.0-sha-$sha" --app-version "sha-$sha"
+          helm package charts/kworkflow --version "0.1.0-sha-$sha" --app-version "sha-$sha"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "kagent-workflows-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
+          helm push "kworkflow-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
 
   scorer-image:
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
@@ -138,9 +138,9 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          helm package charts/kagent-workflows --version "$VERSION" --app-version "$VERSION"
+          helm package charts/kworkflow --version "$VERSION" --app-version "$VERSION"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "kagent-workflows-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+          helm push "kworkflow-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
 
   scorer-release:
     needs: [release-please, scorer-image]

@@ -1,0 +1,16 @@
+{{ template "chart.header" . }}
+
+{{ template "chart.description" . }} [docs/operations.md](https://github.com/kworkflow-dev/kworkflow/blob/main/docs/operations.md)
+explains how to deploy and run it.
+
+helm-docs generates this file from the comments in values.yaml. Edit those, then run
+`go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file`
+from the repository root.
+
+## Values
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+{{- range .Values }}
+| `{{ .Key }}` | {{ .Type }} | {{ .Default | default .AutoDefault }} | {{ .Description | default .AutoDescription | replace "<" "&lt;" }} |
+{{- end }}

@@ -1,0 +1,125 @@
+suite: authoring policy
+templates:
+  - templates/authoring-policy.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  authoring.policy.enabled: true
+tests:
+  - it: renders nothing by default
+    set:
+      authoring.policy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets an authored Workflow name no assignee by default
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+              object.spec.humanPolicies.all(p,
+                (!has(object.spec.humanPolicies[p].users) || object.spec.humanPolicies[p].users.all(u, u in [])) &&
+                (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in [])))
+            message: the operator allows no users or groups in an authored Workflow's humanPolicies
+
+  - it: treats a null assignees as empty
+    set:
+      authoring.policy.assignees: null
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+              object.spec.humanPolicies.all(p,
+                (!has(object.spec.humanPolicies[p].users) || object.spec.humanPolicies[p].users.all(u, u in [])) &&
+                (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in [])))
+            message: the operator allows no users or groups in an authored Workflow's humanPolicies
+
+  - it: lets an authored Workflow name only the listed assignees
+    set:
+      authoring.policy.assignees.users: [alice]
+      authoring.policy.assignees.groups: ["oidc:platform"]
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+              object.spec.humanPolicies.all(p,
+                (!has(object.spec.humanPolicies[p].users) || object.spec.humanPolicies[p].users.all(u, u in ["alice"])) &&
+                (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in ["oidc:platform"])))
+            message: "an authored Workflow's humanPolicies may name only these users: alice; and these groups: oidc:platform"
+
+  - it: lets an authored WorkflowTrigger run only the Workflow of the same name
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: request.kind.kind != 'WorkflowTrigger' || object.spec.workflowRef.name == object.metadata.name
+            message: an authored WorkflowTrigger may run only the Workflow of the same name
+
+  - it: checks every write of the authoring server and the worker, and lets them write only labelled objects
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.matchConditions[0].expression
+          pattern: '^request\.userInfo\.username in \["system:serviceaccount:kworkflow:kw-authoring","system:serviceaccount:kworkflow:kw-worker"\] \|\|'
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              !(request.userInfo.username in ["system:serviceaccount:kworkflow:kw-authoring","system:serviceaccount:kworkflow:kw-worker"]) ||
+              (has(object.metadata.labels) && 'kworkflow.dev/authored-by' in object.metadata.labels)
+            message: the authoring server and the worker write only objects labelled with the agent that authored them
+
+  - it: refuses the authoring server's and the worker's updates, status writes and deletes of objects no agent authored
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: [kworkflow.dev]
+              apiVersions: [v1alpha1]
+              operations: [UPDATE, DELETE]
+              resources: [workflows, workflows/status, workflowtriggers, workflowtriggers/status]
+            - apiGroups: [api.kagent.dev]
+              apiVersions: [v1alpha3]
+              operations: [UPDATE, DELETE]
+              resources: [remotemcpservers, remotemcpservers/status]
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: request.userInfo.username in ["system:serviceaccount:kworkflow:kw-authoring","system:serviceaccount:kworkflow:kw-worker"]
+
+  - it: refuses the authoring server's and the worker's updates that change which agent authored an object
+    documentIndex: 2
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.operation != 'UPDATE' ||
+              !has(object.metadata.labels) || !('kworkflow.dev/authored-by' in object.metadata.labels) ||
+              !has(oldObject.metadata.labels) || !('kworkflow.dev/authored-by' in oldObject.metadata.labels) ||
+              object.metadata.labels['kworkflow.dev/authored-by'] == oldObject.metadata.labels['kworkflow.dev/authored-by']
+            message: the authoring server and the worker may not change which agent authored an object
+
+  - it: binds the ownership policy in the authoring namespace
+    set:
+      authoring.namespace: agents
+    documentIndex: 3
+    asserts:
+      - equal:
+          path: spec.policyName
+          value: kw-authoring-owned
+      - equal:
+          path: spec.matchResources.namespaceSelector.matchLabels
+          value: {kubernetes.io/metadata.name: agents}

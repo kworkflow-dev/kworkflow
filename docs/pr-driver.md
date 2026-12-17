@@ -41,7 +41,7 @@ class, from [`.github/pr-classes.toml`](../.github/pr-classes.toml), decides whi
      is anything but `auto` or `after-review`, because the fixer works only on those two
      classes. That includes `human`.
    - No review will come for the head. Either the classifier's `pr-classify/diff` status
-     isn't on the head, or #218's reviewer skips the pull request: a draft, more than 2000
+     isn't on the head, or the reviewer skips the pull request: a draft, more than 2000
      added and deleted lines, the label `depth/none`, or an author that isn't
      `renovate[bot]` and whose `author_association` isn't `OWNER`, `MEMBER` or
      `COLLABORATOR`. [When no review comes](#when-no-review-comes) says why.
@@ -102,7 +102,7 @@ empty body, so they don't count. That review approves when all of these hold:
   classifier.
 
 The driver counts a review that covers the head's diff as a review of the head
-everywhere, not only for approval. This matters because #218's reviewer doesn't review
+everywhere, not only for approval. This matters because the reviewer doesn't review
 such a head again. It starts on the `depth/*` label, which the classifier adds again only
 when a push changes the diff.
 
@@ -149,11 +149,11 @@ requires. The driver's end-state labels tell people where the pull request stand
 | Actor | What it is | What it does in a round |
 |---|---|---|
 | Owner session | The session that built the pull request: a Claude Code session on a laptop, or an agent in a cluster | Writes the lease comment, asks for a round, reads the work list, pushes fixes, resolves the threads its push addresses |
-| Driver workflow | A `Workflow` and its triggers in kagent-workflows | Starts a run on a `pr.drive` request and on each review, review comment, thread resolved or reopened, merge label or CI result. Triages and routes. |
+| Driver workflow | A `Workflow` and its triggers in kworkflow | Starts a run on a `pr.drive` request and on each review, review comment, thread resolved or reopened, merge label or CI result. Triages and routes. |
 | Triage agent | A small-model agent with read-only GitHub tools | Reads the open threads, the checks, the reviewer's latest review, the lease, the merge class and the driver's state, and returns one JSON object |
 | Post agent (`pr-driver-post`) | A small-model agent whose tools edit comments and labels | Writes the state comment, the summary and the labels |
 | Fixer | An agent on kagent's Claude Code harness (`claude: {}`) with commit, reply and resolve tools | Takes a round when no session holds a fresh lease: fixes, commits, then replies on and resolves each thread its commits address |
-| Reviewer | The existing reviewer agent and its workflow, as in [#218](https://github.com/jayaras/kagent-workflows/issues/218) | Reviews each head whose diff changed, when the classifier adds the `depth/*` label again and the author is one it reviews, and posts the score line that approval reads |
+| Reviewer | The existing reviewer agent and its workflow | Reviews each head whose diff changed, when the classifier adds the `depth/*` label again and the author is one it reviews, and posts the score line that approval reads |
 
 ## The ownership lease
 
@@ -258,7 +258,7 @@ fixer's App can reach. The sketch narrows that in two ways. Every trigger accept
 repositories in a fixed list, and the fixer runs only on an `auto` or `after-review` pull
 request. The holder also chooses the time the lease is compared with, so it can override a
 lease, as [Known limits of Option A](#known-limits-of-option-a) says. The
-`drivePR` tool would authenticate the person the way the rest of kagent-workflows' MCP
+`drivePR` tool would authenticate the person the way the rest of kworkflow' MCP
 server does.
 
 ## Handoff through GitHub
@@ -275,7 +275,7 @@ The workflow never calls the owner session. "Hand back" means "post the work and
 the next push."
 
 [Pull handoff over MCP](#pull-handoff-over-mcp) adds a second channel for a session that
-would rather poll kagent-workflows than watch GitHub.
+would rather poll kworkflow than watch GitHub.
 
 ## One run
 
@@ -328,7 +328,7 @@ Three things keep a review from coming:
   GitHub starts no workflow for a pull request that a workflow opened with the token
   GitHub Actions gives it. A release pull request that `github-actions[bot]` opens gets no
   `depth/*` label, so the reviewer never starts, and no `pr-classify/diff` status.
-- **The reviewer skips the author.** #218's reviewer reviews only a pull request whose
+- **The reviewer skips the author.** The reviewer reviews only a pull request whose
   `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`, or whose author is
   `renovate[bot]`. A pull request that a bot opens on a branch in the same repository has
   the association `NONE`.
@@ -356,7 +356,7 @@ rather than leaving it waiting. The check runs only when an event starts a run.
 
 The deadline must be longer than the reviewer's longest run plus one queued review.
 Otherwise a slow but healthy review counts as lost, and the label moves again when the
-review lands. #218's reviewer's longest path is a deep review: the adversarial
+review lands. The reviewer's longest path is a deep review: the adversarial
 `forEach`, which its 1-hour timeout bounds, and then two 30-minute attempts of the deep
 step, 2 hours in all. Its lane queues one review per pull request behind the running one,
 so the review of a new head can wait up to 2 hours for the previous head's review. That
@@ -372,7 +372,7 @@ a person. The CI deadline needs the status, so a head that the classifier didn't
 has no bound on CI. [Known edge cases](#known-edge-cases) lists that.
 
 After a round, the push starts CI. When the push changes the diff, the classifier adds the
-`depth/*` label again, and #218's reviewer starts on that label and reviews the new head.
+`depth/*` label again, and the reviewer starts on that label and reviews the new head.
 In Option A, the CI results and the review are the events that start the next run. In
 Option B, the same run waits for them with `waitEvent`.
 
@@ -453,8 +453,7 @@ state lives on the pull request.
 - **Loops.** The review trigger drops events whose sender is the driver's or the fixer's
   App, so the fixer's own replies and resolved threads start no run. The CI trigger keeps
   the check suites that the fixer's push starts, because they are the next round's input.
-  The label trigger takes only `merge/` labels that `github-actions[bot]` sets. That is the
-  loop that [#221](https://github.com/jayaras/kagent-workflows/issues/221) describes.
+  The label trigger takes only `merge/` labels that `github-actions[bot]` sets.
 - **Lane.** Every trigger names the group `pr-driver` and keys on `<repo>#<number>`, so
   their runs share a lane. The policy is `queue`. `replace` would cancel a fixer partway
   through its commit. The lane keeps one waiting event per key, the newest, and drops the
@@ -481,8 +480,8 @@ state lives on the pull request.
 - **Cost.** The fixer starts a new agent session each round and rebuilds its context from
   the pull request. The triage agent runs on every event, so it uses a small model.
 
-The workflow has no step that calls GitHub directly. Tool steps are proposed in
-[#190](https://github.com/jayaras/kagent-workflows/issues/190) and not built. So an agent
+The workflow has no step that calls GitHub directly. Tool steps are on the
+[roadmap](../ROADMAP.md) and not built. So an agent
 reads the lease, the merge class and the round count, and another agent writes the state
 comment and the labels. A model relays these values.
 [Known limits of Option A](#known-limits-of-option-a) covers what that allows.
@@ -843,10 +842,7 @@ Notes on the sketch:
   is the end state already recorded for its head, which `ended` and `endedOn` show.
 - The work list goes in `data`, because review comments are untrusted.
   `examples/pr-review/workflow.yaml` sets the same pattern. An agent step with `data` on a
-  `claude: {}` Harness fails today
-  ([#358](https://github.com/jayaras/kagent-workflows/issues/358)), and
-  [#359](https://github.com/jayaras/kagent-workflows/pull/359) fixes it by sending a
-  harness agent one text part. The fixer needs #359.
+  `claude: {}` Harness works because the engine sends a harness agent one text part.
 - Agent replies are JSON, and JSON numbers arrive as doubles. So the sketch reads the
   round as `int(t.round)`. `t.round + 1` would fail, because CEL doesn't add a double and
   an int.
@@ -883,7 +879,7 @@ Notes on the sketch:
   accepts only a push whose `before` is the head the work list was for.
 - A conversation comment (`issue_comment`) needs one more trigger, because its pull
   request number is under `event.data.issue`. It filters on `author_association` as
-  #218's `pr-reply` does.
+  the reviewer's `pr-reply` does.
 - The fixer's step has a `policy`, because the Claude Code harness can ask a question. Its
   60-minute deadline is well under the step's 2-hour timeout, as rule 5 in the skill
   asks. An unanswered question fails the step and ends the round.
@@ -907,16 +903,16 @@ entry names what removes it.
 
 | Limit | What it allows | What removes it |
 |---|---|---|
-| The triage agent relays the lease, the round count, the merge class, its `pr-classify/diff` status and the status time, the approval, the review state and the end state | A comment that steers the agent can extend a lease, reset the round count, report the wrong class, report an approval, or report a status time that makes a review overdue early or late. A wrong class or a false approval changes only the driver's label, because a merger recomputes the class and `would-merge` itself. A wrong class can also let the fixer work a `human` pull request. | Tool steps ([#190](https://github.com/jayaras/kagent-workflows/issues/190)) that read the lease, the labels and the reviews without a model, or Option B for the round count |
-| The triage agent applies the author rules to the state comment and the lease comment | A forged state comment or lease comment counts if the agent misreads its author | Tool steps (#190) that read the comment author from the API |
-| The post agent writes the state comment | A steered post agent can write a wrong round count or end-state head | Tool steps (#190) that write the state, or Option B, which keeps it in the run |
-| Nothing outside a model bounds the rounds | A reset round count lets rounds run past the cap. [#221](https://github.com/jayaras/kagent-workflows/issues/221) tracks a general bound on loops. | Tool steps (#190), or Option B, where `loop.maxIterations` is the cap |
-| `author_association` stands in for write access | `COLLABORATOR` includes a collaborator with read access only, and `MEMBER` includes an organization member with no access to the repository. Their reviews, threads and lease comments count. | A tool step (#190) that reads the author's permission on the repository |
+| The triage agent relays the lease, the round count, the merge class, its `pr-classify/diff` status and the status time, the approval, the review state and the end state | A comment that steers the agent can extend a lease, reset the round count, report the wrong class, report an approval, or report a status time that makes a review overdue early or late. A wrong class or a false approval changes only the driver's label, because a merger recomputes the class and `would-merge` itself. A wrong class can also let the fixer work a `human` pull request. | Tool steps that read the lease, the labels and the reviews without a model, or Option B for the round count |
+| The triage agent applies the author rules to the state comment and the lease comment | A forged state comment or lease comment counts if the agent misreads its author | Tool steps that read the comment author from the API |
+| The post agent writes the state comment | A steered post agent can write a wrong round count or end-state head | Tool steps that write the state, or Option B, which keeps it in the run |
+| Nothing outside a model bounds the rounds | A reset round count lets rounds run past the cap. A general bound on loops isn't built. | Tool steps, or Option B, where `loop.maxIterations` is the cap |
+| `author_association` stands in for write access | `COLLABORATOR` includes a collaborator with read access only, and `MEMBER` includes an organization member with no access to the repository. Their reviews, threads and lease comments count. | A tool step that reads the author's permission on the repository |
 | The `pr.drive` sender chooses `at` | Any holder of the shared key can send a time in the past, so a lapsed lease tests fresh and the fixer waits 2 hours. A time far ahead makes a fresh lease test lapsed, so the fixer takes a round from the owner. A time far ahead also makes the head's review and CI overdue early, and a time in the past hides an overdue review or CI. Each costs one early or late `pr-driver/ready-for-person`. | `run.startedAt` (proposed), a run start time that expressions can read |
 | A queued run compares the lease and the review deadline with the time of its event, and a thread event or an edited or dismissed review uses `pull_request.updated_at` | A lease that lapsed before the run started still tests fresh, which costs one `owner_push` wait. A review that was overdue when the run started can test not overdue. | `run.startedAt` (proposed) |
 | The overdue checks run only when an event starts a run | A head whose review or CI never comes goes to a person at the first event more than 6 hours after the classifier's status. No event may come after that time, and the pull request waits until a comment, a thread or a `pr.drive` request starts a run. | Option B, where a `waitEvent` for the review and the CI results has a timeout |
-| The `pr-classify/diff` status shows that the classifier ran on the head, not that it set the current label | Between someone setting a `merge/*` label by hand and the classifier's run that puts its own back, a run started by another event reads the hand-set class. A hand-set `merge/auto` can let the fixer work a `human` pull request for one round. | A tool step (#190) that reads who set the label, or a driver that computes the class from `.github/pr-classes.toml` itself |
-| A lease day past the end of its month passes the time check | `2026-02-30` sorts between February 28 and March 1, so it grants no extra time | A tool step (#190) that parses the time |
+| The `pr-classify/diff` status shows that the classifier ran on the head, not that it set the current label | Between someone setting a `merge/*` label by hand and the classifier's run that puts its own back, a run started by another event reads the hand-set class. A hand-set `merge/auto` can let the fixer work a `human` pull request for one round. | A tool step that reads who set the label, or a driver that computes the class from `.github/pr-classes.toml` itself |
+| A lease day past the end of its month passes the time check | `2026-02-30` sorts between February 28 and March 1, so it grants no extra time | A tool step that parses the time |
 | A `status` event starts no run | When an external CI system reports only commit statuses, a passing status that is the last thing an end state waits for starts nothing. The pull request reaches its end state at the next review, comment, thread, label, check suite or `pr.drive`. | Option B, where a `waitEvent` can wait on a `commit` key that also reads a `status` event's `sha` |
 | The fixer resolves threads | Resolving is the fixer's claim that its commit addresses a thread. A thread resolved without a fix drops out of the work list, and only the reviewer's next review checks it. | Nothing in the driver. The reviewer's review of the new head is the check. |
 
@@ -1019,7 +1015,7 @@ agent continues the earlier conversation.
 Limits to settle in that work:
 
 - kagent deletes a waiting session after `sessions.idleTtl`, 7 days by default.
-  kagent-workflows keeps an agent step's wait under its own session budget,
+  kworkflow keeps an agent step's wait under its own session budget,
   `--session-idle-budget`, which is `144h` (6 days) by default. A round that waits longer
   starts fresh, and the step needs a fallback for a session that is gone.
 - The session must belong to the same agent and the same tenant invoker.
@@ -1049,7 +1045,7 @@ It needs:
   [One App per role](github-access.md#one-app-per-role) says: Contents write, Pull
   requests write and Issues write, on the repositories it fixes. External Secrets
   Operator's `GithubAccessToken` generator mints its hourly token. Whether kagent rereads a
-  rotated `headersFrom` Secret is an open question in #218.
+  rotated `headersFrom` Secret is an open question.
 - **A commit tool that checks the head.** The fixer commits through GraphQL
   `createCommitOnBranch` with `expectedHeadOid` set to the head that triage read. GitHub
   refuses the commit when the branch has moved, so an owner push and a fixer commit can't
@@ -1096,8 +1092,8 @@ says, so don't run the fixer here until it has.
 ## Pull handoff over MCP
 
 GitHub watching is the baseline. It needs nothing from the owner session's client beyond
-GitHub access. A session that would rather ask kagent-workflows directly polls an MCP tool
-on kagent-workflows' MCP server, the authoring server or one next to the inbox. It is the
+GitHub access. A session that would rather ask kworkflow directly polls an MCP tool
+on kworkflow' MCP server, the authoring server or one next to the inbox. It is the
 same server that offers `drivePR`.
 
 Today that is an ordinary tool, because clients such as Claude Code call tools but don't
@@ -1125,8 +1121,7 @@ As the extension says of events, treat a handoff with the same caution as a tool
 and don't take receiving one as authorization to act. The session checks the pull request
 on GitHub before it acts, and treats the work list as data.
 
-Agent-to-agent hand-offs in
-[#214](https://github.com/jayaras/kagent-workflows/issues/214) are the general case. The
+Agent-to-agent hand-offs are the general case. The
 proposed `listMyTasks` tool, a similar tool for a person's open tasks, is in
 [Our MCP server](identity-and-auth.md#our-mcp-server-connectaccount-and-open-tasks).
 
@@ -1137,7 +1132,7 @@ proposed `listMyTasks` tool, a similar tool for a person's open tasks, is in
   refuses its commit if the owner pushed after triage read the head.
 - **Review comments are untrusted.** They are model output or text from anyone who can
   comment. The work list goes in `data`, never in `message`, as rule 3 in
-  [the skill](../skills/kagent-workflows/SKILL.md#rules) says. That reduces prompt
+  [the skill](../skills/kworkflow/SKILL.md#rules) says. That reduces prompt
   injection but doesn't prevent it. The review trigger accepts reviews and review comments
   only from the reviewer and from authors whose `author_association` is `OWNER`, `MEMBER`
   or `COLLABORATOR`. The triage agent leaves out threads that anyone else started, and
@@ -1194,14 +1189,13 @@ proposed `listMyTasks` tool, a similar tool for a person's open tasks, is in
 ## Open questions
 
 1. How long the lease should run, and whether a push by the owner renews it on its own.
-2. Whether GitHub's hosted MCP server accepts App installation tokens for writes, an open
-   question in #218.
+2. Whether GitHub's hosted MCP server accepts App installation tokens for writes.
 3. Whether the Claude Code harness sandbox can clone a private repository and run its
    tests.
 4. Whether kagent continues a session from an A2A `contextId` on every Harness kind.
 5. Whether `drivePR` and `listHandoffs` belong on the authoring server or the inbox, and
    how that server authenticates the session.
-6. Whether triage should use #219's small-model triage step, to share one agent.
+6. Whether triage should share one small-model triage agent with the reviewer.
 7. Whether the driver should give up on a pull request after a deadline, not only a round
    count, and whether the engine should expose a run's start time for it.
    [When no review comes](#when-no-review-comes) already bounds the wait for one head's
@@ -1213,17 +1207,9 @@ proposed `listMyTasks` tool, a similar tool for a person's open tasks, is in
    the labels, the lease comment, and the `pr.drive` request on a `direct` source. No
    fixer. Owner sessions read the work list on GitHub. Measure how often a lease lapses.
 2. **The fixer.** Add the fixer App, its filtered `RemoteMCPServer`, the commit tool and
-   the fixer agent on `claude: {}`, after #359 merges. Run it first on a repository with a
+   the fixer agent on `claude: {}`. Run it first on a repository with a
    ruleset on the default branch.
 3. **Engine features.** Propose `loop` and `continueSession`, with Option A's round cap and
    fixer cost as the case. Move the driver to Option B when they land.
-4. **MCP tools.** Add `drivePR` and `listHandoffs` to kagent-workflows' MCP server.
+4. **MCP tools.** Add `drivePR` and `listHandoffs` to kworkflow' MCP server.
    Advertise the SEP-3415 extension once a client the owner sessions use supports it.
-
-Related: [#214](https://github.com/jayaras/kagent-workflows/issues/214) agent-to-agent
-hand-offs, [#218](https://github.com/jayaras/kagent-workflows/issues/218) code-review
-agents, [#219](https://github.com/jayaras/kagent-workflows/issues/219) triage and
-re-review limits, [#221](https://github.com/jayaras/kagent-workflows/issues/221) loop
-detection, [#339](https://github.com/jayaras/kagent-workflows/issues/339) the PR
-classification report, [#358](https://github.com/jayaras/kagent-workflows/issues/358) the
-harness's one-text-part limit.

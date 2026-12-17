@@ -18,10 +18,10 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestUpgradeWithInFlightRuns is the phase 5 criterion "an upgrade with in-flight runs
@@ -33,7 +33,7 @@ import (
 // workflow task failure, which is what a nondeterministic change gives.
 // KW_E2E_PREVIOUS_REF builds another git ref as the old worker.
 func TestUpgradeWithInFlightRuns(t *testing.T) {
-	const deployment = "kagent-workflows/kagent-workflows-worker"
+	const deployment = "kworkflow/kworkflow-worker"
 
 	dir := t.TempDir()
 	prevRef := previousRelease(t)
@@ -223,8 +223,8 @@ func buildRef(t *testing.T, ref, dir string) string {
 	if out, err := export.CombinedOutput(); err != nil {
 		t.Fatalf("export %s: %v\n%s", ref, err, out)
 	}
-	bin := filepath.Join(dir, "kagent-workflows")
-	if out, err := exec.Command("go", "build", "-C", src, "-o", bin, "./cmd/kagent-workflows").CombinedOutput(); err != nil {
+	bin := filepath.Join(dir, "kworkflow")
+	if out, err := exec.Command("go", "build", "-C", src, "-o", bin, "./cmd/kworkflow").CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", ref, err, out)
 	}
 	return bin

@@ -321,7 +321,7 @@ The rules in [Metrics](operations.md#metrics) hold. No label carries a key value
 | `kw_event_waits_overdue` | New gauge of open waits past `KwDeadline`. A value that stays above zero means the worker is down. |
 | `kw_events_total` | No new outcome. `noMatch` now means no trigger and no key. |
 | Search attributes | While a run waits it upserts `KwStep`, `KwKind=wait_event`, `KwDeadline` and the new Keyword `KwWaitKey`, the mailbox ID, and clears them when the step ends. The inbox queries filter on `WorkflowType = 'HumanTask_v1'`, so these runs do not appear there. Mailboxes set `KwNamespace`. |
-| Logs | Mailbox lines carry `WorkflowID=mbx/...`, `event` and the target `run`, so `{app="kagent-workflows"} \| json \| run=~"run/team-a/review/.*"` finds every event forwarded to one run. |
+| Logs | Mailbox lines carry `WorkflowID=mbx/...`, `event` and the target `run`, so `{app="kworkflow"} \| json \| run=~"run/team-a/review/.*"` finds every event forwarded to one run. |
 | Traces | The Temporal interceptor carries trace context through signals, so an event's trace runs from the gateway through `DeliverAll` and the mailbox to the forward. The waiting run stays in the trace of the event that started it. |
 
 ## Tests

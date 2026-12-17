@@ -10,12 +10,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // Fifteen reconnects during one backlog, each with a message in hand, then each dispatch
 // takes 6 seconds and succeeds. A redelivery means a message waited out its ack deadline
-// while the gateway held it (#160). It runs for about two minutes, longer than the deadline.
+// while the gateway held it. It runs for about two minutes, longer than the deadline.
 func TestJetStreamBusyReconnectsDoNotRedeliver(t *testing.T) {
 	unavailable := counted(t, "bus", "unavailable")
 	starter := &fakeStarter{hold: make(chan struct{})}
@@ -87,7 +87,7 @@ func TestJetStreamLongStallDoesNotLoseAMessage(t *testing.T) {
 
 // Long stalls with no disconnect, each long enough for nats.go to report missed heartbeats
 // even at their default 30s, must not leave extra pulls waiting. Each would deliver one more message to
-// wait behind the one in hand with its ack deadline running (#178).
+// wait behind the one in hand with its ack deadline running.
 func TestJetStreamLongStallsDoNotPullAhead(t *testing.T) {
 	starter := &fakeStarter{hold: make(chan struct{})}
 	var proxy *linkProxy

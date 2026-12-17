@@ -22,7 +22,7 @@ The demo takes about 30 minutes and shows these steps:
 - An LLM provider key for kagent.
 - A GitHub fine-grained token with read-only Pull requests and Contents permissions on one
   repository, and a pull request in that repository.
-- Nothing in this demo pulls a published image. Step 2 builds the image locally.
+- The demo pulls no kworkflow image. Step 2 builds it locally.
 
 ## 1. A cluster and Temporal
 

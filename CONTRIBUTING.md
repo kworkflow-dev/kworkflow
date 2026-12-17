@@ -71,8 +71,8 @@ lychee --offline '**/*.md'
 [AGENTS.md](AGENTS.md#run-the-checks-with-hackchecksh) lists them.
 
 Both checks are advisory. `main` has no branch protection, so a red check doesn't block the
-merge button. Whoever merges, a person or an
-agent, must not merge a pull request while either check is red.
+merge button. Whoever merges, a person or an agent, must not merge a pull request while
+either check is red.
 
 ## Generated references
 
@@ -248,9 +248,8 @@ of each closed pull request, whether `would-merge` agreed with how it ended, and
 each rule matched.
 
 This repository has no branch protection and no ruleset yet. So GitHub enforces nothing
-on `main`, and any token with Contents write can
-push to it. A merger that acts on `would-merge` is then the only gate. It must do all of
-these:
+on `main`, and any token with Contents write can push to it. A merger that acts on
+`would-merge` is then the only gate. It must do all of these:
 
 - Recompute the classes and `would-merge` itself, rather than read the labels.
 - Require the `pr-classify/diff` status on the pull request's head commit, and check that

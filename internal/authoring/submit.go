@@ -44,7 +44,7 @@ const fieldOwner = "kagent-workflows-authoring"
 // markOwner is a second manager of the Workflow's mark. A server-side apply removes a field
 // only when no manager that applied it applies it any more, so an apply as fieldOwner that
 // omits the mark, such as a release up to 0.14 makes, leaves it in place, as
-// TestAnOldServerCannotStripTheMark shows. It keeps the name earlier releases used.
+// TestAnOldServerCannotStripTheMark shows.
 const markOwner = "kagent-workflows-authoring-mark"
 
 // State is where a watch stands.

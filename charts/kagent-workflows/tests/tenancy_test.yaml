@@ -1,0 +1,51 @@
+suite: tenancy
+templates:
+  - templates/tenancy.yaml
+release:
+  name: kw
+  namespace: kagent-workflows
+tests:
+  - it: renders nothing without an invoker ServiceAccount
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets the worker mint tokens only for each namespace's invoker
+    set:
+      tenancy.invokerServiceAccount: kagent-invoker
+      server.namespaces: [team-a, team-b]
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: metadata.name
+          value: kagent-invoker
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+          matchMany: true
+      - matchRegex:
+          path: metadata.namespace
+          pattern: ^team-(a|b)$
+      - equal:
+          path: rules[0]
+          value: {apiGroups: [""], resources: [serviceaccounts/token], resourceNames: [kagent-invoker], verbs: [create]}
+        documentSelector:
+          path: kind
+          value: Role
+          matchMany: true
+      - equal:
+          path: subjects[0]
+          value: {kind: ServiceAccount, name: kw-worker, namespace: kagent-workflows}
+        documentSelector:
+          path: kind
+          value: RoleBinding
+          matchMany: true
+
+  - it: refuses tenancy without the worker
+    set:
+      tenancy.invokerServiceAccount: kagent-invoker
+      worker.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: tenancy.invokerServiceAccount needs worker.enabled

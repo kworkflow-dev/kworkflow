@@ -1,0 +1,59 @@
+# Every Monday at 08:00 New York time, an agent reads last week's spend from a Vantage Cost
+# Report. If spend rose by more than the trigger's maxIncrease, finance signs off on it.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: cost-review
+  namespace: kagent
+spec:
+  humanPolicies:
+    finance:
+      groups: [finance]
+      deadline: 48h
+  steps:
+    - name: cost
+      timeout: 30m
+      retry:
+        maxAttempts: 2
+      agent:
+        agentRef:
+          name: cost-reader
+        message: >-
+          Read Cost Report ${{ input.costReport }}. Get the total cost for the last seven full
+          days and for the seven days before them, grouped by service. Reply with only a JSON
+          object with the keys "lastWeek" and "weekBefore" (the two totals in US dollars, as
+          numbers) and "summary" (two or three sentences on the services that changed most).
+    - name: signoff
+      # The comparison runs in CEL, not in the model. data is {} when the agent answers in
+      # prose, so test the keys before reading them.
+      if: >-
+        has(steps.cost.output.data.lastWeek) && has(steps.cost.output.data.weekBefore) &&
+        steps.cost.output.data.lastWeek > steps.cost.output.data.weekBefore * (1.0 + input.maxIncrease)
+      approval:
+        policy: finance
+        title: >-
+          Spend on Cost Report ${{ input.costReport }} rose from
+          ${{ steps.cost.output.data.weekBefore }} to ${{ steps.cost.output.data.lastWeek }}
+          USD last week. Sign off on it?
+        # A rejection or a missed deadline records status rejected, and the run completes.
+        onReject: continue
+  output:
+    summary: "${{ has(steps.cost.output.data.summary) ? steps.cost.output.data.summary : steps.cost.output.text }}"
+    review: ${{ steps.signoff.status }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: cost-review
+  namespace: kagent
+spec:
+  workflowRef:
+    name: cost-review
+  sources:
+    - schedule:
+        cron: "0 8 * * 1"
+        timeZone: America/New_York
+  input:
+    costReport: your-cost-report-token
+    # maxIncrease is a fraction, so 0.2 asks for a sign-off when spend rose by more than 20 percent.
+    maxIncrease: ${{ 0.2 }}

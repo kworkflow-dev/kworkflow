@@ -1,0 +1,125 @@
+# The scorer: it scores each completed agentevals session of a gated agent and sends the
+# verdict to the agentevals-verdicts EventSource. Each release publishes its image, and
+# release-please sets the tag below to the release version.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentevals-scorer
+  namespace: agentevals
+automountServiceAccountToken: false
+# The image's package is private while the repository is. See Install in README.md.
+# imagePullSecrets:
+#   - name: ghcr-pull
+---
+# Only the scorer's ServiceAccount may send to agentevals-verdicts.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentevals-verdicts-sender
+  namespace: kagent
+rules:
+  - apiGroups: [kworkflow.dev]
+    resources: [eventsources/events]
+    resourceNames: [agentevals-verdicts]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentevals-verdicts-sender
+  namespace: kagent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentevals-verdicts-sender
+subjects:
+  - kind: ServiceAccount
+    name: agentevals-scorer
+    namespace: agentevals
+---
+# Each gate names an agent as <namespace>/<name>, a golden EvalSet in agentevals-golden,
+# and the lowest passing score for each agentevals metric. A workflow's trigger must send the
+# same evalSet and thresholds, or its wait ignores the verdict.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentevals-scorer-gates
+  namespace: agentevals
+data:
+  gates.json: |
+    [
+      {
+        "agent": "kagent/cluster-check",
+        "evalSet": "cluster-check",
+        "thresholds": {"tool_trajectory_avg_score": 1.0}
+      }
+    ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentevals-scorer
+  namespace: agentevals
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agentevals-scorer
+  template:
+    metadata:
+      labels:
+        app: agentevals-scorer
+    spec:
+      serviceAccountName: agentevals-scorer
+      automountServiceAccountToken: false
+      # A verdict in progress at shutdown finishes: at most three requests of one minute.
+      terminationGracePeriodSeconds: 200
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: scorer
+          image: ghcr.io/jayaras/kagent-workflows/agentevals-scorer:0.21.0  # x-release-please-version
+          args:
+            - -agentevals-url=http://agentevals.agentevals.svc.cluster.local:8001
+            - -events-url=http://kagent-workflows-server.kagent-workflows.svc.cluster.local:8080/v1/events/kagent/agentevals-verdicts
+            - -token-file=/var/run/secrets/kagent-workflows/token
+            - -gates=/etc/scorer/gates.json
+            - -eval-sets=/eval-sets
+          # The scorer streams each session export to agentevals instead of holding it.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: token
+              mountPath: /var/run/secrets/kagent-workflows
+              readOnly: true
+            - name: gates
+              mountPath: /etc/scorer
+              readOnly: true
+            - name: golden
+              mountPath: /eval-sets
+              readOnly: true
+      volumes:
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: kagent-workflows
+                  expirationSeconds: 3600
+                  path: token
+        - name: gates
+          configMap:
+            name: agentevals-scorer-gates
+        - name: golden
+          configMap:
+            name: agentevals-golden

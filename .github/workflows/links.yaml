@@ -1,0 +1,38 @@
+# Checks the links and anchors in every Markdown file with lychee, using lychee.toml. Pull
+# requests and pushes check only links inside the repository, offline, so an external site
+# that is down can't fail them. The schedule also checks external links.
+name: Links
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install lychee
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfLO https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz
+          echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  lychee-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c
+          tar -xzf lychee-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+          sudo mv lychee /usr/local/bin/
+      - name: Check links inside the repository
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: lychee --offline --no-progress '**/*.md'
+      - name: Check all links
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: lychee --no-progress '**/*.md'

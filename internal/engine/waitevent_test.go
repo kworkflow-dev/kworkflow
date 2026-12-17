@@ -1,0 +1,563 @@
+package engine_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/jayaras/kagent-workflows/internal/expr"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+)
+
+const success = "event.data.conclusion == 'success'"
+
+func waitStep(value, filter string) ir.Step {
+	return ir.Step{Name: "ci", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: 2 * time.Hour, WaitEvent: &ir.WaitEventStep{
+		Source: "github", Key: "commit", Value: value, Filter: filter, Early: true,
+	}}
+}
+
+// approveAfter is an approval step whose human decides after d.
+func approveAfter(env *testsuite.TestWorkflowEnvironment, d time.Duration) ir.Step {
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(d).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	return approvalStep(false)
+}
+
+// mailboxCalls records the run's side of the mailbox protocol: unsubscribed holds mailbox
+// IDs, and unsubscribedPaths the subscriber paths, in the same order.
+type mailboxCalls struct {
+	mu                sync.Mutex
+	start             time.Time
+	subscribed        []engine.SubscribeInput
+	unsubscribed      []string
+	unsubscribedPaths []string
+}
+
+// until is how long after the run started a subscription lasts.
+func (c *mailboxCalls) until(i int) time.Duration {
+	return c.subscribed[i].Subscriber.Until.Sub(c.start)
+}
+
+func waitEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *mailboxCalls) {
+	t.Helper()
+	env := newEnv(t, nil)
+	calls := &mailboxCalls{start: env.Now()}
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		calls.mu.Lock()
+		defer calls.mu.Unlock()
+		calls.subscribed = append(calls.subscribed, in)
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(
+		func(_, mailbox, _, _ string, sub any) error {
+			calls.mu.Lock()
+			defer calls.mu.Unlock()
+			calls.unsubscribed = append(calls.unsubscribed, mailbox)
+			calls.unsubscribedPaths = append(calls.unsubscribedPaths, sub.(engine.Subscriber).Step)
+			return nil
+		})
+	return env, calls
+}
+
+func ciEvent(id, conclusion string) map[string]any {
+	return map[string]any{"id": id, "type": "check_suite.completed", "data": map[string]any{"conclusion": conclusion}}
+}
+
+// forwardAt delivers ev to the run's ci step at d after it starts, as its mailbox would.
+func forwardAt(env *testsuite.TestWorkflowEnvironment, d time.Duration, ev map[string]any) {
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: "ci", Event: ev})
+	}, d)
+}
+
+// forwardTo delivers ev to the run's subscriber at path at d after it starts.
+func forwardTo(env *testsuite.TestWorkflowEnvironment, d time.Duration, path string, ev map[string]any) {
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: path, Event: ev})
+	}, d)
+}
+
+func runWith(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition) (*engine.RunResult, error) {
+	t.Helper()
+	return run(t, env, def, map[string]any{"sha": "abc", "v": "1"})
+}
+
+func matchedID(t *testing.T, res *engine.RunResult) string {
+	t.Helper()
+	ci := res.Steps["ci"]
+	if ci.Status != engine.StatusSucceeded {
+		t.Fatalf("ci = %+v", ci)
+	}
+	return ci.Output["event"].(map[string]any)["id"].(string)
+}
+
+func TestWaitEventReceivesAMatchingEventWheneverItArrives(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		at   time.Duration
+	}{
+		{"forwarded when the run subscribes, from the mailbox's buffer", 0},
+		{"after the start but before the step", 30 * time.Minute},
+		{"during the step", 90 * time.Minute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env, calls := waitEnv(t)
+			def := definition(approveAfter(env, time.Hour), waitStep("${{ input.sha }}", success))
+			forwardAt(env, tt.at, ciEvent("e1", "success"))
+			res, err := runWith(t, env, def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id := matchedID(t, res); id != "e1" {
+				t.Errorf("matched %s", id)
+			}
+			want := engine.MailboxKey{Namespace: "ns", Source: "github", Key: "commit", Value: "abc"}
+			if len(calls.subscribed) != 1 || calls.subscribed[0].MailboxKey != want {
+				t.Fatalf("subscribed = %+v", calls.subscribed)
+			}
+			// Subscribed at the start, for the approval's hour, the wait's two hours and a
+			// day in case Subscribe retries that long.
+			if sub := calls.subscribed[0].Subscriber; sub.Step != "ci" || sub.Run == "" || calls.until(0) != 27*time.Hour {
+				t.Errorf("subscriber = %+v, lasting %v", sub, calls.until(0))
+			}
+			if len(calls.unsubscribed) != 1 || calls.unsubscribed[0] != want.ID() {
+				t.Errorf("unsubscribed = %v", calls.unsubscribed)
+			}
+		})
+	}
+}
+
+// Subscribe retries for up to a day while Temporal is unreachable, and the run never
+// subscribes again, so the mailbox must keep the subscriber until the wait can end.
+func TestASlowSubscribeStillCoversTheWait(t *testing.T) {
+	env := newEnv(t, nil)
+	var sub engine.Subscriber
+	var subscribed time.Time
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		sub, subscribed = in.Subscriber, env.Now()
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	step := waitStep("${{ input.sha }}", success)
+	step.WaitEvent.ContinueOnTimeout = true
+	if _, err := runWith(t, env, definition(step)); err != nil {
+		t.Fatal(err)
+	}
+	if end := subscribed.Add(step.Timeout); sub.Until.Before(end) {
+		t.Errorf("the mailbox drops the subscriber at %v, before the wait can end at %v", sub.Until, end)
+	}
+}
+
+func TestWaitEventSkipsEventsTheFilterRejects(t *testing.T) {
+	env, _ := waitEnv(t)
+	forwardAt(env, 10*time.Minute, ciEvent("failed", "failure"))
+	forwardAt(env, 20*time.Minute, ciEvent("failed", "failure"))
+	forwardAt(env, 30*time.Minute, map[string]any{"id": "other-shape", "type": "check_run.completed"})
+	forwardAt(env, 40*time.Minute, ciEvent("passed", "success"))
+	res, err := runWith(t, env, definition(waitStep("${{ input.sha }}", success)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := matchedID(t, res); id != "passed" {
+		t.Errorf("matched %s", id)
+	}
+}
+
+func TestWaitFilterDeadlineIsRetried(t *testing.T) {
+	t.Cleanup(func() { expr.Stall = 0 })
+	env, _ := waitEnv(t)
+	env.RegisterDelayedCallback(func() { expr.Stall = 2 * expr.EvalTimeout }, 9*time.Minute)
+	forwardAt(env, 10*time.Minute, ciEvent("passed", "success"))
+	env.RegisterDelayedCallback(func() { expr.Stall = 0 }, 10*time.Minute+4*time.Second)
+	res, err := runWith(t, env, definition(waitStep("${{ input.sha }}", success)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := matchedID(t, res); id != "passed" {
+		t.Errorf("matched %s", id)
+	}
+
+	env, _ = waitEnv(t)
+	env.RegisterDelayedCallback(func() { expr.Stall = 2 * expr.EvalTimeout }, 9*time.Minute)
+	forwardAt(env, 10*time.Minute, ciEvent("passed", "success"))
+	_, err = runWith(t, env, definition(waitStep("${{ input.sha }}", success)))
+	if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "step ci: filter: evaluation ran past its deadline") {
+		t.Fatalf("error = %v, want an expression error naming the step and the deadline", err)
+	}
+}
+
+func TestEarlyWaitValueDeadlineIsRetried(t *testing.T) {
+	t.Cleanup(func() { expr.Stall = 0 })
+	env, _ := waitEnv(t)
+	expr.Stall = 2 * expr.EvalTimeout
+	env.RegisterDelayedCallback(func() { expr.Stall = 0 }, 4*time.Second)
+	forwardAt(env, 5*time.Minute, ciEvent("early", "success"))
+	res, err := runWith(t, env, definition(approveAfter(env, 10*time.Minute), waitStep("${{ input.sha }}", success)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := matchedID(t, res); id != "early" {
+		t.Errorf("matched %s", id)
+	}
+}
+
+func TestWaitEventDoesNotMatchTheEventThatStartedTheRun(t *testing.T) {
+	env, _ := waitEnv(t)
+	forwardAt(env, 0, map[string]any{"id": "start", "type": "check_suite.completed", "data": map[string]any{"conclusion": "success"}})
+	forwardAt(env, time.Minute, ciEvent("e1", "success"))
+	res, err := runWith(t, env, definition(waitStep("${{ input.sha }}", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := matchedID(t, res); id != "e1" {
+		t.Errorf("matched %s", id)
+	}
+}
+
+func TestWaitEventTimeout(t *testing.T) {
+	t.Run("fail", func(t *testing.T) {
+		env, calls := waitEnv(t)
+		timedOut := growth(t, "kw_steps_total", map[string]string{"step": "ci", "kind": "wait_event", "status": "timed_out"})
+		forwardAt(env, time.Minute, ciEvent("e1", "failure"))
+		_, err := runWith(t, env, definition(waitStep("${{ input.sha }}", success)))
+		if engine.ErrorType(err) != engine.ErrTimedOut {
+			t.Fatalf("error = %v", err)
+		}
+		if n := timedOut(); n != 1 {
+			t.Errorf("timed out steps = %v", n)
+		}
+		if len(calls.unsubscribed) != 1 {
+			t.Errorf("unsubscribed = %v", calls.unsubscribed)
+		}
+	})
+	t.Run("continue", func(t *testing.T) {
+		env, _ := waitEnv(t)
+		step := waitStep("${{ input.sha }}", success)
+		step.WaitEvent.ContinueOnTimeout = true
+		def := definition(step)
+		def.Output = map[string]string{"ci": "${{ steps.ci.status }}"}
+		res, err := runWith(t, env, def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ci := res.Steps["ci"]; ci.Status != engine.StatusTimedOut || len(ci.Output) != 0 || res.Output["ci"] != "timed_out" {
+			t.Errorf("result = %+v", res)
+		}
+	})
+}
+
+func TestASkippedWaitUnsubscribes(t *testing.T) {
+	env, calls := waitEnv(t)
+	step := waitStep("${{ input.sha }}", success)
+	step.If = "input.v == 'never'"
+	res, err := runWith(t, env, definition(step))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Steps["ci"].Status != engine.StatusSkipped || len(calls.subscribed) != 1 || len(calls.unsubscribed) != 1 {
+		t.Errorf("ci = %+v, subscribed %d, unsubscribed %d", res.Steps["ci"], len(calls.subscribed), len(calls.unsubscribed))
+	}
+}
+
+func TestAFailedRunUnsubscribesItsEarlyWait(t *testing.T) {
+	env, calls := waitEnv(t)
+	decide(env, engine.Decision{Responder: "alice"})
+	_, err := runWith(t, env, definition(approvalStep(false), waitStep("${{ input.sha }}", success)))
+	if engine.ErrorType(err) != engine.ErrRejected {
+		t.Fatalf("error = %v", err)
+	}
+	if len(calls.subscribed) != 1 || len(calls.unsubscribed) != 1 {
+		t.Errorf("subscribed %d, unsubscribed %d", len(calls.subscribed), len(calls.unsubscribed))
+	}
+}
+
+func TestAWaitOnAStepOutputSubscribesWhenTheStepStarts(t *testing.T) {
+	env, calls := waitEnv(t)
+	step := waitStep("${{ steps.ok.output.responder }}", "")
+	step.WaitEvent.Early = false
+	forwardAt(env, 90*time.Minute, ciEvent("e1", "success"))
+	res, err := runWith(t, env, definition(approveAfter(env, time.Hour), step))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Subscribed when the approval ended an hour in, for both steps' timeouts from then and
+	// a day in case Subscribe retries that long.
+	if len(calls.subscribed) != 1 || calls.until(0) != 28*time.Hour || calls.subscribed[0].Value != "alice" {
+		t.Errorf("subscribed %+v", calls.subscribed)
+	}
+	if id := matchedID(t, res); id != "e1" {
+		t.Errorf("matched %s", id)
+	}
+}
+
+// commits is a forEach's items: one {sha} per argument.
+func commits(shas ...string) map[string]any {
+	items := make([]any, len(shas))
+	for i, sha := range shas {
+		items[i] = map[string]any{"sha": sha}
+	}
+	return map[string]any{"prs": items}
+}
+
+func matchedIn(it map[string]any, step string) any {
+	ev, _ := inner(it, step)["output"].(map[string]any)["event"].(map[string]any)
+	return ev["id"]
+}
+
+// Each item runs an hour-long approval and then waits for CI on its commit, one item at a
+// time. Items 0 and 2 wait on one commit, so they share item 0's subscription, and its
+// event arrives before either reaches its wait, while item 2 is still queued. Item 1's
+// event arrives while it waits.
+func TestWaitsInAForEachEachGetTheirEvent(t *testing.T) {
+	env, calls := waitEnv(t)
+	ok := approveAfter(env, time.Hour)
+	ok.Approval.Title = "Item ${{ index }}"
+	ci := waitStep("${{ item.sha }}", success)
+	ci.Timeout = 3 * time.Hour
+	forwardTo(env, 30*time.Minute, "each/0/ci", ciEvent("on-a", "success"))
+	forwardTo(env, 150*time.Minute, "each/1/ci", ciEvent("on-b", "success"))
+	res, err := run(t, env, definition(forEachStep(1, false, ok, ci)), commits("a", "b", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"on-a", "on-b", "on-a"} {
+		if got := matchedIn(items(t, res)[i], "ci"); got != want {
+			t.Errorf("item %d matched %v, want %s", i, got, want)
+		}
+	}
+	// Each commit was subscribed when the forEach started, for its day and a day of
+	// Subscribe retries.
+	if len(calls.subscribed) != 2 {
+		t.Fatalf("subscribed = %+v", calls.subscribed)
+	}
+	// The subscriptions run at once, so they reach the mailbox in any order.
+	slices.SortFunc(calls.subscribed, func(a, b engine.SubscribeInput) int { return strings.Compare(a.Subscriber.Step, b.Subscriber.Step) })
+	for i, sha := range []string{"a", "b"} {
+		sub := calls.subscribed[i]
+		if sub.Value != sha || sub.Subscriber.Step != fmt.Sprintf("each/%d/ci", i) || calls.until(i) != 48*time.Hour {
+			t.Errorf("subscribed[%d] = %+v, lasting %v", i, sub, calls.until(i))
+		}
+	}
+	// Commit a's subscription ends with item 2, the last wait on it.
+	if !slices.Equal(calls.unsubscribedPaths, []string{"each/1/ci", "each/0/ci"}) {
+		t.Errorf("unsubscribed = %v", calls.unsubscribedPaths)
+	}
+}
+
+// A mailbox forwards its whole buffer to each new subscriber. 50 items that wait on one
+// commit subscribe once, so the run receives the buffer once, and every item still gets
+// the event.
+func TestWaitsOnOneKeyShareASubscription(t *testing.T) {
+	env, calls := waitEnv(t)
+	buffered := []map[string]any{ciEvent("e1", "failure"), ciEvent("e2", "failure"), ciEvent("e3", "success")}
+	forwards := 0
+	env.RegisterDelayedCallback(func() {
+		for _, in := range calls.subscribed {
+			for _, ev := range buffered {
+				forwards++
+				env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: in.Subscriber.Step, Event: ev})
+			}
+		}
+	}, time.Minute)
+	input := commits(slices.Repeat([]string{"a"}, 50)...)
+	input["sha"] = "abc"
+	res, err := run(t, env, definition(forEachStep(5, false, waitStep("${{ input.sha }}", success))), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forwards != len(buffered) {
+		t.Errorf("the run received %d forwards of %d buffered events", forwards, len(buffered))
+	}
+	for i, it := range items(t, res) {
+		if got := matchedIn(it, "ci"); got != "e3" {
+			t.Errorf("item %d matched %v", i, got)
+		}
+	}
+	if !slices.Equal(calls.unsubscribedPaths, []string{"each/0/ci"}) {
+		t.Errorf("unsubscribed = %v", calls.unsubscribedPaths)
+	}
+}
+
+// A later wait on the key outlasts the subscription an earlier one made, so the run
+// subscribes again to keep it, and the mailbox does not drop it while the later one waits.
+func TestALaterWaitOnTheSameKeyKeepsTheSubscription(t *testing.T) {
+	env, calls := waitEnv(t)
+	again := waitStep("${{ input.sha }}", "event.data.conclusion == 'failure'")
+	again.Name = "again"
+	forwardAt(env, time.Minute, ciEvent("passed", "success"))
+	forwardAt(env, 90*time.Minute, ciEvent("failed", "failure"))
+	def := definition(waitStep("${{ input.sha }}", success), again)
+	def.Output = map[string]string{"again": "${{ steps.again.output.event.id }}"}
+	res, err := runWith(t, env, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := matchedID(t, res); id != "passed" || res.Output["again"] != "failed" {
+		t.Errorf("ci matched %s, again %v", id, res.Output["again"])
+	}
+	// ci's own two hours, then again's two more, each with a day of Subscribe retries.
+	if len(calls.subscribed) != 2 || calls.subscribed[1].Subscriber.Step != "ci" || calls.until(0) != 26*time.Hour || calls.until(1) != 28*time.Hour {
+		t.Errorf("subscribed = %+v", calls.subscribed)
+	}
+	if !slices.Equal(calls.unsubscribedPaths, []string{"ci"}) {
+		t.Errorf("unsubscribed = %v", calls.unsubscribedPaths)
+	}
+}
+
+// Two waits on one key value with filters that accept the same event both match it. Early
+// waits share one feed and each reads it from the start. A wait that starts after the run
+// dropped the feed gets a new one.
+func TestTwoWaitsOnOneKeyCanMatchTheSameEvent(t *testing.T) {
+	for _, early := range []bool{true, false} {
+		t.Run(fmt.Sprintf("early=%v", early), func(t *testing.T) {
+			env, _ := waitEnv(t)
+			passed := ciEvent("passed", "success")
+			forwardAt(env, time.Minute, passed)
+			if !early {
+				// The mailbox forwards its buffer again to the second subscription, as
+				// TestMailboxDeliversInEitherOrder's "event then subscribe" case checks.
+				forwardTo(env, 2*time.Minute, "again", passed)
+			}
+			ci := waitStep("${{ input.sha }}", success)
+			ci.WaitEvent.Early = early
+			again := ci
+			again.Name = "again"
+			def := definition(ci, again)
+			def.Output = map[string]string{"again": "${{ steps.again.output.event.id }}"}
+			res, err := runWith(t, env, def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id := matchedID(t, res); id != "passed" || res.Output["again"] != "passed" {
+				t.Errorf("ci matched %s, again %v", id, res.Output["again"])
+			}
+		})
+	}
+}
+
+// Item 0's wait times out and fails the forEach, so item 1 never starts, and its
+// subscription from the forEach's start is dropped.
+func TestACancelledItemUnsubscribesItsPath(t *testing.T) {
+	env, calls := waitEnv(t)
+	ci := waitStep("${{ item.sha }}", success)
+	ci.Timeout = time.Hour
+	_, err := run(t, env, definition(forEachStep(1, false, ci)), commits("a", "b"))
+	if engine.ErrorType(err) != engine.ErrTimedOut {
+		t.Fatalf("error = %v", err)
+	}
+	if len(calls.subscribed) != 2 || !slices.Equal(calls.unsubscribedPaths, []string{"each/0/ci", "each/1/ci"}) {
+		t.Errorf("subscribed %d, unsubscribed %v", len(calls.subscribed), calls.unsubscribedPaths)
+	}
+}
+
+// Item 0's Subscribe fails, which fails the forEach. The other items subscribed at the same
+// time, and the run must still drop them.
+func TestAFailedSubscribeStillDropsTheOthers(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		if in.Value == "a" {
+			return temporal.NewNonRetryableApplicationError("no mailbox", "test", nil)
+		}
+		return nil
+	})
+	var mu sync.Mutex
+	var dropped []string
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(func(_, _, _, _ string, sub any) error {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped = append(dropped, sub.(engine.Subscriber).Step)
+		return nil
+	})
+	_, err := run(t, env, definition(forEachStep(1, false, waitStep("${{ item.sha }}", success))), commits("a", "b", "c"))
+	if err == nil {
+		t.Fatal("the forEach ran without its subscriptions")
+	}
+	if !slices.Contains(dropped, "each/1/ci") || !slices.Contains(dropped, "each/2/ci") {
+		t.Errorf("unsubscribed = %v", dropped)
+	}
+}
+
+// Under continue, a Subscribe that fails must not leave the key's later waits unsubscribed.
+func TestAFailedSubscribeLetsTheNextWaitSubscribe(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	var mu sync.Mutex
+	calls := 0
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(context.Context, engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if calls++; calls == 1 {
+			return temporal.NewNonRetryableApplicationError("no mailbox", "test", nil)
+		}
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	forwardTo(env, time.Minute, "each/0/ci", ciEvent("ci-done", "success"))
+	wait := waitStep("${{ 'shared' }}", success)
+	wait.WaitEvent.Early = false
+	res, err := run(t, env, definition(forEachStep(1, true, wait)), commits("a", "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Errorf("Subscribe called %d times, want 2", calls)
+	}
+	if got := items(t, res); got[0]["status"] != "failed" || got[1]["status"] != "succeeded" {
+		t.Errorf("items = %v", got)
+	}
+}
+
+// Two branches wait at once on one signal channel. Whichever wakes first must hand the
+// other its event.
+func TestWaitsInParallelBranchesEachGetTheirEvent(t *testing.T) {
+	env, calls := waitEnv(t)
+	ci := waitStep("${{ input.sha }}", success)
+	docs := waitStep("${{ input.sha + '-docs' }}", success)
+	docs.Name = "docs"
+	forwardTo(env, 10*time.Minute, "docs", ciEvent("docs-done", "success"))
+	forwardTo(env, 20*time.Minute, "ci", ciEvent("ci-done", "success"))
+	def := definition(parallelStep(false, []ir.Step{ci}, []ir.Step{docs}))
+	def.Output = map[string]string{"docs": "${{ steps.docs.output.event.id }}", "ci": "${{ steps.ci.output.event.id }}"}
+	res, err := runWith(t, env, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output["docs"] != "docs-done" || res.Output["ci"] != "ci-done" {
+		t.Errorf("output = %v", res.Output)
+	}
+	// Both values read only input, so both subscribed when the run started.
+	if len(calls.subscribed) != 2 || calls.until(0) != 48*time.Hour {
+		t.Errorf("subscribed = %+v", calls.subscribed)
+	}
+}
+
+// An early wait subscribes when the run starts, so the subscription must outlast every
+// attempt of an agent step before it: each extra attempt keeps it one step timeout longer.
+func TestAnEarlyWaitOutlastsTheAttemptsBeforeIt(t *testing.T) {
+	until := func(attempts int) time.Duration {
+		env, calls := waitEnv(t)
+		env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(&engine.AgentStepResult{Text: "built"}, nil)
+		build := agentStep("build", "go")
+		build.MaxAttempts = attempts
+		forwardAt(env, time.Minute, ciEvent("e1", "success"))
+		if _, err := runWith(t, env, definition(build, waitStep("${{ input.sha }}", success))); err != nil {
+			t.Fatal(err)
+		}
+		return calls.until(0)
+	}
+	if got, want := until(3)-until(1), 2*time.Hour; got != want {
+		t.Errorf("two more attempts of a one-hour step kept the subscription %s longer, want %s", got, want)
+	}
+}

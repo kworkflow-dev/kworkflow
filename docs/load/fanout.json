@@ -1,0 +1,580 @@
+{
+  "environment": {
+    "started": "2026-12-09T13:57:58.382898Z",
+    "temporalVersion": "1.32.2",
+    "persistence": "sqlite",
+    "visibility": "sqlite",
+    "historyShards": 1,
+    "cpu": "Apple M1 Pro",
+    "cores": 10,
+    "memoryGb": 16,
+    "os": "darwin/arm64",
+    "loadAverage": "5:57  up 14 days, 21:50, 7 users, load averages: 2.64 2.89 2.97",
+    "goVersion": "go1.27.4",
+    "commit": "b5526ae"
+  },
+  "config": {
+    "triggers": 1000,
+    "workers": [
+      1,
+      2,
+      4
+    ],
+    "events": [
+      1,
+      2,
+      4
+    ],
+    "brokerEvents": 3,
+    "sharedWorkflow": true
+  },
+  "cases": [
+    {
+      "workers": 1,
+      "events": 1,
+      "acceptMs": {
+        "p50": 62.2,
+        "p95": 62.2,
+        "p99": 62.2,
+        "max": 62.2
+      },
+      "codes": {
+        "202": 1
+      },
+      "targets": 1000,
+      "dispatchSeconds": 6.84,
+      "allStartedSeconds": 6.5,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 60.6,
+      "startBytes": 1714215,
+      "historyBytes": 3530546,
+      "historyEvents": 59,
+      "largestTaskBytes": 1749243,
+      "startRuns": {
+        "worker": 16
+      },
+      "peak": {
+        "server": {
+          "rssMb": 120.67,
+          "heapMb": 62.95
+        },
+        "worker": {
+          "rssMb": 164.45,
+          "heapMb": 83.06
+        }
+      },
+      "backlog": {
+        "activity": 1,
+        "workflow": 988
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.05,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.32,
+        "worker": 0.16
+      }
+    },
+    {
+      "workers": 1,
+      "events": 2,
+      "acceptMs": {
+        "p50": 65.79,
+        "p95": 70.69,
+        "p99": 70.69,
+        "max": 70.69
+      },
+      "codes": {
+        "202": 2
+      },
+      "targets": 1000,
+      "dispatchSeconds": 77.53,
+      "allStartedSeconds": 13.42,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 128.01,
+      "startBytes": 1714215,
+      "historyBytes": 3531181,
+      "historyEvents": 65,
+      "largestTaskBytes": 1749243,
+      "startRuns": {
+        "worker": 32
+      },
+      "peak": {
+        "server": {
+          "rssMb": 141.09,
+          "heapMb": 67.3
+        },
+        "worker": {
+          "rssMb": 203.88,
+          "heapMb": 128.66
+        }
+      },
+      "backlog": {
+        "activity": 21,
+        "workflow": 1990
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.05,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.34,
+        "worker": 0.15
+      }
+    },
+    {
+      "workers": 1,
+      "events": 4,
+      "acceptMs": {
+        "p50": 98.3,
+        "p95": 262.78,
+        "p99": 262.78,
+        "max": 262.78
+      },
+      "codes": {
+        "202": 4
+      },
+      "targets": 1000,
+      "dispatchSeconds": 184.73,
+      "allStartedSeconds": 29.89,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 268.49,
+      "startBytes": 1714215,
+      "historyBytes": 3531278,
+      "historyEvents": 67,
+      "largestTaskBytes": 1749243,
+      "startRuns": {
+        "worker": 64
+      },
+      "peak": {
+        "server": {
+          "rssMb": 169.92,
+          "heapMb": 68.59
+        },
+        "worker": {
+          "rssMb": 274.2,
+          "heapMb": 174.36
+        }
+      },
+      "backlog": {
+        "activity": 39,
+        "workflow": 3994
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.05,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.34,
+        "worker": 0.15
+      }
+    },
+    {
+      "workers": 2,
+      "events": 1,
+      "acceptMs": {
+        "p50": 62.59,
+        "p95": 62.59,
+        "p99": 62.59,
+        "max": 62.59
+      },
+      "codes": {
+        "202": 1
+      },
+      "targets": 1000,
+      "dispatchSeconds": 8.2,
+      "allStartedSeconds": 7.41,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 63.52,
+      "startBytes": 1714215,
+      "historyBytes": 3530204,
+      "historyEvents": 56,
+      "largestTaskBytes": 1749243,
+      "startRuns": {
+        "worker": 9,
+        "worker2": 7
+      },
+      "peak": {
+        "server": {
+          "rssMb": 169.97,
+          "heapMb": 63.35
+        },
+        "worker": {
+          "rssMb": 274.25,
+          "heapMb": 84.2
+        },
+        "worker2": {
+          "rssMb": 137.06,
+          "heapMb": 67.32
+        }
+      },
+      "backlog": {
+        "activity": 7,
+        "workflow": 988
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.06,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.34,
+        "worker": 0.09,
+        "worker2": 0.09
+      }
+    },
+    {
+      "workers": 2,
+      "events": 2,
+      "acceptMs": {
+        "p50": 69.04,
+        "p95": 228.32,
+        "p99": 228.32,
+        "max": 228.32
+      },
+      "codes": {
+        "202": 2
+      },
+      "targets": 1000,
+      "dispatchSeconds": 85.42,
+      "allStartedSeconds": 15.84,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 131.97,
+      "startBytes": 1714217,
+      "historyBytes": 3530517,
+      "historyEvents": 59,
+      "largestTaskBytes": 1749259,
+      "startRuns": {
+        "worker": 14,
+        "worker2": 18
+      },
+      "peak": {
+        "server": {
+          "rssMb": 169.97,
+          "heapMb": 67.52
+        },
+        "worker": {
+          "rssMb": 274.25,
+          "heapMb": 91.47
+        },
+        "worker2": {
+          "rssMb": 163.81,
+          "heapMb": 90.55
+        }
+      },
+      "backlog": {
+        "activity": 17,
+        "workflow": 1993
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.06,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.3,
+        "worker": 0.09,
+        "worker2": 0.09
+      }
+    },
+    {
+      "workers": 2,
+      "events": 4,
+      "acceptMs": {
+        "p50": 236.71,
+        "p95": 259.99,
+        "p99": 259.99,
+        "max": 259.99
+      },
+      "codes": {
+        "202": 4
+      },
+      "targets": 1000,
+      "dispatchSeconds": 161.66,
+      "allStartedSeconds": 29.5,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 265.16,
+      "startBytes": 1714217,
+      "historyBytes": 3531258,
+      "historyEvents": 65,
+      "largestTaskBytes": 1749291,
+      "startRuns": {
+        "worker": 33,
+        "worker2": 31
+      },
+      "peak": {
+        "server": {
+          "rssMb": 168.5,
+          "heapMb": 77.84
+        },
+        "worker": {
+          "rssMb": 266.81,
+          "heapMb": 138.87
+        },
+        "worker2": {
+          "rssMb": 198.86,
+          "heapMb": 116.8
+        }
+      },
+      "backlog": {
+        "activity": 43,
+        "workflow": 3997
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.06,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.34,
+        "worker": 0.09,
+        "worker2": 0.09
+      }
+    },
+    {
+      "workers": 4,
+      "events": 1,
+      "acceptMs": {
+        "p50": 61.76,
+        "p95": 61.76,
+        "p99": 61.76,
+        "max": 61.76
+      },
+      "codes": {
+        "202": 1
+      },
+      "targets": 1000,
+      "dispatchSeconds": 9.26,
+      "allStartedSeconds": 7.41,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 61.35,
+      "startBytes": 1714217,
+      "historyBytes": 3530294,
+      "historyEvents": 56,
+      "largestTaskBytes": 1749291,
+      "startRuns": {
+        "worker": 7,
+        "worker2": 2,
+        "worker3": 3,
+        "worker4": 4
+      },
+      "peak": {
+        "server": {
+          "rssMb": 140.7,
+          "heapMb": 65.38
+        },
+        "worker": {
+          "rssMb": 216.17,
+          "heapMb": 96.48
+        },
+        "worker2": {
+          "rssMb": 197.55,
+          "heapMb": 63.65
+        },
+        "worker3": {
+          "rssMb": 136.5,
+          "heapMb": 66.73
+        },
+        "worker4": {
+          "rssMb": 149.72,
+          "heapMb": 85.61
+        }
+      },
+      "backlog": {
+        "activity": 11,
+        "workflow": 989
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.08,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.28,
+        "worker": 0.05,
+        "worker2": 0.05,
+        "worker3": 0.05,
+        "worker4": 0.06
+      }
+    },
+    {
+      "workers": 4,
+      "events": 2,
+      "acceptMs": {
+        "p50": 68.07,
+        "p95": 206.65,
+        "p99": 206.65,
+        "max": 206.65
+      },
+      "codes": {
+        "202": 2
+      },
+      "targets": 1000,
+      "dispatchSeconds": 28.08,
+      "allStartedSeconds": 17.35,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 127.46,
+      "startBytes": 1714217,
+      "historyBytes": 3530367,
+      "historyEvents": 58,
+      "largestTaskBytes": 1749291,
+      "startRuns": {
+        "worker": 10,
+        "worker2": 7,
+        "worker3": 7,
+        "worker4": 8
+      },
+      "peak": {
+        "server": {
+          "rssMb": 146.55,
+          "heapMb": 68.95
+        },
+        "worker": {
+          "rssMb": 216.08,
+          "heapMb": 97.06
+        },
+        "worker2": {
+          "rssMb": 192.55,
+          "heapMb": 82.34
+        },
+        "worker3": {
+          "rssMb": 142.7,
+          "heapMb": 78.34
+        },
+        "worker4": {
+          "rssMb": 152.38,
+          "heapMb": 69.16
+        }
+      },
+      "backlog": {
+        "activity": 18,
+        "workflow": 1995
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.08,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.27,
+        "worker": 0.05,
+        "worker2": 0.05,
+        "worker3": 0.05,
+        "worker4": 0.06
+      }
+    },
+    {
+      "workers": 4,
+      "events": 4,
+      "acceptMs": {
+        "p50": 104.41,
+        "p95": 276.26,
+        "p99": 276.26,
+        "max": 276.26
+      },
+      "codes": {
+        "202": 4
+      },
+      "targets": 999,
+      "dispatchSeconds": 211.02,
+      "allStartedSeconds": 31.8,
+      "runsMissing": 0,
+      "runsFailed": 0,
+      "drainSeconds": 270.09,
+      "startBytes": 1714217,
+      "historyBytes": 3530359,
+      "historyEvents": 61,
+      "largestTaskBytes": 1749291,
+      "startRuns": {
+        "worker": 15,
+        "worker2": 12,
+        "worker3": 18,
+        "worker4": 19
+      },
+      "peak": {
+        "server": {
+          "rssMb": 154.47,
+          "heapMb": 71.6
+        },
+        "worker": {
+          "rssMb": 206.48,
+          "heapMb": 106.84
+        },
+        "worker2": {
+          "rssMb": 180.3,
+          "heapMb": 102.58
+        },
+        "worker3": {
+          "rssMb": 175.88,
+          "heapMb": 104.15
+        },
+        "worker4": {
+          "rssMb": 168.97,
+          "heapMb": 93.62
+        }
+      },
+      "backlog": {
+        "activity": 44,
+        "workflow": 3985
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0.08,
+        "kube-apiserver": 0.01,
+        "server": 0.02,
+        "temporal": 1.32,
+        "worker": 0.05,
+        "worker2": 0.05,
+        "worker3": 0.05,
+        "worker4": 0.06
+      },
+      "notes": [
+        "event fanout-19 started 999 of 1000 runs",
+        "event fanout-21 started 999 of 1000 runs",
+        "event fanout-20 started 999 of 1000 runs"
+      ]
+    }
+  ],
+  "brokers": [
+    {
+      "broker": "fanout-nats",
+      "events": 3,
+      "settleMs": [
+        105.84,
+        157.36,
+        2271.75
+      ],
+      "dispatchStartMs": [
+        51.97,
+        127.07,
+        901.74
+      ],
+      "redelivered": 0,
+      "runs": 3000,
+      "runsFailed": 0
+    },
+    {
+      "broker": "fanout-kafka",
+      "events": 3,
+      "settleMs": [
+        118.59,
+        1687.58,
+        3375.02
+      ],
+      "dispatchStartMs": [
+        70.32,
+        769.81,
+        1720.78
+      ],
+      "runs": 3000,
+      "runsFailed": 0
+    }
+  ],
+  "notes": [
+    "server logs: 3 lines with \"trigger skipped\""
+  ]
+}

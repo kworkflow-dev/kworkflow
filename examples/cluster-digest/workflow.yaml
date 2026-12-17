@@ -1,0 +1,60 @@
+# Every weekday at 07:00 Paris time, two agents run in sequence and an editor approves
+# the result. Temporal fires the schedule, and the run's ID ends in the scheduled time.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: cluster-digest
+  namespace: kagent
+spec:
+  humanPolicies:
+    editors:
+      users: [alice]
+      deadline: 8h
+  steps:
+    - name: alerts
+      timeout: 30m
+      agent:
+        agentRef:
+          name: grafana-reader
+        message: >-
+          List the alert rules that are firing now, with the namespace and workload their
+          labels name. Then run this Prometheus query and list every result:
+          sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[24h])) > 0.
+          Reply "nothing to report" if both are empty.
+    - name: inspect
+      timeout: 1h
+      agent:
+        agentRef:
+          name: cluster-inspector
+        message: >-
+          The findings in the JSON data below list this morning's alerts and restarts on the
+          ${{ input.cluster }} cluster. Check each workload they name and write the
+          digest. This is run ${{ run.id }}.
+        # The first agent's reply feeds the second as data. Logs and alert labels
+        # can carry attacker text, so it stays out of the prompt.
+        data:
+          findings: ${{ steps.alerts.output.text }}
+    - name: publish
+      approval:
+        policy: editors
+        title: Publish the ${{ input.cluster }} digest?
+  output:
+    digest: ${{ steps.inspect.output.text }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: weekday-digest
+  namespace: kagent
+spec:
+  workflowRef:
+    name: cluster-digest
+  sources:
+    - schedule:
+        cron: "0 7 * * MON-FRI"
+        timeZone: Europe/Paris
+        # skip is the default. No new run starts while yesterday's waits for an editor.
+        overlap: skip
+  # Inputs see the tick event, not the fire time. event.source is this trigger's name.
+  input:
+    cluster: prod-eu

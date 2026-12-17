@@ -1,0 +1,19 @@
+# Grafana's MCP server, installed by the grafana-mcp chart and reached by its Service.
+# The caller token comes from the same Secret the chart reads, stored once more with the
+# "Bearer " prefix because the gateway sends the Secret value as the header verbatim.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: grafana
+  namespace: kagent
+spec:
+  description: Grafana alert rules, Prometheus and Loki, read-only
+  protocol: STREAMABLE_HTTP
+  url: http://grafana-mcp.kagent.svc.cluster.local:8000/mcp
+  timeout: 60s
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: grafana-mcp-auth
+        key: authorization

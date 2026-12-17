@@ -1,0 +1,93 @@
+{{- if .Values.authoring.gitops.enabled }}
+{{- include "kagent-workflows.authoring.identityCheck" . }}
+{{- if .Values.authoring.enabled }}
+{{- fail "authoring.enabled and authoring.gitops.enabled both land objects in authoring.namespace, where a pull request could take over a name direct mode gave another agent. Enable one mode per release" }}
+{{- end }}
+{{- $gitops := .Values.authoring.gitops }}
+{{- if not (and $gitops.repository $gitops.tokenSecret) }}
+{{- fail "set authoring.gitops.repository and authoring.gitops.tokenSecret" }}
+{{- end }}
+# GitOps mode holds the GitHub token and no cluster credential, so its ServiceAccount has
+# no Role and mounts no token. It reaches Temporal only to read runs for listRuns.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-authoring-gitops
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-authoring-gitops
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authoring-gitops
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kagent-workflows.selectorLabels" "authoring-gitops" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kagent-workflows.selectorLabels" "authoring-gitops" | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-authoring-gitops
+      automountServiceAccountToken: false
+      {{- include "kagent-workflows.podFields" . | nindent 6 }}
+      containers:
+        - name: authoring
+          {{- include "kagent-workflows.container" (dict "root" $ "name" "authoring" "args" "authoring-gitops") | nindent 10 }}
+          env:
+            {{- include "kagent-workflows.temporalEnv" (dict "root" $ "name" "authoring-gitops") | nindent 12 }}
+            {{- with .Values.kagent.sessionIdleBudget }}
+            # It compiles workflows, so it needs the budget the engine runs them under.
+            - name: SESSION_IDLE_BUDGET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: AUTHORING_NAMESPACE
+              value: {{ .Values.authoring.namespace | default .Release.Namespace | quote }}
+            - name: GITHUB_API_URL
+              value: {{ $gitops.apiURL | quote }}
+            - name: GITHUB_REPO
+              value: {{ $gitops.repository | quote }}
+            - name: GITHUB_BRANCH
+              value: {{ $gitops.branch | quote }}
+            - name: GITHUB_DIR
+              value: {{ $gitops.directory | quote }}
+            - name: TOOL_HOSTS
+              value: {{ join "," .Values.authoring.policy.toolHosts | quote }}
+            # A mounted Secret, not an env var, so a rotated token reaches the process.
+            - name: GITHUB_TOKEN_FILE
+              value: /etc/github-token/token
+            {{- include "kagent-workflows.authoring.identityEnv" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          volumeMounts:
+            - name: github-token
+              mountPath: /etc/github-token
+              readOnly: true
+            {{- include "kagent-workflows.authoring.identityMount" . | nindent 12 }}
+            {{- with include "kagent-workflows.temporalMounts" (dict "root" $ "name" "authoring-gitops") | trim }}{{ . | nindent 12 }}{{ end }}
+      volumes:
+        - name: github-token
+          secret:
+            secretName: {{ $gitops.tokenSecret }}
+        {{- include "kagent-workflows.authoring.identityVolume" . | nindent 8 }}
+        {{- with include "kagent-workflows.temporalVolumes" (dict "root" $ "name" "authoring-gitops") | trim }}{{ . | nindent 8 }}{{ end }}
+---
+{{ include "kagent-workflows.service" (dict "root" $ "name" "authoring-gitops") }}
+{{- end }}

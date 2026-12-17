@@ -1,0 +1,165 @@
+# Open-source browserless: one Chromium that Playwright MCP drives over CDP. The image is
+# SSPL-1.0 or a Browserless commercial license. See the README.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: browserless-policy
+  namespace: kagent
+data:
+  # A Chrome managed policy that blocks loopback hosts. README.md, "The SSRF guard", says
+  # what it covers and how it was tested.
+  policy.json: |
+    {
+      "URLBlocklist": [
+        "localhost", "localhost.", "127.0.0.1", "0.0.0.0", "[::1]", "[::]",
+        "[::ffff:7f00:1]", "[::ffff:0:0]"
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: browserless
+  namespace: kagent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: browserless
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: browserless
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: browserless
+          image: ghcr.io/browserless/chromium:v2.64.3
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: browserless
+                  key: token
+            # Listen on the pod IP rather than on every address, loopback included.
+            - name: HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CONCURRENT
+              value: "1"
+            - name: QUEUED
+              value: "2"
+            # 20 minutes, then browserless closes the connection and its Chrome.
+            - name: TIMEOUT
+              value: "1200000"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+              subPath: tmp
+            - name: tmp
+              mountPath: /home/blessuser
+              subPath: home
+            # The managed policy directory of the Chrome for Testing build in this image,
+            # and those of Chromium and Google Chrome for an image that runs either.
+            - name: policy
+              mountPath: /etc/opt/chrome_for_testing/policies/managed
+              readOnly: true
+            - name: policy
+              mountPath: /etc/chromium/policies/managed
+              readOnly: true
+            - name: policy
+              mountPath: /etc/opt/chrome/policies/managed
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: policy
+          configMap:
+            name: browserless-policy
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: browserless
+  namespace: kagent
+spec:
+  selector:
+    app.kubernetes.io/name: browserless
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+# The SSRF guard. The README says what to fill in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: browserless
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: browserless
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: playwright-mcp
+      ports:
+        - port: http
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              # Link-local, which holds the cloud metadata endpoint 169.254.169.254.
+              - 169.254.0.0/16
+              # Carrier-grade NAT, used by some VPNs and cloud networks.
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+      ports:
+        - port: 80
+          protocol: TCP
+        - port: 443
+          protocol: TCP

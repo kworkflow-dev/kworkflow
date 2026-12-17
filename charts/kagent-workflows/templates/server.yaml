@@ -1,0 +1,200 @@
+{{- if .Values.server.enabled }}
+{{ include "kagent-workflows.serviceAccount" (dict "root" $ "name" "server") }}
+---
+# The built-in role for asking the API server who a token belongs to and what it may do:
+# Kubernetes tokens sent to a direct source are checked with a TokenReview and a
+# SubjectAccessReview, and with tenancy on, so is a person's access to a namespace's runs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-server-auth-delegator
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-server
+    namespace: {{ .Release.Namespace }}
+{{- range .Values.server.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Release.Name }}-server
+  namespace: {{ . }}
+  labels:
+    {{- include "kagent-workflows.labels" $ | nindent 4 }}
+rules:
+  # The gateway's informer cache.
+  - apiGroups: [kworkflow.dev]
+    resources: [eventsources, workflows, workflowtriggers]
+    verbs: [get, list, watch]
+  # The Ready condition of each nats and kafka source.
+  - apiGroups: [kworkflow.dev]
+    resources: [eventsources/status]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-server
+  namespace: {{ . }}
+  labels:
+    {{- include "kagent-workflows.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-server
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}-server
+    namespace: {{ $.Release.Namespace }}
+{{- else }}
+---
+# With no namespaces listed, the server watches and serves every namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-server
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [kworkflow.dev]
+    resources: [eventsources, workflows, workflowtriggers]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-server
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-server
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-server
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-server
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kagent-workflows.selectorLabels" "server" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kagent-workflows.selectorLabels" "server" | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-server
+      {{- include "kagent-workflows.podFields" . | nindent 6 }}
+      containers:
+        - name: server
+          {{- include "kagent-workflows.container" (dict "root" $ "name" "server") | nindent 10 }}
+          env:
+            {{- include "kagent-workflows.env" (dict "root" $ "name" "server") | nindent 12 }}
+            {{- with .Values.kagent.sessionIdleBudget }}
+            - name: SESSION_IDLE_BUDGET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.server.inboxTokensSecret }}
+            - name: INBOX_TOKENS_FILE
+              value: /etc/inbox/tokens.json
+            {{- end }}
+            - name: EVENT_NAMESPACES
+              value: {{ join "," .Values.server.namespaces | quote }}
+            {{- with .Values.server.oidc }}
+            {{- if .issuer }}
+            - name: OIDC_ISSUER
+              value: {{ .issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ required "server.oidc.clientID is required with an issuer" .clientID | quote }}
+            - name: OIDC_USERNAME_CLAIM
+              value: {{ .usernameClaim | quote }}
+            - name: OIDC_USERNAME_PREFIX
+              value: {{ .usernamePrefix | quote }}
+            - name: OIDC_GROUPS_CLAIM
+              value: {{ .groupsClaim | quote }}
+            - name: OIDC_GROUPS_PREFIX
+              value: {{ .groupsPrefix | quote }}
+            {{- with .accountClaims }}
+            - name: OIDC_ACCOUNT_CLAIMS
+              value: {{ include "kagent-workflows.pairs" . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.tenancy.invokerServiceAccount }}
+            {{- if not .Values.server.namespaces }}
+            {{- fail "tenancy.invokerServiceAccount needs server.namespaces: tenancy lists runs only in those namespaces, and an empty list serves every namespace" }}
+            {{- end }}
+            - name: TENANCY
+              value: "true"
+            {{- end }}
+            {{- with .Values.server.codecCORSOrigin }}
+            - name: CODEC_CORS_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "kagent-workflows.people" .Values.server.codecAccess }}
+            - name: CODEC_ACCESS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: RESPONSE_SIGNING_KEY_FILE
+              value: /etc/response-signing/key.pem
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          {{- $keys := .Values.payloadEncryption.keysSecret }}
+          {{- $temporal := include "kagent-workflows.temporalMounts" (dict "root" $ "name" "server") | trim }}
+          volumeMounts:
+            - name: response-signing
+              mountPath: /etc/response-signing
+              readOnly: true
+            {{- if .Values.server.inboxTokensSecret }}
+            - name: inbox-tokens
+              mountPath: /etc/inbox
+              readOnly: true
+            {{- end }}
+            {{- if $keys }}
+            {{- include "kagent-workflows.payloadKeysMount" . | nindent 12 }}
+            {{- end }}
+            {{- with $temporal }}{{ . | nindent 12 }}{{ end }}
+      volumes:
+        - name: response-signing
+          secret:
+            secretName: {{ required "responseSigning.secret is required: the inbox signs every answer with its key" .Values.responseSigning.secret }}
+            items:
+              - key: key.pem
+                path: key.pem
+        {{- if .Values.server.inboxTokensSecret }}
+        - name: inbox-tokens
+          secret:
+            secretName: {{ .Values.server.inboxTokensSecret }}
+        {{- end }}
+        {{- if $keys }}
+        {{- include "kagent-workflows.payloadKeysVolume" . | nindent 8 }}
+        {{- end }}
+        {{- with include "kagent-workflows.temporalVolumes" (dict "root" $ "name" "server") | trim }}{{ . | nindent 8 }}{{ end }}
+---
+{{ include "kagent-workflows.service" (dict "root" $ "name" "server") }}
+{{- end }}

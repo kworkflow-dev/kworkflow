@@ -1,0 +1,13 @@
+# Settings for lychee, which checks the links in every Markdown file. CI runs it offline on
+# every pull request (.github/workflows/links.yaml), and against external sites on a schedule.
+include_fragments = "full"
+
+# Resolves a root-relative link such as /docs/design.md from the working directory, which
+# must be the repository root. lychee reads this file from there too.
+root_dir = "."
+
+# hidden makes lychee read .github. A local checkout's .claude directory holds other
+# worktrees, so lychee skips it. docs/api-reference.md is generated, and lychee reads the
+# CRD validation patterns in its tables as links.
+hidden = true
+exclude_path = ['(^|/)\.claude/', '(^|/)docs/api-reference\.md$']

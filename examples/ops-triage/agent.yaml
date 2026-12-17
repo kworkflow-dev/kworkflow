@@ -1,0 +1,45 @@
+# The Harness is the runtime. Point workerPoolRef at the WorkerPool the kagent chart
+# created and snapshotPolicy.location at your snapshot bucket.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: incident-manager
+  namespace: kagent
+spec:
+  kagent: {}
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://your-bucket/kagent
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: incident-manager
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: default-model-config
+      description: Owns a firing alert end to end. Triages it and names who owns the fix.
+      systemPrompt: >-
+        You are the incident manager for a Kubernetes cluster. You own each alert you are
+        given from the moment it fires until it resolves. Read the alert from the data
+        part, then read the cluster to find the likely cause. Change nothing. Reply with
+        one JSON object and nothing else, with the keys "cause" (one sentence),
+        "evidence" (a list of short facts you read), "suggestedFix" (one sentence) and
+        "owner" (the agent or team you believe owns the fix, such as the team in the
+        alert's labels).
+      # Read tools only. kagent's tool server runs every tool under one ServiceAccount, so
+      # this list limits what the agent asks for, not what it could do. For a strictly
+      # read-only agent, give it a tool server of its own bound to the view ClusterRole.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: kagent-tool-server
+            tools: [k8s_get_resources, k8s_describe_resource, k8s_get_events, k8s_get_pod_logs]
+  harnessRef:
+    name: incident-manager

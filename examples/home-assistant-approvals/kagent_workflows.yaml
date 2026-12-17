@@ -1,0 +1,77 @@
+# A Home Assistant package: approvals for kagent-workflows on the companion app.
+# Save as /config/packages/kagent_workflows.yaml, with packages enabled in configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+# and these entries in /config/secrets.yaml:
+#   kw_notify_webhook_id: <a long random string, also the end of the worker's notify URL>
+#   kw_inbox_bearer: "Bearer <an inbox token from the inbox-tokens Secret>"
+# Replace mobile_app_phone with your phone's notify service.
+
+rest_command:
+  kw_respond:
+    url: http://kagent-workflows-server.kagent-workflows.svc.cluster.local:8080/v1/tasks/respond
+    method: POST
+    headers:
+      authorization: !secret kw_inbox_bearer
+    content_type: application/json
+    payload: >-
+      {"id": {{ task | to_json }}, "approved": {{ (decision == 'approve') | to_json }},
+       "reason": "answered in the Home Assistant app"}
+
+automation:
+  # The worker posts each new human task here. Approvals get buttons. Questions need the
+  # inbox, so they only say where to go.
+  - id: kw_task_to_phone
+    alias: kagent-workflows task to phone
+    mode: parallel
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret kw_notify_webhook_id
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - choose:
+          - conditions: "{{ trigger.json.kind in ['approval', 'tool_approval'] }}"
+            sequence:
+              - action: notify.mobile_app_phone
+                data:
+                  title: "{{ trigger.json.workflow }}: {{ trigger.json.step }}"
+                  message: "{{ trigger.json.text }}"
+                  data:
+                    actions:
+                      - action: "KW_APPROVE:{{ trigger.json.task }}"
+                        title: Approve
+                        authenticationRequired: true
+                      - action: "KW_REJECT:{{ trigger.json.task }}"
+                        title: Reject
+        default:
+          - action: notify.mobile_app_phone
+            data:
+              title: "{{ trigger.json.workflow }}: {{ trigger.json.step }}"
+              message: "{{ trigger.json.text }}"
+              data:
+
+  # A button tap answers the task through the inbox. The task stays open in
+  # kagent-workflows until this succeeds, so a tap lost to an HA restart costs nothing.
+  - id: kw_task_answer
+    alias: kagent-workflows answer from phone
+    mode: parallel
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+    conditions:
+      - "{{ trigger.event.data.action.startswith('KW_') }}"
+    actions:
+      - action: rest_command.kw_respond
+        data:
+          task: "{{ trigger.event.data.action.split(':', 1)[1] }}"
+          decision: "{{ 'approve' if trigger.event.data.action.startswith('KW_APPROVE:') else 'reject' }}"
+        response_variable: answer
+      - if: "{{ answer.status != 200 }}"
+        then:
+          - action: notify.mobile_app_phone
+            data:
+              title: kagent-workflows
+              message: >-
+                Not recorded (HTTP {{ answer.status }}). 409 means someone already decided;
+                otherwise answer in the inbox.

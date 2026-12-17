@@ -1,0 +1,49 @@
+# Examples
+
+Each directory is one scenario, with every object it needs from the MCP server to the
+`WorkflowTrigger`. The files apply as is once you fill in the values the scenario's README
+lists.
+
+| Scenario | Trigger | MCP server | Shows |
+|---|---|---|---|
+| [`pr-review`](pr-review/) | GitHub webhook | GitHub's hosted server, read-only, limited to `pull_request_read` and `get_file_contents` | An agent bound to two tools, a question policy and an approval step. `ci.yaml` also waits for GitHub Actions on the head commit with a `waitEvent` step |
+| [`alert-remediation`](alert-remediation/) | A CloudEvent on a `direct` source | kagent's built-in tool server | A tool that changes the cluster, approved call by call in the inbox |
+| [`ops-triage`](ops-triage/) | Prometheus Alertmanager webhook | kagent's built-in tool server, read tools only | An incident-manager agent that triages an alert group and names its owner, with the alert in `data`, then a `waitEvent` for the group to resolve |
+| [`cluster-digest`](cluster-digest/) | Cron schedule | Grafana's `mcp-grafana`, installed with its chart, plus kagent's built-in tools | Two agents in sequence, the second reading the first's output from `data` |
+| [`cost-review`](cost-review/) | Cron schedule | Vantage's hosted server, one read tool | An external MCP server with a token in a Secret, a threshold that CEL checks on the agent's JSON reply, and a finance sign-off that records a rejection without failing the run |
+| [`order-approval`](order-approval/) | JetStream or Kafka message | none | An approval with no agent, with redelivery and a dead-letter subject or topic |
+| [`home-assistant-approvals`](home-assistant-approvals/) | Any human task | none | A Home Assistant package that sends tasks to the companion app and answers approvals from its buttons through the inbox |
+| [`release-review`](release-review/) | A CloudEvent on a `direct` source | GitHub's hosted server, from `pr-review` | A `forEach` over a release's pull requests: a review, an approval and a CI wait per item, five at a time, then notes from every result |
+| [`agentevals-regression`](agentevals-regression/) | Cron schedule | kagent's built-in tool server, read tools only | An agent step scored in agentevals against a golden EvalSet. A scorer built from this directory sends the verdict to a `direct` source with its ServiceAccount token, and a `waitEvent` alerts on-call unless it passed |
+| [`agent-authoring`](agent-authoring/) | A person's request to an agent | The kagent-workflows authoring server | An agent that writes a `Workflow` and `WorkflowTrigger`, which go live after an inbox approval or a merged pull request |
+| [`web-research`](web-research/) | A CloudEvent on a `direct` source | Microsoft's Playwright MCP in the cluster, driving a browserless Chromium, behind agentgateway | An agent that browses the public web and replies with a summary and citations as JSON. agentgateway limits its tools and URLs, NetworkPolicies keep the browser off the cluster's network, and runs go one at a time |
+| [`temporal-network-policy`](temporal-network-policy/) | none | none | A NetworkPolicy that admits only kagent-workflows and Temporal's own services to Temporal's frontend, so other pods can't poll the worker's task queue |
+
+## What every scenario needs
+
+- kagent `v1.0.1`, installed with Helm as release `kagent` in namespace `kagent`. Its chart
+  creates the `default-model-config` ModelConfig, the `kagent-default` WorkerPool and the
+  `kagent-tool-server` RemoteMCPServer that the agents use. To list them, run
+  `kubectl -n kagent get modelconfigs,workerpools,remotemcpservers`.
+- kagent-workflows, installed from [the chart](../charts/kagent-workflows) with `kagent` in
+  `server.namespaces`.
+- Inbox users and groups that match the `humanPolicies` of the workflow you apply, from an
+  `inbox-tokens` Secret or from OIDC with `server.oidc`. The installation section of the
+  repository README shows the Secret's format, and [tenancy](../docs/tenancy.md#people)
+  covers OIDC sign-in.
+
+In each `Harness`, set `substrate.workerPoolRef.name` to the WorkerPool the kagent chart
+created and `substrate.snapshotPolicy.location` to your snapshot bucket.
+
+## How the pieces connect
+
+A `RemoteMCPServer` names an MCP endpoint and the Secret that holds its credential. kagent's
+egress gateway adds the credential to each request, so the agent never sees it. An `Agent`
+binds to a server with `tools`, which lists the tool names it may call. A binding with
+`requireApproval: true` pauses before each call to its tools. The engine relays that pause
+to the inbox as a `tool_approval` task for the step's `policy`, with the tool name and
+arguments. A `Workflow` step names the agent and the message. An `EventSource` or a
+`schedule` on the `WorkflowTrigger` starts the run.
+
+Apply the files in the order each README lists. The kagent-workflows objects can go in any order,
+because the controller recompiles a trigger when its workflow appears.

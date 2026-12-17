@@ -1,0 +1,281 @@
+package authoring_test
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+
+	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/jayaras/kagent-workflows/internal/authoring"
+	"github.com/jayaras/kagent-workflows/internal/fakegithub"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+)
+
+const (
+	watchFile   = "clusters/production/workflows/jira-dashboard-watch.yaml"
+	watchBranch = "kagent-workflows/assistant/jira-dashboard-watch"
+)
+
+func tools(t *testing.T, srv *authoring.Server) []string {
+	t.Helper()
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+	res, err := connect(t, web.URL, "assistant-token").ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func TestEachModeOffersOnlyItsLandingTool(t *testing.T) {
+	direct := authoring.NewDirect(nil, nil, testNS, ir.Policy{}, nil, nil, 0, slog.Default())
+	require.Equal(t, []string{"applyTool", "applyWorkflow", "compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns"}, tools(t, direct))
+	gitops, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.Default())
+	require.NoError(t, err)
+	require.Equal(t, []string{"compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "proposeTool", "proposeWorkflow"}, tools(t, gitops))
+}
+
+// readWatch decodes the file GitOps mode wrote.
+func readWatch(t *testing.T, content string) (v1alpha1.Workflow, v1alpha1.WorkflowTrigger) {
+	t.Helper()
+	docs := strings.Split(content, "---\n")
+	require.Len(t, docs, 2)
+	var wf v1alpha1.Workflow
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, yaml.UnmarshalStrict([]byte(docs[0]), &wf))
+	require.NoError(t, yaml.UnmarshalStrict([]byte(docs[1]), &trig))
+	return wf, trig
+}
+
+// The authoring server in GitOps mode against an in-memory GitHub, driven through the MCP
+// SDK's client.
+func TestGitOpsMode(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token-1")
+	gh := httptest.NewServer(repo)
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token-1\n"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, noRuns{}, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	tokens := authoring.Tokens{"assistant-token": "assistant", "intruder-token": "intruder"}
+	web := httptest.NewServer(srv.Handler(tokens.Verify))
+	t.Cleanup(web.Close)
+	assistant := connect(t, web.URL, "assistant-token")
+	intruder := connect(t, web.URL, "intruder-token")
+	propose := func(cs *mcp.ClientSession, yaml string) (authoring.Receipt, string) {
+		return call(t, cs, "proposeWorkflow", map[string]any{"yaml": yaml})
+	}
+
+	t.Run("a rejected compile opens no pull request", func(t *testing.T) {
+		_, msg := propose(assistant, strings.Replace(watch, "*/10 * * * *", "every ten minutes", 1))
+		require.Contains(t, msg, "cron")
+		require.Empty(t, repo.Pulls())
+		require.Equal(t, []string{"main"}, repo.Branches())
+	})
+	t.Run("a name that is not a watch's file in the directory opens no pull request and writes nothing", func(t *testing.T) {
+		for _, name := range []string{"../../../../.github/workflows/pwn", "kustomization", "Bad_Name", "sub/x"} {
+			_, msg := propose(assistant, strings.ReplaceAll(watch, "jira-dashboard-watch", name))
+			require.Contains(t, msg, fmt.Sprintf("name %q", name))
+			require.Empty(t, repo.Pulls(), name)
+			require.Equal(t, []string{"main"}, repo.Branches(), name)
+			require.Empty(t, repo.Files("main"), name)
+		}
+	})
+	t.Run("compile reports the digest and writes nothing", func(t *testing.T) {
+		r, _ := call(t, assistant, "compileWorkflow", map[string]any{"yaml": watch})
+		require.True(t, strings.HasPrefix(r.Digest, "sha256:"))
+		require.Equal(t, []string{"main"}, repo.Branches())
+	})
+	t.Run("propose writes the watch on a branch under the agent's label and opens a pull request", func(t *testing.T) {
+		r, msg := propose(assistant, watch)
+		require.Empty(t, msg)
+		require.Equal(t, authoring.StateProposed, r.State)
+		require.Equal(t, "https://github.com/example/gitops/pull/1", r.PullRequest)
+		require.Equal(t, []fakegithub.Pull{{Number: 1, Title: "Add watch jira-dashboard-watch for agent assistant", Head: watchBranch, Base: "main", Open: true,
+			Body: "The agent `assistant` proposed this through the kagent-workflows authoring server. Merging it lands the change; closing it drops the proposal."}}, repo.Pulls())
+		_, onMain := repo.File("main", watchFile)
+		require.False(t, onMain, "nothing lands before the merge")
+		content, ok := repo.File(watchBranch, watchFile)
+		require.True(t, ok)
+		wf, trig := readWatch(t, content)
+		require.Equal(t, "assistant", wf.Labels[authoring.AuthoredBy], "the YAML said someone-else")
+		require.Equal(t, "assistant", trig.Labels[authoring.AuthoredBy])
+		require.Equal(t, testNS, wf.Namespace)
+		require.Equal(t, "Workflow", wf.Kind)
+		require.False(t, trig.Spec.Suspend, "the merge is the gate, so a merged trigger runs")
+		mine := list(t, assistant)
+		require.Equal(t, []authoring.Receipt{{Name: "jira-dashboard-watch", State: authoring.StateProposed, PullRequest: r.PullRequest, Detail: "Add watch jira-dashboard-watch for agent assistant"}}, mine.Items)
+	})
+	t.Run("proposing again updates the same pull request", func(t *testing.T) {
+		r, _ := propose(assistant, strings.Replace(watch, "*/10", "*/5", 1))
+		require.Equal(t, "https://github.com/example/gitops/pull/1", r.PullRequest)
+		require.Len(t, repo.Pulls(), 1)
+		content, _ := repo.File(watchBranch, watchFile)
+		require.Contains(t, content, "*/5 * * * *")
+	})
+	t.Run("a merged watch lists as merged, and proposing it unchanged opens nothing", func(t *testing.T) {
+		require.NoError(t, repo.Merge(1))
+		mine := list(t, assistant)
+		require.Len(t, mine.Items, 1)
+		require.Equal(t, authoring.StateMerged, mine.Items[0].State)
+		require.True(t, strings.HasPrefix(mine.Items[0].Digest, "sha256:"))
+		r, _ := propose(assistant, strings.Replace(watch, "*/10", "*/5", 1))
+		require.Equal(t, authoring.Receipt{Name: "jira-dashboard-watch", Digest: mine.Items[0].Digest, State: authoring.StateMerged, Detail: "unchanged"}, r)
+		require.Len(t, repo.Pulls(), 1)
+	})
+	t.Run("listRuns reads only a merged watch the agent authored", func(t *testing.T) {
+		got, _, msg := listRuns(t, assistant, map[string]any{"name": "jira-dashboard-watch"})
+		require.Empty(t, msg)
+		require.Equal(t, authoring.Runs{Runs: []authoring.Run{}}, got)
+		_, _, msg = listRuns(t, intruder, map[string]any{"name": "jira-dashboard-watch"})
+		require.Contains(t, msg, "was not authored by you")
+		_, _, msg = listRuns(t, assistant, map[string]any{"name": "never-proposed"})
+		require.Contains(t, msg, "nothing named")
+	})
+	t.Run("proposing the merged file while a change is open closes that pull request", func(t *testing.T) {
+		r, _ := propose(assistant, watch)
+		require.Equal(t, "https://github.com/example/gitops/pull/2", r.PullRequest)
+		r, _ = propose(assistant, strings.Replace(watch, "*/10", "*/5", 1))
+		require.Equal(t, authoring.StateMerged, r.State)
+		require.Equal(t, "https://github.com/example/gitops/pull/2", r.PullRequest)
+		require.False(t, repo.Pulls()[1].Open, "merging it would undo what the agent just asked for")
+		require.NotContains(t, repo.Branches(), watchBranch)
+	})
+	t.Run("another agent can neither take over nor delete it", func(t *testing.T) {
+		_, msg := propose(intruder, watch)
+		require.Contains(t, msg, "was not authored by you")
+		_, msg = call(t, intruder, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
+		require.Contains(t, msg, "was not authored by you")
+		require.Empty(t, list(t, intruder).Items)
+		require.Len(t, repo.Pulls(), 2)
+	})
+	t.Run("a name that is not an object name never reaches the repository", func(t *testing.T) {
+		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "../../../README"})
+		require.Contains(t, msg, `name "../../../README"`)
+	})
+	t.Run("delete opens a pull request that removes the file", func(t *testing.T) {
+		r, _ := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
+		require.Equal(t, authoring.StateProposed, r.State)
+		require.Equal(t, "https://github.com/example/gitops/pull/3", r.PullRequest)
+		require.Equal(t, "Delete watch jira-dashboard-watch for agent assistant", repo.Pulls()[2].Title)
+		_, onBranch := repo.File(watchBranch, watchFile)
+		require.False(t, onBranch)
+		require.Equal(t, authoring.StateProposed, list(t, assistant).Items[0].State)
+		require.NoError(t, repo.Merge(3))
+		_, onMain := repo.File("main", watchFile)
+		require.False(t, onMain)
+		require.Empty(t, list(t, assistant).Items)
+	})
+	t.Run("deleting a watch that was never merged closes its pull request and deletes its branch", func(t *testing.T) {
+		r, _ := propose(assistant, watch)
+		require.Equal(t, "https://github.com/example/gitops/pull/4", r.PullRequest)
+		r, _ = call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
+		require.Equal(t, authoring.StateDeleted, r.State)
+		require.False(t, repo.Pulls()[3].Open)
+		require.NotContains(t, repo.Branches(), watchBranch, "withdrawing a proposal deletes its branch")
+		require.Empty(t, list(t, assistant).Items)
+		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
+		require.Contains(t, msg, "nothing named")
+	})
+	t.Run("a rotated token takes effect without a restart", func(t *testing.T) {
+		repo.SetToken("token-2")
+		res, err := assistant.CallTool(t.Context(), &mcp.CallToolParams{Name: "listMine", Arguments: map[string]any{}})
+		require.NoError(t, err)
+		require.True(t, res.IsError, "GitHub refuses the old token")
+		require.NoError(t, os.WriteFile(tokenFile, []byte("token-2\n"), 0o600))
+		require.Empty(t, list(t, assistant).Items)
+	})
+}
+
+// Tools in GitOps mode: the same pull request flow as watches, under their own directory and
+// branches, so a tool and a watch may share a name.
+func TestGitOpsModeTools(t *testing.T) {
+	const toolFile, toolBranch = "workflows/tools/jira.yaml", "kagent-workflows-tools/assistant/jira"
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	gh := httptest.NewServer(repo)
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant", "intruder-token": "intruder"}.Verify))
+	t.Cleanup(web.Close)
+	assistant := connect(t, web.URL, "assistant-token")
+	intruder := connect(t, web.URL, "intruder-token")
+
+	t.Run("a tool the policy refuses opens no pull request", func(t *testing.T) {
+		for _, bad := range []string{strings.Replace(jiraTool, "mcp.example.com", "evil.example.com", 1), strings.Replace(jiraTool, "https://", "https://u:p@", 1)} {
+			_, msg := call(t, assistant, "proposeTool", map[string]any{"yaml": bad})
+			require.NotEmpty(t, msg)
+			require.Empty(t, repo.Pulls())
+			require.Equal(t, []string{"main"}, repo.Branches())
+		}
+	})
+	t.Run("propose writes the tool under the agent's label on its own branch and opens a pull request", func(t *testing.T) {
+		r, msg := call(t, assistant, "proposeTool", map[string]any{"yaml": jiraTool})
+		require.Empty(t, msg)
+		require.Equal(t, authoring.Receipt{Name: "jira", State: authoring.StateProposed, PullRequest: "https://github.com/example/gitops/pull/1", Detail: "it lands once a person merges the pull request"}, r)
+		require.Equal(t, "Add tool jira for agent assistant", repo.Pulls()[0].Title)
+		require.Equal(t, toolBranch, repo.Pulls()[0].Head)
+		content, ok := repo.File(toolBranch, toolFile)
+		require.True(t, ok)
+		var tool authoring.Tool
+		require.NoError(t, yaml.UnmarshalStrict([]byte(content), &tool))
+		require.Equal(t, "RemoteMCPServer", tool.Kind)
+		require.Equal(t, testNS, tool.Namespace)
+		require.Equal(t, map[string]string{authoring.AuthoredBy: "assistant"}, tool.Labels)
+		require.NotContains(t, content, "creationTimestamp")
+		mine := list(t, assistant)
+		require.Empty(t, mine.Items)
+		require.Equal(t, []authoring.Receipt{{Name: "jira", State: authoring.StateProposed, PullRequest: r.PullRequest, Detail: "Add tool jira for agent assistant"}}, mine.Tools)
+	})
+	t.Run("a watch of the same name is a different file", func(t *testing.T) {
+		r, _ := call(t, assistant, "proposeWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "jira")})
+		require.Equal(t, authoring.StateProposed, r.State)
+		require.Len(t, repo.Pulls(), 2)
+		mine := list(t, assistant)
+		require.Len(t, mine.Items, 1)
+		require.Len(t, mine.Tools, 1)
+	})
+	t.Run("a merged tool lists as merged, and another agent can neither take it over nor delete it", func(t *testing.T) {
+		require.NoError(t, repo.Merge(1))
+		require.Equal(t, authoring.StateMerged, list(t, assistant).Tools[0].State)
+		_, msg := call(t, intruder, "proposeTool", map[string]any{"yaml": jiraTool})
+		require.Contains(t, msg, "was not authored by you")
+		_, msg = call(t, intruder, "deleteTool", map[string]any{"name": "jira"})
+		require.Contains(t, msg, "was not authored by you")
+		require.Empty(t, list(t, intruder).Tools)
+	})
+	t.Run("deleteTool opens a pull request that removes the file", func(t *testing.T) {
+		r, _ := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
+		require.Equal(t, authoring.StateProposed, r.State)
+		require.Equal(t, "Delete tool jira for agent assistant", repo.Pulls()[2].Title)
+		require.NoError(t, repo.Merge(3))
+		_, onMain := repo.File("main", toolFile)
+		require.False(t, onMain)
+		require.Empty(t, list(t, assistant).Tools)
+	})
+}
+
+// A verifier that names no agent fails the call closed, before any tool runs. A tokens file
+// may map a token to "", which is a valid label value.
+func TestACallThatNamesNoAgentIsRefused(t *testing.T) {
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"anonymous-token": ""}.Verify))
+	t.Cleanup(web.Close)
+	_, msg := call(t, connect(t, web.URL, "anonymous-token"), "compileWorkflow", map[string]any{"yaml": watch})
+	require.Contains(t, msg, "no authenticated agent")
+}

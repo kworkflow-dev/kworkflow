@@ -1,0 +1,17 @@
+# Values for the grafana-mcp chart from https://grafana-community.github.io/helm-charts,
+# version 0.34.0 (mcp-grafana 2.2.0). The README has the install command.
+grafana:
+  url: http://grafana.monitoring.svc:3000
+  apiKeySecret:
+    name: grafana-mcp-auth
+    key: grafana-token
+serverAuth:
+  tokenSecret:
+    name: grafana-mcp-auth
+    key: server-token
+disableWrite: true
+# The image starts in SSE mode. The last --transport wins. The server rejects a Host
+# header outside --allowed-hosts, and kagent calls it by its Service name.
+extraArgs:
+  - --transport=streamable-http
+  - --allowed-hosts=grafana-mcp.kagent.svc.cluster.local:8000

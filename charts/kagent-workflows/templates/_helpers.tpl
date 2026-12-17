@@ -1,0 +1,289 @@
+{{- define "kagent-workflows.labels" -}}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+app.kubernetes.io/name: kagent-workflows
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{- define "kagent-workflows.pairs" -}}
+{{- $pairs := list -}}
+{{- range $k, $v := . -}}
+{{- $pairs = append $pairs (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- join "," $pairs -}}
+{{- end }}
+
+{{- define "kagent-workflows.selectorLabels" -}}
+app.kubernetes.io/name: kagent-workflows
+app.kubernetes.io/component: {{ . }}
+{{- end }}
+
+{{/* A process's ServiceAccount. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.serviceAccount" -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "kagent-workflows.labels" .root | nindent 4 }}
+{{- with .root.Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{/* The Service in front of a process's http port. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.service" -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .root.Release.Name }}-{{ .name }}
+  labels:
+    {{- include "kagent-workflows.labels" .root | nindent 4 }}
+spec:
+  selector:
+    {{- include "kagent-workflows.selectorLabels" .name | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}
+
+{{/* The pod fields every process shares. */}}
+{{- define "kagent-workflows.podFields" -}}
+{{- with .Values.nodeSelector -}}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{ end -}}
+securityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+{{- end }}
+
+{{/* The container fields every process shares. Takes (dict "root" $ "name" <process>), where
+<process> also names the values key with its resources, and an optional "args" to run instead. */}}
+{{- define "kagent-workflows.container" -}}
+image: {{ .root.Values.image.repository }}:{{ .root.Values.image.tag | default .root.Chart.AppVersion }}
+args: [{{ .args | default .name }}]
+livenessProbe:
+  httpGet: {path: /healthz, port: metrics}
+readinessProbe:
+  httpGet: {path: /readyz, port: metrics}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+resources:
+  {{- toYaml (index .root.Values .name).resources | nindent 2 }}
+{{- end }}
+
+{{/* A process's key in temporal.tls.clientSecrets. Takes the process name. */}}
+{{- define "kagent-workflows.clientSecretsKey" -}}
+{{- get (dict "authoring-gitops" "authoringGitops") . | default . }}
+{{- end }}
+
+{{/* The Secret a process presents as its Temporal client certificate, or nothing. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.temporalClientSecret" -}}
+{{- $tls := .root.Values.temporal.tls }}
+{{- $own := index $tls.clientSecrets (include "kagent-workflows.clientSecretsKey" .name) }}
+{{- if $own }}{{ $own }}
+{{- else if $tls.certManager.issuerRef.name }}{{ .root.Release.Name }}-{{ .name }}-temporal-client
+{{- else }}{{ $tls.clientSecret }}
+{{- end }}
+{{- end }}
+
+{{/* The URI SAN that names a process to Temporal: its ServiceAccount as a SPIFFE ID. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.spiffeID" -}}
+spiffe://{{ .root.Values.temporal.tls.trustDomain }}/ns/{{ .root.Release.Namespace }}/sa/{{ .root.Release.Name }}-{{ .name }}
+{{- end }}
+
+{{/* Where the processes dial Temporal: the proxy when it's on, else the frontend. Takes $. */}}
+{{- define "kagent-workflows.temporalAddress" -}}
+{{- if .Values.temporal.proxy.enabled }}{{ .Release.Name }}-temporal-proxy.{{ .Release.Namespace }}.svc:7233
+{{- else }}{{ .Values.temporal.address }}
+{{- end }}
+{{- end }}
+
+{{/* How a process reaches Temporal, in the variables Temporal's SDKs and its Worker Controller read. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.temporalEnv" -}}
+- name: TEMPORAL_ADDRESS
+  value: {{ include "kagent-workflows.temporalAddress" .root | quote }}
+{{- $tls := .root.Values.temporal.tls }}
+{{- if .root.Values.temporal.proxy.enabled }}
+- name: TEMPORAL_TLS_SERVER_CA_CERT_PATH
+  value: /etc/temporal-client/ca.crt
+{{- else }}
+{{- if $tls.enabled }}
+- name: TEMPORAL_TLS
+  value: "true"
+{{- end }}
+{{- with $tls.serverName }}
+- name: TEMPORAL_TLS_SERVER_NAME
+  value: {{ . | quote }}
+{{- end }}
+{{- if $tls.caSecret }}
+- name: TEMPORAL_TLS_SERVER_CA_CERT_PATH
+  value: /etc/temporal-ca/ca.crt
+{{- end }}
+{{- end }}
+{{- if include "kagent-workflows.temporalClientSecret" . }}
+- name: TEMPORAL_TLS_CLIENT_CERT_PATH
+  value: /etc/temporal-client/tls.crt
+- name: TEMPORAL_TLS_CLIENT_KEY_PATH
+  value: /etc/temporal-client/tls.key
+{{- end }}
+{{- with .root.Values.temporal.apiKey.secret }}
+- name: TEMPORAL_API_KEY
+  valueFrom:
+    secretKeyRef: {name: {{ . | quote }}, key: {{ $.root.Values.temporal.apiKey.key | quote }}}
+{{- end }}
+{{- end }}
+
+{{/* The Worker Controller mounts its own Secrets as temporal-tls and temporal-tls-ca, so these names differ. Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.temporalMounts" -}}
+{{- if and .root.Values.temporal.tls.caSecret (not .root.Values.temporal.proxy.enabled) }}
+- name: temporal-ca
+  mountPath: /etc/temporal-ca
+  readOnly: true
+{{- end }}
+{{- if include "kagent-workflows.temporalClientSecret" . }}
+- name: temporal-client
+  mountPath: /etc/temporal-client
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{/* The CA volume holds only ca.crt, because caSecret may be the worker's client Secret. */}}
+{{- define "kagent-workflows.temporalVolumes" -}}
+{{- if and .root.Values.temporal.tls.caSecret (not .root.Values.temporal.proxy.enabled) }}
+- name: temporal-ca
+  secret:
+    secretName: {{ .root.Values.temporal.tls.caSecret }}
+    items:
+      - key: ca.crt
+        path: ca.crt
+{{- end }}
+{{- with include "kagent-workflows.temporalClientSecret" . }}
+- name: temporal-client
+  secret:
+    secretName: {{ . }}
+{{- end }}
+{{- end }}
+
+{{/* Takes (dict "root" $ "name" <process>). */}}
+{{- define "kagent-workflows.env" -}}
+{{ include "kagent-workflows.temporalEnv" . }}
+{{- $values := .root.Values }}
+{{- with $values.otlpEndpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- $storage := $values.externalStorage }}
+{{- if $storage.bucket }}
+- name: EXTERNAL_STORAGE_BUCKET
+  value: {{ $storage.bucket | quote }}
+- name: EXTERNAL_STORAGE_THRESHOLD
+  value: {{ int $storage.threshold | quote }}
+- name: EXTERNAL_STORAGE_PATH_STYLE
+  value: {{ $storage.pathStyle | quote }}
+- name: AWS_REGION
+  value: {{ $storage.region | quote }}
+{{- with $storage.endpoint }}
+- name: AWS_ENDPOINT_URL_S3
+  value: {{ . | quote }}
+{{- end }}
+{{- with $storage.credentials.secret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef: {name: {{ . | quote }}, key: {{ $storage.credentials.accessKeyIdKey | quote }}}
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef: {name: {{ . | quote }}, key: {{ $storage.credentials.secretAccessKeyKey | quote }}}
+{{- end }}
+{{- end }}
+{{- if $values.payloadEncryption.keysSecret }}
+- name: PAYLOAD_KEYS_DIR
+  value: /etc/payload-keys
+{{- end }}
+{{- end }}
+
+{{/* The key ring mount and volume, for every process that gets kagent-workflows.env. */}}
+{{- define "kagent-workflows.payloadKeysMount" -}}
+- name: payload-keys
+  mountPath: /etc/payload-keys
+  readOnly: true
+{{- end }}
+
+{{- define "kagent-workflows.payloadKeysVolume" -}}
+- name: payload-keys
+  secret:
+    secretName: {{ .Values.payloadEncryption.keysSecret }}
+{{- end }}
+
+{{/* A users and groups list as the flags take it: users=a,b,groups=x. */}}
+{{- define "kagent-workflows.people" -}}
+{{- $parts := list }}
+{{- with .users }}
+{{- $parts = append $parts (printf "users=%s" (join "," .)) }}
+{{- end }}
+{{- with .groups }}
+{{- $parts = append $parts (printf "groups=%s" (join "," .)) }}
+{{- end }}
+{{- join "," $parts }}
+{{- end }}
+
+{{/* How an authoring server learns which agent called, shared by both modes. */}}
+{{- define "kagent-workflows.authoring.identityCheck" -}}
+{{- $identity := .Values.authoring.identity }}
+{{- if eq (not $identity.agentTokensSecret) (not $identity.actorJwt.issuer) }}
+{{- fail "set exactly one of authoring.identity.agentTokensSecret and authoring.identity.actorJwt.issuer" }}
+{{- end }}
+{{- end }}
+
+{{- define "kagent-workflows.authoring.identityEnv" -}}
+{{- $identity := .Values.authoring.identity }}
+{{- if $identity.agentTokensSecret -}}
+- name: AGENT_TOKENS_FILE
+  value: /etc/agent-tokens/tokens.json
+{{- else -}}
+- name: ACTOR_JWT_ISSUER
+  value: {{ $identity.actorJwt.issuer | quote }}
+- name: ACTOR_JWT_CA_FILE
+  value: /run/substrate-servicedns/trust-bundle.pem
+- name: KAGENT_GRPC_ADDR
+  value: {{ .Values.kagent.grpcAddress | quote }}
+{{- end }}
+{{- end }}
+
+{{- define "kagent-workflows.authoring.identityMount" -}}
+{{- if .Values.authoring.identity.agentTokensSecret -}}
+- name: agent-tokens
+  mountPath: /etc/agent-tokens
+  readOnly: true
+{{- else -}}
+- name: trust-bundle
+  mountPath: /run/substrate-servicedns
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "kagent-workflows.authoring.identityVolume" -}}
+{{- if .Values.authoring.identity.agentTokensSecret -}}
+- name: agent-tokens
+  secret:
+    secretName: {{ .Values.authoring.identity.agentTokensSecret }}
+{{- else -}}
+- name: trust-bundle
+  projected:
+    sources:
+      - clusterTrustBundle:
+          signerName: servicedns.podcert.ate.dev/identity
+          labelSelector:
+            matchLabels:
+              podcert.ate.dev/canarying: live
+          path: trust-bundle.pem
+{{- end }}
+{{- end }}

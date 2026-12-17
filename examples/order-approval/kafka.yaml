@@ -1,0 +1,39 @@
+# The same approval for orders on the orders.created Kafka topic. The server commits a
+# message's offset once the run has durably started, retries it after a failure, and sends
+# a message it can't handle to orders.dead with a kw-error header.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: orders-kafka
+  namespace: kagent
+spec:
+  kafka:
+    brokers: [kafka.kafka.svc:9092]
+    topic: orders.created
+    # The consumer group whose committed offsets the server resumes from.
+    group: kagent-workflows
+    maxDeliver: 5
+    deadLetterTopic: orders.dead
+    # A Secret with keys username and password, for SCRAM-SHA-512 unless saslMechanism says
+    # otherwise, and the annotation kworkflow.dev/event-sources: orders-kafka.
+    # credentialsRef:
+    #   name: kafka-orders
+    # tls: true
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: large-orders-kafka
+  namespace: kagent
+spec:
+  workflowRef:
+    name: order-approval
+  sources:
+    - eventSourceRef:
+        name: orders-kafka
+  # A message that isn't a CloudEvent has type and source <topic>, and its JSON body is
+  # event.data. JSON numbers are doubles.
+  filter: event.type == 'orders.created' && event.data.total > 1000.0
+  input:
+    order: ${{ event.data.id }}
+    total: ${{ event.data.total }}

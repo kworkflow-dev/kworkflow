@@ -1,0 +1,127 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/operatorservice/v1"
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/jayaras/kagent-workflows/internal/kagent"
+)
+
+// Search attributes on every HumanTask the engine starts, so the inbox lists and counts
+// tasks from Temporal's visibility store without querying each one. A run waiting in a
+// waitEvent step sets KwStep, KwKind, KwDeadline and KwWaitKey, and a mailbox KwNamespace.
+var (
+	namespaceKey = temporal.NewSearchAttributeKeyKeyword("KwNamespace")
+	workflowKey  = temporal.NewSearchAttributeKeyKeyword("KwWorkflow")
+	stepKey      = temporal.NewSearchAttributeKeyKeyword("KwStep")
+	kindKey      = temporal.NewSearchAttributeKeyKeyword("KwKind")
+	// AssigneesKey holds Assignees of the task's policy.
+	AssigneesKey = temporal.NewSearchAttributeKeyKeywordList("KwAssignees")
+	// DeadlineKey is unset on a task without a deadline.
+	DeadlineKey = temporal.NewSearchAttributeKeyTime("KwDeadline")
+	// WaitKey is the mailbox ID of the wait a run is in.
+	WaitKey = temporal.NewSearchAttributeKeyKeyword("KwWaitKey")
+)
+
+// SearchAttributes are the custom search attributes a namespace needs for the engine.
+var SearchAttributes = []temporal.SearchAttributeKey{namespaceKey, workflowKey, stepKey, kindKey, AssigneesKey, DeadlineKey, WaitKey}
+
+// TaskMemoField is the memo field that holds a HumanTask's TaskMemo.
+const TaskMemoField = "task"
+
+// TaskMemo is what the inbox needs of a task, stored in the task's memo so a list call
+// returns it.
+type TaskMemo struct {
+	TaskSummary
+	Initiator        string `json:"initiator,omitempty"`
+	InitiatorSystem  string `json:"initiatorSystem,omitempty"`
+	ExcludeInitiator bool   `json:"excludeInitiator,omitempty"`
+}
+
+// TaskSummary is what a responder sees of a task, in the inbox's wire order.
+type TaskSummary struct {
+	Kind       string            `json:"kind"`
+	Title      string            `json:"title"`
+	Namespace  string            `json:"namespace"`
+	Workflow   string            `json:"workflow"`
+	Step       string            `json:"step"`
+	Item       *int              `json:"item,omitempty"`
+	Questions  []kagent.Question `json:"questions,omitempty"`
+	Tools      []kagent.Tool     `json:"tools,omitempty"`
+	CreatedAt  time.Time         `json:"createdAt"`
+	DeadlineAt *time.Time        `json:"deadlineAt,omitempty"`
+}
+
+// Assignees are the KwAssignees terms for users and groups.
+func Assignees(users, groups []string) []string {
+	terms := make([]string, 0, len(users)+len(groups))
+	for _, u := range users {
+		terms = append(terms, "user:"+u)
+	}
+	for _, g := range groups {
+		terms = append(terms, "group:"+g)
+	}
+	return terms
+}
+
+// humanTaskVisibility is the memo and search attributes of a task started at now.
+func humanTaskVisibility(in TaskInput, now time.Time) (map[string]any, temporal.SearchAttributes) {
+	memo := TaskMemo{
+		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title,
+		Questions: in.Questions, Tools: in.Tools, CreatedAt: now,
+		Initiator: in.Initiator, InitiatorSystem: in.InitiatorSystem, ExcludeInitiator: in.Policy.ExcludeInitiator,
+	}
+	attrs := []temporal.SearchAttributeUpdate{
+		namespaceKey.ValueSet(in.Namespace),
+		workflowKey.ValueSet(in.Workflow),
+		stepKey.ValueSet(in.Step),
+		kindKey.ValueSet(in.Kind),
+		AssigneesKey.ValueSet(Assignees(in.Policy.Users, in.Policy.Groups)),
+	}
+	if !in.DeadlineAt.IsZero() {
+		memo.DeadlineAt = &in.DeadlineAt
+		attrs = append(attrs, DeadlineKey.ValueSet(in.DeadlineAt))
+	}
+	return map[string]any{TaskMemoField: memo}, temporal.NewSearchAttributes(attrs...)
+}
+
+// RegisterSearchAttributes adds the SearchAttributes a namespace lacks. One that exists
+// with another type is an error, because tasks could not be started with it.
+func RegisterSearchAttributes(ctx context.Context, ops operatorservice.OperatorServiceClient, namespace string) error {
+	missing, err := missingSearchAttributes(ctx, ops, namespace)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	_, err = ops.AddSearchAttributes(ctx, &operatorservice.AddSearchAttributesRequest{Namespace: namespace, SearchAttributes: missing})
+	if err == nil {
+		return nil
+	}
+	// Worker pods that start together race to add them, and Temporal can refuse the loser.
+	if missing, listErr := missingSearchAttributes(ctx, ops, namespace); listErr == nil && len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("add search attributes: %w", err)
+}
+
+// missingSearchAttributes returns the SearchAttributes namespace lacks, by type.
+func missingSearchAttributes(ctx context.Context, ops operatorservice.OperatorServiceClient, namespace string) (map[string]enumspb.IndexedValueType, error) {
+	have, err := ops.ListSearchAttributes(ctx, &operatorservice.ListSearchAttributesRequest{Namespace: namespace})
+	if err != nil {
+		return nil, fmt.Errorf("list search attributes: %w", err)
+	}
+	missing := map[string]enumspb.IndexedValueType{}
+	for _, key := range SearchAttributes {
+		t, ok := have.CustomAttributes[key.GetName()]
+		if !ok {
+			missing[key.GetName()] = key.GetValueType()
+		} else if t != key.GetValueType() {
+			return nil, fmt.Errorf("search attribute %s is %s, want %s", key.GetName(), t, key.GetValueType())
+		}
+	}
+	return missing, nil
+}

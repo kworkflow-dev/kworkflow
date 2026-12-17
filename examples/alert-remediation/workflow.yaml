@@ -1,0 +1,60 @@
+# A firing alert, posted as a CloudEvent with a bearer token, starts a run. The sre agent
+# investigates and may ask to restart the workload. That call waits in the inbox for
+# someone in the oncall policy.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: alerts
+  namespace: kagent
+spec:
+  direct:
+    secretRef:
+      name: alert-token
+      keys: [current]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: alert-remediation
+  namespace: kagent
+spec:
+  humanPolicies:
+    oncall:
+      groups: [sre]
+      # A tool approval nobody answers in time is a no, and the agent carries on.
+      deadline: 1h
+  steps:
+    - name: remediate
+      timeout: 2h
+      agent:
+        agentRef:
+          name: sre
+        message: >-
+          Alert ${{ input.alertname }} is firing for ${{ input.workload }} in namespace
+          ${{ input.namespace }}. Find the cause. If a rollout restart is the right fix,
+          restart it. Otherwise change nothing. End with a short report.
+        # The alert's free text is untrusted, so it travels in data, apart from the prompt.
+        data:
+          summary: ${{ input.summary }}
+        # Questions and tool approvals from this step go to the oncall policy.
+        policy: oncall
+  output:
+    report: ${{ steps.remediate.output.text }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: firing-alerts
+  namespace: kagent
+spec:
+  workflowRef:
+    name: alert-remediation
+  sources:
+    - eventSourceRef:
+        name: alerts
+  filter: event.type == 'alert.firing'
+  input:
+    alertname: ${{ event.data.alertname }}
+    namespace: ${{ event.data.namespace }}
+    workload: ${{ event.data.workload }}
+    summary: ${{ event.data.summary }}

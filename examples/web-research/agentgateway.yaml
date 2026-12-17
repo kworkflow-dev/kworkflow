@@ -1,0 +1,188 @@
+# agentgateway in front of Playwright MCP: a bearer token from the playwright-mcp-auth
+# Secret, an allowlist of tools, and a URL check on browser_navigate and browser_tabs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentgateway
+  namespace: kagent
+data:
+  config.yaml: |
+    config:
+      adminAddr: "off"
+      statsAddr: "off"
+      readinessAddr: 0.0.0.0:15021
+    gateways:
+      default:
+        port: 3000
+    mcp:
+      statefulMode: stateful
+      policies:
+        apiKey:
+          mode: strict
+          keys:
+            - key: $PLAYWRIGHT_MCP_TOKEN
+          location:
+            header:
+              name: authorization
+              prefix: "Bearer "
+        mcpAuthorization:
+          rules:
+            - allow: >-
+                mcp.tool.name in ["browser_navigate", "browser_navigate_back",
+                "browser_snapshot", "browser_find", "browser_click", "browser_type",
+                "browser_press_key", "browser_wait_for", "browser_tabs", "browser_close"]
+        mcpGuardrails:
+          processors:
+            - kind: expression
+              methods: {"tools/call": request}
+              condition: >-
+                mcp.params.name in ["browser_navigate", "browser_tabs"] &&
+                has(mcp.params.arguments) && has(mcp.params.arguments.url) &&
+                !(mcp.params.arguments.url.matches('^[hH][tT][tT][pP][sS]?://([a-zA-Z0-9-]+[.])*[a-zA-Z][a-zA-Z0-9-]*[.]?(:[0-9]{1,5})?([/?#]|$)') &&
+                !mcp.params.arguments.url.matches('^[hH][tT][tT][pP][sS]?://([^/?#]*[.])?[lL][oO][cC][aA][lL][hH][oO][sS][tT][.]?([:/?#]|$)'))
+              reject: Only http and https URLs whose host is an ASCII domain name may be opened
+      targets:
+        - name: playwright
+          mcp:
+            host: http://playwright-mcp.kagent.svc.cluster.local:8931/mcp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentgateway
+  namespace: kagent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentgateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agentgateway
+          image: cr.agentgateway.dev/agentgateway:v1.7.0
+          args: [-f, /etc/agentgateway/config.yaml]
+          env:
+            - name: PLAYWRIGHT_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: playwright-mcp-auth
+                  key: token
+            - name: SESSION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: playwright-mcp-auth
+                  key: session-key
+          ports:
+            - name: mcp
+              containerPort: 3000
+            - name: ready
+              containerPort: 15021
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: ready
+          volumeMounts:
+            - name: config
+              mountPath: /etc/agentgateway
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: agentgateway
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway
+  namespace: kagent
+spec:
+  selector:
+    app.kubernetes.io/name: agentgateway
+  ports:
+    - name: mcp
+      port: 3000
+      targetPort: mcp
+---
+# kagent v1.0.1 runs agents as Substrate actors, whose traffic leaves through Substrate's
+# egress gateway, so the gateway's pods are the callers to admit.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentgateway
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentgateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - port: mcp
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: playwright-mcp
+      ports:
+        - port: 8931
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Discovery is off because kagent's controller would list the tools from its own pod,
+# which the NetworkPolicy keeps out.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: playwright
+  namespace: kagent
+  labels:
+    kagent.dev/discovery: disabled
+spec:
+  description: A headless browser on the public internet, through Playwright MCP
+  protocol: STREAMABLE_HTTP
+  url: http://agentgateway.kagent.svc.cluster.local:3000/mcp
+  timeout: 60s
+  headersFrom:
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: playwright-mcp-auth
+        key: authorization

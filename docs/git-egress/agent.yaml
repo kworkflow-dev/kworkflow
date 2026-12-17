@@ -1,0 +1,82 @@
+# A Claude Code agent on the claude Harness. A scripted model (mockllm) asks it to run one
+# Bash command that clones, collects the evidence, commits and pushes through the gateway.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mockllm
+  namespace: gitsrv
+spec:
+  selector:
+    matchLabels: {app: mockllm}
+  template:
+    metadata:
+      labels: {app: mockllm}
+    spec:
+      containers:
+        - name: mockllm
+          image: kw-spike/mockllm:dev
+          imagePullPolicy: Never
+          args: [--config, /mocks/mocks.json, --listen-addr, "0.0.0.0:8080"]
+          volumeMounts:
+            - {name: mocks, mountPath: /mocks, readOnly: true}
+      volumes:
+        - name: mocks
+          configMap: {name: mockllm}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mockllm
+  namespace: gitsrv
+spec:
+  selector: {app: mockllm}
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: mock-anthropic
+  namespace: kagent
+spec:
+  provider: Anthropic
+  model: claude-sonnet-4-5
+  apiKeySecret: mock-anthropic
+  apiKeySecretKey: key
+  anthropic:
+    baseUrl: http://mockllm.gitsrv.svc.cluster.local
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: claude-git
+  namespace: kagent
+spec:
+  claude: {}
+  env:
+    - {name: GIT_CONFIG_COUNT, value: "1"}
+    - {name: GIT_CONFIG_KEY_0, value: http.https://git.gitsrv.svc.cluster.local/.extraHeader}
+    - {name: GIT_CONFIG_VALUE_0, value: "Authorization: Basic kagent-credential-injected"}
+  substrate:
+    workerPoolRef: {name: kagent-default}
+    snapshotPolicy: {location: s3://ate-snapshots/kagent/}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: fixer
+  namespace: kagent
+spec:
+  description: Pushes a fix
+  modelConfig: {name: mock-anthropic}
+  systemPrompt: Run the command you are given.
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: fixer
+  namespace: kagent
+spec:
+  template: {ref: {name: fixer}}
+  harnessRef: {name: claude-git}
+  egressPolicyRefs: [{name: git-push}]

@@ -1,0 +1,420 @@
+// Package fakegithub is an in-memory GitHub REST API for one repository, with only the
+// calls the authoring server's GitOps mode makes: branch refs, file contents and pull
+// requests. It stands in for GitHub in tests.
+package fakegithub
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode"
+)
+
+// Pull is a pull request.
+type Pull struct {
+	Number      int
+	Title, Body string
+	Head, Base  string
+	Open        bool
+}
+
+// Repo is one repository. Each commit is a whole tree of paths to contents, with one
+// parent, and a branch names a commit.
+type Repo struct {
+	owner, name, base string
+
+	mu      sync.Mutex
+	token   string
+	trees   map[string]map[string]string
+	parents map[string]string
+	refs    map[string]string
+	pulls   []*Pull
+}
+
+// New returns an empty repository with branch base, which accepts only token.
+func New(owner, name, base, token string) *Repo {
+	r := &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, refs: map[string]string{}}
+	r.refs[base] = r.commit("", map[string]string{})
+	return r
+}
+
+// SetToken rotates the token the repository accepts.
+func (r *Repo) SetToken(token string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.token = token
+}
+
+// File returns the content of file on branch.
+func (r *Repo) File(branch, file string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	content, ok := r.trees[r.refs[branch]][file]
+	return content, ok
+}
+
+// Files lists the paths on branch.
+func (r *Repo) Files(branch string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.trees[r.refs[branch]]))
+}
+
+// Branches lists the branches.
+func (r *Repo) Branches() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.refs))
+}
+
+// Pulls returns every pull request, open or closed.
+func (r *Repo) Pulls() []Pull {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Pull
+	for _, p := range r.pulls {
+		out = append(out, *p)
+	}
+	return out
+}
+
+// Merge applies the changes pull request number made since its branch left the base onto
+// the base, and closes it.
+func (r *Repo) Merge(number int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p := r.pull(number)
+	if p == nil || !p.Open {
+		return fmt.Errorf("no open pull request %d", number)
+	}
+	onBase := map[string]bool{}
+	for c := r.refs[p.Base]; c != ""; c = r.parents[c] {
+		onBase[c] = true
+	}
+	fork := r.refs[p.Head]
+	for !onBase[fork] {
+		fork = r.parents[fork]
+	}
+	from, to := r.trees[fork], r.trees[r.refs[p.Head]]
+	tree := maps.Clone(r.trees[r.refs[p.Base]])
+	for file := range from {
+		if _, kept := to[file]; !kept {
+			delete(tree, file)
+		}
+	}
+	for file, content := range to {
+		if from[file] != content {
+			tree[file] = content
+		}
+	}
+	r.refs[p.Base] = r.commit(r.refs[p.Base], tree)
+	p.Open = false
+	return nil
+}
+
+func (r *Repo) commit(parent string, tree map[string]string) string {
+	sha := fmt.Sprintf("%040x", len(r.trees)+1)
+	r.trees[sha], r.parents[sha] = tree, parent
+	return sha
+}
+
+func (r *Repo) pull(number int) *Pull {
+	if number < 1 || number > len(r.pulls) {
+		return nil
+	}
+	return r.pulls[number-1]
+}
+
+func blobSHA(content string) string {
+	sum := sha1.Sum([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// ServeHTTP answers the REST calls under /repos/{owner}/{name}.
+func (r *Repo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if req.Header.Get("Authorization") != "Bearer "+r.token {
+		reply(w, http.StatusUnauthorized, map[string]any{"message": "Bad credentials"})
+		return
+	}
+	prefix := "/repos/" + r.owner + "/" + r.name + "/"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+prefix+"git/ref/heads/{branch...}", r.getRef)
+	mux.HandleFunc("POST "+prefix+"git/refs", r.createRef)
+	mux.HandleFunc("PATCH "+prefix+"git/refs/heads/{branch...}", r.updateRef)
+	mux.HandleFunc("DELETE "+prefix+"git/refs/heads/{branch...}", r.deleteRef)
+	mux.HandleFunc("GET "+prefix+"contents/{path...}", r.getContents)
+	mux.HandleFunc("PUT "+prefix+"contents/{path...}", r.putContents)
+	mux.HandleFunc("DELETE "+prefix+"contents/{path...}", r.deleteContents)
+	mux.HandleFunc("GET "+prefix+"pulls", r.listPulls)
+	mux.HandleFunc("POST "+prefix+"pulls", r.createPull)
+	mux.HandleFunc("PATCH "+prefix+"pulls/{number}", r.editPull)
+	mux.ServeHTTP(w, req)
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func notFound(w http.ResponseWriter) {
+	reply(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+}
+
+func invalid(w http.ResponseWriter, message string) {
+	reply(w, http.StatusUnprocessableEntity, map[string]any{"message": message})
+}
+
+// validBranch reports whether git accepts branch as a branch name, by the rules of
+// git check-ref-format, which GitHub enforces.
+func validBranch(branch string) bool {
+	if branch == "@" || strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") ||
+		strings.ContainsAny(branch, " ~^:?*[\\") || strings.IndexFunc(branch, unicode.IsControl) >= 0 {
+		return false
+	}
+	for c := range strings.SplitSeq(branch, "/") {
+		if c == "" || strings.HasPrefix(c, ".") || strings.HasSuffix(c, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// validPath reports whether GitHub accepts file as a path in a commit.
+func validPath(file string) bool {
+	for c := range strings.SplitSeq(file, "/") {
+		if c == "" || c == "." || c == ".." || strings.EqualFold(c, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+func refJSON(branch, sha string) map[string]any {
+	return map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}}
+}
+
+func (r *Repo) getRef(w http.ResponseWriter, req *http.Request) {
+	branch := req.PathValue("branch")
+	sha, ok := r.refs[branch]
+	if !ok {
+		notFound(w)
+		return
+	}
+	reply(w, http.StatusOK, refJSON(branch, sha))
+}
+
+func (r *Repo) createRef(w http.ResponseWriter, req *http.Request) {
+	var body struct{ Ref, SHA string }
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	branch, ok := strings.CutPrefix(body.Ref, "refs/heads/")
+	switch {
+	case !ok || r.trees[body.SHA] == nil:
+		invalid(w, "Invalid request")
+	case !validBranch(branch):
+		invalid(w, "Reference name is invalid")
+	case r.refs[branch] != "":
+		invalid(w, "Reference already exists")
+	default:
+		r.refs[branch] = body.SHA
+		reply(w, http.StatusCreated, refJSON(branch, body.SHA))
+	}
+}
+
+func (r *Repo) updateRef(w http.ResponseWriter, req *http.Request) {
+	branch := req.PathValue("branch")
+	var body struct{ SHA string }
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	if r.refs[branch] == "" || r.trees[body.SHA] == nil {
+		invalid(w, "Reference does not exist")
+		return
+	}
+	r.refs[branch] = body.SHA
+	reply(w, http.StatusOK, refJSON(branch, body.SHA))
+}
+
+func (r *Repo) deleteRef(w http.ResponseWriter, req *http.Request) {
+	branch := req.PathValue("branch")
+	if r.refs[branch] == "" {
+		invalid(w, "Reference does not exist")
+		return
+	}
+	delete(r.refs, branch)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// branch is the request's ref, or the base branch, as GitHub defaults to.
+func (r *Repo) branch(req *http.Request) string {
+	if ref := req.URL.Query().Get("ref"); ref != "" {
+		return ref
+	}
+	return r.base
+}
+
+func fileJSON(file, content string) map[string]any {
+	return map[string]any{"type": "file", "name": path.Base(file), "path": file, "sha": blobSHA(content), "encoding": "", "content": content}
+}
+
+func (r *Repo) getContents(w http.ResponseWriter, req *http.Request) {
+	sha, ok := r.refs[r.branch(req)]
+	if !ok {
+		notFound(w)
+		return
+	}
+	tree, want := r.trees[sha], req.PathValue("path")
+	if content, ok := tree[want]; ok {
+		reply(w, http.StatusOK, fileJSON(want, content))
+		return
+	}
+	entries := []map[string]any{}
+	for file, content := range tree {
+		rest, ok := strings.CutPrefix(file, want+"/")
+		if !ok || strings.Contains(rest, "/") {
+			continue
+		}
+		entry := fileJSON(file, content)
+		delete(entry, "content")
+		entries = append(entries, entry)
+	}
+	if len(entries) == 0 {
+		notFound(w)
+		return
+	}
+	reply(w, http.StatusOK, entries)
+}
+
+type change struct {
+	Message string
+	Content []byte
+	SHA     string
+	Branch  string
+}
+
+// edit commits one change to a file on the change's branch. A change to an existing file
+// must name its current blob, as GitHub requires.
+func (r *Repo) edit(w http.ResponseWriter, req *http.Request, remove bool) {
+	file := req.PathValue("path")
+	if !validPath(file) {
+		invalid(w, "path contains a malformed path component")
+		return
+	}
+	var c change
+	if err := json.NewDecoder(req.Body).Decode(&c); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	head, ok := r.refs[c.Branch]
+	if !ok {
+		notFound(w)
+		return
+	}
+	tree := maps.Clone(r.trees[head])
+	current, exists := tree[file]
+	switch {
+	case remove && !exists:
+		notFound(w)
+		return
+	case exists && c.SHA != blobSHA(current), !exists && c.SHA != "":
+		reply(w, http.StatusConflict, map[string]any{"message": "sha does not match"})
+		return
+	}
+	if remove {
+		delete(tree, file)
+	} else {
+		tree[file] = string(c.Content)
+	}
+	r.refs[c.Branch] = r.commit(head, tree)
+	reply(w, http.StatusOK, map[string]any{"commit": map[string]any{"sha": r.refs[c.Branch], "message": c.Message}})
+}
+
+func (r *Repo) putContents(w http.ResponseWriter, req *http.Request) { r.edit(w, req, false) }
+
+func (r *Repo) deleteContents(w http.ResponseWriter, req *http.Request) { r.edit(w, req, true) }
+
+func (r *Repo) pullJSON(p *Pull) map[string]any {
+	state := "closed"
+	if p.Open {
+		state = "open"
+	}
+	return map[string]any{
+		"number":   p.Number,
+		"title":    p.Title,
+		"body":     p.Body,
+		"state":    state,
+		"html_url": fmt.Sprintf("https://github.com/%s/%s/pull/%d", r.owner, r.name, p.Number),
+		"head":     map[string]any{"ref": p.Head, "label": r.owner + ":" + p.Head},
+		"base":     map[string]any{"ref": p.Base, "label": r.owner + ":" + p.Base},
+	}
+}
+
+func (r *Repo) listPulls(w http.ResponseWriter, req *http.Request) {
+	q := req.URL.Query()
+	out := []map[string]any{}
+	for _, p := range r.pulls {
+		if !p.Open ||
+			q.Get("head") != "" && q.Get("head") != r.owner+":"+p.Head ||
+			q.Get("base") != "" && q.Get("base") != p.Base {
+			continue
+		}
+		out = append(out, r.pullJSON(p))
+	}
+	reply(w, http.StatusOK, out)
+}
+
+func (r *Repo) createPull(w http.ResponseWriter, req *http.Request) {
+	var body struct{ Title, Body, Head, Base string }
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	if r.refs[body.Head] == "" || r.refs[body.Base] == "" {
+		invalid(w, "Validation Failed")
+		return
+	}
+	for _, p := range r.pulls {
+		if p.Open && p.Head == body.Head {
+			invalid(w, "A pull request already exists for "+r.owner+":"+body.Head)
+			return
+		}
+	}
+	p := &Pull{Number: len(r.pulls) + 1, Title: body.Title, Body: body.Body, Head: body.Head, Base: body.Base, Open: true}
+	r.pulls = append(r.pulls, p)
+	reply(w, http.StatusCreated, r.pullJSON(p))
+}
+
+func (r *Repo) editPull(w http.ResponseWriter, req *http.Request) {
+	number, _ := strconv.Atoi(req.PathValue("number"))
+	p := r.pull(number)
+	if p == nil {
+		notFound(w)
+		return
+	}
+	var body struct{ Title, State *string }
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	if body.Title != nil {
+		p.Title = *body.Title
+	}
+	if body.State != nil {
+		p.Open = *body.State == "open"
+	}
+	reply(w, http.StatusOK, r.pullJSON(p))
+}

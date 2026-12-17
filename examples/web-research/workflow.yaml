@@ -1,0 +1,58 @@
+# A research request, posted as a CloudEvent with a bearer token, starts a run. The
+# web-researcher agent browses the public web and replies with a summary and citations.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: research
+  namespace: kagent
+spec:
+  direct:
+    secretRef:
+      name: research-token
+      keys: [current, previous]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: web-research
+  namespace: kagent
+spec:
+  steps:
+    - name: research
+      timeout: 20m
+      agent:
+        agentRef:
+          name: web-researcher
+        message: >-
+          Answer the question in the JSON data below. Start from its URLs, if it lists
+          any. Reply with only the JSON object your instructions describe. This is run
+          ${{ run.id }}.
+        # The sender writes the question and URLs, so they stay out of the prompt.
+        data:
+          question: ${{ input.question }}
+          urls: ${{ input.urls }}
+  output:
+    summary: "${{ has(steps.research.output.data.summary) && type(steps.research.output.data.summary) == string ? steps.research.output.data.summary : steps.research.output.text }}"
+    citations: "${{ has(steps.research.output.data.citations) && type(steps.research.output.data.citations) == list ? steps.research.output.data.citations : [] }}"
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: web-research
+  namespace: kagent
+spec:
+  workflowRef:
+    name: web-research
+  sources:
+    - eventSourceRef:
+        name: research
+  filter: >-
+    event.type == 'research.requested' && has(event.data.question) &&
+    type(event.data.question) == string && size(event.data.question) > 0 &&
+    (!has(event.data.urls) || type(event.data.urls) == list)
+  input:
+    question: ${{ event.data.question }}
+    urls: "${{ has(event.data.urls) ? event.data.urls : [] }}"
+  concurrency:
+    key: research
+    policy: queue

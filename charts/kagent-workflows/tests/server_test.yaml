@@ -1,0 +1,197 @@
+suite: server
+templates:
+  - templates/server.yaml
+release:
+  name: kw
+  namespace: kagent-workflows
+tests:
+  - it: reads inbox tokens and serves the kagent namespace by default
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INBOX_TOKENS_FILE, value: /etc/inbox/tokens.json}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_NAMESPACES, value: kagent}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: inbox-tokens, secret: {secretName: inbox-tokens}}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_ISSUER}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TENANCY}
+          any: true
+
+  - it: mounts only the private key from the signing Secret
+    set:
+      responseSigning.secret: inbox-key
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RESPONSE_SIGNING_KEY_FILE, value: /etc/response-signing/key.pem}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: response-signing, secret: {secretName: inbox-key, items: [{key: key.pem, path: key.pem}]}}
+
+  - it: refuses to render without the signing Secret
+    set:
+      responseSigning.secret: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "responseSigning.secret is required: the inbox signs every answer with its key"
+
+  - it: renders nothing when disabled
+    set:
+      server.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: grants the server a Role in each namespace it serves
+    set:
+      server.namespaces: [team-a, team-b]
+    documentSelector:
+      path: kind
+      value: Role
+      matchMany: true
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kw-server
+      - matchRegex:
+          path: metadata.namespace
+          pattern: ^team-(a|b)$
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [eventsources/status], verbs: [patch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [kworkflow.dev], resources: [eventsources, workflows, workflowtriggers], verbs: [get, list, watch]}
+
+  - it: grants no ClusterRole while it serves listed namespaces
+    set:
+      server.namespaces: [team-a, team-b]
+    asserts:
+      - containsDocument:
+          kind: ClusterRole
+          apiVersion: rbac.authorization.k8s.io/v1
+          any: true
+        not: true
+
+  - it: grants a ClusterRole to watch every namespace when none are listed
+    set:
+      server.namespaces: []
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kw-server
+      - equal:
+          path: rules
+          value:
+            - {apiGroups: [kworkflow.dev], resources: [eventsources, workflows, workflowtriggers], verbs: [get, list, watch]}
+            - {apiGroups: [""], resources: [secrets], verbs: [get]}
+
+  - it: creates no Role when none are listed
+    set:
+      server.namespaces: []
+    asserts:
+      - containsDocument:
+          kind: Role
+          apiVersion: rbac.authorization.k8s.io/v1
+          any: true
+        not: true
+
+  - it: binds the ClusterRole to the server when none are listed
+    set:
+      server.namespaces: []
+    documentSelector:
+      path: roleRef.name
+      value: kw-server
+    asserts:
+      - isKind:
+          of: ClusterRoleBinding
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kw-server}
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kw-server, namespace: kagent-workflows}]
+
+  - it: signs people in with OIDC when an issuer is set
+    set:
+      server.oidc.issuer: https://idp.example.com
+      server.oidc.clientID: kagent-workflows
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_ISSUER, value: https://idp.example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_CLIENT_ID, value: kagent-workflows}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_USERNAME_CLAIM, value: email}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_USERNAME_PREFIX, value: ""}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_GROUPS_PREFIX, value: ""}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_ACCOUNT_CLAIMS}
+          any: true
+
+  - it: reads people's accounts in other systems from OIDC claims
+    set:
+      server.oidc.issuer: https://idp.example.com
+      server.oidc.clientID: kagent-workflows
+      server.oidc.accountClaims: {kubernetes: email, github: github_login}
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OIDC_ACCOUNT_CLAIMS, value: "github=github_login,kubernetes=email"}
+
+  - it: refuses an OIDC issuer without a client ID
+    set:
+      server.oidc.issuer: https://idp.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: server.oidc.clientID is required with an issuer
+
+  - it: refuses tenancy when no namespaces are listed
+    set:
+      server.namespaces: []
+      tenancy.invokerServiceAccount: kagent-invoker
+    asserts:
+      - failedTemplate:
+          errorPattern: tenancy.invokerServiceAccount needs server.namespaces
+
+  - it: checks namespace access with tenancy on
+    set:
+      tenancy.invokerServiceAccount: kagent-invoker
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TENANCY, value: "true"}

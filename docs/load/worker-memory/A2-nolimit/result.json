@@ -1,0 +1,148 @@
+{
+  "environment": {
+    "started": "2026-11-18T20:03:21.726867903Z",
+    "temporalVersion": "1.32.2",
+    "persistence": "sqlite",
+    "visibility": "sqlite",
+    "historyShards": 1,
+    "cpu": "",
+    "cores": 8,
+    "memoryGb": 11.65,
+    "os": "linux/arm64",
+    "loadAverage": "20:03:21 up 11 days,  4:52,  0 users,  load average: 4.39, 4.13, 3.76",
+    "goVersion": "go1.27.4",
+    "commit": ""
+  },
+  "config": {
+    "temporalAddress": "kw111-temporal:7233",
+    "namespace": "kw-load",
+    "rates": [
+      5
+    ],
+    "step": "2s",
+    "replyDelay": "2s",
+    "park": [
+      1000,
+      2500,
+      5000,
+      7500
+    ],
+    "parkRate": 30
+  },
+  "headline": 5,
+  "runsKeepUp": 5,
+  "steps": [
+    {
+      "rate": 5,
+      "sentPerSecond": 5,
+      "sent": 10,
+      "accepted": 10,
+      "errors": 0,
+      "errorRate": 0,
+      "codes": {
+        "202": 10
+      },
+      "acceptMs": {
+        "p50": 11.3,
+        "p95": 59.97,
+        "p99": 59.97,
+        "max": 59.97
+      },
+      "runStartMs": {
+        "p50": 62.6,
+        "p95": 82.33,
+        "p99": 82.33,
+        "max": 82.33
+      },
+      "runStartSamples": 10,
+      "runStartMissing": 0,
+      "clockSkewMs": 0,
+      "drainSeconds": 5.31,
+      "runsPerSecond": 1.37,
+      "queues": {
+        "activity": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 0,
+          "dispatchRate": 0
+        },
+        "workflow": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 15.84,
+          "dispatchRate": 16.16
+        }
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0,
+        "kube-apiserver": 0.5,
+        "server": 0,
+        "worker": 0
+      },
+      "pass": true
+    }
+  ],
+  "idleWorker": {
+    "rssMb": 80.41,
+    "heapMb": 30.05
+  },
+  "parked": [
+    {
+      "open": 1000,
+      "sendErrors": 0,
+      "parkSeconds": 33.87,
+      "listed": 1000,
+      "listMs": {
+        "p50": 238.5,
+        "p95": 274.84,
+        "p99": 699.45,
+        "max": 699.45
+      },
+      "listCpuCores": {
+        "etcd": 0.19,
+        "harness": 0,
+        "kube-apiserver": 0,
+        "server": 0,
+        "worker": 0
+      },
+      "worker": {
+        "rssMb": 192.26,
+        "heapMb": 102.53
+      },
+      "server": {
+        "rssMb": 97.69,
+        "heapMb": 33.19
+      },
+      "pass": true
+    },
+    {
+      "open": 2500,
+      "sendErrors": 0,
+      "parkSeconds": 50.57,
+      "listed": 2500,
+      "listMs": {
+        "p50": 683.27,
+        "p95": 1071.99,
+        "p99": 1145.37,
+        "max": 1145.37
+      },
+      "listCpuCores": {
+        "etcd": 0.07,
+        "harness": 0.07,
+        "kube-apiserver": 0,
+        "server": 0.13,
+        "worker": 0
+      },
+      "worker": {
+        "rssMb": 356.71,
+        "heapMb": 208.73
+      },
+      "server": {
+        "rssMb": 107.97,
+        "heapMb": 41.45
+      },
+      "pass": true
+    }
+  ]
+}

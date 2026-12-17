@@ -1,0 +1,468 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
+
+	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/jayaras/kagent-workflows/test/fakea2a"
+)
+
+func activityEnv(a *engine.Activities) *testsuite.TestActivityEnvironment {
+	env := newSuite().NewTestActivityEnvironment()
+	env.RegisterActivity(a)
+	return env
+}
+
+func deliver(a *engine.Activities, ref *engine.TaskRef, key, requestID string) error {
+	_, err := activityEnv(a).ExecuteActivity(a.DeliverAnswer, engine.DeliverInput{
+		Namespace:  "n",
+		Agent:      "a",
+		TaskID:     ref.TaskID,
+		ContextID:  ref.ContextID,
+		MessageID:  "answer-1",
+		RequestKey: key,
+		Answer:     kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: requestID, Answers: [][]string{{"A"}}},
+	})
+	return err
+}
+
+func setup(t *testing.T, stages ...fakea2a.Stage) (*fakea2a.Server, *engine.Activities, *engine.TaskRef) {
+	t.Helper()
+	fake := fakea2a.New(always(stages...))
+	t.Cleanup(fake.Close)
+	a := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}
+	v, err := activityEnv(a).ExecuteActivity(a.SendOpening, engine.SendOpeningInput{Namespace: "n", Agent: "a", MessageID: "open", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref engine.TaskRef
+	if err := v.Get(&ref); err != nil {
+		t.Fatal(err)
+	}
+	return fake, a, &ref
+}
+
+func TestDeliverRefusesWhenThePendingRequestChanged(t *testing.T) {
+	// kagent v1.0.0-rc3 accepted a wrong request ID and then permanently failed the task,
+	// so a stale answer must never be sent at all.
+	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("current", "Q?", "A")})
+	err := deliver(a, ref, "stale", "stale")
+	if engine.ErrorType(err) != engine.ErrRequestChanged {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.Answers()) != 0 {
+		t.Error("a stale answer was sent")
+	}
+	if got := fake.TaskState(ref.TaskID); got != paused {
+		t.Errorf("task state = %s, the task must stay answerable", got)
+	}
+}
+
+func TestFakeMatchesObservedWrongIDBehaviour(t *testing.T) {
+	// Guards the fake itself: without this behaviour, the test above proves nothing.
+	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("current", "Q?", "A")}, fakea2a.Stage{State: completed})
+	if err := a.Kagent.SendAnswer(t.Context(), "n", "a", ref.TaskID, ref.ContextID, "m", kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: "wrong", Answers: [][]string{{"A"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.TaskState(ref.TaskID); got != failed {
+		t.Errorf("state = %s", got)
+	}
+}
+
+func TestDeliverIsIdempotent(t *testing.T) {
+	fake, a, ref := setup(t,
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r2", "Next?", "A")},
+	)
+	if err := deliver(a, ref, "r1", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	// A retry finds our message in history and stops, even though a new request is pending.
+	if err := deliver(a, ref, "r1", "r1"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if n := len(fake.Answers()); n != 1 {
+		t.Errorf("answers = %d", n)
+	}
+}
+
+func TestDeliverRetryAfterLostResponseSucceeds(t *testing.T) {
+	fake, a, ref := setup(t,
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
+		fakea2a.Stage{State: working},
+	)
+	fake.AnswerFault = []fakea2a.Fault{{Accept: true, Code: -32000, Message: "connection reset"}}
+	if err := deliver(a, ref, "r1", "r1"); err == nil {
+		t.Fatal("first attempt should report the lost response")
+	}
+	if err := deliver(a, ref, "r1", "r1"); err != nil {
+		t.Fatalf("retry should find the answer in history: %v", err)
+	}
+	if n := len(fake.Answers()); n != 1 {
+		t.Errorf("answers = %d", n)
+	}
+}
+
+func TestDeliverToEndedTaskIsFinal(t *testing.T) {
+	_, a, ref := setup(t, fakea2a.Stage{State: failed})
+	if err := deliver(a, ref, "r1", "r1"); engine.ErrorType(err) != engine.ErrTaskEnded {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestDeliverToALockedSessionAsksForARetry(t *testing.T) {
+	// A locked session (kagent #3312) reads as paused but refuses every send. The decision
+	// must survive, so the activity asks for a retry instead of failing the step as ended.
+	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A"), Locked: true})
+	err := deliver(a, ref, "r1", "r1")
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	if engine.ErrorType(err) != engine.ErrSessionLocked || !ok || app.NonRetryable() {
+		t.Fatalf("want a retryable %s, got %v", engine.ErrSessionLocked, err)
+	}
+	if app.NextRetryDelay() != engine.LockedRetryDelay {
+		t.Errorf("delay = %s", app.NextRetryDelay())
+	}
+	if app.Category() != temporal.ApplicationErrorCategoryBenign {
+		t.Errorf("category = %v, want benign", app.Category())
+	}
+	if len(fake.Answers()) != 0 || fake.TaskState(ref.TaskID) != paused {
+		t.Errorf("answers = %v, state = %s", fake.Answers(), fake.TaskState(ref.TaskID))
+	}
+}
+
+func TestDeliverFindsAnEarlierAnswerBeforeHittingTheLock(t *testing.T) {
+	fake, a, ref := setup(t,
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
+		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A"), Locked: true},
+	)
+	if err := deliver(a, ref, "r1", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	// The answer landed before the lock. A retry sees it in history and sends nothing.
+	if err := deliver(a, ref, "r1", "r1"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if n := len(fake.Answers()); n != 1 {
+		t.Errorf("answers = %d", n)
+	}
+}
+
+func await(a *engine.Activities, ref *engine.TaskRef, lastKey string) (*engine.TaskSnapshot, error) {
+	v, err := activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "n", Agent: "a", TaskID: ref.TaskID, LastKey: lastKey})
+	if err != nil {
+		return nil, err
+	}
+	var snap engine.TaskSnapshot
+	if err := v.Get(&snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+func TestAwaitTaskIgnoresTheRequestAlreadyHandled(t *testing.T) {
+	_, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
+	_, err := await(a, ref, "r1")
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	if !ok || app.NonRetryable() {
+		t.Fatalf("want a retryable no-change error, got %v", err)
+	}
+	if app.NextRetryDelay() != engine.PollInterval {
+		t.Errorf("delay = %s", app.NextRetryDelay())
+	}
+	// Polling is not a failure: benign keeps it out of the worker's error log and metrics.
+	if app.Category() != temporal.ApplicationErrorCategoryBenign {
+		t.Errorf("category = %v, want benign", app.Category())
+	}
+}
+
+func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
+	nested := fakea2a.AskUser("r1", "Q?", "A")
+	nested["nested"] = map[string]any{"subagent_name": "child"}
+	tests := []struct {
+		name    string
+		stage   fakea2a.Stage
+		outcome engine.TaskOutcome
+		errType string
+	}{
+		{"completed", fakea2a.Stage{State: completed, Text: "done"}, engine.OutcomeCompleted, ""},
+		{"new request", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, engine.OutcomeNeedsHuman, ""},
+		{"failed", fakea2a.Stage{State: failed}, "", engine.ErrAgentFailed},
+		{"auth required", fakea2a.Stage{State: string(kagent.StateAuthRequired)}, "", engine.ErrUnanswerable},
+		{"prose pause", fakea2a.Stage{State: paused}, "", engine.ErrUnanswerable},
+		{"nested request", fakea2a.Stage{State: paused, Request: nested}, "", engine.ErrNested},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, a, ref := setup(t, tt.stage)
+			snap, err := await(a, ref, "")
+			if tt.errType != "" {
+				if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != tt.errType || !ok || !app.NonRetryable() {
+					t.Fatalf("error = %v, want non-retryable %s", err, tt.errType)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Outcome != tt.outcome {
+				t.Errorf("outcome = %q, want %q", snap.Outcome, tt.outcome)
+			}
+			if tt.outcome == engine.OutcomeCompleted && snap.Text != "done" {
+				t.Errorf("text = %q", snap.Text)
+			}
+			if tt.outcome == engine.OutcomeNeedsHuman && (snap.Request == nil || snap.Request.Key() != "r1") {
+				t.Errorf("request = %+v", snap.Request)
+			}
+		})
+	}
+}
+
+func TestDeliverToAnUnservablePauseIsFinal(t *testing.T) {
+	// The answer can't be applied and no retry will change that, so the step fails now
+	// instead of after the delivery timeout.
+	_, a, ref := setup(t, fakea2a.Stage{State: paused})
+	if err := deliver(a, ref, "r1", "r1"); engine.ErrorType(err) != engine.ErrUnanswerable {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestNotifyKeepsDetailsOutOfChat(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+	}))
+	defer srv.Close()
+	a := &engine.Activities{NotifyURL: srv.URL, InboxURL: "https://inbox"}
+	_, err := activityEnv(a).ExecuteActivity(a.Notify, engine.TaskInput{
+		Namespace: "n", Workflow: "w", Step: "s", Kind: engine.KindToolApproval,
+		Tools: []kagent.Tool{{ID: "t", Name: "x", Args: map[string]any{"password": "hunter2"}}},
+	}, "task-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := got["text"]
+	if text == "" {
+		t.Fatal("nothing was sent")
+	}
+	for _, leak := range []string{"hunter2", "password"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("notification leaked %q: %s", leak, text)
+		}
+	}
+	if !strings.Contains(text, "https://inbox") {
+		t.Errorf("no inbox link: %s", text)
+	}
+	// A receiver answers through the inbox by task ID, so the post names the task.
+	want := map[string]string{"task": "task-id", "kind": engine.KindToolApproval, "namespace": "n", "workflow": "w", "step": "s"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	for k, v := range got {
+		for _, leak := range []string{"hunter2", "password"} {
+			if strings.Contains(v, leak) {
+				t.Errorf("field %s leaked %q", k, leak)
+			}
+		}
+	}
+}
+
+// tokenOf is a kagent.TokenSource whose token names who is calling.
+type tokenOf func(namespace string) string
+
+func (f tokenOf) Token(_ context.Context, namespace string) (string, error) { return f(namespace), nil }
+
+// A session opened as the namespace's invoker is polled, answered and cancelled as that
+// invoker. A session from before tenancy, including a cancel scheduled with no tenant
+// argument, stays with the worker identity that opened it.
+func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, fakea2a.Stage{State: completed}))
+	t.Cleanup(fake.Close)
+	var mu sync.Mutex
+	var callers []string
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		callers = append(callers, r.Header.Get("Authorization"))
+		mu.Unlock()
+		gateway.ServeHTTP(w, r)
+	})
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(callers)
+		callers = nil
+		return out
+	}
+	worker := &kagent.Client{BaseURL: fake.URL, Kube: kagentCluster(t), Tokens: tokenOf(func(string) string { return "worker" })}
+	tenant := &kagent.Client{BaseURL: fake.URL, Kube: kagentCluster(t), Tokens: tokenOf(func(ns string) string { return "invoker-of-" + ns })}
+
+	a := &engine.Activities{Kagent: worker, TenantKagent: tenant}
+	v, err := activityEnv(a).ExecuteActivity(a.SendOpening, engine.SendOpeningInput{Namespace: "team-a", Agent: "a", MessageID: "open", Text: "hi"})
+	require.NoError(t, err)
+	var ref engine.TaskRef
+	require.NoError(t, v.Get(&ref))
+	require.True(t, ref.Tenant)
+	_, err = activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant})
+	require.NoError(t, err)
+	_, err = activityEnv(a).ExecuteActivity(a.DeliverAnswer, engine.DeliverInput{Namespace: "team-a", Agent: "a", TaskID: ref.TaskID, Tenant: ref.Tenant, ContextID: ref.ContextID, MessageID: "answer-1", RequestKey: "r1",
+		Answer: kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: "r1", Answers: [][]string{{"A"}}}})
+	require.NoError(t, err)
+	_, err = activityEnv(a).ExecuteActivity(a.CancelTask, "team-a", "a", ref.TaskID, ref.Tenant)
+	require.NoError(t, err)
+	for _, caller := range seen() {
+		require.Equal(t, "Bearer invoker-of-team-a", caller)
+	}
+
+	before := &engine.Activities{Kagent: worker}
+	v, err = activityEnv(before).ExecuteActivity(before.SendOpening, engine.SendOpeningInput{Namespace: "team-a", Agent: "a", MessageID: "open-2", Text: "hi"})
+	require.NoError(t, err)
+	var old engine.TaskRef
+	require.NoError(t, v.Get(&old))
+	require.False(t, old.Tenant)
+	_, err = activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "team-a", Agent: "a", TaskID: old.TaskID})
+	require.NoError(t, err)
+	// An older build scheduled CancelTask with three arguments. Scheduling by name skips
+	// the caller-side argument check, as the worker does for a recorded activity.
+	_, err = activityEnv(a).ExecuteActivity("CancelTask", "team-a", "a", old.TaskID)
+	require.NoError(t, err)
+	for _, caller := range seen() {
+		require.Equal(t, "Bearer worker", caller)
+	}
+}
+
+// A notifier that refuses the post fails the activity, so Temporal tries it again.
+func TestNotifyFailsWhenTheNotifierRefuses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	a := &engine.Activities{NotifyURL: srv.URL}
+	if _, err := activityEnv(a).ExecuteActivity(a.Notify, engine.TaskInput{Namespace: "n", Workflow: "w", Step: "s", Kind: engine.KindApproval}, "task-id"); err == nil {
+		t.Fatal("expected an error for HTTP 502")
+	}
+}
+
+func TestDeliverToATaskThatEndsDuringTheSendIsFinal(t *testing.T) {
+	// The task was paused when checked and had ended by the time the answer arrived.
+	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
+	fake.AnswerFault = []fakea2a.Fault{{Code: -32004, Message: "task is in a terminal state", Reason: string(kagent.ReasonTerminal)}}
+	err := deliver(a, ref, "r1", "r1")
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrTaskEnded || !ok || !app.NonRetryable() {
+		t.Fatalf("error = %v, want non-retryable %s", err, engine.ErrTaskEnded)
+	}
+}
+
+func TestDeliverToARunningTaskIsRetried(t *testing.T) {
+	// No request is pending yet, so the answer waits for the next check rather than failing.
+	fake, a, ref := setup(t, fakea2a.Stage{State: working})
+	err := deliver(a, ref, "r1", "r1")
+	if err == nil {
+		t.Fatal("expected a retryable error")
+	}
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.NonRetryable() {
+		t.Fatalf("error = %v, want a retryable one", err)
+	}
+	if len(fake.Answers()) != 0 {
+		t.Errorf("answers = %v", fake.Answers())
+	}
+}
+
+// kagentCluster is a fake API server that holds kagent objects written as YAML.
+func kagentCluster(t *testing.T, docs ...string) client.Reader {
+	t.Helper()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, kind := range []string{"Agent", "AgentTemplate", "RemoteMCPServer", "ModelConfig", "Harness"} {
+		mapper.Add(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: kind}, meta.RESTScopeNamespace)
+	}
+	b := ctrlfake.NewClientBuilder().WithRESTMapper(mapper)
+	for _, doc := range docs {
+		obj := &unstructured.Unstructured{}
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &obj.Object))
+		b = b.WithObjects(obj)
+	}
+	return b.Build()
+}
+
+// An agent that would forward our token to an MCP server fails its step without a retry,
+// whether the opening or an answer to a session opened before the agent changed would
+// carry the token.
+func TestAnAgentThatForwardsTheTokenFailsTheStep(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}))
+	t.Cleanup(fake.Close)
+	kube := kagentCluster(t, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: github, namespace: "n"}
+spec: {description: GitHub, url: "https://mcp.example.com", tokenPassthrough: true}`, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata: {name: a, namespace: "n"}
+spec:
+  template:
+    inline:
+      tools:
+        - mcp: {server: {kind: RemoteMCPServer, name: github}}`)
+	a := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}
+	refused := func(err error) {
+		t.Helper()
+		app, ok := errors.AsType[*temporal.ApplicationError](err)
+		require.True(t, ok, "error = %v", err)
+		require.Equal(t, engine.ErrForwardsToken, app.Type())
+		require.True(t, app.NonRetryable())
+		require.Contains(t, app.Error(), "RemoteMCPServer n/github")
+	}
+
+	_, err := activityEnv(a).ExecuteActivity(a.SendOpening, engine.SendOpeningInput{Namespace: "n", Agent: "a", MessageID: "open", Text: "hi"})
+	refused(err)
+	require.Empty(t, fake.Opens(), "the opening reached the gateway")
+
+	before := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}
+	v, err := activityEnv(before).ExecuteActivity(before.SendOpening, engine.SendOpeningInput{Namespace: "n", Agent: "a", MessageID: "open", Text: "hi"})
+	require.NoError(t, err)
+	var ref engine.TaskRef
+	require.NoError(t, v.Get(&ref))
+	refused(deliver(a, &ref, "r1", "r1"))
+	require.Empty(t, fake.Answers(), "the answer reached the gateway")
+}
+
+// An opening to an agent whose current spec kagent doesn't run yet fails with an error the
+// engine retries, since a rollout settles.
+func TestAnOpeningWaitsForTheAgentToSettle(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: string(kagent.StateCompleted), Text: "done"}))
+	t.Cleanup(fake.Close)
+	kube := kagentCluster(t, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata: {name: a, namespace: "n", generation: 1}
+status: {observedGeneration: 1, desiredRevision: r2, latestSuccessfulRevision: r1}
+spec:
+  template:
+    inline: {}`)
+	a := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}
+	_, err := activityEnv(a).ExecuteActivity(a.SendOpening, engine.SendOpeningInput{Namespace: "n", Agent: "a", MessageID: "open", Text: "hi"})
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	require.True(t, ok, "error = %v", err)
+	require.False(t, app.NonRetryable())
+	require.Empty(t, fake.Opens(), "the opening reached the gateway")
+}

@@ -1,0 +1,128 @@
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO_WIDE = ["gofmt", "go vet -tags e2e", "go vet -tags load", "go fix -diff -tags e2e", "golangci-lint", "deadcode",
+             "controller-gen crd", "crd-ref-docs", "helm-docs", "flag table", "generated files are committed",
+             "go test ./internal/expr without -race", "helm unittest", "hack script tests", "lychee"]
+
+
+def go_test_packages(steps):
+    [line] = [s for s in steps if s.startswith("go test ") and not s.endswith("without -race")]
+    return [arg for arg in line.split() if arg.startswith("./")]
+
+
+class PlanTest(unittest.TestCase):
+    """hack/check.sh --plan FILE... in this repository: the steps a change to FILE... runs."""
+
+    def plan(self, *files):
+        out = subprocess.run(["hack/check.sh", "--plan", *files], cwd=ROOT, capture_output=True, text=True,
+                             check=True).stdout
+        return out.splitlines()
+
+    def test_every_change_runs_the_repository_wide_checks(self):
+        for files in (["README.md"], ["hack/pr_classify.py"], ["internal/ids/ids.go"]):
+            steps = self.plan(*files)
+            for step in REPO_WIDE:
+                self.assertIn(step, steps, files)
+
+    def test_a_package_change_tests_its_importers(self):
+        pkgs = go_test_packages(self.plan("internal/ids/ids.go"))
+        for pkg in ("./internal/ids", "./internal/engine", "./cmd/kagent-workflows"):
+            self.assertIn(pkg, pkgs)
+        self.assertNotIn("./...", pkgs)
+
+    def test_short_unless_the_change_touches_the_engine(self):
+        self.assertIn("go test -short ./", "\n".join(self.plan("internal/ids/ids.go")))
+        self.assertNotIn("-short", "\n".join(self.plan("internal/engine/x.go")))
+
+    def test_testdata_belongs_to_its_package(self):
+        self.assertIn("./internal/gateway", go_test_packages(self.plan("internal/gateway/testdata/github-webhooks.json")))
+
+    def test_repository_scanning_tests_always_run(self):
+        pkgs = go_test_packages(self.plan(".github/workflows/ci.yaml"))
+        self.assertEqual(pkgs, ["./internal/compiler", "./internal/expr", "./internal/metrics", "./test/docnames"])
+
+    def test_files_go_tests_read_test_everything(self):
+        for f in ("api/v1alpha1/types.go", "deploy/crds/x.yaml", "examples/pr-review/workflow.yaml",
+                  "internal/engine/testdata/x.json", "charts/kagent-workflows/files/alerts.yaml",
+                  "skills/kagent-workflows/SKILL.md", "test/crds/x.yaml", "go.mod", "go.sum"):
+            self.assertEqual(go_test_packages(self.plan(f)), ["./..."], f)
+
+    def test_end_to_end_tests_are_left_to_ci(self):
+        pkgs = go_test_packages(self.plan("test/e2e/helpers_test.go", "test/load/main.go"))
+        self.assertFalse([p for p in pkgs if p.startswith(("./test/e2e", "./test/load"))], pkgs)
+
+    def test_actionlint_runs_on_changed_workflows_that_exist(self):
+        steps = self.plan(".github/workflows/ci.yaml", ".github/workflows/deleted.yaml")
+        self.assertIn("actionlint .github/workflows/ci.yaml", steps)
+        self.assertNotIn("actionlint", " ".join(self.plan("README.md")))
+
+
+class ChangeDetectionTest(unittest.TestCase):
+    """hack/check.sh --plan in a scratch repository, where git supplies the changed files."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
+        self.write("lib/lib.go", "package lib\n\nfunc F() {}\n")
+        self.write("lib/extra.go", "package lib\n\nfunc G() {}\n")
+        self.write("user/user.go", 'package user\n\nimport "example.com/x/lib"\n\nfunc H() { lib.F() }\n')
+        self.write("other/other.go", "package other\n")
+        (self.dir / "hack").mkdir()
+        shutil.copy(ROOT / "hack/check.sh", self.dir / "hack/check.sh")
+        self.git("init", "-q")
+        self.commit("base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def write(self, path, text):
+        (self.dir / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.dir / path).write_text(text)
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        *args], cwd=self.dir, check=True, capture_output=True)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def run_plan(self):
+        return subprocess.run(["hack/check.sh", "--plan"], cwd=self.dir, capture_output=True, text=True)
+
+    def plan(self):
+        out = self.run_plan()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.splitlines()
+
+    def test_a_rename_tests_the_package_it_left(self):
+        self.git("mv", "lib/extra.go", "other/extra.go")
+        self.commit("move")
+        pkgs = go_test_packages(self.plan())
+        for pkg in ("./lib", "./other", "./user"):
+            self.assertIn(pkg, pkgs)
+
+    def test_paths_with_spaces_and_non_ascii_letters(self):
+        self.write(".github/workflows/naïve flow.yaml", "on: push\n")
+        self.commit("workflow")
+        self.assertIn("actionlint .github/workflows/naïve flow.yaml", self.plan())
+
+    def test_a_dirty_tree_is_refused(self):
+        self.write("lib/lib.go", "package lib\n")
+        out = self.run_plan()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Commit these changes first", out.stderr)
+
+    def test_a_missing_merge_base_is_refused(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        out = self.run_plan()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("git fetch origin main", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

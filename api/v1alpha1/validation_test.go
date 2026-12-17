@@ -1,0 +1,336 @@
+package v1alpha1_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
+
+	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+)
+
+// The API server enforces these rules whatever the controller does.
+func TestCRDValidation(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "crds")},
+		ErrorIfCRDPathMissing: true,
+	}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, env.Stop()) })
+	c, err := client.New(cfg, client.Options{})
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ name, manifest, want string }{
+		{"step is both agent and approval", `
+kind: Workflow
+spec:
+  steps:
+    - name: both
+      agent: {agentRef: {name: a}, message: m}
+      approval: {policy: p, title: t}
+`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"two steps share a name", `
+kind: Workflow
+spec:
+  steps:
+    - name: same
+      approval: {policy: p, title: t}
+    - name: same
+      approval: {policy: p, title: u}
+`, "Duplicate value"},
+		{"agent in another namespace", `
+kind: Workflow
+spec:
+  steps:
+    - name: ask
+      agent: {agentRef: {name: team-b/reviewer}, message: m}
+`, "spec.steps[0].agent.agentRef.name: Invalid value"},
+		{"step is both approval and waitEvent", `
+kind: Workflow
+spec:
+  steps:
+    - name: both
+      approval: {policy: p, title: t}
+      waitEvent: {sourceRef: {name: s}, correlation: {key: k, value: v}}
+`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"step is both an agent and a forEach", `
+kind: Workflow
+spec:
+  steps:
+    - name: both
+      agent: {agentRef: {name: a}, message: m}
+      forEach: {items: "${{ input.prs }}", steps: [{name: a, approval: {policy: p, title: t}}]}
+`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"forEach inside a parallel", `
+kind: Workflow
+spec:
+  steps:
+    - name: fan
+      parallel:
+        branches:
+          - steps: [{name: a, approval: {policy: p, title: t}}]
+          - steps:
+              - name: nested
+                forEach: {items: "${{ input.prs }}", steps: [{name: b, approval: {policy: p, title: t}}]}
+`, "set exactly one of agent, approval or waitEvent"},
+		{"forEach body step is both an agent and an approval", `
+kind: Workflow
+spec:
+  steps:
+    - name: each
+      forEach:
+        items: "${{ input.prs }}"
+        steps: [{name: a, agent: {agentRef: {name: a}, message: m}, approval: {policy: p, title: t}}]
+`, "set exactly one of agent, approval or waitEvent"},
+		{"forEach runs 51 items at once", `
+kind: Workflow
+spec:
+  steps:
+    - name: each
+      forEach: {items: "${{ input.prs }}", concurrency: 51, steps: [{name: a, approval: {policy: p, title: t}}]}
+`, "should be less than or equal to 50"},
+		{"parallel has one branch", `
+kind: Workflow
+spec:
+  steps:
+    - name: fan
+      parallel:
+        branches: [{steps: [{name: a, approval: {policy: p, title: t}}]}]
+`, "should have at least 2 items"},
+		{"forEach fails into waiting", `
+kind: Workflow
+spec:
+  steps:
+    - name: each
+      forEach: {items: "${{ input.prs }}", onFailure: wait, steps: [{name: a, approval: {policy: p, title: t}}]}
+`, `Unsupported value: "wait"`},
+		{"wait times out into retry", `
+kind: Workflow
+spec:
+  steps:
+    - name: ci
+      waitEvent: {sourceRef: {name: s}, correlation: {key: k, value: v}, onTimeout: retry}
+`, `Unsupported value: "retry"`},
+		{"correlation keeps events longer than a day", `
+kind: EventSource
+spec:
+  direct: {secretRef: {name: s, keys: [k]}}
+  correlation: {keys: {commit: "${{ event.subject }}"}, retention: 25h}
+`, "retention must be from 0s to 24h"},
+		{"correlation keeps events for a negative time", `
+kind: EventSource
+spec:
+  direct: {secretRef: {name: s, keys: [k]}}
+  correlation: {keys: {commit: "${{ event.subject }}"}, retention: -1h}
+`, "retention must be from 0s to 24h"},
+		{"correlation key name holds a slash", `
+kind: EventSource
+spec:
+  direct: {secretRef: {name: s, keys: [k]}}
+  correlation: {keys: {"a/b": "${{ event.subject }}"}}
+`, "key names must match"},
+		{"correlation has no keys", `
+kind: EventSource
+spec:
+  direct: {secretRef: {name: s, keys: [k]}}
+  correlation: {keys: {}}
+`, "should have at least 1 properties"},
+		{"human policy names nobody", `
+kind: Workflow
+spec:
+  humanPolicies:
+    p: {}
+  steps:
+    - name: ok
+      approval: {policy: p, title: t}
+`, "set users or groups"},
+		{"trigger source is both an event source and a schedule", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+      schedule: {cron: "0 0 * * *"}
+`, "set exactly one of eventSourceRef or schedule"},
+		{"schedule overlap is neither skip nor allow", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - schedule: {cron: "0 0 * * *", overlap: queue}
+`, `Unsupported value: "queue"`},
+		{"schedule is both a cron and an at", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - schedule: {cron: "0 0 * * *", at: "2026-11-19T15:00:00-08:00"}
+`, "set exactly one of cron or at"},
+		{"schedule is neither a cron nor an at", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - schedule: {timeZone: UTC}
+`, "set exactly one of cron or at"},
+		{"concurrency on a trigger with a schedule source", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+    - schedule: {cron: "0 0 * * *"}
+  concurrency: {key: "${{ event.subject }}"}
+`, "concurrency is not allowed on a trigger with a schedule source"},
+		{"concurrency group is not a DNS label", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+  concurrency: {key: "${{ event.subject }}", group: Team/PR}
+`, "spec.concurrency.group"},
+		{"concurrency key is over 1024 bytes", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+  concurrency: {key: "` + strings.Repeat("k", 1025) + `"}
+`, "spec.concurrency.key"},
+		{"concurrency policy is not queue, skip or replace", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+  concurrency: {key: "${{ event.subject }}", policy: cancel}
+`, `Unsupported value: "cancel"`},
+		{"at has no offset", `
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - schedule: {at: "2026-11-19T15:00:00"}
+`, "spec.sources[0].schedule.at"},
+		{"event source is both direct and nats", `
+kind: EventSource
+spec:
+  direct: {secretRef: {name: s, keys: [k]}}
+  nats: {url: "nats://nats:4222", stream: EVENTS, consumer: kw}
+`, "set exactly one of webhook, direct, nats or kafka"},
+		{"nats source has no stream, which would be core NATS", `
+kind: EventSource
+spec:
+  nats: {url: "nats://nats:4222", consumer: kw}
+`, "stream: Required value"},
+		{"event source is both nats and kafka", `
+kind: EventSource
+spec:
+  nats: {url: "nats://nats:4222", stream: EVENTS, consumer: kw}
+  kafka: {brokers: ["kafka:9092"], topic: events, group: kw}
+`, "set exactly one of webhook, direct, nats or kafka"},
+		{"kafka source dead-letters to its own topic", `
+kind: EventSource
+spec:
+  kafka: {brokers: ["kafka:9092"], topic: events, group: kw, deadLetterTopic: events}
+`, "deadLetterTopic must differ from topic"},
+		{"github webhook has no secret to check signatures with", `
+kind: EventSource
+spec:
+  webhook: {profile: github}
+`, "the github and genericHMAC profiles need secretRef"},
+		{"webhook profile is unknown", `
+kind: EventSource
+spec:
+  webhook: {profile: pagerduty, secretRef: {name: s, keys: [k]}}
+`, `Unsupported value: "pagerduty"`},
+		{"kafka source has no brokers", `
+kind: EventSource
+spec:
+  kafka: {brokers: [], topic: events, group: kw}
+`, "should have at least 1 items"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var u unstructured.Unstructured
+			require.NoError(t, yaml.Unmarshal([]byte(tc.manifest), &u.Object))
+			u.SetAPIVersion("kworkflow.dev/v1alpha1")
+			u.SetNamespace("default")
+			u.SetName("invalid")
+			err := c.Create(t.Context(), &u, client.DryRunAll)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	t.Run("fan-out of 50 branches and 50 items at once", func(t *testing.T) {
+		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+		require.NoError(t, err)
+		approve := v1alpha1.LeafStep{Name: "a", Approval: &v1alpha1.ApprovalStep{Policy: "p", Title: "t"}}
+		branches := make([]v1alpha1.Branch, 50)
+		for i := range branches {
+			branches[i].Steps = []v1alpha1.LeafStep{{Name: fmt.Sprint("b", i), Approval: approve.Approval}}
+		}
+		wf := &v1alpha1.Workflow{
+			Namespace: "default", Name: "fan-out",
+			Spec: v1alpha1.WorkflowSpec{Steps: []v1alpha1.Step{
+				{Name: "fan", Parallel: &v1alpha1.ParallelStep{Branches: branches}},
+				{Name: "each", ForEach: &v1alpha1.ForEachStep{
+					Items: "${{ input.prs }}", Concurrency: 50, OnFailure: v1alpha1.OnFailureContinue, Steps: []v1alpha1.LeafStep{approve},
+				}},
+			}},
+		}
+		require.NoError(t, typed.Create(t.Context(), wf, client.DryRunAll))
+	})
+
+	t.Run("concurrency with an empty group", func(t *testing.T) {
+		var u unstructured.Unstructured
+		require.NoError(t, yaml.Unmarshal([]byte(`
+kind: WorkflowTrigger
+spec:
+  workflowRef: {name: w}
+  sources:
+    - eventSourceRef: {name: s}
+  concurrency: {key: "${{ event.subject }}", group: ""}
+`), &u.Object))
+		u.SetAPIVersion("kworkflow.dev/v1alpha1")
+		u.SetNamespace("default")
+		u.SetName("pr.review")
+		require.NoError(t, c.Create(t.Context(), &u, client.DryRunAll))
+	})
+
+	// A typed client sends an unset metav1.Duration as "0s", which means the default.
+	t.Run("typed client leaves retention unset", func(t *testing.T) {
+		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+		require.NoError(t, err)
+		src := &v1alpha1.EventSource{
+			Namespace: "default", Name: "typed",
+			Spec: v1alpha1.EventSourceSpec{
+				Direct:      &v1alpha1.DirectSource{SecretRef: &v1alpha1.SecretRef{Name: "s", Keys: []string{"k"}}},
+				Correlation: &v1alpha1.Correlation{Keys: map[string]string{"commit": "${{ event.subject }}"}},
+			},
+		}
+		require.NoError(t, typed.Create(t.Context(), src, client.DryRunAll))
+	})
+
+	// Alertmanager can send a Kubernetes token, so its source needs no shared secret.
+	t.Run("alertmanager source without a secret", func(t *testing.T) {
+		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+		require.NoError(t, err)
+		src := &v1alpha1.EventSource{
+			Namespace: "default", Name: "alertmanager",
+			Spec: v1alpha1.EventSourceSpec{Webhook: &v1alpha1.WebhookSource{Profile: v1alpha1.ProfileAlertmanager}},
+		}
+		require.NoError(t, typed.Create(t.Context(), src, client.DryRunAll))
+	})
+}

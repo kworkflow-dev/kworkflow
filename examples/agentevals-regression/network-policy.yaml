@@ -1,0 +1,38 @@
+# agentevals checks no credentials, so only the pods that need it may connect: the Collector
+# to its OTLP receivers and the scorer to its REST API. Both run in namespace agentevals.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentevals
+  namespace: agentevals
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: agentevals
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - port: 4317
+        - port: 4318
+    - from:
+        - podSelector:
+            matchLabels:
+              app: agentevals-scorer
+      ports:
+        - port: 8001
+---
+# The scorer serves nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentevals-scorer
+  namespace: agentevals
+spec:
+  podSelector:
+    matchLabels:
+      app: agentevals-scorer
+  policyTypes: [Ingress]

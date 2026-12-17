@@ -1,0 +1,63 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jayaras/kagent-workflows/internal/inbox"
+)
+
+// inboxClient is the inbox API of the server at base, as the user token names.
+type inboxClient struct {
+	t     *testing.T
+	base  string
+	token string
+}
+
+func (c inboxClient) Tasks() []inbox.TaskItem {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, c.base+"/v1/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	status, body := do(c.t, req)
+	if status != http.StatusOK {
+		c.t.Fatalf("list tasks: %d %s", status, body)
+	}
+	var out struct {
+		Tasks []inbox.TaskItem `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		c.t.Fatal(err)
+	}
+	return out.Tasks
+}
+
+func (c inboxClient) WaitFor(kind, workflow string) inbox.TaskItem {
+	c.t.Helper()
+	var found inbox.TaskItem
+	waitFor(c.t, 3*time.Minute, "a "+kind+" task for "+workflow, func() bool {
+		for _, task := range c.Tasks() {
+			if task.Kind == kind && task.Workflow == workflow {
+				found = task
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func (c inboxClient) Respond(id string, body map[string]any) (int, string) {
+	c.t.Helper()
+	withID := maps.Clone(body)
+	withID["id"] = id
+	data, _ := json.Marshal(withID)
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/tasks/respond", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return do(c.t, req)
+}

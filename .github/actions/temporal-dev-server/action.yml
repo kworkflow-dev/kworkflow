@@ -1,0 +1,17 @@
+name: Temporal dev server
+description: >-
+  Starts the Temporal CLI's dev server in the background on port 7233, listening on every
+  address so pods can reach it at the runner's IP. Self-hosted runners may have no Docker daemon,
+  so it runs from the release binary, the same version as the temporalio/temporal:1.10.0 image.
+  It keeps its database in a file, because in memory it grew past 3.9 GB over the test job.
+  WAL and synchronous=off cut a large dispatch test from 61 s to 32 s locally, against 23 s in memory.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        curl -sSfLO https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz
+        echo "521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890  temporal_cli_1.10.0_linux_amd64.tar.gz" | sha256sum -c
+        sudo tar -xzf temporal_cli_1.10.0_linux_amd64.tar.gz -C /usr/local/bin temporal
+        nohup temporal server start-dev --ip 0.0.0.0 --namespace kagent-workflows --db-filename temporal.db --sqlite-pragma journal_mode=wal --sqlite-pragma synchronous=off > temporal.log 2>&1 &

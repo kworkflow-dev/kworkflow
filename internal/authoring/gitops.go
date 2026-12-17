@@ -1,0 +1,423 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/google/go-github/v93/github"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/jayaras/kagent-workflows/internal/compiler"
+)
+
+// GitHub is the repository GitOps mode proposes changes to.
+type GitHub struct {
+	// API is the REST API's base URL, https://api.github.com/ for github.com.
+	API string
+	// TokenFile holds the token. It is read on every request, so a rotated token takes
+	// effect without a restart.
+	TokenFile   string
+	Owner, Repo string
+	// Branch is the branch pull requests target, which the cluster syncs from.
+	Branch string
+	// Dir is the directory in the repository that holds one file per watch, and tools/ under
+	// it one file per tool.
+	Dir string
+}
+
+// NewGitOps returns a server that proposes bundles as pull requests on repo. It holds no
+// cluster credential: the pull request's review is the gate, and git is the record.
+func NewGitOps(repo GitHub, runs RunReader, namespace string, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) (*Server, error) {
+	api, err := url.Parse(repo.API)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub API URL: %w", err)
+	}
+	gh, err := github.NewClient(github.WithURLs(&repo.API, nil), github.WithTransport(tokenFile{path: repo.TokenFile, host: api.Host}))
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		namespace:  namespace,
+		idleBudget: idleBudget,
+		toolHosts:  toolHosts,
+		mode:       newGitOps(gh, repo, idleBudget),
+		runs:       runs,
+		land:       &mcp.Tool{Name: "proposeWorkflow", Description: "Compile a Workflow and its WorkflowTrigger and open a pull request that adds them under your name. They run once a person merges it."},
+		landTool:   &mcp.Tool{Name: "proposeTool", Description: "Open a pull request that adds a RemoteMCPServer under your name. It exists once a person merges it."},
+		logger:     logger,
+	}, nil
+}
+
+// tokenFile authenticates each request to host with the token in path, read afresh.
+type tokenFile struct{ path, host string }
+
+func (t tokenFile) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != t.host {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	token, err := os.ReadFile(t.path)
+	if err != nil {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, fmt.Errorf("read the GitHub token: %w", err)
+	}
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// gitOps keeps each declaration in one file on a shelf, so a name taken in the namespace is
+// a path taken in the repository.
+type gitOps struct {
+	gh             *github.Client
+	repo           GitHub
+	watches, tools shelf
+}
+
+// shelf is where one kind of declaration lives: the file <dir>/<name>.yaml, and an agent's
+// pending change to it on the branch <prefix>/<agent>/<name>, so proposing again updates
+// the same pull request.
+type shelf struct {
+	noun, dir, prefix string
+	// read returns the agent that a file's objects all name in their label, or "" when they
+	// don't agree or the file is not this kind, and a watch's digest.
+	read func(content string) (author, digest string)
+}
+
+func (s shelf) path(name string) string { return path.Join(s.dir, name+".yaml") }
+
+func (s shelf) branch(agent, name string) string { return s.prefix + "/" + agent + "/" + name }
+
+func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps {
+	return &gitOps{gh: gh, repo: repo,
+		watches: shelf{noun: "watch", dir: repo.Dir, prefix: "kagent-workflows", read: func(content string) (string, string) {
+			wf, trig, err := decode(content)
+			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
+				return "", ""
+			}
+			def, err := compiler.Compile(wf, idleBudget)
+			if err != nil {
+				return wf.Labels[AuthoredBy], ""
+			}
+			return wf.Labels[AuthoredBy], def.Digest
+		}},
+		// A subdirectory and a branch prefix of their own, so no watch name collides with a
+		// tool's path or branch.
+		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kagent-workflows-tools", read: func(content string) (string, string) {
+			var t Tool
+			if yaml.Unmarshal([]byte(content), &t) != nil || t.GroupVersionKind() != toolGVK {
+				return "", ""
+			}
+			return t.Labels[AuthoredBy], ""
+		}},
+	}
+}
+
+// Check refuses the name kustomization, whose file would replace the kustomization.yaml Flux
+// generates for the directory. It adds nothing else to the compiler: this mode has no cluster
+// to dry-run against, so the API server's schema and admission policy answer when the
+// cluster applies the merge.
+func (g *gitOps) Check(_ context.Context, b *Bundle) error {
+	return checkFileName(b.Name)
+}
+
+func checkFileName(name string) error {
+	if name == "kustomization" {
+		return fmt.Errorf("name %q: its file would be the directory's kustomization.yaml", name)
+	}
+	return nil
+}
+
+// Submit proposes the watch's file. The pull request's review is the gate, so a merged
+// trigger runs.
+func (g *gitOps) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
+	b.Trigger.Spec.Suspend = false
+	content, err := render(&b.Workflow, &b.Trigger)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return g.submit(ctx, g.watches, agent, b.Name, b.Digest, content)
+}
+
+// SubmitTool proposes the tool's file. The pull request's review is the gate.
+func (g *gitOps) SubmitTool(ctx context.Context, agent string, t Tool) (Receipt, error) {
+	obj, err := t.object()
+	if err != nil {
+		return Receipt{}, err
+	}
+	content, err := render(obj)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return g.submit(ctx, g.tools, agent, t.Name, "", content)
+}
+
+// submit refuses a file another author holds, returns merged for an unchanged one and closes
+// the agent's open pull request for it, and otherwise proposes the file.
+func (g *gitOps) submit(ctx context.Context, s shelf, agent, name, digest, content string) (Receipt, error) {
+	if err := checkFileName(name); err != nil {
+		return Receipt{}, err
+	}
+	f, err := g.read(ctx, s, name)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if f != nil && f.author != agent {
+		return Receipt{}, fmt.Errorf("%s: %w", s.path(name), ErrNotYours)
+	}
+	if f != nil && f.content == content {
+		pr, err := g.withdraw(ctx, s, agent, name)
+		if err != nil {
+			return Receipt{}, err
+		}
+		r := Receipt{Name: name, Digest: digest, State: StateMerged, Detail: "unchanged"}
+		if pr != nil {
+			r.Detail, r.PullRequest = "unchanged, so your open pull request for it is closed", pr.GetHTMLURL()
+		}
+		return r, nil
+	}
+	verb, opts := "Add", &github.RepositoryContentFileOptions{Content: []byte(content)}
+	if f != nil {
+		verb, opts.SHA = "Update", &f.sha
+	}
+	prURL, err := g.propose(ctx, s, agent, name, verb, func(branch, message string) error {
+		opts.Branch, opts.Message = &branch, &message
+		_, _, err := g.gh.Repositories.CreateFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), opts)
+		return err
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{Name: name, Digest: digest, State: StateProposed, PullRequest: prURL, Detail: "it lands once a person merges the pull request"}, nil
+}
+
+func (g *gitOps) Delete(ctx context.Context, agent, name string) (Receipt, error) {
+	return g.remove(ctx, g.watches, agent, name)
+}
+
+func (g *gitOps) DeleteTool(ctx context.Context, agent, name string) (Receipt, error) {
+	return g.remove(ctx, g.tools, agent, name)
+}
+
+// remove proposes removing the agent's file. With nothing merged, it withdraws the agent's
+// open proposal instead.
+func (g *gitOps) remove(ctx context.Context, s shelf, agent, name string) (Receipt, error) {
+	f, err := g.read(ctx, s, name)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if f == nil {
+		pr, err := g.withdraw(ctx, s, agent, name)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if pr == nil {
+			return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+		}
+		return Receipt{Name: name, State: StateDeleted, PullRequest: pr.GetHTMLURL(), Detail: "closed the pull request that proposed it"}, nil
+	}
+	if f.author != agent {
+		return Receipt{}, fmt.Errorf("%s: %w", s.path(name), ErrNotYours)
+	}
+	prURL, err := g.propose(ctx, s, agent, name, "Delete", func(branch, message string) error {
+		_, _, err := g.gh.Repositories.DeleteFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentFileOptions{Message: &message, SHA: &f.sha, Branch: &branch})
+		return err
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{Name: name, State: StateProposed, PullRequest: prURL, Detail: "it is removed once a person merges the pull request"}, nil
+}
+
+// List reports the agent's watches and tools.
+func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
+	var pulls []*github.PullRequest
+	opts := &github.PullRequestListOptions{State: "open", Base: g.repo.Branch, PerPage: 100}
+	for {
+		page, resp, err := g.gh.PullRequests.List(ctx, g.repo.Owner, g.repo.Repo, opts)
+		if err != nil {
+			return Mine{}, err
+		}
+		pulls = append(pulls, page...)
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	watches, err := g.list(ctx, g.watches, agent, pulls)
+	if err != nil {
+		return Mine{}, err
+	}
+	tools, err := g.list(ctx, g.tools, agent, pulls)
+	if err != nil {
+		return Mine{}, err
+	}
+	return Mine{Items: watches, Tools: tools}, nil
+}
+
+// Authored refuses a name whose file on the target branch is not the agent's. The history
+// of the file is not read, so it returns zero: an earlier holder's runs stay visible.
+func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, error) {
+	f, err := g.read(ctx, g.watches, name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if f == nil {
+		return time.Time{}, fmt.Errorf("nothing named %q is merged as yours", name)
+	}
+	if f.author != agent {
+		return time.Time{}, fmt.Errorf("%s: %w", g.watches.path(name), ErrNotYours)
+	}
+	return time.Time{}, nil
+}
+
+// list reads the agent's files on the shelf on the target branch, then marks each name the
+// agent has an open pull request for.
+func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
+	items := map[string]*Receipt{}
+	_, entries, resp, err := g.gh.Repositories.GetContents(ctx, g.repo.Owner, g.repo.Repo, s.dir, &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
+	if err != nil && !notFound(resp) {
+		return nil, err
+	}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.GetName(), ".yaml")
+		if e.GetType() != "file" || !ok {
+			continue
+		}
+		f, err := g.read(ctx, s, name)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil && f.author == agent {
+			r := item(items, name)
+			r.Digest, r.State = f.digest, StateMerged
+		}
+	}
+	prefix := g.repo.Owner + ":" + s.branch(agent, "")
+	for _, pr := range pulls {
+		if name, ok := strings.CutPrefix(pr.GetHead().GetLabel(), prefix); ok {
+			r := item(items, name)
+			r.State, r.PullRequest, r.Detail = StateProposed, pr.GetHTMLURL(), pr.GetTitle()
+		}
+	}
+	return sorted(items), nil
+}
+
+// propose points the agent's branch for name at the target branch's head, lets commit add
+// one commit to it, and opens the branch's pull request or retitles the open one. Running
+// it twice leaves one branch and one pull request, as TestGitOpsMode shows.
+func (g *gitOps) propose(ctx context.Context, s shelf, agent, name, verb string, commit func(branch, message string) error) (string, error) {
+	owner, repo, branch := g.repo.Owner, g.repo.Repo, s.branch(agent, name)
+	title := fmt.Sprintf("%s %s %s for agent %s", verb, s.noun, name, agent)
+	base, _, err := g.gh.Git.GetRef(ctx, owner, repo, "heads/"+g.repo.Branch)
+	if err != nil {
+		return "", err
+	}
+	sha := base.GetObject().GetSHA()
+	if _, _, err := g.gh.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: "heads/" + branch, SHA: sha}); err != nil {
+		if e, ok := errors.AsType[*github.ErrorResponse](err); !ok || e.Message != "Reference already exists" {
+			return "", err
+		}
+		if _, _, err := g.gh.Git.UpdateRef(ctx, owner, repo, "heads/"+branch, github.UpdateRef{SHA: sha, Force: new(true)}); err != nil {
+			return "", err
+		}
+	}
+	if err := commit(branch, title); err != nil {
+		return "", err
+	}
+	pr, err := g.openPull(ctx, branch)
+	if err != nil {
+		return "", err
+	}
+	if pr != nil {
+		pr, _, err = g.gh.PullRequests.Edit(ctx, owner, repo, pr.GetNumber(), &github.PullRequest{Title: &title})
+		return pr.GetHTMLURL(), err
+	}
+	body := fmt.Sprintf("The agent `%s` proposed this through the kagent-workflows authoring server. Merging it lands the change; closing it drops the proposal.", agent)
+	pr, _, err = g.gh.PullRequests.Create(ctx, owner, repo, github.CreatePullRequest{Title: &title, Head: branch, Base: g.repo.Branch, Body: &body})
+	return pr.GetHTMLURL(), err
+}
+
+// withdraw closes the agent's open pull request for name and deletes its branch. It returns
+// the closed pull request, or nil when none was open.
+func (g *gitOps) withdraw(ctx context.Context, s shelf, agent, name string) (*github.PullRequest, error) {
+	branch := s.branch(agent, name)
+	pr, err := g.openPull(ctx, branch)
+	if err != nil || pr == nil {
+		return nil, err
+	}
+	if _, _, err := g.gh.PullRequests.Edit(ctx, g.repo.Owner, g.repo.Repo, pr.GetNumber(), &github.PullRequest{State: new("closed")}); err != nil {
+		return nil, err
+	}
+	if _, err := g.gh.Git.DeleteRef(ctx, g.repo.Owner, g.repo.Repo, "heads/"+branch); err != nil {
+		return nil, err
+	}
+	return pr, nil
+}
+
+func (g *gitOps) openPull(ctx context.Context, branch string) (*github.PullRequest, error) {
+	pulls, _, err := g.gh.PullRequests.List(ctx, g.repo.Owner, g.repo.Repo, &github.PullRequestListOptions{State: "open", Head: g.repo.Owner + ":" + branch, Base: g.repo.Branch})
+	if err != nil || len(pulls) == 0 {
+		return nil, err
+	}
+	return pulls[0], nil
+}
+
+// file is a declaration's file on the target branch. author is the agent its objects name.
+type file struct {
+	content, sha, author, digest string
+}
+
+// read returns the file for name on the shelf on the target branch, or nil when there is
+// none.
+func (g *gitOps) read(ctx context.Context, s shelf, name string) (*file, error) {
+	rc, _, resp, err := g.gh.Repositories.GetContents(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
+	if notFound(resp) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rc == nil {
+		return nil, fmt.Errorf("%s is a directory", s.path(name))
+	}
+	content, err := rc.GetContent()
+	if err != nil {
+		return nil, err
+	}
+	f := &file{content: content, sha: rc.GetSHA()}
+	f.author, f.digest = s.read(content)
+	return f, nil
+}
+
+func notFound(resp *github.Response) bool {
+	return resp != nil && resp.StatusCode == http.StatusNotFound
+}
+
+// render writes objs as one file of YAML documents, with only the fields an author writes.
+func render(objs ...client.Object) (string, error) {
+	var docs []string
+	for _, obj := range objs {
+		u, err := authored(obj)
+		if err != nil {
+			return "", err
+		}
+		data, err := yaml.Marshal(u.Object)
+		if err != nil {
+			return "", err
+		}
+		docs = append(docs, string(data))
+	}
+	return strings.Join(docs, "---\n"), nil
+}

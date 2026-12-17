@@ -1,0 +1,665 @@
+// Package v1alpha1 holds the kagent-workflows CRD types.
+//
+// +kubebuilder:object:generate=true
+// +groupName=kworkflow.dev
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+// GroupVersion is the API group and version of these types.
+var GroupVersion = schema.GroupVersion{Group: "kworkflow.dev", Version: "v1alpha1"}
+
+// AddToScheme registers these types with s.
+func AddToScheme(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion,
+		&Workflow{}, &WorkflowList{}, &EventSource{}, &EventSourceList{}, &WorkflowTrigger{}, &WorkflowTriggerList{})
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
+}
+
+// SeparationOfDuties says whether the run's initiator may respond.
+// +kubebuilder:validation:Enum=none;excludeInitiator
+type SeparationOfDuties string
+
+const (
+	SeparationNone             SeparationOfDuties = "none"
+	SeparationExcludeInitiator SeparationOfDuties = "excludeInitiator"
+)
+
+// OnDeadline is what a missed deadline does to the task.
+// +kubebuilder:validation:Enum=reject;fail
+type OnDeadline string
+
+const (
+	OnDeadlineReject OnDeadline = "reject"
+	OnDeadlineFail   OnDeadline = "fail"
+)
+
+// OnReject is what a rejection does to the run.
+// +kubebuilder:validation:Enum=fail;continue
+type OnReject string
+
+const (
+	OnRejectFail     OnReject = "fail"
+	OnRejectContinue OnReject = "continue"
+)
+
+// HumanPolicy says who may answer a human task and what happens if nobody does.
+// +kubebuilder:validation:XValidation:rule="has(self.users) || has(self.groups)",message="set users or groups"
+type HumanPolicy struct {
+	// Users who may respond.
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// Groups whose members may respond.
+	// +optional
+	Groups []string `json:"groups,omitempty"`
+	// SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The
+	// inbox matches the initiator by each responder's account in the initiator's system, and
+	// a step whose run has an initiator it can't map fails when its task would open.
+	// +optional
+	SeparationOfDuties SeparationOfDuties `json:"separationOfDuties,omitempty"`
+	// Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget.
+	// +optional
+	Deadline metav1.Duration `json:"deadline,omitzero"`
+	// OnDeadline decides whether the deadline rejects the task or fails the step.
+	// +optional
+	OnDeadline OnDeadline `json:"onDeadline,omitempty"`
+	// Remind starts a notifier agent on an interval while the task is open.
+	// +optional
+	Remind *Remind `json:"remind,omitempty"`
+}
+
+// Remind starts a notifier agent every interval while a human task is open. The agent
+// decides who to tell; who may respond is still only the policy's users and groups.
+type Remind struct {
+	// Every is the interval between reminders, as a Go duration of at least 1m.
+	// +required
+	Every metav1.Duration `json:"every"`
+	// AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed.
+	// +required
+	AgentRef LocalRef `json:"agentRef"`
+}
+
+// AgentStep runs one kagent agent task in its own session.
+type AgentStep struct {
+	// AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed.
+	// +required
+	AgentRef LocalRef `json:"agentRef"`
+	// Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
+	// compile, and a message that renders blank fails the step.
+	// +required
+	Message string `json:"message"`
+	// Data is sent after the message as a fenced JSON block labelled as content rather
+	// than instructions. Put untrusted content here. When the worker sends a kagent token,
+	// an agent on a kagent Harness gets it in a second text part. Any other agent gets it
+	// in the message's text part.
+	// +optional
+	Data map[string]string `json:"data,omitempty"`
+	// Policy answers the agent's questions and tool approvals. Without one, a pause fails the step.
+	// +optional
+	Policy string `json:"policy,omitempty"`
+}
+
+// ApprovalStep waits for a human decision with no agent involved.
+type ApprovalStep struct {
+	// +required
+	Policy string `json:"policy"`
+	// Title is shown to the approver. May contain ${{ }} expressions.
+	// +required
+	Title string `json:"title"`
+	// OnReject decides whether a rejection fails the run or lets it continue.
+	// +optional
+	OnReject OnReject `json:"onReject,omitempty"`
+}
+
+// OnTimeout is what a timed-out wait does to the run.
+// +kubebuilder:validation:Enum=fail;continue
+type OnTimeout string
+
+const (
+	OnTimeoutFail     OnTimeout = "fail"
+	OnTimeoutContinue OnTimeout = "continue"
+)
+
+// WaitCorrelation names the mailbox a wait listens on.
+type WaitCorrelation struct {
+	// Key is a key name from the source's correlation.keys.
+	// +required
+	Key string `json:"key"`
+	// Value is a template over input, run and earlier steps. It cannot read event.
+	// +required
+	Value string `json:"value"`
+}
+
+// WaitEventStep pauses the run until a correlated event arrives.
+type WaitEventStep struct {
+	// SourceRef names an EventSource in the workflow's namespace.
+	// +required
+	SourceRef LocalRef `json:"sourceRef"`
+	// +required
+	Correlation WaitCorrelation `json:"correlation"`
+	// Filter is a CEL condition over each incoming event, read as event.
+	// +optional
+	Filter string `json:"filter,omitempty"`
+	// OnTimeout decides whether a timeout fails the step or lets the run continue.
+	// +optional
+	OnTimeout OnTimeout `json:"onTimeout,omitempty"`
+}
+
+// RetryPolicy retries a failed agent step in a new session.
+type RetryPolicy struct {
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxAttempts int `json:"maxAttempts,omitempty"`
+}
+
+// LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
+// Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
+// LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+type LeafStep struct {
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +required
+	Name string `json:"name"`
+	// If is a CEL condition. The step is skipped when it is false.
+	// +optional
+	If string `json:"if,omitempty"`
+	// Timeout bounds the whole step attempt, as a Go duration.
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitzero"`
+	// +optional
+	Retry *RetryPolicy `json:"retry,omitempty"`
+	// +optional
+	Agent *AgentStep `json:"agent,omitempty"`
+	// +optional
+	Approval *ApprovalStep `json:"approval,omitempty"`
+	// +optional
+	WaitEvent *WaitEventStep `json:"waitEvent,omitempty"`
+}
+
+// OnFailure is what a failed branch or item does to the rest of a parallel or forEach.
+// +kubebuilder:validation:Enum=fail;continue
+type OnFailure string
+
+const (
+	OnFailureFail     OnFailure = "fail"
+	OnFailureContinue OnFailure = "continue"
+)
+
+// Branch is one list of steps in a parallel, run in order.
+type Branch struct {
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1",message="set exactly one of agent, approval or waitEvent"
+	// +required
+	Steps []LeafStep `json:"steps"`
+}
+
+// ParallelStep runs its branches at the same time.
+type ParallelStep struct {
+	// +kubebuilder:validation:MinItems=2
+	// +kubebuilder:validation:MaxItems=50
+	// +required
+	Branches []Branch `json:"branches"`
+	// OnFailure set to fail cancels the other branches when one fails.
+	// +optional
+	OnFailure OnFailure `json:"onFailure,omitempty"`
+}
+
+// ForEachStep runs its steps once per element of a list, read in them as item and index.
+type ForEachStep struct {
+	// Items is a template that returns a list of at most 200 elements, evaluated when the step starts.
+	// +required
+	Items string `json:"items"`
+	// Concurrency is how many items run at once. Defaults to 5.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=50
+	// +optional
+	Concurrency int `json:"concurrency,omitempty"`
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1",message="set exactly one of agent, approval or waitEvent"
+	// +required
+	Steps []LeafStep `json:"steps"`
+	// OnFailure set to fail cancels the other items when one fails.
+	// +optional
+	OnFailure OnFailure `json:"onFailure,omitempty"`
+}
+
+// Step is one workflow step. Exactly one of agent, approval, waitEvent, parallel or forEach
+// is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
+// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, parallel or forEach"
+type Step struct {
+	LeafStep `json:",inline"`
+	// +optional
+	Parallel *ParallelStep `json:"parallel,omitempty"`
+	// +optional
+	ForEach *ForEachStep `json:"forEach,omitempty"`
+}
+
+// Leaves returns the steps inside a parallel or forEach, or else the step itself.
+func (s *Step) Leaves() []LeafStep {
+	switch {
+	case s.Parallel != nil:
+		var out []LeafStep
+		for _, b := range s.Parallel.Branches {
+			out = append(out, b.Steps...)
+		}
+		return out
+	case s.ForEach != nil:
+		return s.ForEach.Steps
+	}
+	return []LeafStep{s.LeafStep}
+}
+
+// WorkflowSpec defines a workflow.
+type WorkflowSpec struct {
+	// HumanPolicies names the policies that approval and agent steps refer to.
+	// +optional
+	HumanPolicies map[string]HumanPolicy `json:"humanPolicies,omitempty"` //nolint:kubeapilinter // nomaps: a list keyed by name is #164
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	// +required
+	Steps []Step `json:"steps"`
+	// Output maps result names to expressions.
+	// +optional
+	Output map[string]string `json:"output,omitempty"`
+}
+
+// WorkflowStatus reports compilation results.
+type WorkflowStatus struct {
+	// LatestRevision is the digest of the compiled definition. Runs carry their own copy.
+	// +optional
+	LatestRevision string `json:"latestRevision,omitempty"`
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Revision",type=string,JSONPath=`.status.latestRevision`
+// +kubebuilder:printcolumn:name="Compiled",type=string,JSONPath=`.status.conditions[?(@.type=="Compiled")].status`
+
+// Workflow is a declarative multi-step workflow across agents and humans.
+type Workflow struct {
+	metav1.TypeMeta `json:",inline"`
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// +optional
+	Spec WorkflowSpec `json:"spec,omitempty"`
+	// +optional
+	Status WorkflowStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// WorkflowList is a list of Workflows.
+type WorkflowList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Workflow `json:"items"`
+}
+
+// SecretRef names a Secret in the source's namespace and the keys to accept, for rotation.
+type SecretRef struct {
+	// +required
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Keys []string `json:"keys"`
+}
+
+// WebhookProfile selects a sender's conventions: how a delivery is authenticated, and how
+// it becomes an event. github deliveries carry an HMAC-SHA256 signature of the body.
+// genericHMAC deliveries are signed as Standard Webhooks specifies, over the delivery ID,
+// a timestamp and the body. alertmanager deliveries carry a bearer token, checked as a
+// direct source's is.
+// +kubebuilder:validation:Enum=github;genericHMAC;alertmanager
+type WebhookProfile string
+
+const (
+	ProfileGitHub       WebhookProfile = "github"
+	ProfileGenericHMAC  WebhookProfile = "genericHMAC"
+	ProfileAlertmanager WebhookProfile = "alertmanager"
+)
+
+// WebhookSource receives HTTP deliveries in a sender's own format.
+// +kubebuilder:validation:XValidation:rule="self.profile == 'alertmanager' || has(self.secretRef)",message="the github and genericHMAC profiles need secretRef to check signatures"
+type WebhookSource struct {
+	// +required
+	Profile WebhookProfile `json:"profile"`
+	// SecretRef holds the signing keys, or for alertmanager the shared bearer tokens. The
+	// Secret's kworkflow.dev/event-sources annotation must list this source. Without one,
+	// an alertmanager source takes only Kubernetes identities.
+	// +optional
+	SecretRef *SecretRef `json:"secretRef,omitempty"`
+	// MaxBodyBytes defaults to 1 MiB.
+	// +optional
+	MaxBodyBytes int64 `json:"maxBodyBytes,omitempty"`
+}
+
+// DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
+// Secret's keys, or a Kubernetes token for an identity allowed to create
+// eventsources/events on this source.
+type DirectSource struct {
+	// SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources
+	// annotation must list this source. Without one, only Kubernetes identities may send.
+	// +optional
+	SecretRef *SecretRef `json:"secretRef,omitempty"`
+}
+
+// NATSSource consumes a JetStream stream through a durable pull consumer with explicit
+// acks. Core NATS subjects have no acks or redelivery, so a stream is required.
+type NATSSource struct {
+	// URL of the NATS server, such as nats://nats.nats.svc:4222.
+	// +kubebuilder:validation:Pattern=`^(nats|tls|wss?)://`
+	// +required
+	URL string `json:"url"`
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_-]+$`
+	// +required
+	Stream string `json:"stream"`
+	// Consumer names the durable consumer. The server creates it, or updates it to match.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_-]+$`
+	// +required
+	Consumer string `json:"consumer"`
+	// FilterSubject limits the consumer to the stream's messages on matching subjects.
+	// +optional
+	FilterSubject string `json:"filterSubject,omitempty"`
+	// CredentialsRef names a Secret with key creds holding a .creds file, or keys
+	// username and password.
+	// +optional
+	CredentialsRef *LocalRef `json:"credentialsRef,omitempty"`
+	// MaxDeliver is how many failed deliveries a message gets before it is dead-lettered.
+	// A malformed message is dead-lettered at once. When the server can't reach Temporal or
+	// Kubernetes, it redelivers the message for an hour and at least MaxDeliver times. With
+	// a DeadLetterSubject, it dead-letters such a message sooner if its next delivery would
+	// come after the message is half the stream's MaxAge old. It reads MaxAge from the
+	// stream's info. When the login may not read it, the server dead-letters the message on
+	// delivery MaxDeliver. Defaults to 5.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxDeliver int `json:"maxDeliver,omitempty"`
+	// DeadLetterSubject receives malformed messages and messages out of deliveries, with a
+	// Kw-Error header. A stream must capture it. Without one, those messages are dropped.
+	// +optional
+	DeadLetterSubject string `json:"deadLetterSubject,omitempty"`
+}
+
+// SASLMechanism selects how a Kafka source authenticates with its credentials.
+// +kubebuilder:validation:Enum=SCRAM-SHA-512;SCRAM-SHA-256;PLAIN
+type SASLMechanism string
+
+const (
+	SASLScramSHA512 SASLMechanism = "SCRAM-SHA-512"
+	SASLScramSHA256 SASLMechanism = "SCRAM-SHA-256"
+	SASLPlain       SASLMechanism = "PLAIN"
+)
+
+// KafkaSource consumes a topic as a consumer group, and commits a message's offset once
+// the message is settled.
+// +kubebuilder:validation:XValidation:rule="!has(self.deadLetterTopic) || self.deadLetterTopic != self.topic",message="deadLetterTopic must differ from topic"
+type KafkaSource struct {
+	// Brokers to bootstrap from, as host:port.
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Brokers []string `json:"brokers"`
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+$`
+	// +required
+	Topic string `json:"topic"`
+	// Group names the consumer group. A new group starts at the earliest offset.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Group string `json:"group"`
+	// CredentialsRef names a Secret with keys username and password for SASL.
+	// +optional
+	CredentialsRef *LocalRef `json:"credentialsRef,omitempty"`
+	// SASLMechanism applies with CredentialsRef. Defaults to SCRAM-SHA-512.
+	// +optional
+	SASLMechanism SASLMechanism `json:"saslMechanism,omitempty"`
+	// TLS connects to the brokers over TLS, verified against the system roots.
+	// +optional
+	TLS bool `json:"tls,omitempty"`
+	// MaxDeliver is how many failed attempts a message gets before it is dead-lettered.
+	// A malformed message is dead-lettered at once. When the server can't reach Temporal or
+	// Kubernetes, it retries the message for an hour first. Defaults to 5.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxDeliver int `json:"maxDeliver,omitempty"`
+	// DeadLetterTopic receives malformed messages and messages out of attempts, with a
+	// kw-error header. Without one, those messages are dropped.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+$`
+	// +optional
+	DeadLetterTopic string `json:"deadLetterTopic,omitempty"`
+}
+
+// Correlation routes a source's events to the runs that wait on them.
+// +kubebuilder:validation:XValidation:rule="self.keys.all(k, k.matches('^[a-zA-Z][a-zA-Z0-9_]*$'))",message="key names must match ^[a-zA-Z][a-zA-Z0-9_]*$"
+// +kubebuilder:validation:XValidation:rule="!has(self.retention) || (duration(self.retention) >= duration('0s') && duration(self.retention) <= duration('24h'))",message="retention must be from 0s to 24h, where 0s means the 24h default"
+type Correlation struct {
+	// Keys maps a key name to a template over event. A list result gives one value per
+	// element, and a failed or empty result gives no key.
+	// +kubebuilder:validation:MinProperties=1
+	// +required
+	Keys map[string]string `json:"keys"`
+	// Retention is how long an event no run has subscribed to is kept. Default and maximum
+	// 24h. 0s means the default, as a typed client sends it when the field is unset. A
+	// change applies to events that arrive after it.
+	// +optional
+	Retention metav1.Duration `json:"retention,omitzero"`
+}
+
+// EventSourceSpec defines one shared ingress. Exactly one of webhook, direct, nats or kafka is set.
+// +kubebuilder:validation:XValidation:rule="[has(self.webhook), has(self.direct), has(self.nats), has(self.kafka)].filter(x, x).size() == 1",message="set exactly one of webhook, direct, nats or kafka"
+type EventSourceSpec struct {
+	// +optional
+	Webhook *WebhookSource `json:"webhook,omitempty"`
+	// +optional
+	Direct *DirectSource `json:"direct,omitempty"`
+	// +optional
+	NATS *NATSSource `json:"nats,omitempty"`
+	// +optional
+	Kafka *KafkaSource `json:"kafka,omitempty"`
+	// +optional
+	Correlation *Correlation `json:"correlation,omitempty"`
+}
+
+// EventSourceStatus reports whether the server consumes a nats or kafka source.
+type EventSourceStatus struct {
+	// Conditions holds Ready on a nats or kafka source: True once the server consumes it,
+	// False with the reason it could not start.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+
+// EventSource is an ingress for events, shared by any number of triggers.
+type EventSource struct {
+	metav1.TypeMeta `json:",inline"`
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// +optional
+	Spec EventSourceSpec `json:"spec,omitempty"`
+	// +optional
+	Status EventSourceStatus `json:"status,omitempty"`
+}
+
+// SharedWithAnnotation on a Secret lists the EventSources in its namespace that may use it as
+// credentialsRef or secretRef, separated by commas or whitespace.
+const SharedWithAnnotation = "kworkflow.dev/event-sources"
+
+// +kubebuilder:object:root=true
+
+// EventSourceList is a list of EventSources.
+type EventSourceList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []EventSource `json:"items"`
+}
+
+// LocalRef names an object in the same namespace.
+type LocalRef struct {
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +required
+	Name string `json:"name"`
+}
+
+// ScheduleOverlap says what a tick does while the previous run is still running.
+// +kubebuilder:validation:Enum=skip;allow
+type ScheduleOverlap string
+
+const (
+	OverlapSkip  ScheduleOverlap = "skip"
+	OverlapAllow ScheduleOverlap = "allow"
+)
+
+// ScheduleSource starts a run on a cron schedule, or once at a time, fired by Temporal.
+// The run's event is {type: schedule.tick, source: <trigger>, data: {cron: <cron>}} or
+// data: {at: <at>}, fixed when the trigger is reconciled, so input expressions can't read
+// the fire time; a step reads run.scheduledTime instead. The trigger's filter doesn't
+// apply to ticks. Two schedule sources on one trigger can't share an at, or a cron and
+// timeZone.
+// +kubebuilder:validation:XValidation:rule="has(self.cron) != has(self.at)",message="set exactly one of cron or at"
+type ScheduleSource struct {
+	// Cron in the 5-field form: minute, hour, day of month, month, day of week (0-6).
+	// +optional
+	Cron string `json:"cron,omitempty"`
+	// At is an RFC 3339 time with an offset. The schedule fires once then. It never fires
+	// if it is created after that time or Temporal can't fire it within a minute of it.
+	// +optional
+	At *metav1.Time `json:"at,omitempty"`
+	// Overlap set to skip drops a tick while the previous run is running.
+	// +kubebuilder:default=skip
+	// +optional
+	Overlap ScheduleOverlap `json:"overlap,omitempty"`
+	// TimeZone is an IANA name for cron. Empty means UTC.
+	// +optional
+	TimeZone string `json:"timeZone,omitempty"`
+}
+
+// TriggerSource names an EventSource or a schedule. Exactly one is set.
+// +kubebuilder:validation:XValidation:rule="has(self.eventSourceRef) != has(self.schedule)",message="set exactly one of eventSourceRef or schedule"
+type TriggerSource struct {
+	// +optional
+	EventSourceRef *LocalRef `json:"eventSourceRef,omitempty"`
+	// +optional
+	Schedule *ScheduleSource `json:"schedule,omitempty"`
+}
+
+// ConcurrencyPolicy says what an event does while a run with the same concurrency key
+// is running.
+// +kubebuilder:validation:Enum=queue;skip;replace
+type ConcurrencyPolicy string
+
+const (
+	// ConcurrencyQueue starts the event's run when the running one ends. Only the newest
+	// waiting event per key is kept.
+	ConcurrencyQueue ConcurrencyPolicy = "queue"
+	// ConcurrencySkip drops the event.
+	ConcurrencySkip ConcurrencyPolicy = "skip"
+	// ConcurrencyReplace cancels the running run and starts the event's run once it has
+	// closed.
+	ConcurrencyReplace ConcurrencyPolicy = "replace"
+)
+
+// TriggerConcurrency keeps runs about the same thing from overlapping. Events whose keys
+// are equal, in one namespace and group, share one lane that runs them one at a time.
+type TriggerConcurrency struct {
+	// Key is a template over event, such as
+	// ${{ event.data.repository.full_name + '#' + string(event.data.number) }}. An event
+	// whose key fails to evaluate or is empty starts no run.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=1024
+	// +required
+	Key string `json:"key"`
+	// Group names the key space. Triggers in one namespace that name the same group
+	// share keys, so their runs take turns. Empty means a group derived from the
+	// trigger's name: the name itself when it is a DNS label, and otherwise the name's
+	// label characters cut short plus a hash of the name.
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Group string `json:"group,omitempty"`
+	// Policy is what an event does while a run with its key is running: queue, skip or
+	// replace.
+	// +kubebuilder:default=queue
+	// +optional
+	Policy ConcurrencyPolicy `json:"policy,omitempty"`
+}
+
+// WorkflowTriggerSpec connects sources to a workflow.
+// +kubebuilder:validation:XValidation:rule="!has(self.concurrency) || !self.sources.exists(s, has(s.schedule))",message="concurrency is not allowed on a trigger with a schedule source; a schedule has overlap"
+type WorkflowTriggerSpec struct {
+	// +required
+	WorkflowRef LocalRef `json:"workflowRef"`
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Sources []TriggerSource `json:"sources"`
+	// Filter is a CEL condition over event.
+	// +optional
+	Filter string `json:"filter,omitempty"`
+	// Input maps workflow input names to expressions over event.
+	// +optional
+	Input map[string]string `json:"input,omitempty"`
+	// Concurrency keeps the runs of events that share a key from overlapping. Without it,
+	// every event starts its own run.
+	// +optional
+	Concurrency *TriggerConcurrency `json:"concurrency,omitempty"`
+	// Suspend stops the trigger starting runs.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
+}
+
+// ApprovalGatedAnnotation marks a Workflow the direct-mode authoring server wrote. A live
+// WorkflowTrigger runs a marked Workflow only when its ApprovedWorkflowAnnotation names the
+// Workflow's version, and an unmarked Workflow under any live trigger, as TestCheckApproved
+// in internal/compiler shows.
+const ApprovalGatedAnnotation = "kworkflow.dev/approval-gated"
+
+// ApprovedWorkflowAnnotation on a WorkflowTrigger is the version of a marked Workflow that it
+// may run, as "<uid>/<generation>".
+const ApprovedWorkflowAnnotation = "kworkflow.dev/approved-workflow"
+
+// WorkflowTriggerStatus reports compilation results and the Temporal Schedules held.
+type WorkflowTriggerStatus struct {
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Schedules lists the IDs of the Temporal Schedules the controller holds for this
+	// trigger, so it can pause and delete exactly those.
+	// +optional
+	Schedules []string `json:"schedules,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Compiled",type=string,JSONPath=`.status.conditions[?(@.type=="Compiled")].status`
+
+// WorkflowTrigger starts a workflow when matching events arrive.
+type WorkflowTrigger struct {
+	metav1.TypeMeta `json:",inline"`
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// +optional
+	Spec WorkflowTriggerSpec `json:"spec,omitempty"`
+	// +optional
+	Status WorkflowTriggerStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// WorkflowTriggerList is a list of WorkflowTriggers.
+type WorkflowTriggerList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []WorkflowTrigger `json:"items"`
+}

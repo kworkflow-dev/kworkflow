@@ -1,0 +1,30 @@
+# Writes hack/pr_report.py's weekly report to the issue titled "PR classification report":
+# how the depth, merge class and would-merge labels compare with what people merged. It
+# is the shadow data to read before anything merges on would-merge.
+name: PR report
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  report:
+    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /hack/
+            /.github/pr-classes.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Write the report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 hack/pr_report.py --days 7 --post

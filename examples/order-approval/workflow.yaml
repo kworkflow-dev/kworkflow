@@ -1,0 +1,56 @@
+# A large order published to the ORDERS JetStream stream asks finance for approval. The
+# server acks a message once the run has durably started, redelivers it after a failure,
+# and sends a message it can't handle to dead.orders with a Kw-Error header.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: orders
+  namespace: kagent
+spec:
+  nats:
+    url: nats://nats.nats.svc:4222
+    stream: ORDERS
+    # A durable consumer the server creates, or updates to match this spec.
+    consumer: kagent-workflows
+    filterSubject: orders.created
+    maxDeliver: 5
+    deadLetterSubject: dead.orders
+    # A Secret with key creds (a .creds file), or keys username and password, and the
+    # annotation kworkflow.dev/event-sources: orders.
+    # credentialsRef:
+    #   name: nats-orders
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: order-approval
+  namespace: kagent
+spec:
+  humanPolicies:
+    finance:
+      users: [alice]
+      deadline: 24h
+      onDeadline: reject
+  steps:
+    - name: approve
+      approval:
+        policy: finance
+        title: Approve order ${{ input.order }} for ${{ input.total }}?
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: large-orders
+  namespace: kagent
+spec:
+  workflowRef:
+    name: order-approval
+  sources:
+    - eventSourceRef:
+        name: orders
+  # A message that isn't a CloudEvent has type <subject> and source <stream>, and its
+  # JSON body is event.data. JSON numbers are doubles.
+  filter: event.type == 'orders.created' && event.data.total > 1000.0
+  input:
+    order: ${{ event.data.id }}
+    total: ${{ event.data.total }}

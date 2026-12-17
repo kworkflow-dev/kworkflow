@@ -1,0 +1,601 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	failurepb "go.temporal.io/api/failure/v1"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/jayaras/kagent-workflows/internal/expr"
+	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+)
+
+// Register adds every workflow and activity to a worker. Human tasks accept responses
+// signed with any of keys.
+func Register(w Registry, a *Activities, keys ResponseKeys) {
+	w.RegisterWorkflowWithOptions(WorkflowRun, workflow.RegisterOptions{Name: RunWorkflowName})
+	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
+		return humanTask(ctx, in, keys)
+	}, workflow.RegisterOptions{Name: HumanTaskWorkflowName})
+	w.RegisterWorkflowWithOptions(EventDispatch, workflow.RegisterOptions{Name: DispatchWorkflowName})
+	w.RegisterWorkflowWithOptions(eventDispatchV1, workflow.RegisterOptions{Name: DispatchV1WorkflowName})
+	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
+	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
+	if activities, ok := w.(worker.ActivityRegistry); ok {
+		activities.RegisterActivity(a)
+	}
+}
+
+// DataConverter encodes JSON and then applies codecs, for a worker's client. The SDK's
+// deadlock detector doesn't count the time it takes, so a lane can decode a burst of
+// signals in one workflow task. TestALaneTakesTwoFullBursts proves it only under -race, as
+// CI runs it.
+func DataConverter(codecs ...converter.PayloadCodec) converter.DataConverter {
+	dc := converter.GetDefaultDataConverter()
+	if len(codecs) > 0 {
+		dc = converter.NewCodecDataConverter(dc, codecs...)
+	}
+	return workflow.DataConverterWithoutDeadlockDetection(dc)
+}
+
+// Versioning makes a worker one version of a Temporal Worker Deployment, or leaves it
+// unversioned when either argument is empty. Every workflow type moves to the current version
+// on its next workflow task: runs wait days on people, and pinning them would keep each old
+// version running until its last run ends. So a change to workflow code still needs
+// workflow.GetVersion, and the replay test still guards it.
+func Versioning(deployment, buildID string) worker.DeploymentOptions {
+	if deployment == "" || buildID == "" {
+		return worker.DeploymentOptions{}
+	}
+	return worker.DeploymentOptions{
+		UseVersioning:             true,
+		Version:                   worker.WorkerDeploymentVersion{DeploymentName: deployment, BuildID: buildID},
+		DefaultVersioningBehavior: workflow.VersioningBehaviorAutoUpgrade,
+	}
+}
+
+// Registry accepts workflow registrations. A worker also takes activities; a replayer
+// doesn't need them, because replay reads activity results from history.
+type Registry interface {
+	RegisterWorkflowWithOptions(w any, options workflow.RegisterOptions)
+}
+
+type failure struct {
+	Err string
+	// ErrType is Err's failure type when it is not ErrExpression.
+	ErrType string `json:",omitempty"`
+	Retry   bool   `json:",omitempty"`
+}
+
+func (f *failure) fail(where string, err error) {
+	f.Err = fmt.Sprintf("%s: %v", where, err)
+	f.Retry = errors.Is(err, context.DeadlineExceeded)
+}
+
+// attemptError is the error a local activity attempt returns, so the retry policy runs
+// another. Every other failure stays in the result, where replay reads it.
+func (f failure) attemptError() error {
+	if f.Retry {
+		return errors.New(f.Err)
+	}
+	return nil
+}
+
+type renderedStep struct {
+	Skip    bool
+	Message string
+	Title   string
+	Data    map[string]any
+	Value   string
+	Items   []any `json:",omitempty"`
+	failure
+}
+
+const localEvaluation = "expression-local-activity"
+
+// evalOptions bound one evaluation: the budget's own deadline, expr.EvalTimeout, ends the
+// work, and the activity's timeout is the backstop for a call the budget cannot interrupt.
+var evalOptions = workflow.LocalActivityOptions{
+	ScheduleToCloseTimeout: time.Minute,
+	StartToCloseTimeout:    2 * expr.EvalTimeout,
+	RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 5 * time.Second, BackoffCoefficient: 1, MaximumAttempts: 3},
+}
+
+// evaluate runs fn outside the workflow goroutine, which Temporal's deadlock detector
+// bounds, and records the result. Replay reads the recorded result instead of calling fn,
+// so a cel-go upgrade doesn't change an open run. Runs started before localEvaluation
+// recorded each result in a SideEffect, whose result carries every failure.
+func evaluate[In, Out any](ctx workflow.Context, r *runner, fn func(context.Context, In) (Out, error), in In) (Out, error) {
+	var out Out
+	if !r.local {
+		err := workflow.SideEffect(ctx, func(workflow.Context) any { res, _ := fn(context.Background(), in); return res }).Get(&out)
+		return out, err
+	}
+	err := workflow.ExecuteLocalActivity(workflow.WithLocalActivityOptions(ctx, evalOptions), fn, in).Get(ctx, &out)
+	return out, err
+}
+
+// expressionFailed is the run's failure for an evaluation, at a step or the output, that
+// its local activity gave up on. A cancelled run keeps its cancellation.
+func expressionFailed(where string, err error) error {
+	if temporal.IsCanceledError(err) {
+		return err
+	}
+	if act, ok := errors.AsType[*temporal.ActivityError](err); ok {
+		err = act.Unwrap()
+	}
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+		return finalError(ErrExpression, "%s: %s", where, app.Message())
+	}
+	return finalError(ErrExpression, "%s: %v", where, err)
+}
+
+type stepInput struct {
+	Step ir.Step
+	Vars map[string]any
+}
+
+func evalStep(ctx context.Context, in stepInput) (renderedStep, error) {
+	out := renderStep(ctx, in.Step, in.Vars)
+	return out, out.attemptError()
+}
+
+func renderStep(ctx context.Context, step ir.Step, vars map[string]any) renderedStep {
+	var out renderedStep
+	b := expr.NewBudget(ctx)
+	if step.If != "" {
+		keep, err := b.Bool(step.If, vars)
+		if err != nil {
+			out.fail("if", err)
+			return out
+		}
+		if !keep {
+			out.Skip = true
+			return out
+		}
+	}
+	switch step.Kind {
+	case ir.KindAgent:
+		message, err := b.Value(step.Agent.Message, vars)
+		if err != nil {
+			out.fail("message", err)
+			return out
+		}
+		out.Message = expr.Format(message)
+		for k, tpl := range step.Agent.Data {
+			v, err := b.Value(tpl, vars)
+			if err != nil {
+				out.fail("data."+k, err)
+				return out
+			}
+			if out.Data == nil {
+				out.Data = map[string]any{}
+			}
+			out.Data[k] = v
+		}
+	case ir.KindApproval:
+		title, err := b.Value(step.Approval.Title, vars)
+		if err != nil {
+			out.fail("title", err)
+			return out
+		}
+		out.Title = expr.Format(title)
+	case ir.KindWaitEvent:
+		out = renderWaitValue(b, step.WaitEvent, vars)
+	case ir.KindParallel:
+	case ir.KindForEach:
+		v, err := b.Value(step.ForEach.Items, vars)
+		if err != nil {
+			out.fail("items", err)
+			return out
+		}
+		items, ok := v.([]any)
+		if !ok {
+			out.Err = fmt.Sprintf("items returned %T, not a list", v)
+			return out
+		}
+		// Checked here, so the recorded result holds no list too long to run
+		// (TestForEachRefusesMoreItemsThanItsCap).
+		if len(items) > ir.MaxItems {
+			out.Err = fmt.Sprintf("items has %d elements, more than the %d a forEach runs", len(items), ir.MaxItems)
+			out.ErrType = ErrTooManyItems
+			return out
+		}
+		out.Items = items
+	default:
+		out.Err = fmt.Sprintf("unknown step kind %q", step.Kind)
+	}
+	return out
+}
+
+type renderedOutput struct {
+	Values map[string]any
+	failure
+}
+
+type outputInput struct {
+	Templates map[string]string
+	Vars      map[string]any
+}
+
+func evalOutput(ctx context.Context, in outputInput) (renderedOutput, error) {
+	out := renderOutput(ctx, in.Templates, in.Vars)
+	return out, out.attemptError()
+}
+
+// renderOutput evaluates the run's output map under one budget.
+func renderOutput(ctx context.Context, templates map[string]string, vars map[string]any) renderedOutput {
+	out := renderedOutput{Values: map[string]any{}}
+	b := expr.NewBudget(ctx)
+	for k, tpl := range templates {
+		v, err := b.Value(tpl, vars)
+		if err != nil {
+			out.fail("output."+k, err)
+			return out
+		}
+		out.Values[k] = v
+	}
+	return out
+}
+
+// jsonData is the agent's reply as a JSON object, or {} when it isn't one, so a condition
+// can test has(steps.x.output.data.key) (TestConditionCanTestDataWhenTheAgentRepliesWithoutAnObject).
+// Models often wrap JSON in a Markdown code fence, so one is stripped first.
+func jsonData(text string) map[string]any {
+	s := strings.TrimSpace(text)
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimSuffix(s, "```")
+		if _, body, ok := strings.Cut(s, "\n"); ok {
+			s = body
+		}
+	}
+	var data map[string]any
+	if json.Unmarshal([]byte(s), &data) != nil || data == nil {
+		return map[string]any{}
+	}
+	return data
+}
+
+// finalError is a step or run failure. kind is one of the Err* failure types.
+func finalError(kind, format string, args ...any) error {
+	return temporal.NewNonRetryableApplicationError(fmt.Sprintf(format, args...), kind, nil)
+}
+
+// RunID is a run's workflow ID. The README's log and trace queries match on its prefix.
+func RunID(ns, trigger, suffix string) string {
+	return fmt.Sprintf("run/%s/%s/%s", ns, trigger, suffix)
+}
+
+// EventRunID is the ID of the run a trigger starts for an event from an EventSource. It
+// hashes the source with the event ID, because two sources can give two events one ID
+// (TestOneTriggerStartsARunForEachSourcesEventWithTheSameID).
+func EventRunID(ns, trigger, source, event string) string {
+	return RunID(ns, trigger, ids.Short(source+"\x00"+event))
+}
+
+// NewRun evaluates a compiled trigger's inputs against the event and pins def.
+func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[string]any) (RunInput, error) {
+	input := make(map[string]any, len(trig.Input))
+	for k, tpl := range trig.Input {
+		v, err := b.Value(tpl, map[string]any{"event": event})
+		if err != nil {
+			return RunInput{}, fmt.Errorf("input.%s: %w", k, err)
+		}
+		input[k] = v
+	}
+	return RunInput{Definition: *def, Input: input, Event: event}, nil
+}
+
+// RunClosedSignal carries the workflow ID of a run that closed to its lane.
+const RunClosedSignal = "run-closed"
+
+// WorkflowRun interprets a compiled definition.
+func WorkflowRun(ctx workflow.Context, in RunInput) (*RunResult, error) {
+	result, err := interpret(ctx, in)
+	status := "completed"
+	switch {
+	case temporal.IsCanceledError(err):
+		status = "canceled"
+	case err != nil:
+		status = "failed"
+		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
+	}
+	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
+	if in.Lane != "" {
+		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
+		// signal issued in the task that completes the workflow.
+		dctx, cancel := workflow.NewDisconnectedContext(ctx)
+		serr := workflow.SignalExternalWorkflow(dctx, in.Lane, "", RunClosedSignal, workflow.GetInfo(ctx).WorkflowExecution.ID).Get(dctx, nil)
+		if _, gone := errors.AsType[*temporal.UnknownExternalWorkflowExecutionError](serr); serr != nil && !gone {
+			workflow.GetLogger(ctx).Warn("could not tell the lane the run closed", "lane", in.Lane, "error", serr)
+		}
+		cancel()
+	}
+	return result, err
+}
+
+// count adds one to a counter. The workflow handler is replay-aware, so a replayed run
+// doesn't count twice.
+func count(ctx workflow.Context, name string, tags map[string]string) {
+	workflow.GetMetricsHandler(ctx).WithTags(tags).Counter(name).Inc(1)
+}
+
+type runner struct {
+	id string
+	in RunInput
+	// run is the run variable. It holds scheduledTime only on runs a schedule started.
+	run   map[string]any
+	local bool
+	waits
+}
+
+// scheduledStartKey is the fire time a Temporal Schedule records on each run it starts.
+var scheduledStartKey = temporal.NewSearchAttributeKeyTime("TemporalScheduledStartTime")
+
+// scope is what one list of steps reads, and where it records its own steps' results.
+// item is set inside a forEach body, and deadline, when the fan-out times out, inside
+// either fan-out.
+type scope struct {
+	steps    map[string]StepResult
+	item     *item
+	deadline time.Time
+}
+
+func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
+	def := in.Definition
+	if def.Version != ir.Version {
+		return nil, finalError(ErrExpression, "definition version %d is not supported", def.Version)
+	}
+	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
+	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
+	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}
+	// Search attributes set at start are in the started event, so a replay reads the same time.
+	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
+		r.run["scheduledTime"] = at
+	}
+	top := &scope{steps: map[string]StepResult{}}
+	defer r.unsubscribeAll(ctx)
+	if err := r.subscribeEarly(ctx, top); err != nil {
+		return nil, err
+	}
+	if err := r.runSteps(ctx, top, def.Steps); err != nil {
+		return nil, err
+	}
+
+	result := &RunResult{Digest: def.Digest, Steps: top.steps}
+	if len(def.Output) > 0 {
+		out, err := evaluate(ctx, r, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top)})
+		if err != nil {
+			return nil, expressionFailed("output", err)
+		}
+		if out.Err != "" {
+			return nil, finalError(ErrExpression, "%s", out.Err)
+		}
+		result.Output = out.Values
+	}
+	return result, nil
+}
+
+// runSteps runs steps in order and stops at the first that fails, recording how it ended.
+// The top-level list runs in the run's own coroutine, so a definition without a fan-out
+// issues the same commands as before there was one.
+func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
+	def := r.in.Definition
+	for _, step := range steps {
+		sr, err := r.step(ctx, sc, step)
+		status := stepStatus(sr, err)
+		count(ctx, "kw_steps_total", map[string]string{
+			"namespace": def.Namespace, "workflow": def.Name, "step": step.Name, "kind": string(step.Kind), "status": status,
+		})
+		if err != nil {
+			sc.steps[step.Name] = StepResult{Status: StepStatus(status), Output: map[string]any{}}
+			return err
+		}
+		sc.steps[step.Name] = sr
+	}
+	return nil
+}
+
+func (r *runner) vars(sc *scope) map[string]any {
+	steps := map[string]any{}
+	for name, sr := range sc.steps {
+		steps[name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
+	}
+	vars := map[string]any{
+		"input": r.in.Input,
+		"event": r.in.Event,
+		"steps": steps,
+		"run":   r.run,
+	}
+	if sc.item != nil {
+		vars["item"], vars["index"] = sc.item.value, sc.item.index
+	}
+	return vars
+}
+
+func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
+	rendered, err := evaluate(ctx, r, evalStep, stepInput{Step: step, Vars: r.vars(sc)})
+	if err != nil {
+		return StepResult{}, expressionFailed("step "+step.Name, err)
+	}
+	if rendered.Err != "" {
+		return StepResult{}, finalError(cmp.Or(rendered.ErrType, ErrExpression), "step %s: %s", step.Name, rendered.Err)
+	}
+	if rendered.Skip {
+		r.unsubscribe(ctx, sc.path(step.Name))
+		skipped := StepResult{Status: StatusSkipped, Output: map[string]any{}}
+		// Later steps read a parallel's inner steps by name, so each records the skip too.
+		if step.Parallel != nil {
+			for inner := range ir.Leaves([]ir.Step{step}) {
+				sc.steps[inner.Name] = skipped
+				r.unsubscribe(ctx, inner.Name)
+			}
+		}
+		return skipped, nil
+	}
+	var sr StepResult
+	switch step.Kind {
+	case ir.KindAgent:
+		sr, err = r.agent(ctx, sc, step, rendered)
+	case ir.KindApproval:
+		sr, err = r.approval(ctx, sc, step, rendered)
+	case ir.KindWaitEvent:
+		sr, err = r.waitEvent(ctx, sc, step, rendered)
+	case ir.KindParallel:
+		sr, err = r.parallel(ctx, sc, step)
+	case ir.KindForEach:
+		sr, err = r.forEach(ctx, sc, step, rendered.Items)
+	default:
+		err = finalError(ErrExpression, "unknown step kind %q", step.Kind)
+	}
+	if err != nil {
+		return StepResult{}, stepError(step.Name, err)
+	}
+	return sr, nil
+}
+
+// stepStatus is how kw_steps_total records a step's end.
+func stepStatus(sr StepResult, err error) string {
+	switch {
+	case err == nil:
+		return string(sr.Status)
+	case temporal.IsCanceledError(err):
+		return "canceled"
+	}
+	return cmp.Or(failures[ErrorType(err)].status, "failed")
+}
+
+// stepError names the failed step while keeping the error's type visible at the top of
+// the run's failure. A plain wrap would hide it behind a generic retryable error, and
+// would turn a cancelled run into a failed one.
+func stepError(step string, err error) error {
+	if temporal.IsCanceledError(err) {
+		return err
+	}
+	return temporal.NewNonRetryableApplicationError(fmt.Sprintf("step %s failed", step), cmp.Or(ErrorType(err), ErrStepFailed), err)
+}
+
+// stepNamed matches the failures stepError and a step's render error write.
+var stepNamed = regexp.MustCompile(`^step ([a-zA-Z][a-zA-Z0-9_]*)(?: failed$|: )`)
+
+// FailedStep is the innermost step a run's failure names, or "" when it names none. A step
+// inside a forEach fails the forEach too, and the inner one is where to look.
+func FailedStep(f *failurepb.Failure) string {
+	step := ""
+	for ; f != nil; f = f.GetCause() {
+		if m := stepNamed.FindStringSubmatch(f.GetMessage()); m != nil {
+			step = m[1]
+		}
+	}
+	return step
+}
+
+func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
+	input := AgentStepInput{
+		Namespace:         r.in.Definition.Namespace,
+		Workflow:          r.in.Definition.Name,
+		Step:              step.Name,
+		Agent:             step.Agent.Agent,
+		Message:           rendered.Message,
+		Data:              rendered.Data,
+		Policy:            step.Agent.Policy,
+		Initiator:         r.in.Initiator,
+		InitiatorSystem:   r.in.InitiatorSystem,
+		InitiatorUnmapped: r.in.InitiatorUnmapped,
+		Timeout:           step.Timeout,
+		Item:              sc.index(),
+		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
+	}
+	if step.MaxAttempts < 1 {
+		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
+	}
+	if strings.TrimSpace(input.Message) == "" && workflow.GetVersion(ctx, "refuse-blank-message", workflow.DefaultVersion, 1) == 1 {
+		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
+	}
+	for attempt := 1; ; attempt++ {
+		// Each attempt is a new child, so it gets a new messageId and a new session.
+		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
+			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+			// Wait for the child's cleanup, or the run could close with an agent task running.
+			WaitForCancellation: true,
+		})
+		var res AgentStepResult
+		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
+		if err == nil {
+			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+			return StepResult{Status: StatusSucceeded, Output: output}, nil
+		}
+		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
+			return StepResult{}, err
+		}
+		workflow.GetLogger(ctx).Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "error", err)
+	}
+}
+
+func retryable(err error) bool {
+	kind := ErrorType(err)
+	return kind == "" || failures[kind].retry
+}
+
+func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
+	policy := step.Approval.Policy
+	d, err := ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID:        r.childID(sc, step.Name) + "/h",
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+	}, TaskInput{
+		Namespace:         r.in.Definition.Namespace,
+		Workflow:          r.in.Definition.Name,
+		Step:              step.Name,
+		Kind:              KindApproval,
+		Title:             rendered.Title,
+		Policy:            policy,
+		Deadline:          minPositive(policy.Deadline, step.Timeout),
+		Initiator:         r.in.Initiator,
+		InitiatorSystem:   r.in.InitiatorSystem,
+		InitiatorUnmapped: r.in.InitiatorUnmapped,
+		Item:              sc.index(),
+	})
+	if err != nil {
+		return StepResult{}, err
+	}
+	if d.TimedOut && policy.FailOnDeadline {
+		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
+	}
+	status := StatusSucceeded
+	if !d.Approved {
+		if !step.Approval.ContinueOnReject {
+			return StepResult{}, finalError(ErrRejected, "rejected by %s", d.Responder)
+		}
+		status = StatusRejected
+	}
+	return StepResult{Status: status, Output: map[string]any{
+		"approved":  d.Approved,
+		"responder": d.Responder,
+		"reason":    d.Reason,
+		"timedOut":  d.TimedOut,
+	}}, nil
+}
+
+func minPositive(values ...time.Duration) time.Duration {
+	var out time.Duration
+	for _, v := range values {
+		if v > 0 && (out == 0 || v < out) {
+			out = v
+		}
+	}
+	return out
+}

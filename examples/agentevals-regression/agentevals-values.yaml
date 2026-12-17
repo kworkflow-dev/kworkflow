@@ -1,0 +1,19 @@
+# Values for the agentevals chart, oci://ghcr.io/agentevals-dev/agentevals/helm/agentevals.
+# Neither the REST API nor the OTLP receivers check credentials, so network-policy.yaml admits
+# only the scorer and the Collector.
+
+# The gRPC API and the MCP server are not needed here. The chart passes the gRPC port as 0
+# when grpcApi is off, and these args leave out --mcp-port.
+grpcApi:
+  enabled: false
+args: ["agentevals", "serve", "--host", "0.0.0.0", "--port", "8001",
+       "--otlp-http-port", "4318", "--otlp-grpc-port", "4317"]
+
+# Send each score to the Collector as a gen_ai.evaluation.result log record.
+env:
+  - name: AGENTEVALS_EVALUATION_EVENTS
+    value: "true"
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://otel-collector-opentelemetry-collector.agentevals.svc.cluster.local:4318
+  - name: OTEL_SERVICE_NAME
+    value: agentevals

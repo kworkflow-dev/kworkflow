@@ -1,0 +1,394 @@
+suite: temporal tls
+templates:
+  - templates/controller.yaml
+  - templates/worker.yaml
+  - templates/server.yaml
+  - templates/authoring.yaml
+  - templates/authoring-gitops.yaml
+release:
+  name: kw
+  namespace: kagent-workflows
+set:
+  responseSigning.publicKeys: [old-key, new-key]
+tests:
+  - it: connects in plaintext by default
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_API_KEY}
+          any: true
+      - notExists:
+          path: spec.template.spec.containers[0].volumeMounts
+        template: templates/controller.yaml
+
+  - it: gives every engine process the CA and the client certificate
+    set:
+      temporal.tls.serverName: temporal.example
+      temporal.tls.caSecret: temporal-ca
+      temporal.tls.clientSecret: temporal-client
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+      authoring.identity.agentTokensSecret: agent-tokens
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts: &mtls
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_SERVER_NAME, value: temporal.example}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_SERVER_CA_CERT_PATH, value: /etc/temporal-ca/ca.crt}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_CLIENT_CERT_PATH, value: /etc/temporal-client/tls.crt}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_CLIENT_KEY_PATH, value: /etc/temporal-client/tls.key}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: temporal-ca, mountPath: /etc/temporal-ca, readOnly: true}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: temporal-client, mountPath: /etc/temporal-client, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-ca, secret: {secretName: temporal-ca, items: [{key: ca.crt, path: ca.crt}]}}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: temporal-client}}
+
+  - it: gives the GitOps authoring server the CA and the client certificate
+    set:
+      temporal.tls.serverName: temporal.example
+      temporal.tls.caSecret: temporal-ca
+      temporal.tls.clientSecret: temporal-client
+      controller.enabled: false
+      worker.enabled: false
+      server.enabled: false
+      authoring.identity.agentTokensSecret: agent-tokens
+      authoring.gitops.enabled: true
+      authoring.gitops.repository: o/r
+      authoring.gitops.tokenSecret: gh
+    template: templates/authoring-gitops.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts: *mtls
+
+  - it: sends an API key from a Secret
+    set:
+      temporal.apiKey.secret: temporal-api-key
+    template: templates/server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_API_KEY, valueFrom: {secretKeyRef: {name: temporal-api-key, key: api-key}}}
+
+  - it: turns on TLS with the system roots
+    set:
+      temporal.tls.enabled: true
+    template: templates/server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS, value: "true"}
+
+  - it: gives the Worker Controller the client certificate, which carries the CA
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.serverName: temporal.example
+      temporal.tls.caSecret: temporal-client
+      temporal.tls.clientSecret: temporal-client
+      temporal.apiKey.secret: temporal-api-key
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.tls
+          value: {serverName: temporal.example}
+      - equal:
+          path: spec.mutualTLSSecretRef
+          value: {name: temporal-client}
+      - notExists:
+          path: spec.apiKeySecretRef
+
+  - it: gives the Worker Controller the CA and the API key without a client certificate
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.caSecret: temporal-ca
+      temporal.apiKey.secret: temporal-api-key
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.tls
+          value: {caCertSecretRef: {name: temporal-ca}}
+      - equal:
+          path: spec.apiKeySecretRef
+          value: {name: temporal-api-key, key: api-key}
+      - notExists:
+          path: spec.mutualTLSSecretRef
+
+  - it: leaves the Worker Controller's connection plaintext by default
+    set:
+      worker.versioning.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - notExists:
+          path: spec.tls
+      - notExists:
+          path: spec.mutualTLSSecretRef
+      - notExists:
+          path: spec.apiKeySecretRef
+
+  - it: gives the Worker Controller TLS with the system roots, verifying the host in the address
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.tls
+          value: {serverName: temporal-frontend.temporal.svc}
+      - notExists:
+          path: spec.mutualTLSSecretRef
+
+  - it: strips the brackets from an IPv6 address for the Worker Controller
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.enabled: true
+      temporal.address: "[fd00::1]:7233"
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.tls
+          value: {serverName: "fd00::1"}
+
+  - it: refuses a CA Secret the Worker Controller would ignore
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.caSecret: temporal-ca
+      temporal.tls.clientSecret: temporal-client
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: trusts only the ca.crt in the worker's client Secret, temporal-client
+
+  - it: accepts the client certificate's Secret as the CA Secret
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.caSecret: temporal-client
+      temporal.tls.clientSecret: temporal-client
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - notExists:
+          path: spec.tls
+      - equal:
+          path: spec.mutualTLSSecretRef
+          value: {name: temporal-client}
+
+  - it: accepts separate CA and client Secrets without versioning
+    set:
+      temporal.tls.caSecret: temporal-ca
+      temporal.tls.clientSecret: temporal-client
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_SERVER_CA_CERT_PATH, value: /etc/temporal-ca/ca.crt}
+
+  - it: gives each process its own client Secret
+    set:
+      temporal.tls.clientSecret: shared
+      temporal.tls.clientSecrets: {worker: worker-tls, server: server-tls, controller: controller-tls, authoring: authoring-tls}
+      authoring.enabled: true
+      authoring.approvers.users: [alice]
+      authoring.identity.agentTokensSecret: agent-tokens
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_CLIENT_CERT_PATH, value: /etc/temporal-client/tls.crt}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: worker-tls}}
+        template: templates/worker.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: server-tls}}
+        template: templates/server.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: controller-tls}}
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: authoring-tls}}
+        template: templates/authoring.yaml
+
+  - it: falls back to the shared client Secret for a process without its own
+    set:
+      temporal.tls.clientSecret: shared
+      temporal.tls.clientSecrets.authoringGitops: gitops-tls
+      authoring.identity.agentTokensSecret: agent-tokens
+      authoring.gitops.enabled: true
+      authoring.gitops.repository: o/r
+      authoring.gitops.tokenSecret: gh
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: gitops-tls}}
+        template: templates/authoring-gitops.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: shared}}
+        template: templates/server.yaml
+
+  - it: mounts the Secrets cert-manager writes
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.clientSecrets.server: server-tls
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_CLIENT_KEY_PATH, value: /etc/temporal-client/tls.key}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: kw-worker-temporal-client}}
+        template: templates/worker.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: kw-controller-temporal-client}}
+        template: templates/controller.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-client, secret: {secretName: server-tls}}
+        template: templates/server.yaml
+
+  - it: gives the Worker Controller the worker's own client Secret
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.caSecret: kw-worker-temporal-client
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.mutualTLSSecretRef
+          value: {name: kw-worker-temporal-client}
+
+  - it: refuses a CA Secret other than the worker's own client Secret
+    set:
+      worker.versioning.enabled: true
+      temporal.tls.clientSecret: shared
+      temporal.tls.clientSecrets.worker: worker-tls
+      temporal.tls.caSecret: shared
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: trusts only the ca.crt in the worker's client Secret, worker-tls
+
+  - it: points every process at the proxy, trusting the CA in its own client Secret
+    set:
+      temporal.proxy.enabled: true
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.caSecret: frontend-ca
+      temporal.tls.serverName: temporal.example
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+      authoring.identity.agentTokensSecret: agent-tokens
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_ADDRESS, value: kw-temporal-proxy.kagent-workflows.svc:7233}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_SERVER_CA_CERT_PATH, value: /etc/temporal-client/ca.crt}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_TLS_SERVER_NAME, value: temporal.example}
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: temporal-ca}
+          any: true
+
+  - it: points the Worker Controller at the proxy
+    set:
+      worker.versioning.enabled: true
+      temporal.proxy.enabled: true
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.caSecret: frontend-ca
+      temporal.tls.serverName: temporal.example
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Connection
+    asserts:
+      - equal:
+          path: spec.hostPort
+          value: kw-temporal-proxy.kagent-workflows.svc:7233
+      - notExists:
+          path: spec.tls
+      - equal:
+          path: spec.mutualTLSSecretRef
+          value: {name: kw-worker-temporal-client}

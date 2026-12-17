@@ -1,0 +1,159 @@
+# Publishes ghcr.io/<owner>/kagent-workflows for every commit on main, tagged sha-<short>
+# and main, and the chart oci://ghcr.io/<owner>/charts/kagent-workflows at version
+# 0.1.0-sha-<short>, which installs that image.
+# release-please keeps a release PR open from the Conventional Commits on main. Merging
+# it tags v<version> and creates the GitHub Release, and the release job then tags that
+# commit's image <version> and publishes the chart at <version>, which installs it.
+# The scorer-image and scorer-release jobs do the same for the agentevals example's scorer,
+# ghcr.io/<owner>/kagent-workflows/agentevals-scorer. No server job needs them, so a scorer
+# failure leaves the server image and chart published.
+name: Release image
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  release-please:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      released_version: ${{ steps.release.outputs.release_created && steps.release.outputs.version || '' }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v5
+
+  image:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      # With vars.BUILDKIT_HOST set, the build runs on that BuildKit, for runners with no Docker
+      # daemon. The Dockerfile cross-compiles on the build platform, so arm64 needs no
+      # emulation.
+      - name: Use the cluster's BuildKit
+        if: vars.BUILDKIT_HOST != ''
+        env:
+          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
+        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
+      - if: vars.BUILDKIT_HOST == ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=main
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - uses: azure/setup-helm@v5
+      # sha-<short> matches the image tag from docker/metadata-action. A dot instead of the
+      # hyphen would make an all-digit sha with a leading zero an invalid semver.
+      - name: Publish the chart
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha="${GITHUB_SHA::7}"
+          helm package charts/kagent-workflows --version "0.1.0-sha-$sha" --app-version "sha-$sha"
+          echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "kagent-workflows-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
+
+  scorer-image:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      # With vars.BUILDKIT_HOST set, the build runs on that BuildKit, for runners with no Docker
+      # daemon. The Dockerfile cross-compiles on the build platform, so arm64 needs no
+      # emulation.
+      - name: Use the cluster's BuildKit
+        if: vars.BUILDKIT_HOST != ''
+        env:
+          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
+        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
+      - if: vars.BUILDKIT_HOST == ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/agentevals-scorer
+          tags: |
+            type=sha
+            type=raw,value=main
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: examples/agentevals-regression/scorer/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  release:
+    needs: [release-please, image]
+    if: needs.release-please.outputs.released_version != ''
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    env:
+      VERSION: ${{ needs.release-please.outputs.released_version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The release image is the image the image job pushed for this commit, not a rebuild.
+      # imagetools copies it registry to registry, with no builder or daemon.
+      - name: Tag the image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:sha-${GITHUB_SHA::7}"
+      - uses: azure/setup-helm@v5
+      - name: Publish the chart
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          helm package charts/kagent-workflows --version "$VERSION" --app-version "$VERSION"
+          echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "kagent-workflows-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+
+  scorer-release:
+    needs: [release-please, scorer-image]
+    if: needs.release-please.outputs.released_version != ''
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/agentevals-scorer
+          VERSION: ${{ needs.release-please.outputs.released_version }}
+        run: docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:sha-${GITHUB_SHA::7}"

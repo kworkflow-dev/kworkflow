@@ -1,0 +1,213 @@
+{
+  "environment": {
+    "started": "2026-11-18T19:22:27.167442763Z",
+    "temporalVersion": "1.32.2",
+    "persistence": "sqlite",
+    "visibility": "sqlite",
+    "historyShards": 1,
+    "cpu": "",
+    "cores": 8,
+    "memoryGb": 11.65,
+    "os": "linux/arm64",
+    "loadAverage": "19:22:27 up 11 days,  4:11,  0 users,  load average: 2.81, 5.41, 5.49",
+    "goVersion": "go1.27.4",
+    "commit": ""
+  },
+  "config": {
+    "temporalAddress": "kw111-temporal:7233",
+    "namespace": "kw-load",
+    "rates": [
+      5
+    ],
+    "step": "2s",
+    "replyDelay": "2s",
+    "park": [
+      1000,
+      2500,
+      5000,
+      7500
+    ],
+    "parkRate": 30
+  },
+  "headline": 5,
+  "runsKeepUp": 5,
+  "steps": [
+    {
+      "rate": 5,
+      "sentPerSecond": 5,
+      "sent": 10,
+      "accepted": 10,
+      "errors": 0,
+      "errorRate": 0,
+      "codes": {
+        "202": 10
+      },
+      "acceptMs": {
+        "p50": 14.4,
+        "p95": 70.7,
+        "p99": 70.7,
+        "max": 70.7
+      },
+      "runStartMs": {
+        "p50": 24.78,
+        "p95": 90.45,
+        "p99": 90.45,
+        "max": 90.45
+      },
+      "runStartSamples": 10,
+      "runStartMissing": 0,
+      "clockSkewMs": 0,
+      "drainSeconds": 5.3,
+      "runsPerSecond": 1.37,
+      "queues": {
+        "activity": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 0,
+          "dispatchRate": 0
+        },
+        "workflow": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 15.73,
+          "dispatchRate": 15.35
+        }
+      },
+      "cpuCores": {
+        "etcd": 0,
+        "harness": 0,
+        "kube-apiserver": 0,
+        "server": 0,
+        "worker": 0
+      },
+      "pass": true
+    }
+  ],
+  "idleWorker": {
+    "rssMb": 81.65,
+    "heapMb": 31.82
+  },
+  "parked": [
+    {
+      "open": 1000,
+      "sendErrors": 0,
+      "parkSeconds": 33.87,
+      "listed": 1000,
+      "listMs": {
+        "p50": 235.27,
+        "p95": 342.64,
+        "p99": 715.63,
+        "max": 715.63
+      },
+      "listCpuCores": {
+        "etcd": 0,
+        "harness": 0,
+        "kube-apiserver": 0,
+        "server": 0.18,
+        "worker": 0
+      },
+      "worker": {
+        "rssMb": 188.2,
+        "heapMb": 92.25
+      },
+      "server": {
+        "rssMb": 98.84,
+        "heapMb": 34.88
+      },
+      "pass": true
+    },
+    {
+      "open": 2500,
+      "sendErrors": 0,
+      "parkSeconds": 56.12,
+      "listed": 2500,
+      "listMs": {
+        "p50": 725.12,
+        "p95": 1012.21,
+        "p99": 1031.74,
+        "max": 1031.74
+      },
+      "listCpuCores": {
+        "etcd": 0,
+        "harness": 0,
+        "kube-apiserver": 0,
+        "server": 0.13,
+        "worker": 0
+      },
+      "worker": {
+        "rssMb": 339.22,
+        "heapMb": 197.9
+      },
+      "server": {
+        "rssMb": 108.87,
+        "heapMb": 47.67
+      },
+      "pass": true
+    },
+    {
+      "open": 5000,
+      "sendErrors": 0,
+      "parkSeconds": 166.39,
+      "listed": 5000,
+      "listMs": {
+        "p50": 1557.53,
+        "p95": 2181.67,
+        "p99": 2276.75,
+        "max": 2276.75
+      },
+      "listCpuCores": {
+        "etcd": 0.03,
+        "harness": 0,
+        "kube-apiserver": 0.06,
+        "server": 0.09,
+        "worker": 0.06
+      },
+      "worker": {
+        "rssMb": 485.6,
+        "heapMb": 295.12
+      },
+      "server": {
+        "rssMb": 135.36,
+        "heapMb": 32.26
+      },
+      "pass": true
+    },
+    {
+      "open": 7491,
+      "sendErrors": 9,
+      "parkSeconds": 985.96,
+      "listed": 7493,
+      "listMs": {
+        "p50": 2687.25,
+        "p95": 3329.4,
+        "p99": 4112.09,
+        "max": 4112.09
+      },
+      "listCpuCores": {
+        "etcd": 0.02,
+        "harness": 0,
+        "kube-apiserver": 0.02,
+        "server": 0.09,
+        "worker": 0
+      },
+      "worker": {
+        "rssMb": 487.7,
+        "heapMb": 301.77
+      },
+      "server": {
+        "rssMb": 168.17,
+        "heapMb": 95.42
+      },
+      "pass": false,
+      "notes": [
+        "ExecutionStatus = 'Running' AND (WorkflowId STARTS_WITH 'evt/load-1795029726/' OR WorkflowId STARTS_WITH 'run/load-1795029726/') AND WorkflowType = 'HumanTask_v1': 7493 after 15m0s, want 7491"
+      ]
+    }
+  ],
+  "drain": {
+    "tasks": 7493,
+    "errors": 0,
+    "respondSeconds": 82.18,
+    "seconds": 82.44
+  }
+}

@@ -1,0 +1,148 @@
+version: "2"
+run:
+  go: "1.27"
+  timeout: 10m
+  allow-parallel-runners: true
+linters:
+  default: none
+  enable:
+    - asasalint
+    - asciicheck
+    - bidichk
+    - copyloopvar
+    - depguard
+    - dogsled
+    - forbidigo
+    - goprintffuncname
+    - govet
+    - importas
+    - ineffassign
+    - iotamixing
+    - kubeapilinter
+    - loggercheck
+    - makezero
+    - misspell
+    - modernize
+    - nakedret
+    - nolintlint
+    - staticcheck
+    - sloglint
+    - unused
+    - whitespace
+  settings:
+    custom:
+      kubeapilinter:
+        type: module
+        description: Kube API Linter lints Kubernetes APIs based on API conventions and best practices.
+        settings:
+          linters:
+            enable:
+              - "conflictingmarkers"
+              - "duplicatemarkers"
+              - "nofloats"
+              - "optionalorrequired"
+              - "statussubresource"
+              - "uniquemarkers"
+              - "statusoptional"
+              - "nophase"
+              - "nonullable"
+              - "forbiddenmarkers"
+              - "nomaps"
+            disable:
+              - "*"
+          lintersConfig:
+            conflictingmarkers:
+              conflicts:
+                - name: "default_vs_required"
+                  sets:
+                    - ["default", "kubebuilder:default"]
+                    - ["required", "kubebuilder:validation:Required", "k8s:required"]
+                  description: "A field with a default value cannot be required"
+            forbiddenmarkers:
+              markers:
+                - identifier: "+kubebuilder:pruning:PreserveUnknownFields"
+                - identifier: "+kubebuilder:validation:XPreserveUnknownFields"
+                - identifier: "+kubebuilder:validation:items:XPreserveUnknownFields"
+                - identifier: "+kubebuilder:validation:EmbeddedResource"
+                - identifier: "+kubebuilder:validation:XEmbeddedResource"
+                - identifier: "+kubebuilder:validation:items:XEmbeddedResource"
+    depguard:
+      rules:
+        forbid-pkg-errors:
+          deny:
+            - pkg: sort
+              desc: Should be replaced with slices package
+        structured-logging:
+          deny:
+            - pkg: github.com/go-logr/logr
+              desc: Use log/slog
+            - pkg: github.com/go-logr/zapr
+              desc: Use log/slog
+            - pkg: go.uber.org/zap
+              desc: Use log/slog
+    govet:
+      disable:
+        - fieldalignment
+        - shadow
+      enable-all: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^log\.(Fatal|Fatalf|Fatalln|Print|Printf|Println|Panic|Panicf|Panicln)$
+          msg: Use log/slog
+    importas:
+      alias:
+        - pkg: k8s.io/api/core/v1
+          alias: corev1
+        - pkg: k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1
+          alias: apiextensionsv1
+        - pkg: k8s.io/apimachinery/pkg/apis/meta/v1
+          alias: metav1
+        - pkg: k8s.io/apimachinery/pkg/api/errors
+          alias: apierrors
+        - pkg: k8s.io/apimachinery/pkg/util/errors
+          alias: kerrors
+      no-unaliased: true
+    loggercheck:
+      require-string-key: true
+      no-printf-like: true
+    modernize:
+      disable:
+        - omitzero
+        - embedlit
+        - errorsastype
+        - stringscut
+    sloglint:
+      no-mixed-args: true
+      no-global: all
+      context: scope
+      static-msg: true
+      msg-style: lowercased
+      key-naming-case: snake
+  exclusions:
+    generated: strict
+    paths:
+      - zz_generated.*\.go$
+    rules:
+      # Only apply Kubernetes API conventions to the API types.
+      - linters:
+          - kubeapilinter
+        path-except: '^api/v1alpha1/'
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+formatters:
+  enable:
+    - gci
+    - gofmt
+  settings:
+    gci:
+      custom-order: true
+      sections:
+        - standard
+        - default
+        - prefix(github.com/jayaras/kagent-workflows)
+  exclusions:
+    generated: strict
+    paths:
+      - zz_generated.*\.go$

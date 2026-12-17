@@ -1,0 +1,850 @@
+# API Reference
+
+## Packages
+- [kworkflow.dev/v1alpha1](#kworkflowdevv1alpha1)
+
+
+## kworkflow.dev/v1alpha1
+
+Package v1alpha1 holds the kagent-workflows CRD types.
+
+
+### Resource Types
+- [EventSource](#eventsource)
+- [EventSourceList](#eventsourcelist)
+- [Workflow](#workflow)
+- [WorkflowList](#workflowlist)
+- [WorkflowTrigger](#workflowtrigger)
+- [WorkflowTriggerList](#workflowtriggerlist)
+
+
+
+#### AgentStep
+
+
+
+AgentStep runs one kagent agent task in its own session.
+
+
+
+_Appears in:_
+- [LeafStep](#leafstep)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `agentRef` _[LocalRef](#localref)_ | AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed. |  | Required: \{\} <br /> |
+| `message` _string_ | Message is the prompt. May contain $\{\{ \}\} expressions. A blank message doesn't<br />compile, and a message that renders blank fails the step. |  | Required: \{\} <br /> |
+| `data` _object (keys:string, values:string)_ | Data is sent after the message as a fenced JSON block labelled as content rather<br />than instructions. Put untrusted content here. When the worker sends a kagent token,<br />an agent on a kagent Harness gets it in a second text part. Any other agent gets it<br />in the message's text part. |  | Optional: \{\} <br /> |
+| `policy` _string_ | Policy answers the agent's questions and tool approvals. Without one, a pause fails the step. |  | Optional: \{\} <br /> |
+
+
+#### ApprovalStep
+
+
+
+ApprovalStep waits for a human decision with no agent involved.
+
+
+
+_Appears in:_
+- [LeafStep](#leafstep)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `policy` _string_ |  |  | Required: \{\} <br /> |
+| `title` _string_ | Title is shown to the approver. May contain $\{\{ \}\} expressions. |  | Required: \{\} <br /> |
+| `onReject` _[OnReject](#onreject)_ | OnReject decides whether a rejection fails the run or lets it continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+
+
+#### Branch
+
+
+
+Branch is one list of steps in a parallel, run in order.
+
+
+
+_Appears in:_
+- [ParallelStep](#parallelstep)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1 set exactly one of agent, approval or waitEvent    <nil>\} <br />Required: \{\} <br /> |
+
+
+#### ConcurrencyPolicy
+
+_Underlying type:_ _string_
+
+ConcurrencyPolicy says what an event does while a run with the same concurrency key
+is running.
+
+_Validation:_
+- Enum: [queue skip replace]
+
+_Appears in:_
+- [TriggerConcurrency](#triggerconcurrency)
+
+| Field | Description |
+| --- | --- |
+| `queue` | ConcurrencyQueue starts the event's run when the running one ends. Only the newest<br />waiting event per key is kept.<br /> |
+| `skip` | ConcurrencySkip drops the event.<br /> |
+| `replace` | ConcurrencyReplace cancels the running run and starts the event's run once it has<br />closed.<br /> |
+
+
+#### Correlation
+
+
+
+Correlation routes a source's events to the runs that wait on them.
+
+
+
+_Appears in:_
+- [EventSourceSpec](#eventsourcespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `keys` _object (keys:string, values:string)_ | Keys maps a key name to a template over event. A list result gives one value per<br />element, and a failed or empty result gives no key. |  | MinProperties: 1 <br />Required: \{\} <br /> |
+| `retention` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Retention is how long an event no run has subscribed to is kept. Default and maximum<br />24h. 0s means the default, as a typed client sends it when the field is unset. A<br />change applies to events that arrive after it. |  | Optional: \{\} <br /> |
+
+
+#### DirectSource
+
+
+
+DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
+Secret's keys, or a Kubernetes token for an identity allowed to create
+eventsources/events on this source.
+
+
+
+_Appears in:_
+- [EventSourceSpec](#eventsourcespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `secretRef` _[SecretRef](#secretref)_ | SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources<br />annotation must list this source. Without one, only Kubernetes identities may send. |  | Optional: \{\} <br /> |
+
+
+#### EventSource
+
+
+
+EventSource is an ingress for events, shared by any number of triggers.
+
+
+
+_Appears in:_
+- [EventSourceList](#eventsourcelist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `EventSource` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[EventSourceSpec](#eventsourcespec)_ |  |  | Optional: \{\} <br /> |
+| `status` _[EventSourceStatus](#eventsourcestatus)_ |  |  | Optional: \{\} <br /> |
+
+
+#### EventSourceList
+
+
+
+EventSourceList is a list of EventSources.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `EventSourceList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[EventSource](#eventsource) array_ |  |  |  |
+
+
+#### EventSourceSpec
+
+
+
+EventSourceSpec defines one shared ingress. Exactly one of webhook, direct, nats or kafka is set.
+
+
+
+_Appears in:_
+- [EventSource](#eventsource)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `webhook` _[WebhookSource](#webhooksource)_ |  |  | Optional: \{\} <br /> |
+| `direct` _[DirectSource](#directsource)_ |  |  | Optional: \{\} <br /> |
+| `nats` _[NATSSource](#natssource)_ |  |  | Optional: \{\} <br /> |
+| `kafka` _[KafkaSource](#kafkasource)_ |  |  | Optional: \{\} <br /> |
+| `correlation` _[Correlation](#correlation)_ |  |  | Optional: \{\} <br /> |
+
+
+#### EventSourceStatus
+
+
+
+EventSourceStatus reports whether the server consumes a nats or kafka source.
+
+
+
+_Appears in:_
+- [EventSource](#eventsource)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds Ready on a nats or kafka source: True once the server consumes it,<br />False with the reason it could not start. |  | Optional: \{\} <br /> |
+
+
+#### ForEachStep
+
+
+
+ForEachStep runs its steps once per element of a list, read in them as item and index.
+
+
+
+_Appears in:_
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `items` _string_ | Items is a template that returns a list of at most 200 elements, evaluated when the step starts. |  | Required: \{\} <br /> |
+| `concurrency` _integer_ | Concurrency is how many items run at once. Defaults to 5. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1 set exactly one of agent, approval or waitEvent    <nil>\} <br />Required: \{\} <br /> |
+| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other items when one fails. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+
+
+#### HumanPolicy
+
+
+
+HumanPolicy says who may answer a human task and what happens if nobody does.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `users` _string array_ | Users who may respond. |  | Optional: \{\} <br /> |
+| `groups` _string array_ | Groups whose members may respond. |  | Optional: \{\} <br /> |
+| `separationOfDuties` _[SeparationOfDuties](#separationofduties)_ | SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The<br />inbox matches the initiator by each responder's account in the initiator's system, and<br />a step whose run has an initiator it can't map fails when its task would open. |  | Enum: [none excludeInitiator] <br />Optional: \{\} <br /> |
+| `deadline` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Deadline for a response, as a Go duration. On an agent step it may not exceed the engine's session idle budget. |  | Optional: \{\} <br /> |
+| `onDeadline` _[OnDeadline](#ondeadline)_ | OnDeadline decides whether the deadline rejects the task or fails the step. |  | Enum: [reject fail] <br />Optional: \{\} <br /> |
+| `remind` _[Remind](#remind)_ | Remind starts a notifier agent on an interval while the task is open. |  | Optional: \{\} <br /> |
+
+
+#### KafkaSource
+
+
+
+KafkaSource consumes a topic as a consumer group, and commits a message's offset once
+the message is settled.
+
+
+
+_Appears in:_
+- [EventSourceSpec](#eventsourcespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `brokers` _string array_ | Brokers to bootstrap from, as host:port. |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `topic` _string_ |  |  | Pattern: `^[A-Za-z0-9._-]+$` <br />Required: \{\} <br /> |
+| `group` _string_ | Group names the consumer group. A new group starts at the earliest offset. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `credentialsRef` _[LocalRef](#localref)_ | CredentialsRef names a Secret with keys username and password for SASL. |  | Optional: \{\} <br /> |
+| `saslMechanism` _[SASLMechanism](#saslmechanism)_ | SASLMechanism applies with CredentialsRef. Defaults to SCRAM-SHA-512. |  | Enum: [SCRAM-SHA-512 SCRAM-SHA-256 PLAIN] <br />Optional: \{\} <br /> |
+| `tls` _boolean_ | TLS connects to the brokers over TLS, verified against the system roots. |  | Optional: \{\} <br /> |
+| `maxDeliver` _integer_ | MaxDeliver is how many failed attempts a message gets before it is dead-lettered.<br />A malformed message is dead-lettered at once. When the server can't reach Temporal or<br />Kubernetes, it retries the message for an hour first. Defaults to 5. |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `deadLetterTopic` _string_ | DeadLetterTopic receives malformed messages and messages out of attempts, with a<br />kw-error header. Without one, those messages are dropped. |  | Pattern: `^[A-Za-z0-9._-]+$` <br />Optional: \{\} <br /> |
+
+
+#### LeafStep
+
+
+
+LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
+Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
+LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+
+
+
+_Appears in:_
+- [Branch](#branch)
+- [ForEachStep](#foreachstep)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
+| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
+| `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
+| `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
+| `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+
+
+#### LocalRef
+
+
+
+LocalRef names an object in the same namespace.
+
+
+
+_Appears in:_
+- [AgentStep](#agentstep)
+- [KafkaSource](#kafkasource)
+- [NATSSource](#natssource)
+- [Remind](#remind)
+- [TriggerSource](#triggersource)
+- [WaitEventStep](#waiteventstep)
+- [WorkflowTriggerSpec](#workflowtriggerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Required: \{\} <br /> |
+
+
+#### NATSSource
+
+
+
+NATSSource consumes a JetStream stream through a durable pull consumer with explicit
+acks. Core NATS subjects have no acks or redelivery, so a stream is required.
+
+
+
+_Appears in:_
+- [EventSourceSpec](#eventsourcespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `url` _string_ | URL of the NATS server, such as nats://nats.nats.svc:4222. |  | Pattern: `^(nats\|tls\|wss?)://` <br />Required: \{\} <br /> |
+| `stream` _string_ |  |  | Pattern: `^[A-Za-z0-9_-]+$` <br />Required: \{\} <br /> |
+| `consumer` _string_ | Consumer names the durable consumer. The server creates it, or updates it to match. |  | Pattern: `^[A-Za-z0-9_-]+$` <br />Required: \{\} <br /> |
+| `filterSubject` _string_ | FilterSubject limits the consumer to the stream's messages on matching subjects. |  | Optional: \{\} <br /> |
+| `credentialsRef` _[LocalRef](#localref)_ | CredentialsRef names a Secret with key creds holding a .creds file, or keys<br />username and password. |  | Optional: \{\} <br /> |
+| `maxDeliver` _integer_ | MaxDeliver is how many failed deliveries a message gets before it is dead-lettered.<br />A malformed message is dead-lettered at once. When the server can't reach Temporal or<br />Kubernetes, it redelivers the message for an hour and at least MaxDeliver times. With<br />a DeadLetterSubject, it dead-letters such a message sooner if its next delivery would<br />come after the message is half the stream's MaxAge old. It reads MaxAge from the<br />stream's info. When the login may not read it, the server dead-letters the message on<br />delivery MaxDeliver. Defaults to 5. |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `deadLetterSubject` _string_ | DeadLetterSubject receives malformed messages and messages out of deliveries, with a<br />Kw-Error header. A stream must capture it. Without one, those messages are dropped. |  | Optional: \{\} <br /> |
+
+
+#### OnDeadline
+
+_Underlying type:_ _string_
+
+OnDeadline is what a missed deadline does to the task.
+
+_Validation:_
+- Enum: [reject fail]
+
+_Appears in:_
+- [HumanPolicy](#humanpolicy)
+
+| Field | Description |
+| --- | --- |
+| `reject` |  |
+| `fail` |  |
+
+
+#### OnFailure
+
+_Underlying type:_ _string_
+
+OnFailure is what a failed branch or item does to the rest of a parallel or forEach.
+
+_Validation:_
+- Enum: [fail continue]
+
+_Appears in:_
+- [ForEachStep](#foreachstep)
+- [ParallelStep](#parallelstep)
+
+| Field | Description |
+| --- | --- |
+| `fail` |  |
+| `continue` |  |
+
+
+#### OnReject
+
+_Underlying type:_ _string_
+
+OnReject is what a rejection does to the run.
+
+_Validation:_
+- Enum: [fail continue]
+
+_Appears in:_
+- [ApprovalStep](#approvalstep)
+
+| Field | Description |
+| --- | --- |
+| `fail` |  |
+| `continue` |  |
+
+
+#### OnTimeout
+
+_Underlying type:_ _string_
+
+OnTimeout is what a timed-out wait does to the run.
+
+_Validation:_
+- Enum: [fail continue]
+
+_Appears in:_
+- [WaitEventStep](#waiteventstep)
+
+| Field | Description |
+| --- | --- |
+| `fail` |  |
+| `continue` |  |
+
+
+#### ParallelStep
+
+
+
+ParallelStep runs its branches at the same time.
+
+
+
+_Appears in:_
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `branches` _[Branch](#branch) array_ |  |  | MaxItems: 50 <br />MinItems: 2 <br />Required: \{\} <br /> |
+| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other branches when one fails. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+
+
+#### Remind
+
+
+
+Remind starts a notifier agent every interval while a human task is open. The agent
+decides who to tell; who may respond is still only the policy's users and groups.
+
+
+
+_Appears in:_
+- [HumanPolicy](#humanpolicy)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `every` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Every is the interval between reminders, as a Go duration of at least 1m. |  | Required: \{\} <br /> |
+| `agentRef` _[LocalRef](#localref)_ | AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed. |  | Required: \{\} <br /> |
+
+
+#### RetryPolicy
+
+
+
+RetryPolicy retries a failed agent step in a new session.
+
+
+
+_Appears in:_
+- [LeafStep](#leafstep)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `maxAttempts` _integer_ |  |  | Minimum: 1 <br />Optional: \{\} <br /> |
+
+
+#### SASLMechanism
+
+_Underlying type:_ _string_
+
+SASLMechanism selects how a Kafka source authenticates with its credentials.
+
+_Validation:_
+- Enum: [SCRAM-SHA-512 SCRAM-SHA-256 PLAIN]
+
+_Appears in:_
+- [KafkaSource](#kafkasource)
+
+| Field | Description |
+| --- | --- |
+| `SCRAM-SHA-512` |  |
+| `SCRAM-SHA-256` |  |
+| `PLAIN` |  |
+
+
+#### ScheduleOverlap
+
+_Underlying type:_ _string_
+
+ScheduleOverlap says what a tick does while the previous run is still running.
+
+_Validation:_
+- Enum: [skip allow]
+
+_Appears in:_
+- [ScheduleSource](#schedulesource)
+
+| Field | Description |
+| --- | --- |
+| `skip` |  |
+| `allow` |  |
+
+
+#### ScheduleSource
+
+
+
+ScheduleSource starts a run on a cron schedule, or once at a time, fired by Temporal.
+The run's event is {type: schedule.tick, source: <trigger>, data: {cron: <cron>}} or
+data: {at: <at>}, fixed when the trigger is reconciled, so input expressions can't read
+the fire time; a step reads run.scheduledTime instead. The trigger's filter doesn't
+apply to ticks. Two schedule sources on one trigger can't share an at, or a cron and
+timeZone.
+
+
+
+_Appears in:_
+- [TriggerSource](#triggersource)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `cron` _string_ | Cron in the 5-field form: minute, hour, day of month, month, day of week (0-6). |  | Optional: \{\} <br /> |
+| `at` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta)_ | At is an RFC 3339 time with an offset. The schedule fires once then. It never fires<br />if it is created after that time or Temporal can't fire it within a minute of it. |  | Optional: \{\} <br /> |
+| `overlap` _[ScheduleOverlap](#scheduleoverlap)_ | Overlap set to skip drops a tick while the previous run is running. | skip | Enum: [skip allow] <br />Optional: \{\} <br /> |
+| `timeZone` _string_ | TimeZone is an IANA name for cron. Empty means UTC. |  | Optional: \{\} <br /> |
+
+
+#### SecretRef
+
+
+
+SecretRef names a Secret in the source's namespace and the keys to accept, for rotation.
+
+
+
+_Appears in:_
+- [DirectSource](#directsource)
+- [WebhookSource](#webhooksource)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | Required: \{\} <br /> |
+| `keys` _string array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
+
+
+#### SeparationOfDuties
+
+_Underlying type:_ _string_
+
+SeparationOfDuties says whether the run's initiator may respond.
+
+_Validation:_
+- Enum: [none excludeInitiator]
+
+_Appears in:_
+- [HumanPolicy](#humanpolicy)
+
+| Field | Description |
+| --- | --- |
+| `none` |  |
+| `excludeInitiator` |  |
+
+
+#### Step
+
+
+
+Step is one workflow step. Exactly one of agent, approval, waitEvent, parallel or forEach
+is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
+| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
+| `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
+| `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
+| `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
+| `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
+
+
+#### TriggerConcurrency
+
+
+
+TriggerConcurrency keeps runs about the same thing from overlapping. Events whose keys
+are equal, in one namespace and group, share one lane that runs them one at a time.
+
+
+
+_Appears in:_
+- [WorkflowTriggerSpec](#workflowtriggerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `key` _string_ | Key is a template over event, such as<br />$\{\{ event.data.repository.full_name + '#' + string(event.data.number) \}\}. An event<br />whose key fails to evaluate or is empty starts no run. |  | MaxLength: 1024 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `group` _string_ | Group names the key space. Triggers in one namespace that name the same group<br />share keys, so their runs take turns. Empty means a group derived from the<br />trigger's name: the name itself when it is a DNS label, and otherwise the name's<br />label characters cut short plus a hash of the name. |  | MaxLength: 63 <br />Pattern: `^$\|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` <br />Optional: \{\} <br /> |
+| `policy` _[ConcurrencyPolicy](#concurrencypolicy)_ | Policy is what an event does while a run with its key is running: queue, skip or<br />replace. | queue | Enum: [queue skip replace] <br />Optional: \{\} <br /> |
+
+
+#### TriggerSource
+
+
+
+TriggerSource names an EventSource or a schedule. Exactly one is set.
+
+
+
+_Appears in:_
+- [WorkflowTriggerSpec](#workflowtriggerspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `eventSourceRef` _[LocalRef](#localref)_ |  |  | Optional: \{\} <br /> |
+| `schedule` _[ScheduleSource](#schedulesource)_ |  |  | Optional: \{\} <br /> |
+
+
+#### WaitCorrelation
+
+
+
+WaitCorrelation names the mailbox a wait listens on.
+
+
+
+_Appears in:_
+- [WaitEventStep](#waiteventstep)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `key` _string_ | Key is a key name from the source's correlation.keys. |  | Required: \{\} <br /> |
+| `value` _string_ | Value is a template over input, run and earlier steps. It cannot read event. |  | Required: \{\} <br /> |
+
+
+#### WaitEventStep
+
+
+
+WaitEventStep pauses the run until a correlated event arrives.
+
+
+
+_Appears in:_
+- [LeafStep](#leafstep)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `sourceRef` _[LocalRef](#localref)_ | SourceRef names an EventSource in the workflow's namespace. |  | Required: \{\} <br /> |
+| `correlation` _[WaitCorrelation](#waitcorrelation)_ |  |  | Required: \{\} <br /> |
+| `filter` _string_ | Filter is a CEL condition over each incoming event, read as event. |  | Optional: \{\} <br /> |
+| `onTimeout` _[OnTimeout](#ontimeout)_ | OnTimeout decides whether a timeout fails the step or lets the run continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+
+
+#### WebhookProfile
+
+_Underlying type:_ _string_
+
+WebhookProfile selects a sender's conventions: how a delivery is authenticated, and how
+it becomes an event. github deliveries carry an HMAC-SHA256 signature of the body.
+genericHMAC deliveries are signed as Standard Webhooks specifies, over the delivery ID,
+a timestamp and the body. alertmanager deliveries carry a bearer token, checked as a
+direct source's is.
+
+_Validation:_
+- Enum: [github genericHMAC alertmanager]
+
+_Appears in:_
+- [WebhookSource](#webhooksource)
+
+| Field | Description |
+| --- | --- |
+| `github` |  |
+| `genericHMAC` |  |
+| `alertmanager` |  |
+
+
+#### WebhookSource
+
+
+
+WebhookSource receives HTTP deliveries in a sender's own format.
+
+
+
+_Appears in:_
+- [EventSourceSpec](#eventsourcespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `profile` _[WebhookProfile](#webhookprofile)_ |  |  | Enum: [github genericHMAC alertmanager] <br />Required: \{\} <br /> |
+| `secretRef` _[SecretRef](#secretref)_ | SecretRef holds the signing keys, or for alertmanager the shared bearer tokens. The<br />Secret's kworkflow.dev/event-sources annotation must list this source. Without one,<br />an alertmanager source takes only Kubernetes identities. |  | Optional: \{\} <br /> |
+| `maxBodyBytes` _integer_ | MaxBodyBytes defaults to 1 MiB. |  | Optional: \{\} <br /> |
+
+
+#### Workflow
+
+
+
+Workflow is a declarative multi-step workflow across agents and humans.
+
+
+
+_Appears in:_
+- [WorkflowList](#workflowlist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `Workflow` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[WorkflowSpec](#workflowspec)_ |  |  | Optional: \{\} <br /> |
+| `status` _[WorkflowStatus](#workflowstatus)_ |  |  | Optional: \{\} <br /> |
+
+
+#### WorkflowList
+
+
+
+WorkflowList is a list of Workflows.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `WorkflowList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[Workflow](#workflow) array_ |  |  |  |
+
+
+#### WorkflowSpec
+
+
+
+WorkflowSpec defines a workflow.
+
+
+
+_Appears in:_
+- [Workflow](#workflow)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `humanPolicies` _object (keys:string, values:[HumanPolicy](#humanpolicy))_ | HumanPolicies names the policies that approval and agent steps refer to. |  | Optional: \{\} <br /> |
+| `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
+
+
+#### WorkflowStatus
+
+
+
+WorkflowStatus reports compilation results.
+
+
+
+_Appears in:_
+- [Workflow](#workflow)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `latestRevision` _string_ | LatestRevision is the digest of the compiled definition. Runs carry their own copy. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+
+
+#### WorkflowTrigger
+
+
+
+WorkflowTrigger starts a workflow when matching events arrive.
+
+
+
+_Appears in:_
+- [WorkflowTriggerList](#workflowtriggerlist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `WorkflowTrigger` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
+| `spec` _[WorkflowTriggerSpec](#workflowtriggerspec)_ |  |  | Optional: \{\} <br /> |
+| `status` _[WorkflowTriggerStatus](#workflowtriggerstatus)_ |  |  | Optional: \{\} <br /> |
+
+
+#### WorkflowTriggerList
+
+
+
+WorkflowTriggerList is a list of WorkflowTriggers.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `kworkflow.dev/v1alpha1` | | |
+| `kind` _string_ | `WorkflowTriggerList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[WorkflowTrigger](#workflowtrigger) array_ |  |  |  |
+
+
+#### WorkflowTriggerSpec
+
+
+
+WorkflowTriggerSpec connects sources to a workflow.
+
+
+
+_Appears in:_
+- [WorkflowTrigger](#workflowtrigger)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `workflowRef` _[LocalRef](#localref)_ |  |  | Required: \{\} <br /> |
+| `sources` _[TriggerSource](#triggersource) array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `filter` _string_ | Filter is a CEL condition over event. |  | Optional: \{\} <br /> |
+| `input` _object (keys:string, values:string)_ | Input maps workflow input names to expressions over event. |  | Optional: \{\} <br /> |
+| `concurrency` _[TriggerConcurrency](#triggerconcurrency)_ | Concurrency keeps the runs of events that share a key from overlapping. Without it,<br />every event starts its own run. |  | Optional: \{\} <br /> |
+| `suspend` _boolean_ | Suspend stops the trigger starting runs. |  | Optional: \{\} <br /> |
+
+
+#### WorkflowTriggerStatus
+
+
+
+WorkflowTriggerStatus reports compilation results and the Temporal Schedules held.
+
+
+
+_Appears in:_
+- [WorkflowTrigger](#workflowtrigger)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+| `schedules` _string array_ | Schedules lists the IDs of the Temporal Schedules the controller holds for this<br />trigger, so it can pause and delete exactly those. |  | Optional: \{\} <br /> |
+
+

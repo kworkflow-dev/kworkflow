@@ -1,0 +1,40 @@
+# The stand-in for github.com: a smart-HTTP git server that accepts only the expected
+# Authorization value.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git
+  namespace: gitsrv
+spec:
+  selector:
+    matchLabels: {app: git}
+  template:
+    metadata:
+      labels: {app: git}
+    spec:
+      containers:
+        - name: git
+          image: kw-spike/gitserver:dev
+          imagePullPolicy: Never
+          env:
+            - {name: AUTH_FILE, value: /auth/basic}
+          ports:
+            - containerPort: 8443
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: auth, mountPath: /auth, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: gitserver-tls}
+        - name: auth
+          secret: {secretName: gitserver-auth}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: git
+  namespace: gitsrv
+spec:
+  selector: {app: git}
+  ports:
+    - {name: https, port: 443, targetPort: 8443}

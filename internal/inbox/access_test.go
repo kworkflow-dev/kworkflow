@@ -1,0 +1,208 @@
+package inbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+// readableBy is a namespaceAccess that maps users to the namespaces they may read.
+type readableBy map[string][]string
+
+func (r readableBy) readable(_ context.Context, id Identity) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, ns := range r[id.User] {
+		out[ns] = true
+	}
+	return out, nil
+}
+
+// With access checks on, each person sees only the runs of namespaces they may read.
+func TestListRunsShowsOnlyReadableNamespaces(t *testing.T) {
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{
+		execution("run/team-a/t/1"), execution("run/team-b/t/2"), execution("run/team-a/t/3"),
+	}}
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal: f,
+		Tokens:   Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}, "eve-token": {User: "eve"}},
+		Access:   readableBy{"alice": {"team-a"}, "bob": {"team-a", "team-b"}},
+		Logger:   slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	runs := func(token string) []string {
+		w := call(mux, http.MethodGet, "/v1/runs", token, "")
+		require.Equal(t, http.StatusOK, w.Code)
+		var got struct{ Runs []struct{ ID string } }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		ids := []string{}
+		for _, r := range got.Runs {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	require.ElementsMatch(t, []string{"run/team-a/t/1", "run/team-a/t/3"}, runs("alice-token"))
+	require.Contains(t, f.queries[0], " AND (WorkflowId STARTS_WITH 'run/team-a/')")
+	require.ElementsMatch(t, []string{"run/team-a/t/1", "run/team-b/t/2", "run/team-a/t/3"}, runs("bob-token"))
+	require.Contains(t, f.queries[2], " AND (WorkflowId STARTS_WITH 'run/team-a/' OR WorkflowId STARTS_WITH 'run/team-b/')")
+	require.Empty(t, runs("eve-token"))
+	require.Len(t, f.queries, 4, "a user who may read no namespace costs no list call")
+}
+
+// A user who may read many namespaces still sees their runs when other namespaces' runs
+// would fill a page, and each query names at most maxPrefixes namespaces.
+func TestListRunsPastPrefixLimit(t *testing.T) {
+	for _, n := range []int{maxPrefixes, maxPrefixes + 1} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var execs []*workflowpb.WorkflowExecutionInfo
+			for i := range 60 {
+				execs = append(execs, execution(fmt.Sprintf("run/other/t/%d", i)))
+			}
+			var namespaces []string
+			for i := range n {
+				namespaces = append(namespaces, fmt.Sprintf("team-%d", i))
+			}
+			mine := fmt.Sprintf("run/team-%d/t/1", n-1)
+			f := &fakeTemporal{executions: append(execs, execution(mine))}
+			mux := http.NewServeMux()
+			(&Inbox{Temporal: f, Tokens: Tokens{"alice-token": {User: "alice"}}, Access: readableBy{"alice": namespaces}, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+			w := call(mux, http.MethodGet, "/v1/runs", "alice-token", "")
+			require.Equal(t, http.StatusOK, w.Code)
+			require.JSONEq(t, `{"runs":[{"id":"`+mine+`","status":"Running","start":"2026-01-02 03:04:05Z"}],"truncated":false}`, w.Body.String())
+			require.Len(t, f.queries, 2*((n+maxPrefixes-1)/maxPrefixes))
+			for _, q := range f.queries {
+				require.LessOrEqual(t, strings.Count(q, "STARTS_WITH"), maxPrefixes)
+			}
+		})
+	}
+}
+
+type accessDown struct{}
+
+func (accessDown) readable(context.Context, Identity) (map[string]bool, error) {
+	return nil, errors.New("connection refused")
+}
+
+// When the authorizer can't be asked, no run is shown rather than every run.
+func TestListRunsFailsClosedWhenAccessIsUnknown(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{execution("run/team-a/t/1")}},
+		Tokens:   Tokens{"alice-token": {User: "alice"}},
+		Access:   accessDown{},
+		Logger:   slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	w := call(mux, http.MethodGet, "/v1/runs", "alice-token", "")
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.NotEmpty(t, w.Header().Get("Retry-After"), "a 503 says when to retry")
+	require.NotContains(t, w.Body.String(), "team-a")
+}
+
+// An answer is reused only for the same user with the same groups, so a person who loses
+// a group doesn't keep the group's view.
+func TestAccessCachesEachIdentitysOwnAnswer(t *testing.T) {
+	reviews := 0
+	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			reviews++
+			review.Status.Allowed = slices.Contains(review.Spec.Groups, "team-a")
+			return nil
+		},
+	}).Build()
+	a := &Access{Kube: kube, Namespaces: []string{"team-a"}}
+	ctx := context.Background()
+	member := Identity{User: "alice", Groups: []string{"team-a"}}
+
+	got, err := a.readable(ctx, member)
+	require.NoError(t, err)
+	require.True(t, got["team-a"])
+	_, err = a.readable(ctx, member)
+	require.NoError(t, err)
+	require.Equal(t, 1, reviews, "the same identity within the TTL asks once")
+
+	got, err = a.readable(ctx, Identity{User: "alice"})
+	require.NoError(t, err)
+	require.False(t, got["team-a"], "alice without the group got the group's answer")
+}
+
+// The cache holds only answers still in use, not one per identity ever seen.
+func TestAccessDropsExpiredAnswers(t *testing.T) {
+	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(context.Context, ctrlclient.WithWatch, ctrlclient.Object, ...ctrlclient.CreateOption) error {
+			return nil
+		},
+	}).Build()
+	a := &Access{Kube: kube, Namespaces: []string{"team-a"}}
+	for _, user := range []string{"alice", "bob"} {
+		_, err := a.readable(context.Background(), Identity{User: user})
+		require.NoError(t, err)
+	}
+	for key, c := range a.cached {
+		c.until = time.Now().Add(-time.Second)
+		a.cached[key] = c
+	}
+	_, err := a.readable(context.Background(), Identity{User: "carol"})
+	require.NoError(t, err)
+	require.Len(t, a.cached, 1, "expired answers are still cached")
+}
+
+// The API server's own RBAC decides, for a user or for one of their groups.
+func TestAccessAsksTheAuthorizer(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = env.Stop() })
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	for _, ns := range []string{"team-a", "team-b"} {
+		require.NoError(t, kube.Create(ctx, &corev1.Namespace{Name: ns}))
+		require.NoError(t, kube.Create(ctx, &rbacv1.Role{
+			Namespace: ns, Name: "workflow-reader",
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"workflows"}, Verbs: []string{"get", "list"}}},
+		}))
+	}
+	bind := func(ns string, subject rbacv1.Subject) {
+		require.NoError(t, kube.Create(ctx, &rbacv1.RoleBinding{
+			Namespace: ns, GenerateName: "readers-",
+			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "workflow-reader"},
+			Subjects: []rbacv1.Subject{subject},
+		}))
+	}
+	bind("team-a", rbacv1.Subject{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: "alice@example.com"})
+	bind("team-b", rbacv1.Subject{Kind: "Group", APIGroup: "rbac.authorization.k8s.io", Name: "oidc:team-b"})
+
+	// The authorizer reads bindings from an informer cache that lags their create. Access
+	// caches its answers, so each try asks through a new one.
+	readable := func(c *assert.CollectT, id Identity) map[string]bool {
+		got, err := (&Access{Kube: kube, Namespaces: []string{"team-a", "team-b"}}).readable(ctx, id)
+		assert.NoError(c, err)
+		return got
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, map[string]bool{"team-a": true, "team-b": false}, readable(c, Identity{User: "alice@example.com"}))
+		assert.Equal(c, map[string]bool{"team-a": false, "team-b": true}, readable(c, Identity{User: "bob@example.com", Groups: []string{"oidc:team-b"}}))
+	}, 10*time.Second, 100*time.Millisecond)
+}

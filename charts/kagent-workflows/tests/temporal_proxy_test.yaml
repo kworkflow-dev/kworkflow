@@ -1,0 +1,206 @@
+suite: temporal proxy
+templates:
+  - templates/temporal-proxy.yaml
+release:
+  name: kw
+  namespace: kagent-workflows
+set:
+  responseSigning.publicKeys: [k]
+  temporal.proxy.enabled: true
+  temporal.tls.certManager.issuerRef.name: temporal-clients
+tests:
+  - it: renders nothing by default
+    set:
+      temporal.proxy.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: only logs the calls it would refuse while enforce is off
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: '\n +shadow_rules:\n +action: ALLOW\n +policies:\n +worker:'
+      - notMatchRegex:
+          path: data["envoy.yaml"]
+          pattern: '\n +rules:\n +action'
+
+  - it: with enforce on, allows the worker everything and the rest WorkflowService without the worker's methods
+    set:
+      temporal.proxy.enforce: true
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: '\n +rules:\n +action: ALLOW\n'
+      - notMatchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'shadow_rules|action: DENY'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'worker:\n +permissions: \[\{any: true\}\]\n +principals:\n +- custom:\n +name: envoy.rbac.principals.mtls_authenticated\n.*\n.*\n +san_matcher:\n +san_type: URI\n +matcher: \{exact: "spiffe://cluster.local/ns/kagent-workflows/sa/kw-worker"\}\n'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'clients:\n +permissions:\n +- and_rules:\n +rules:\n +- url_path: \{path: \{prefix: /temporal.api.workflowservice.v1.WorkflowService/\}\}\n +- not_rule:\n +or_rules:\n +rules:\n( +- url_path: \{path: \{exact: /temporal.api.workflowservice.v1.WorkflowService/\w+\}\}\n){19}'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: '/temporal.api.workflowservice.v1.WorkflowService/RespondActivityTaskCompletedById\}'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'health:\n +permissions: \[\{url_path: \{path: \{exact: /grpc.health.v1.Health/Check\}\}\}\]'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'normalize_path: true\n +merge_slashes: true\n +path_with_escaped_slashes_action: REJECT_REQUEST'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'require_client_certificate: true'
+
+  - it: dials the frontend in plaintext by default
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'socket_address: \{address: "temporal-frontend.temporal.svc", port_value: 7233\}'
+      - notMatchRegex:
+          path: data["envoy.yaml"]
+          pattern: UpstreamTlsContext
+
+  - it: dials the frontend over TLS with caSecret, verifying serverName
+    set:
+      temporal.tls.caSecret: temporal-ca
+      temporal.tls.serverName: temporal.example
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'sni: "temporal.example"(.|\n)*trusted_ca: \{filename: /etc/temporal-ca/ca.crt\}(.|\n)*\{san_type: DNS, matcher: \{exact: "temporal.example"\}\}'
+        documentSelector: {path: kind, value: ConfigMap}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: temporal-ca
+            secret: {secretName: temporal-ca, items: [{key: ca.crt, path: ca.crt}]}
+        documentSelector: {path: kind, value: Deployment}
+
+  - it: verifies an IP address in temporal.address as an IP SAN, and sends no SNI
+    set:
+      temporal.address: 10.0.0.5:7233
+      temporal.tls.enabled: true
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: '\{san_type: IP_ADDRESS, matcher: \{exact: "10.0.0.5"\}\}'
+      - notMatchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'sni:'
+
+  - it: raises the frontend's circuit breakers above Envoy's 1024 requests
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'max_requests: 10000\}'
+
+  - it: keeps one pod through a disruption, and prefers its pods on different nodes
+    asserts:
+      - equal:
+          path: spec.minAvailable
+          value: 1
+        documentSelector: {path: kind, value: PodDisruptionBudget}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: kagent-workflows, app.kubernetes.io/component: temporal-proxy}
+        documentSelector: {path: kind, value: PodDisruptionBudget}
+      - equal:
+          path: spec.template.spec.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[0].podAffinityTerm
+          value:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels: {app.kubernetes.io/name: kagent-workflows, app.kubernetes.io/component: temporal-proxy}
+        documentSelector: {path: kind, value: Deployment}
+
+  - it: renders no PodDisruptionBudget for one replica
+    set:
+      temporal.proxy.replicas: 1
+    asserts:
+      - containsDocument:
+          kind: PodDisruptionBudget
+          apiVersion: policy/v1
+        not: true
+
+  - it: mounts the certificate cert-manager issues for it
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: certificate, secret: {secretName: kw-temporal-proxy}}
+        documentSelector: {path: kind, value: Deployment}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: certificate, mountPath: /etc/temporal-proxy, readOnly: true}
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.dnsNames
+          value: [kw-temporal-proxy.kagent-workflows.svc]
+        documentSelector: {path: kind, value: Certificate}
+      - equal:
+          path: spec.uris
+          value: [spiffe://cluster.local/ns/kagent-workflows/sa/kw-temporal-proxy]
+        documentSelector: {path: kind, value: Certificate}
+
+  - it: mounts a certificate Secret it is given, and issues none
+    set:
+      temporal.proxy.certificateSecret: proxy-from-vault
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: certificate, secret: {secretName: proxy-from-vault}}
+        documentSelector: {path: kind, value: Deployment}
+      - hasDocuments:
+          count: 5
+
+  - it: refuses a client certificate the processes share
+    set:
+      temporal.tls.certManager.issuerRef.name: ""
+      temporal.tls.clientSecret: shared
+      temporal.proxy.certificateSecret: proxy
+    asserts:
+      - failedTemplate:
+          errorPattern: the controller and the server both use the Secret shared
+
+  - it: refuses one Secret named for two processes
+    set:
+      temporal.tls.certManager.issuerRef.name: ""
+      temporal.tls.clientSecrets: {worker: w, server: w, controller: c}
+      temporal.proxy.certificateSecret: proxy
+    asserts:
+      - failedTemplate:
+          errorPattern: the server and the worker both use the Secret w
+
+  - it: accepts the shared Secret for every process but the worker
+    set:
+      temporal.tls.certManager.issuerRef.name: ""
+      temporal.tls.clientSecret: shared
+      temporal.tls.clientSecrets: {worker: w}
+      authoring.enabled: false
+      controller.enabled: false
+      temporal.proxy.certificateSecret: proxy
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a process without a client certificate
+    set:
+      temporal.tls.certManager.issuerRef.name: ""
+      temporal.tls.clientSecrets: {worker: w, server: s}
+      temporal.proxy.certificateSecret: proxy
+    asserts:
+      - failedTemplate:
+          errorPattern: needs a client certificate for the controller
+
+  - it: refuses to run without a certificate of its own
+    set:
+      temporal.tls.certManager.issuerRef.name: ""
+      temporal.tls.clientSecrets: {worker: w, server: s, controller: c}
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.proxy needs a certificate

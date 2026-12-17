@@ -1,0 +1,620 @@
+# How runs behave
+
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, reminders and the inbox list. The
+designs behind them are in [`wait-event.md`](wait-event.md) and
+[`parallel-and-foreach.md`](parallel-and-foreach.md).
+
+## Schedules
+
+The controller turns each schedule source into one Temporal Schedule that it owns. Every
+reconcile rewrites the Schedule from the spec, which undoes edits made in Temporal directly.
+Each tick starts a run named for its scheduled time, so one tick can't start two runs.
+
+A Schedule's ID is `sched/<namespace>/<trigger>/<key>`, and its runs' IDs start with
+`run/<namespace>/<trigger>/sched<key>`. The key is a hash of when the source fires: its
+`at`, or its `cron` and `timeZone`. Reordering the sources keeps every Schedule, and
+changing when a source fires replaces its Schedule. The controller deletes the Schedules it
+no longer wants before it creates new ones. A trigger with two sources that share an `at`,
+or a `cron` and `timeZone`, doesn't compile. The check compares the text, so a trigger
+with `0 9 * * *` and no `timeZone` next to the same `cron` with `timeZone: UTC` compiles
+and fires twice at 09:00 UTC.
+
+- With `overlap: skip`, the default, Temporal drops a tick while the previous run is still
+  running.
+- `suspend: true` pauses the schedule. So does a trigger or workflow that stops compiling,
+  and a live trigger on a Workflow that carries `kworkflow.dev/approval-gated` when the
+  trigger's `kworkflow.dev/approved-workflow` annotation is missing, empty or names another
+  version of it. The gateway skips such a trigger for events too.
+- The catch-up window is one minute, so a Temporal outage longer than that loses ticks
+  instead of firing them late.
+- A scheduled run's inputs can't see the fire time. The controller evaluates them when it
+  reconciles the trigger, against `{type: schedule.tick, source: <trigger>, data: {cron:
+  <cron>}}`, or `data: {at: <at>}` for a one-shot. A step that needs the time reads
+  `run.scheduledTime`, a CEL timestamp that the run reads once from the
+  `TemporalScheduledStartTime` search attribute Temporal sets on it. A run that no schedule
+  started has no `run.scheduledTime`.
+
+### One-shot schedules
+
+A source with `at` becomes a Temporal Schedule whose only time is `at` in UTC, a 7-field
+cron with the year. Temporal fires it once, and no later time matches it.
+
+- The controller keeps the trigger and its schedule after the schedule fires. Deleting the
+  trigger deletes the schedule.
+- The trigger's `Fired` condition reports each `at`. It is `True` once Temporal has fired
+  every one for its current `at`, with that time in the message. Until then it is `False`
+  with reason `Waiting`, and the controller looks again when the catch-up window ends.
+  After an edit, if the controller can't read the new schedules from Temporal, for example
+  because the edit doesn't compile or Temporal is down, it is `Unknown` with reason
+  `NotChecked`.
+- An `at` that is past when the controller creates its schedule never fires, even inside
+  the catch-up window, because Temporal fires only times after the schedule exists. A
+  trigger that is suspended or broken at `at` doesn't fire either. One minute after `at`,
+  the controller marks it `Fired=False` with reason `Missed`. The compiler doesn't reject a
+  past `at`, because the controller compiles the trigger on every reconcile, and a trigger
+  that has fired would stop compiling.
+- Changing `at` to a later time replaces its schedule, which fires at the new time. Until
+  then `Fired` is `False` with reason `Waiting`.
+- A fire counts only on the schedule for that `at`, so reordering or deleting other
+  sources doesn't change it.
+- Up to v0.15, schedule IDs followed each source's position. The first reconcile after
+  an upgrade deletes those schedules and creates keyed ones. An `at` still ahead fires
+  once, from its new schedule. An `at` that had already fired reads `Missed`, because its
+  new schedule has no fire.
+
+## How the gateway reads triggers
+
+The gateway reads EventSources, WorkflowTriggers and Workflows from a watch cache, not from
+the API server, for each event. The server starts listing all three kinds when it starts. Its
+`/readyz` answers 503 until every list has loaded, so the Service routes no webhook to the pod before
+then. The first webhook after a restart or rollout doesn't wait for the lists
+(`TestReadyOnceTheTriggersAreListed` in `internal/gateway`). NATS and Kafka messages don't go
+through the Service, so the first message after a restart can still wait for them. The
+cache sees a change when the API server's watch delivers it. Nothing bounds that delay,
+because after a watch breaks the gateway lists the objects again only after a backoff. Until
+the cache sees a change, an event acts on what the cache last saw:
+
+- A new EventSource answers 404, and a deleted one still takes events.
+- A changed EventSource, including its `secretRef` or profile, still acts on its old spec.
+- A new trigger starts no run, and the event can get `noMatch`.
+- A suspended or deleted trigger still starts runs.
+- A changed trigger still runs its old filter and inputs.
+- A changed Workflow still runs its previous spec. When the cache doesn't hold the
+  Workflow yet, the gateway reads it from the API server.
+
+In direct mode, every trigger an agent writes carries the `kworkflow.dev/approved-workflow`
+annotation, which pins it to an approved Workflow version. The authoring server writes it
+empty, or with the applied version under auto-approve, and the worker sets it when a person
+approves. When the
+cache holds a pinned trigger that listens on the event's source, the gateway lists the
+namespace's triggers from the API server for that event, and uses that list in place of the
+cache's. So an approval, a rejection, a new apply that suspends the trigger, and a delete
+take effect at the next event. If that list fails, the event gets a 503 and starts no run
+(`TestAFailedPinnedReadFailsTheEvent`).
+
+The gateway checks the cache to decide whether to list from the API server, so some changes
+to pinned triggers still wait for the cache:
+
+- The first pinned trigger on a source starts no run until the cache has it. With
+  `--auto-approve`, the authoring server writes a trigger live and pinned, so its first
+  events can get `noMatch`.
+- A source added to a pinned trigger starts no run until the cache has the change, unless
+  another pinned trigger already listens on that source.
+- A watch an agent applied through a release up to 0.14 has an unpinned trigger and a
+  Workflow without the `kworkflow.dev/approval-gated` annotation. When an agent applies it
+  again, the apply pins and suspends the trigger, but until the cache sees that, the trigger
+  still runs the old spec.
+
+The gateway reads a pinned trigger's Workflow from the cache when the cached one is the
+version the pin names, and from the API server otherwise. A run starts only from the version
+the pin names (`TestApprovalStateIsReadFromTheAPIServer` in `internal/gateway`). A live
+pinned trigger whose Workflow was deleted still runs the approved version until the cache
+sees the delete. `TestTriggersFollowTheInformer` shows an unpinned trigger that is created,
+suspended, resumed and deleted.
+
+## JetStream sources
+
+The server consumes `nats` sources itself. Every 15 seconds it lists the EventSources in
+`--event-namespaces` (`EVENT_NAMESPACES`), which the chart sets from `server.namespaces`. For
+each `nats` source it runs one pull consumer with explicit acks, using the durable `consumer`
+on `stream`, which the server creates or updates to match the spec. It restarts the consumer
+when the spec changes or the source is deleted and recreated, and stops it when the source is
+deleted.
+
+Core NATS isn't supported. The CRD requires a stream, and the server never falls back to a
+plain subscription.
+
+The server writes each `nats` and `kafka` source's `Ready` condition when it tries to start
+the source. It is `True` with reason `Consuming` once the source starts. It is `False` with
+reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
+and `StartFailed` with the error otherwise. A source that fails to start is tried again on
+the next pass. When a source no longer needs a consumer, as when it is edited into a
+`webhook` source, the server stops the consumer and removes `Ready`.
+
+A `credentialsRef` Secret must list the source by name in its `kworkflow.dev/event-sources`
+annotation, with names separated by commas, spaces or new lines. A name matches exactly,
+case included, and there is no wildcard. The server sends the Secret's login to the server
+the source names. Without this rule, anyone who may create an EventSource could point it at
+a server they run and read the login of any Secret the server may read. See
+[Tenancy](tenancy.md#credentials).
+
+Each message goes through the same matching and durable start as an HTTP delivery, and the
+server settles it the way it would answer an HTTP sender:
+
+| Outcome | Message |
+|---|---|
+| `accepted`, `duplicate` or `noMatch` | Acked. |
+| Temporal or Kubernetes is unavailable, or the dead-letter publish fails | Nak'd, and redelivered after 5 seconds for each delivery so far, at most one minute. |
+| A malformed CloudEvent, or any other failure on delivery `maxDeliver` (default 5) that isn't an outage | Published to `deadLetterSubject` with `Kw-Error`, `Kw-Stream`, `Kw-Sequence` and `Kw-Subject` headers, then terminated. Without a dead-letter subject, the message is dropped. |
+
+An outage is a call to Temporal or Kubernetes that can't connect or times out, as while
+Temporal restarts, or the server shutting down. The server redelivers a message that fails
+that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
+it has had at least `maxDeliver` deliveries. Then it dead-letters the message.
+
+A stream with a `MaxAge` deletes a message that waits too long. When the source has a
+`deadLetterSubject`, the server checks the message's age on each delivery that fails in an
+outage. If the next delivery would come after the message is half the `MaxAge` old, the
+server dead-letters it then, even before delivery `maxDeliver`. So the server dead-letters a
+message that is already that old on its first failed delivery. Without a dead-letter subject, the
+server redelivers the message for the hour, and the stream can delete it before then.
+
+The server reads `MaxAge` from the stream's info. When the login may not read it, the server
+logs a warning and dead-letters the message on delivery `maxDeliver`, as for any other
+failure. A stream's `MaxMsgs`, `MaxBytes` or `MaxMsgsPerSubject` limit can also delete a
+waiting message, and then the server writes no dead letter. So can a per-message TTL that
+the publisher sets in a `Nats-TTL` header.
+
+Any other failure, such as an event that would overfill a concurrency lane, fails the same
+way on every delivery, so the server dead-letters it on delivery `maxDeliver`. So does an
+event that runs out the gateway's 8 seconds after its expressions used up their 4-second
+share. If the expressions had time left, as when a Kubernetes read was slow or hung, the
+event is an outage.
+
+A message body that is a structured CloudEvent (JSON with `specversion`) is read the way a
+`direct` source reads it. Any other message becomes `{id: <stream>-<sequence>, type:
+<subject>, source: <stream>, data: <body>}`, with the body parsed when it is JSON and kept as
+a string otherwise. `credentialsRef` names a Secret with a `creds` key that holds a `.creds`
+file with a user JWT and that user's seed, or `username` and `password` keys. Besides
+consuming, the login needs permission to publish to `$JS.API.STREAM.INFO.<stream>`, so the
+server can read the stream's `MaxAge`. Without it, the server dead-letters an outage failure
+on delivery `maxDeliver`.
+
+Limits:
+
+- The server handles one message at a time per source.
+- The gateway identifies a message without a CloudEvent ID by stream and sequence. After
+  you delete and recreate a stream, the gateway can take a new message for a duplicate of
+  an old one until Temporal's retention expires.
+- Deleting a `nats` source leaves its durable consumer on the NATS server, so recreating the
+  source resumes where it stopped. To start over, delete the consumer with the `nats` CLI.
+- The server reads the credentials Secret again each time it logs in to NATS. When NATS
+  rejects a login, as after a password change, the server logs the error and tries again
+  every 2 seconds, so a changed Secret takes effect on the next try. NATS allows a login 2
+  seconds, so the server waits at most 1 second for the Secret. When the read fails, takes
+  longer, or finds no usable `creds` or `username` key, the server logs a warning and logs
+  in with the credentials it last read. It never logs in without credentials.
+- The server checks the annotation each time it reads the Secret. When a login finds the
+  source no longer listed, the server logs a warning and logs in with the credentials it
+  last read, to the same URL. Removing a source from the annotation stops it only when the
+  EventSource's spec changes, the EventSource is deleted and recreated, or the server
+  restarts.
+- A source starts only once the server reads its Secret and NATS accepts the first login.
+  The server waits at most 8 seconds for that first read. Until the source starts, the
+  server logs the error and tries again every 15 seconds.
+- A switch between a `creds` key and `username` and `password` keys takes effect only when
+  the EventSource's spec changes or the server restarts.
+
+## Kafka sources
+
+The server consumes `kafka` sources itself, from the same list as the `nats` ones. For each
+`kafka` source it joins the consumer group `group` on `topic`, with automatic commits off. A
+new group starts at the earliest offset, and a known group resumes from its committed
+offsets. The server restarts the consumer when the spec changes or the source is deleted and
+recreated, and stops it when the source is deleted.
+
+Each message goes through the same matching and durable start as an HTTP delivery. The server
+commits a message's offset once the message is settled, and settles it the way it would
+answer an HTTP sender:
+
+| Outcome | Message |
+|---|---|
+| `accepted`, `duplicate` or `noMatch` | Committed. |
+| Temporal or Kubernetes is unavailable, or the dead-letter produce fails | Not committed. The partition pauses and the same message is retried after 5 seconds for each attempt so far, at most one minute. Later messages on that partition wait for it. |
+| A malformed CloudEvent, or any other failure on attempt `maxDeliver` (default 5) that isn't an outage | Produced to `deadLetterTopic` with the original key and headers, plus `kw-error`, `kw-topic`, `kw-partition` and `kw-offset` headers, then committed. Without a dead-letter topic, the message is dropped and committed. |
+
+An outage is a call to Temporal or Kubernetes that can't connect or times out, or the
+server shutting down. The server retries a message that fails that way until the delays
+between its attempts add up to an hour, about 67 attempts, and it has had at least
+`maxDeliver` attempts. Then the server dead-letters it. For that hour, the later messages on
+its partition wait. The server counts the hour from the attempts and never reads the record
+timestamp, so an old record gets the whole hour too.
+
+Any other failure, such as an event that would overfill a concurrency lane, fails the same
+way on every attempt, so the server dead-letters it on attempt `maxDeliver`. So does an
+event that runs out the gateway's 8 seconds after its expressions used up their 4-second
+share. If the expressions had time left, as when a Kubernetes read was slow or hung, the
+event is an outage.
+
+A message body that is a structured CloudEvent (JSON with `specversion`) is read the way a
+`direct` source reads it. A binary-mode CloudEvent, with a `ce_specversion` header, takes
+`id`, `source`, `type`, `subject` and `initiator` from its `ce_` headers and its data from the
+body. Any other message becomes `{id: <topic>-<partition>-<offset>, type: <topic>, source:
+<topic>, data: <body>}`. A body is parsed when it is JSON and kept as a string otherwise.
+
+`credentialsRef` names a Secret with `username` and `password` keys for SASL. Its
+`kworkflow.dev/event-sources` annotation must list the source, as for `nats`. The mechanism
+is `saslMechanism`, one of `SCRAM-SHA-512` (the default), `SCRAM-SHA-256` or `PLAIN`. `tls:
+true` connects over TLS, verified against the system roots. Without `tls`, `PLAIN` sends the
+password in clear text.
+
+Limits:
+
+- The server handles one message at a time per source, across all partitions.
+- The consumer reads committed records only, so a record from an aborted transaction, such
+  as one a Kafka Streams or Debezium producer rolled back, starts no run.
+- A source whose topic does not exist fails to start, and the server logs it on every pass.
+- The CRD refuses a dead-letter topic equal to the source's topic, but not two sources that
+  dead-letter into each other's topics. That loop resends a poison message forever.
+- Attempts are counted in the server's memory. A restart or a rebalance starts the count of
+  an unsettled message again, and with it the hour an outage failure is retried.
+- The topic's retention, such as `retention.ms`, can delete a record and the records behind
+  it while their partition waits out an outage. The server then writes no dead letter for
+  them.
+- A failed commit is only logged. The partition's next owner gets the message again, and the
+  gateway reports it as a duplicate.
+- The gateway identifies a message without a CloudEvent ID by topic, partition and offset.
+  After you delete and recreate a topic, the gateway can take a new message for a duplicate
+  of an old one until Temporal's retention expires.
+- Deleting a `kafka` source leaves its group's offsets on the brokers, so recreating the
+  source resumes where it stopped. To start over, delete the group or reset its offsets with
+  the Kafka tools.
+- There is no client certificate or custom CA. TLS trusts the system roots only.
+- The server doesn't pick up a changed credentials Secret, or a source removed from its
+  annotation, until the EventSource's spec changes, the EventSource is deleted and
+  recreated, or the server restarts.
+
+## Waiting for events
+
+A `waitEvent` step pauses a run until an event with a matching correlation key arrives, such
+as a CI result for the commit a review is about.
+
+Each key value has a mailbox, an `EventMailbox_v1` workflow with ID
+`mbx/<namespace>/<source>/<key>/<hash>`. The gateway delivers each event to the mailbox of
+every key value it has, and a waiting run subscribes to its mailbox. Both use
+Signal-With-Start, so the mailbox sees them in one order whichever comes first. The mailbox
+keeps each event for the `retention` its source had when the event arrived, at most 24
+hours, for runs that have not subscribed yet, and forwards it to each run that has. A run
+whose correlation value reads only `input` and `run` subscribes when it starts, so an event
+that arrives during earlier steps waits for it.
+
+```mermaid
+flowchart LR
+	dispatch["EventDispatch, started by the gateway"] -- "DeliverAll: Signal-With-Start event" --> mailbox["EventMailbox_v1 for one key value"]
+	run["Run with a waitEvent step"] -- "Subscribe: Signal-With-Start subscribe" --> mailbox
+	mailbox -- "kw-wait-event signal" --> run
+	run -. "unsubscribe" .-> mailbox
+```
+
+Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
+One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.
+A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires
+soonest first, so a key that many events share loses events before any run subscribes.
+
+Upgrade the worker before writing `correlation` or `waitEvent`. An older worker fails a
+`waitEvent` step and ignores deliveries.
+
+## Concurrency keys
+
+A trigger with `concurrency` keys its runs, so two events about one thing, such as a push
+and a comment on one pull request, can't run at the same time. The gateway evaluates the
+key after the trigger's inputs, under the same share of the event's budget, and a key that
+fails, is empty or is over 1 KiB skips the trigger like a failed input.
+
+Each key value has a lane, a `RunLane_v1` workflow with ID
+`lane/<namespace>/<group>/<hash of the key>`. `EventDispatch` starts plain and keyed targets
+alike with `StartRuns` activities, and `StartRuns` hands a keyed target to its lane by
+Signal-With-Start instead of starting the run. The lane sees every event for the key in one
+order, and a dispatch in flight replays on either side of a worker upgrade, because the
+routing is in the activity, not in the history. The lane starts a run with `StartLaneRun`,
+under the same workflow ID a plain target gets, `run/<namespace>/<trigger>/<hash>`, so
+delivery dedupe and log queries don't change. The activity starts the run and then
+describes the latest execution under that ID, and the lane holds the key on what the
+description showed, never on whether the start went through. A start whose reply was lost
+did start the run, so the activity's retry finds it running and the lane holds the key. A
+run that already existed and had closed, because a worker from before lanes started it or
+a source replayed an old event, frees the key at once. The lane's start retries for five
+minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
+run exists, so it holds the key for that run, counts the event `unconfirmed` and checks
+the run 30 seconds later. A run Temporal shows running keeps the key until it closes. One
+it shows closed frees the key. An absent run means no attempt landed, so the lane starts
+the event again, unless a newer event waits for the key, which supersedes it the way it
+would a waiting event. The lane tries for as long as the dispatch would have, `StartRuns`'s
+`ScheduleToClose` of 24 hours, in rounds of five minutes of attempts and a 30-second
+check. The day runs from the lane's first start of the event, so an event that waited days
+behind a run gets the whole day. The event counts as `unconfirmed` once, however many
+rounds follow. After the day the lane abandons the event, logs it at ERROR and counts it
+`abandoned`, so a start that can never succeed does not hold the key forever. The
+dispatch's retries still deliver the events that were on their way to the lane. The lane
+repeats a check that fails every 15 minutes. A start Temporal refuses therefore holds the
+key in rounds of five minutes and 30 seconds for a day, and an outage holds it until 15
+minutes after Temporal answers again.
+
+The run's input names its lane, and the run signals the lane when it closes, however it
+closed. The lane holds no activity slot while it waits, even for a run that waits days on a
+person. The signal leaves the run one workflow task before Temporal records the close, so
+the lane confirms the close before it starts the next run. A short `DescribeRun` activity
+describes the latest execution under the run's ID, and the lane asks again each second, five
+times at most, then once more 30 seconds later, until Temporal shows the run closed. The
+lane also runs the check on its own
+15 minutes after the run started or after its last check, however many events arrive in
+between. That finds a run that `temporal workflow terminate` ended, which sends no signal,
+and keeps the key through `temporal workflow reset`, because the new execution is the
+latest and still running. A close costs the lane one signal and one or two activities,
+two in the recorded histories, because the first check ran before the close landed. Each
+check costs one timer and one activity, about a hundred of each per day of waiting. The
+lane continues as new with its state when Temporal suggests it. Once no run is in flight
+and nothing waits, it stays open on one timer, with no activity slot, and completes 24
+hours and 30 seconds after its last event. A namespace therefore holds one open
+`RunLane_v1` for each key value with an event in the last day, so a key that renders
+differently for every event, such as a comment ID, makes one lane per event. The run's
+history has no parent, so a lane that ends or restarts can't affect a run.
+
+`temporal workflow cancel` on a lane changes only how it ends. The lane keeps the key,
+takes events and starts the one that waits as before, and completes as cancelled when it
+would have completed, 24 hours and 30 seconds after its last event. It can't end sooner,
+because a retried `StartRuns` can land until then, and a new lane would not know what this
+one decided. A lane that continues as new in between carries the request to its next run,
+which also completes as cancelled. `temporal workflow terminate` ends the lane at once and
+forgets its decisions. The run it started continues without a lane, so the key's next
+event starts a new lane whose run overlaps it, and a retried event the old lane skipped or
+superseded runs.
+
+Each keyed target reaches its lane whole, with the event and its Workflow, and Temporal
+writes the signal to the lane's history when it arrives, before the lane can continue as
+new. The gateway answers 503 to an event that would send one lane more than
+`engine.LaneBurstBytes`, 2 MiB. The bound holds per event. Many such events that reach one
+key together can still pass Temporal's 50 MB history limit, and Temporal then terminates the
+lane, which loses its queued run. The worker's data converter pauses the SDK's deadlock
+detector while it decodes, so a lane that decodes many signals in one workflow task doesn't
+fail it. [Operations](operations.md#many-triggers-on-one-source) gives the
+numbers.
+
+A redelivered target is a duplicate the lane drops. It comes from a sender's retry, from a
+retried `StartRuns` whose worker stopped before it recorded the start, or from a start that
+succeeded on the server while `StartRuns` saw an error, such as a call that the attempt's
+5-second margin cut off. The lane remembers each run it started, skipped or superseded for `StartRuns`'s
+`ScheduleToClose` plus one attempt's `StartToClose`, across continue-as-new. It stays idle
+for as long after its last event, and it forgets an event only at a wake with no event in
+its signal buffer. Every retry of an event therefore reaches the lane that decided on it,
+which still remembers it. A retry lands before the event's window ends. A lane that spent
+longer than that in a start, a cancel or a check, or on a worker that was down, finds the
+retry buffered when it wakes, and checks it before it forgets anything, even when its check
+timer fired before the retry landed
+(`TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer`,
+`TestReplayRetryBehindTimerAtShortLinger`). A retry can't come
+later, because `StartRuns` has given up by then. A source that replays an event after its
+window reaches a lane that has forgotten it, so the lane admits the replay as a new event.
+A lane that has not woken since the window ended still remembers the event and drops the
+replay as a duplicate. No second run starts from a replay the lane admits, because the run
+ID is taken. `StartLaneRun` finds the closed run and frees the key. While another run is
+in flight, though, the replay counts as the newest event. Under `queue` it supersedes
+the event that waited, and under `replace` it cancels the running run. The memory holds
+1024 runs at most. A key with more events than that in a day forgets its oldest early, and
+the lane logs each one it forgets. While every wake finds a signal buffered, the lane
+forgets nothing by age, and only this cap bounds the memory. Forgetting late is the safe
+direction. The lane drops a replay from after the window as a duplicate, where forgetting
+early would admit a retry as a new event. A target that reaches its key after the lane
+completed starts a new lane, which knows nothing of the old one's runs. A worker from before lanes
+starts a run directly, and that run sends no signal to a lane, so a lane handed its target
+holds the key while it runs and for up to 15 minutes after it closes.
+
+```mermaid
+flowchart LR
+	dispatch["EventDispatch, started by the gateway"] -- "StartRuns: Signal-With-Start" --> lane["RunLane_v1 for one key value"]
+	lane -- "StartLaneRun" --> run["Run"]
+	run -- "run-closed signal" --> lane
+	lane -- "DescribeRun, on the signal and every 15 minutes" --> run
+	lane -. "CancelRun, under replace" .-> run
+```
+
+While a run is in flight, the newest event's policy decides:
+
+| Policy | While a run with the key is running |
+|---|---|
+| `queue` | The event waits and starts when the run closes. The lane keeps one waiting event per key, the newest, and drops the one it replaces. |
+| `skip` | The event is dropped. |
+| `replace` | The lane asks the running run to cancel and starts the event's run once it has closed. |
+
+Policies mix per event. A `replace` event cancels a run that a `queue` trigger started, and
+a `queue` event that follows waits for that cancel. Cancellation under `replace` is the same
+as `temporal workflow cancel` on the run. An agent step cancels its kagent task, a human
+task closes, a `waitEvent` step unsubscribes, and the run ends as `canceled`. A human task
+that the cancel closes before a person decides writes no audit line. A task that times out
+writes its line with `timedOut=true`. A person's decision that the inbox accepted before the
+cancel still gets its audit line. The task waits up to 5 minutes for the line, then closes
+without it and logs an error. When the task holds an agent's question or tool approval, the
+cancelled run waits for it too. So during an audit outage, a cancelled agent step's kagent
+task stays paused up to 5 more minutes, and under `replace` the lane's next run can start up
+to 5 minutes late. After the upgrade to this behavior, a cancel still ends a task without
+its line when an older worker had already scheduled the task's `Audit`. When a cancel
+fails, the lane asks again 30 seconds later, then after twice as long each time
+up to its 15-minute check interval, or at its next signal if one comes first, until one reaches the run or the run closes, whatever policy the events in between
+bring. A `replace` event can arrive while the running run's start has had no answer. The
+lane then waits for the check 30 seconds after the start gave up, because a cancel sent
+before the start's request landed would find no run. When the check finds the run running,
+the lane cancels it.
+
+`group` defaults to the trigger's name when that is a DNS label. A name with a dot or over
+63 bytes gets the name's label characters cut to 54 bytes, a hyphen and the first 8 hex
+digits of the name's SHA-256, such as `pr-review-86a8a738` for `pr.review`. Triggers in one
+namespace that name the same group share lanes, so two triggers that act on one pull
+request take turns, as long as their keys render the same string for it. One event that
+matches two triggers in a group sends two runs to one lane, and the second queues or skips
+behind the first. A trigger with a `schedule` source can't have `concurrency`, because a
+tick has no event to key on and a schedule has `overlap`. The lane logs each event's
+outcome and counts it under `kw_lane_events_total`.
+
+The gateway's response lists a keyed run under `targets`, and `EventDispatch` under
+`Started`, once the target has reached its lane. The run may not exist yet, and the lane may
+skip or supersede it, which its log and `kw_lane_events_total` show.
+
+A `duplicate` response lists the `targets` and `mailboxes` that the gateway's evaluation of
+this delivery found, not the ones the first delivery started. The gateway matches triggers
+and keys before Temporal rejects the second dispatch. When that evaluation finds no target
+and no mailbox, the gateway answers `noMatch` without starting a dispatch, so a redelivery
+can get `noMatch` instead of `duplicate`. The two evaluations differ when, for example, a
+trigger or a correlation key changed, a trigger was suspended or deleted, or the gateway
+skipped a trigger on the evaluation deadline. Then the response can name runs this event
+never started, or leave out runs it did start.
+
+Upgrade the worker before setting `concurrency`. An older worker's `StartRun` doesn't know
+the lane field and starts the run directly, so during a rollout the runs of one key can
+overlap the way they did before lanes, and nothing is lost. A run an older worker finishes
+sends no signal to its lane, which learns of the close at its next check.
+
+## What an agent step sends
+
+An agent step opens its session with the step's `message`, then its `data` as a fenced JSON
+block after a label that says the data is content to work on, not instructions. How the
+message is split into parts depends on the kind of the Harness that the Agent's
+`spec.harnessRef` names:
+
+- `kagent`: two text parts, the message and then the labelled data. The ADK runtime searches
+  the agent's memory with the first part and names the session from it, so the data affects
+  neither.
+- `claude`, `codex`, `byo` and any kind the worker doesn't know: one text part, the
+  message, a blank line, then the labelled data. The claude and codex runtimes fail a task
+  whose opening isn't exactly one text part.
+
+The worker reads the Agent and its Harness before each send that carries a kagent token,
+which the chart always sets up. A worker started without `--kagent-token-file` sends no
+token when it calls an agent as itself, reads neither, and sends one part, so an agent on a
+`kagent` Harness searches its memory with the data too. The worker logs a warning at start
+when it has no token file.
+
+The compiler rejects a blank `message`. A step whose message renders blank fails with
+`ExpressionError` and sends nothing, even when it has `data`. The claude and codex runtimes
+reject a blank prompt, and a `kagent` Harness agent would search its memory with the data
+alone. A run that reached a blank step on a worker without this check doesn't run the
+check for the rest of the run. The worker also refuses to send an opening whose message is
+blank, so a blank step in such a run still fails with `ExpressionError` and sends nothing.
+
+## Parallel and forEach
+
+A `parallel` step runs 2 to 50 lists of steps at once. A `forEach` step runs one list of
+steps per element of a list, at most `concurrency` at once (default 5, at most 50), and
+refuses a list of more than 200 elements with `TooManyItems`. The steps inside are `agent`,
+`approval` or `waitEvent`, so nesting is one level.
+
+- With `onFailure: fail`, the default, the first failure cancels the rest and fails the step.
+  With `continue`, the rest finish, and the failed ones read `failed`.
+- A `forEach` outputs its items in list order, and the inbox shows each human task's item
+  index.
+- The run's result holds every item's outputs, so 200 agent replies of 10 KB reach
+  Temporal's 2 MB payload limit. In a large `forEach`, turn on
+  [external storage](operations.md#large-payloads) or ask for short replies.
+
+These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
+(`MAX_CONCURRENT_ACTIVITIES`, chart value `worker.maxConcurrentActivities`) caps the
+activities it runs at once, and so the calls to kagent in flight. Unset, it keeps the
+Temporal SDK's default of 1000. It does not cap open kagent sessions, because an agent task
+holds no slot between polls. [#44](https://github.com/jayaras/kagent-workflows/issues/44)
+tracks a cap on sessions.
+
+Upgrade the worker before using either step. An older worker fails it with `unknown step
+kind`.
+
+## Reminders
+
+A human policy with `remind` starts a notifier agent on an interval while its task is open:
+
+```yaml
+humanPolicies:
+  reviewers:
+    groups: [team-a]
+    deadline: 168h
+    remind:
+      every: 48h
+      agentRef: { name: notifier }
+```
+
+The engine owns the timing. Every `every`, it starts the agent in the workflow's namespace,
+as that namespace's invoker, with `data` like this after its message:
+
+```json
+{
+  "task": "<task ID>",
+  "namespace": "team-a",
+  "workflow": "release",
+  "step": "approve",
+  "kind": "approval",
+  "title": "Ship 1.4?",
+  "age": "48h0m0s",
+  "reminder": 1,
+  "assignees": { "users": null, "groups": ["team-a"] },
+  "inbox": "<the worker's --inbox-url>"
+}
+```
+
+The data never holds the task's questions, tool names or tool arguments, because they can
+hold secrets. The person the agent reminds opens the inbox link to see them.
+
+- The agent decides who to message and when to escalate. An org chart MCP server, kagent
+  memory, Jira component owners or Slack user groups are tools you give the agent. The
+  platform has none of them.
+- Who may respond does not change. Only the policy's `users` and `groups` can answer the
+  task. A person that the notifier contacts can respond only if the policy lists them.
+- The task does not wait for a reminder. The engine retries a failed start a few times and
+  then logs it, and the task stays open and can still be decided. The engine does not poll
+  the agent, so give the notifier tools that need no approval. A notifier that pauses for
+  a person stays paused until kagent ends its session. Direct-mode authoring refuses a
+  notifier with approval-gated tools. Nothing checks a hand-written workflow for this.
+  The worker sends no reminder to a notifier whose MCP servers or models set
+  `tokenPassthrough` (see
+  [Agent forwards token](operations.md#agent-forwards-token)).
+- No reminder starts after the task is decided or at or after its deadline. A task starts
+  at most 200 reminders.
+- `every` is at least `1m`, and shorter than the policy's `deadline` when it sets one.
+
+Upgrade the worker before setting `remind`. An older worker ignores it.
+
+## The inbox list
+
+The inbox lists tasks from Temporal's visibility store with one list call. When the engine
+starts a human task, it sets these search attributes on it:
+
+| Attribute | Type | Holds |
+|---|---|---|
+| `KwNamespace`, `KwWorkflow`, `KwStep` | Keyword | Where the task comes from |
+| `KwKind` | Keyword | `question`, `approval` or `tool_approval` |
+| `KwAssignees` | KeywordList | `user:<name>` and `group:<name>` for each assignee in the policy |
+| `KwDeadline` | Datetime | When the task times out. Unset when it has no deadline |
+| `KwWaitKey` | Keyword | Set only on a run waiting in a `waitEvent` step: its mailbox ID |
+
+A run waiting in a `waitEvent` step sets `KwStep`, `KwKind=wait_event`, `KwDeadline` (when
+the step times out) and `KwWaitKey`, and clears them when the step ends. With several waits
+open at once in a `parallel` or `forEach`, the attributes name the first, `KwDeadline` is
+when the fan-out times out, and they clear when the last wait ends. The inbox lists only
+`HumanTask_v1` workflows, so a waiting run never appears there. A mailbox and a lane set
+`KwNamespace`.
+
+A `task` memo holds the rest of what the inbox shows. Before it polls, the worker adds any
+missing attributes to its Temporal namespace, so its Temporal identity needs permission to
+call the operator service. The worker refuses to start if an attribute exists with another
+type.
+
+The list is only a view. The task's update validator still decides who may respond. A task
+decided a moment ago can stay listed until its workflow closes, and a response to it returns
+409.
+
+The run sets a task's deadline once, when it starts the task, and the inbox shows that
+time. The task times out at it. A response counts if the inbox receives it before the
+deadline, even when the worker is down and handles it later. The inbox stamps the time
+itself and ignores the client's clock. A response it receives at or after the deadline
+returns 409 with `the deadline passed`.
+
+One case can still refuse a response the inbox received in time. When the timer closes the
+task while the response is on its way from the inbox to Temporal, the response is refused.
+That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
+sets the deadline, so keep both synced with NTP.

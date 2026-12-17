@@ -1,0 +1,67 @@
+# Values for the OpenTelemetry Collector chart (opentelemetry-collector from
+# https://open-telemetry.github.io/opentelemetry-helm-charts), installed as release
+# otel-collector in namespace agentevals. Point kagent's and kagent-workflows' OTLP exporters at
+# otel-collector-opentelemetry-collector.agentevals.svc.cluster.local:4317.
+#
+# Traces go to Tempo and to agentevals. Agent log records go to agentevals, and agentevals'
+# score records go to Loki. Replace the Tempo and Loki endpoints with yours.
+mode: deployment
+image:
+  repository: otel/opentelemetry-collector-contrib
+config:
+  receivers:
+    jaeger: null
+    prometheus: null
+    zipkin: null
+  processors:
+    # kagent's TaskStore calls are RPC spans with no GenAI meaning.
+    filter/kagent_taskstore:
+      error_mode: ignore
+      traces:
+        span:
+          - IsMatch(span.attributes["rpc.method"], "^kagent\\.runtime\\.v1\\.TaskStoreService/")
+    # kagent-workflows' own spans carry no GenAI attributes, so agentevals has no use for them,
+    # and each one counts toward its per-trace span limit.
+    filter/kagent_workflows:
+      error_mode: ignore
+      traces:
+        span:
+          - IsMatch(resource.attributes["service.name"], "^kagent-workflows-")
+    filter/not_from_agentevals:
+      error_mode: ignore
+      logs:
+        log_record:
+          - resource.attributes["service.name"] == "agentevals"
+    filter/only_from_agentevals:
+      error_mode: ignore
+      logs:
+        log_record:
+          - resource.attributes["service.name"] != "agentevals"
+  exporters:
+    otlp_http/agentevals:
+      endpoint: http://agentevals.agentevals.svc.cluster.local:4318
+    otlp/tempo:
+      endpoint: tempo.monitoring.svc.cluster.local:4317
+      tls:
+        insecure: true
+    otlp_http/loki:
+      endpoint: http://loki.monitoring.svc.cluster.local:3100/otlp
+  service:
+    pipelines:
+      metrics: null
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp/tempo]
+      traces/agentevals:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/kagent_taskstore, filter/kagent_workflows, batch]
+        exporters: [otlp_http/agentevals]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/not_from_agentevals, batch]
+        exporters: [otlp_http/agentevals]
+      logs/scores:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/only_from_agentevals, batch]
+        exporters: [otlp_http/loki]

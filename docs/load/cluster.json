@@ -1,0 +1,250 @@
+{
+  "environment": {
+    "started": "2026-11-13T01:20:13.162134579Z",
+    "temporalVersion": "1.32.2",
+    "persistence": "postgres12",
+    "visibility": "postgres12",
+    "historyShards": 4,
+    "cpu": "Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz",
+    "cores": 4,
+    "memoryGb": 31.23,
+    "os": "linux/amd64",
+    "loadAverage": "01:20:13 up 2 days, 12:43,  0 users,  load average: 13.52, 6.22, 3.94",
+    "goVersion": "go1.27.4",
+    "commit": "efac2a3"
+  },
+  "config": {
+    "temporalAddress": "temporal-frontend.temporal.svc:7233",
+    "namespace": "kw-load",
+    "rates": [
+      25,
+      50,
+      100,
+      200,
+      400
+    ],
+    "step": "30s",
+    "replyDelay": "2s",
+    "park": [
+      1000,
+      10000
+    ],
+    "parkRate": 100
+  },
+  "headline": 50,
+  "runsKeepUp": 0,
+  "steps": [
+    {
+      "rate": 25,
+      "sentPerSecond": 25,
+      "sent": 750,
+      "accepted": 750,
+      "errors": 0,
+      "errorRate": 0,
+      "codes": {
+        "202": 750
+      },
+      "acceptMs": {
+        "p50": 46.45,
+        "p95": 101.06,
+        "p99": 147.67,
+        "max": 213.22
+      },
+      "runStartMs": {
+        "p50": 9982.83,
+        "p95": 39648.72,
+        "p99": 40185.62,
+        "max": 40786.22
+      },
+      "runStartSamples": 100,
+      "runStartMissing": 0,
+      "clockSkewMs": 0,
+      "drainSeconds": 69.1,
+      "runsPerSecond": 7.57,
+      "queues": {
+        "activity": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 4.26,
+          "dispatchRate": 4.26
+        },
+        "workflow": {
+          "backlog": 620,
+          "backlogAgeMs": 19695.72,
+          "addRate": 42.66,
+          "dispatchRate": 10.84
+        }
+      },
+      "cpuCores": {
+        "etcd": 0.13,
+        "harness": 0.03,
+        "kube-apiserver": 0.37,
+        "server": 0.17,
+        "worker": 0.33
+      },
+      "pass": true
+    },
+    {
+      "rate": 50,
+      "sentPerSecond": 50,
+      "sent": 1500,
+      "accepted": 1500,
+      "errors": 0,
+      "errorRate": 0,
+      "codes": {
+        "202": 1500
+      },
+      "acceptMs": {
+        "p50": 45.58,
+        "p95": 100.07,
+        "p99": 165.97,
+        "max": 247.43
+      },
+      "runStartMs": {
+        "p50": 19685.69,
+        "p95": 227438.34,
+        "p99": 252112.47,
+        "max": 252627.87
+      },
+      "runStartSamples": 100,
+      "runStartMissing": 0,
+      "clockSkewMs": 0,
+      "drainSeconds": 348.83,
+      "runsPerSecond": 3.96,
+      "queues": {
+        "activity": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 2.68,
+          "dispatchRate": 2.62
+        },
+        "workflow": {
+          "backlog": 1429,
+          "backlogAgeMs": 24901.29,
+          "addRate": 67.28,
+          "dispatchRate": 11.86
+        }
+      },
+      "cpuCores": {
+        "etcd": 0.2,
+        "harness": 0.03,
+        "kube-apiserver": 0.63,
+        "server": 0.3,
+        "worker": 0.3
+      },
+      "pass": true
+    },
+    {
+      "rate": 100,
+      "sentPerSecond": 100,
+      "sent": 3000,
+      "accepted": 3000,
+      "errors": 0,
+      "errorRate": 0,
+      "codes": {
+        "202": 3000
+      },
+      "acceptMs": {
+        "p50": 107.25,
+        "p95": 876.77,
+        "p99": 1170.35,
+        "max": 1274.59
+      },
+      "runStartMs": {
+        "p50": 81601.17,
+        "p95": 180661.66,
+        "p99": 210455.42,
+        "max": 225990.98
+      },
+      "runStartSamples": 100,
+      "runStartMissing": 0,
+      "clockSkewMs": 0,
+      "drainSeconds": 420.41,
+      "runsPerSecond": 6.66,
+      "queues": {
+        "activity": {
+          "backlog": 0,
+          "backlogAgeMs": 0,
+          "addRate": 0.19,
+          "dispatchRate": 0.25
+        },
+        "workflow": {
+          "backlog": 2991,
+          "backlogAgeMs": 28780.94,
+          "addRate": 97.66,
+          "dispatchRate": 3.88
+        }
+      },
+      "cpuCores": {
+        "etcd": 0.3,
+        "harness": 0.07,
+        "kube-apiserver": 0.83,
+        "server": 0.43,
+        "worker": 0.1
+      },
+      "pass": false
+    }
+  ],
+  "idleWorker": {
+    "rssMb": 109.86,
+    "heapMb": 37.34
+  },
+  "parked": [
+    {
+      "open": 1000,
+      "sendErrors": 0,
+      "parkSeconds": 180.19,
+      "listed": 1000,
+      "listMs": {
+        "p50": 1159.1,
+        "p95": 1748.54,
+        "p99": 2097.29,
+        "max": 2097.29
+      },
+      "listCpuCores": {
+        "etcd": 0.04,
+        "harness": 0,
+        "kube-apiserver": 0.04,
+        "server": 0.13,
+        "worker": 0.09
+      },
+      "worker": {
+        "rssMb": 185.03,
+        "heapMb": 98.25
+      },
+      "server": {
+        "rssMb": 110.1,
+        "heapMb": 32.85
+      },
+      "pass": true
+    },
+    {
+      "open": 5240,
+      "sendErrors": 4760,
+      "parkSeconds": 635.22,
+      "listed": 6004,
+      "listMs": {
+        "p50": 5852.13,
+        "p95": 22895.03,
+        "p99": 23292.03,
+        "max": 23292.03
+      },
+      "listCpuCores": {
+        "etcd": 0,
+        "harness": 0,
+        "kube-apiserver": 0.02,
+        "server": 0.04,
+        "worker": 0.05
+      },
+      "worker": {
+        "rssMb": 609.67,
+        "heapMb": 363.96
+      },
+      "server": {
+        "rssMb": 195.27,
+        "heapMb": 86.15
+      },
+      "pass": false
+    }
+  ]
+}

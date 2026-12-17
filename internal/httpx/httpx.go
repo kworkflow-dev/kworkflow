@@ -1,0 +1,105 @@
+// Package httpx holds the conventions the gateway and inbox share: JSON bodies, errors
+// that carry their own status, and bearer-token matching.
+package httpx
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Serve listens on addr until ctx ends, then shuts down gracefully. A failure to listen
+// is returned; a shutdown is not. Once listening it logs the address, which names the
+// port when addr asks for any free one with port 0.
+func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler) error {
+	if addr == "" {
+		addr = ":http" // as http.Server.ListenAndServe does
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// StatusError is an error the sender is told about, with the status to tell them.
+type StatusError struct {
+	Status int
+	Msg    string
+}
+
+func (e *StatusError) Error() string { return e.Msg }
+
+// Error returns a StatusError.
+func Error(status int, msg string) *StatusError { return &StatusError{status, msg} }
+
+// WriteJSON writes v as the response body.
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// Handler adapts a handler that returns an error. A StatusError is sent as given. Any
+// other error is logged and becomes a 503, so internals never reach the sender. Every 503
+// carries Retry-After (TestHandler).
+func Handler(log *slog.Logger, fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := fn(w, r)
+		if err == nil {
+			return
+		}
+		se, ok := errors.AsType[*StatusError](err)
+		if !ok {
+			log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+			se = Error(http.StatusServiceUnavailable, "temporarily unavailable")
+		}
+		if se.Status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "30")
+		}
+		WriteJSON(w, se.Status, map[string]string{"error": se.Msg})
+	}
+}
+
+// BearerToken returns the token of a Bearer Authorization header, or "" for any other
+// header. The scheme is case-insensitive, as RFC 7235 says.
+func BearerToken(h http.Header) string {
+	scheme, token, _ := strings.Cut(h.Get("Authorization"), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return token
+}
+
+// Match returns the index of the secret given equals, or -1. It compares against every
+// secret, so timing doesn't reveal which one matched. An empty given never matches
+// (TestMatch).
+func Match(given []byte, secrets [][]byte) int {
+	if len(given) == 0 {
+		return -1
+	}
+	found := -1
+	for i, s := range secrets {
+		if subtle.ConstantTimeCompare(given, s) == 1 {
+			found = i
+		}
+	}
+	return found
+}

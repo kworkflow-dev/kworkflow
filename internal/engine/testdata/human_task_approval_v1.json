@@ -1,0 +1,529 @@
+{
+  "events":  [
+    {
+      "eventId":  "1",
+      "eventTime":  "2026-11-08T17:22:03.043506640Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId":  "1058983",
+      "workflowExecutionStartedEventAttributes":  {
+        "workflowType":  {
+          "name":  "HumanTask_v1"
+        },
+        "parentWorkflowNamespace":  "kagent-workflows",
+        "parentWorkflowNamespaceId":  "01a1b691-f70c-73c5-9a37-1e2cce1033cc",
+        "parentWorkflowExecution":  {
+          "workflowId":  "run/kagent/e2e-1794158475/65aeb52eb45c43cec123331b09b1ce04",
+          "runId":  "01a1bc2d-dca3-70ef-b2e8-66b2c57a57bc"
+        },
+        "parentInitiatedEventId":  "19",
+        "taskQueue":  {
+          "name":  "kagent-workflows",
+          "kind":  "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input":  {
+          "payloads":  [
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJOYW1lc3BhY2UiOiJrYWdlbnQiLCJXb3JrZmxvdyI6ImUyZS0xNzk0MTU4NDc1IiwiU3RlcCI6ImFwcHJvdmUiLCJLaW5kIjoiYXBwcm92YWwiLCJUaXRsZSI6IlNoaXAgUFIgNDIgd2l0aCBDSE9TRU46IFBvc3RncmVTUUw/IiwiUXVlc3Rpb25zIjpudWxsLCJUb29scyI6bnVsbCwiUG9saWN5Ijp7IlVzZXJzIjpbImFsaWNlIiwiYm9iIl0sIkdyb3VwcyI6bnVsbCwiRXhjbHVkZUluaXRpYXRvciI6dHJ1ZSwiRGVhZGxpbmUiOjM2MDAwMDAwMDAwMDAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX0sIkRlYWRsaW5lIjozNjAwMDAwMDAwMDAwLCJJbml0aWF0b3IiOiJib2IifQ=="
+            }
+          ]
+        },
+        "workflowExecutionTimeout":  "0s",
+        "workflowRunTimeout":  "0s",
+        "workflowTaskTimeout":  "10s",
+        "originalExecutionRunId":  "01a1bc2e-72a3-77b7-829b-cf039e361d8a",
+        "firstExecutionRunId":  "01a1bc2e-72a3-77b7-829b-cf039e361d8a",
+        "attempt":  1,
+        "firstWorkflowTaskBackoff":  "0s",
+        "memo":  {
+          "fields":  {
+            "task":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJraW5kIjoiYXBwcm92YWwiLCJ0aXRsZSI6IlNoaXAgUFIgNDIgd2l0aCBDSE9TRU46IFBvc3RncmVTUUw/IiwibmFtZXNwYWNlIjoia2FnZW50Iiwid29ya2Zsb3ciOiJlMmUtMTc5NDE1ODQ3NSIsInN0ZXAiOiJhcHByb3ZlIiwiY3JlYXRlZEF0IjoiMjAyNi0xMS0wOFQxNzoyMjowMy4wMzQ2MDQyNzVaIiwiZGVhZGxpbmVBdCI6IjIwMjYtMTEtMDhUMTg6MjI6MDMuMDM0NjA0Mjc1WiIsImluaXRpYXRvciI6ImJvYiIsImV4Y2x1ZGVJbml0aWF0b3IiOnRydWV9"
+            }
+          }
+        },
+        "searchAttributes":  {
+          "indexedFields":  {
+            "KwAssignees":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "S2V5d29yZExpc3Q="
+              },
+              "data":  "WyJ1c2VyOmFsaWNlIiwidXNlcjpib2IiXQ=="
+            },
+            "KwDeadline":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "RGF0ZXRpbWU="
+              },
+              "data":  "IjIwMjYtMTEtMDhUMTg6MjI6MDMuMDM0NjA0Mjc1WiI="
+            },
+            "KwKind":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "S2V5d29yZA=="
+              },
+              "data":  "ImFwcHJvdmFsIg=="
+            },
+            "KwNamespace":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "S2V5d29yZA=="
+              },
+              "data":  "ImthZ2VudCI="
+            },
+            "KwStep":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "S2V5d29yZA=="
+              },
+              "data":  "ImFwcHJvdmUi"
+            },
+            "KwWorkflow":  {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg==",
+                "type":  "S2V5d29yZA=="
+              },
+              "data":  "ImUyZS0xNzk0MTU4NDc1Ig=="
+            }
+          }
+        },
+        "header":  {},
+        "workflowId":  "run/kagent/e2e-1794158475/65aeb52eb45c43cec123331b09b1ce04/s/approve/h",
+        "rootWorkflowExecution":  {
+          "workflowId":  "run/kagent/e2e-1794158475/65aeb52eb45c43cec123331b09b1ce04",
+          "runId":  "01a1bc2d-dca3-70ef-b2e8-66b2c57a57bc"
+        }
+      }
+    },
+    {
+      "eventId":  "2",
+      "eventTime":  "2026-11-08T17:22:03.045270614Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId":  "1058993",
+      "workflowTaskScheduledEventAttributes":  {
+        "taskQueue":  {
+          "name":  "kagent-workflows",
+          "kind":  "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout":  "10s",
+        "attempt":  1
+      }
+    },
+    {
+      "eventId":  "3",
+      "eventTime":  "2026-11-08T17:22:03.047585495Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId":  "1058999",
+      "workflowTaskStartedEventAttributes":  {
+        "scheduledEventId":  "2",
+        "identity":  "1@recorder@",
+        "requestId":  "ddedba61-6476-4e2b-be0d-634d30e36422",
+        "historySizeBytes":  "1672",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "4",
+      "eventTime":  "2026-11-08T17:22:03.051613976Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId":  "1059007",
+      "workflowTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "2",
+        "startedEventId":  "3",
+        "identity":  "1@recorder@",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        },
+        "sdkMetadata":  {
+          "langUsedFlags":  [
+            3,
+            4
+          ],
+          "sdkName":  "temporal-go",
+          "sdkVersion":  "1.50.0"
+        },
+        "meteringMetadata":  {}
+      }
+    },
+    {
+      "eventId":  "5",
+      "eventTime":  "2026-11-08T17:22:03.051648601Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId":  "1059008",
+      "activityTaskScheduledEventAttributes":  {
+        "activityId":  "5",
+        "activityType":  {
+          "name":  "Notify"
+        },
+        "taskQueue":  {
+          "name":  "kagent-workflows",
+          "kind":  "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header":  {},
+        "input":  {
+          "payloads":  [
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJOYW1lc3BhY2UiOiJrYWdlbnQiLCJXb3JrZmxvdyI6ImUyZS0xNzk0MTU4NDc1IiwiU3RlcCI6ImFwcHJvdmUiLCJLaW5kIjoiYXBwcm92YWwiLCJUaXRsZSI6IlNoaXAgUFIgNDIgd2l0aCBDSE9TRU46IFBvc3RncmVTUUw/IiwiUXVlc3Rpb25zIjpudWxsLCJUb29scyI6bnVsbCwiUG9saWN5Ijp7IlVzZXJzIjpbImFsaWNlIiwiYm9iIl0sIkdyb3VwcyI6bnVsbCwiRXhjbHVkZUluaXRpYXRvciI6dHJ1ZSwiRGVhZGxpbmUiOjM2MDAwMDAwMDAwMDAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX0sIkRlYWRsaW5lIjozNjAwMDAwMDAwMDAwLCJJbml0aWF0b3IiOiJib2IifQ=="
+            },
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "InJ1bi9rYWdlbnQvZTJlLTE3OTQxNTg0NzUvNjVhZWI1MmViNDVjNDNjZWMxMjMzMzFiMDliMWNlMDQvcy9hcHByb3ZlL2gi"
+            }
+          ]
+        },
+        "scheduleToCloseTimeout":  "600s",
+        "scheduleToStartTimeout":  "600s",
+        "startToCloseTimeout":  "30s",
+        "heartbeatTimeout":  "0s",
+        "workflowTaskCompletedEventId":  "4",
+        "retryPolicy":  {
+          "initialInterval":  "1s",
+          "backoffCoefficient":  2,
+          "maximumInterval":  "100s",
+          "maximumAttempts":  5
+        },
+        "useWorkflowBuildId":  true
+      }
+    },
+    {
+      "eventId":  "6",
+      "eventTime":  "2026-11-08T17:22:03.051668476Z",
+      "eventType":  "EVENT_TYPE_TIMER_STARTED",
+      "taskId":  "1059009",
+      "userMetadata":  {
+        "summary":  {
+          "metadata":  {
+            "encoding":  "anNvbi9wbGFpbg=="
+          },
+          "data":  "IkF3YWl0V2l0aFRpbWVvdXQi"
+        }
+      },
+      "timerStartedEventAttributes":  {
+        "timerId":  "6",
+        "startToFireTimeout":  "3600s",
+        "workflowTaskCompletedEventId":  "4"
+      }
+    },
+    {
+      "eventId":  "7",
+      "eventTime":  "2026-11-08T17:22:03.051682850Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId":  "1059014",
+      "activityTaskStartedEventAttributes":  {
+        "scheduledEventId":  "5",
+        "identity":  "1@recorder@",
+        "requestId":  "18c74e1d-01f4-4281-8273-16b4ed6e03e7",
+        "attempt":  1,
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "8",
+      "eventTime":  "2026-11-08T17:22:03.053939900Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "taskId":  "1059015",
+      "activityTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "5",
+        "startedEventId":  "7",
+        "identity":  "1@recorder@"
+      }
+    },
+    {
+      "eventId":  "9",
+      "eventTime":  "2026-11-08T17:22:03.053949066Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId":  "1059016",
+      "workflowTaskScheduledEventAttributes":  {
+        "taskQueue":  {
+          "name":  "recorder:f0b45efd-ff5d-4dde-96ee-ab3ca65f7ad9",
+          "kind":  "TASK_QUEUE_KIND_STICKY",
+          "normalName":  "kagent-workflows"
+        },
+        "startToCloseTimeout":  "10s",
+        "attempt":  1
+      }
+    },
+    {
+      "eventId":  "10",
+      "eventTime":  "2026-11-08T17:22:03.055205422Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId":  "1059020",
+      "workflowTaskStartedEventAttributes":  {
+        "scheduledEventId":  "9",
+        "identity":  "1@recorder@",
+        "requestId":  "b60ec789-5fa9-41e1-bf37-a40334956395",
+        "historySizeBytes":  "2867",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "11",
+      "eventTime":  "2026-11-08T17:22:03.057689968Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId":  "1059024",
+      "workflowTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "9",
+        "startedEventId":  "10",
+        "identity":  "1@recorder@",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        },
+        "sdkMetadata":  {},
+        "meteringMetadata":  {}
+      }
+    },
+    {
+      "eventId":  "12",
+      "eventTime":  "2026-11-08T17:22:03.260381034Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId":  "1059031",
+      "workflowTaskScheduledEventAttributes":  {
+        "taskQueue":  {
+          "name":  "recorder:f0b45efd-ff5d-4dde-96ee-ab3ca65f7ad9",
+          "kind":  "TASK_QUEUE_KIND_STICKY",
+          "normalName":  "kagent-workflows"
+        },
+        "startToCloseTimeout":  "10s",
+        "attempt":  1
+      }
+    },
+    {
+      "eventId":  "13",
+      "eventTime":  "2026-11-08T17:22:03.261163355Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId":  "1059032",
+      "workflowTaskStartedEventAttributes":  {
+        "scheduledEventId":  "12",
+        "identity":  "1@recorder@",
+        "requestId":  "6cdad6cb-3b5d-47e5-93b2-4eafbc1e0bc5",
+        "historySizeBytes":  "3093",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "14",
+      "eventTime":  "2026-11-08T17:22:03.264594095Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId":  "1059033",
+      "workflowTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "12",
+        "startedEventId":  "13",
+        "identity":  "1@recorder@",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        },
+        "sdkMetadata":  {},
+        "meteringMetadata":  {}
+      }
+    },
+    {
+      "eventId":  "15",
+      "eventTime":  "2026-11-08T17:22:03.264716843Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId":  "1059034",
+      "workflowExecutionUpdateAcceptedEventAttributes":  {
+        "protocolInstanceId":  "dc28f519cc28f854f212a64085b1707b",
+        "acceptedRequestMessageId":  "dc28f519cc28f854f212a64085b1707b/request",
+        "acceptedRequestSequencingEventId":  "12",
+        "acceptedRequest":  {
+          "meta":  {
+            "updateId":  "dc28f519cc28f854f212a64085b1707b",
+            "identity":  "1@recorder@"
+          },
+          "input":  {
+            "header":  {},
+            "name":  "respond",
+            "args":  {
+              "payloads":  [
+                {
+                  "metadata":  {
+                    "encoding":  "anNvbi9wbGFpbg=="
+                  },
+                  "data":  "eyJyZXNwb25kZXIiOiJhbGljZSIsImFwcHJvdmVkIjp0cnVlLCJyZWFzb24iOiJsb29rcyBmaW5lIn0="
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId":  "16",
+      "eventTime":  "2026-11-08T17:22:03.264769551Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId":  "1059035",
+      "workflowExecutionUpdateCompletedEventAttributes":  {
+        "meta":  {
+          "updateId":  "dc28f519cc28f854f212a64085b1707b"
+        },
+        "acceptedEventId":  "15",
+        "outcome":  {
+          "success":  {
+            "payloads":  [
+              {
+                "metadata":  {
+                  "encoding":  "anNvbi9wbGFpbg=="
+                },
+                "data":  "eyJyZXNwb25kZXIiOiJhbGljZSIsImFwcHJvdmVkIjp0cnVlLCJyZWFzb24iOiJsb29rcyBmaW5lIiwiZGVjaWRlZEF0IjoiMjAyNi0xMS0wOFQxNzoyMjowMy4yNjExNjMzNTVaIn0="
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "eventId":  "17",
+      "eventTime":  "2026-11-08T17:22:03.264842966Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId":  "1059036",
+      "activityTaskScheduledEventAttributes":  {
+        "activityId":  "17",
+        "activityType":  {
+          "name":  "Audit"
+        },
+        "taskQueue":  {
+          "name":  "kagent-workflows",
+          "kind":  "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header":  {},
+        "input":  {
+          "payloads":  [
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJOYW1lc3BhY2UiOiJrYWdlbnQiLCJXb3JrZmxvdyI6ImUyZS0xNzk0MTU4NDc1IiwiU3RlcCI6ImFwcHJvdmUiLCJLaW5kIjoiYXBwcm92YWwiLCJUaXRsZSI6IlNoaXAgUFIgNDIgd2l0aCBDSE9TRU46IFBvc3RncmVTUUw/IiwiUXVlc3Rpb25zIjpudWxsLCJUb29scyI6bnVsbCwiUG9saWN5Ijp7IlVzZXJzIjpbImFsaWNlIiwiYm9iIl0sIkdyb3VwcyI6bnVsbCwiRXhjbHVkZUluaXRpYXRvciI6dHJ1ZSwiRGVhZGxpbmUiOjM2MDAwMDAwMDAwMDAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX0sIkRlYWRsaW5lIjozNjAwMDAwMDAwMDAwLCJJbml0aWF0b3IiOiJib2IifQ=="
+            },
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJyZXNwb25kZXIiOiJhbGljZSIsImFwcHJvdmVkIjp0cnVlLCJyZWFzb24iOiJsb29rcyBmaW5lIiwiZGVjaWRlZEF0IjoiMjAyNi0xMS0wOFQxNzoyMjowMy4yNjExNjMzNTVaIn0="
+            }
+          ]
+        },
+        "scheduleToCloseTimeout":  "3600s",
+        "scheduleToStartTimeout":  "3600s",
+        "startToCloseTimeout":  "30s",
+        "heartbeatTimeout":  "0s",
+        "workflowTaskCompletedEventId":  "14",
+        "retryPolicy":  {
+          "initialInterval":  "1s",
+          "backoffCoefficient":  2,
+          "maximumInterval":  "100s"
+        },
+        "useWorkflowBuildId":  true
+      }
+    },
+    {
+      "eventId":  "18",
+      "eventTime":  "2026-11-08T17:22:03.264869466Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId":  "1059040",
+      "activityTaskStartedEventAttributes":  {
+        "scheduledEventId":  "17",
+        "identity":  "1@recorder@",
+        "requestId":  "f7616cac-bb55-4015-b98b-54f93c802950",
+        "attempt":  1,
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "19",
+      "eventTime":  "2026-11-08T17:22:03.268117917Z",
+      "eventType":  "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "taskId":  "1059041",
+      "activityTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "17",
+        "startedEventId":  "18",
+        "identity":  "1@recorder@"
+      }
+    },
+    {
+      "eventId":  "20",
+      "eventTime":  "2026-11-08T17:22:03.268129542Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId":  "1059042",
+      "workflowTaskScheduledEventAttributes":  {
+        "taskQueue":  {
+          "name":  "recorder:f0b45efd-ff5d-4dde-96ee-ab3ca65f7ad9",
+          "kind":  "TASK_QUEUE_KIND_STICKY",
+          "normalName":  "kagent-workflows"
+        },
+        "startToCloseTimeout":  "10s",
+        "attempt":  1
+      }
+    },
+    {
+      "eventId":  "21",
+      "eventTime":  "2026-11-08T17:22:03.269894807Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId":  "1059046",
+      "workflowTaskStartedEventAttributes":  {
+        "scheduledEventId":  "20",
+        "identity":  "1@recorder@",
+        "requestId":  "a90039d8-801c-49fb-8e62-cddc81177948",
+        "historySizeBytes":  "4796",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        }
+      }
+    },
+    {
+      "eventId":  "22",
+      "eventTime":  "2026-11-08T17:22:03.273683583Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId":  "1059050",
+      "workflowTaskCompletedEventAttributes":  {
+        "scheduledEventId":  "20",
+        "startedEventId":  "21",
+        "identity":  "1@recorder@",
+        "workerVersion":  {
+          "buildId":  "3f07c1fe0e2383679de1dc15be991d93"
+        },
+        "sdkMetadata":  {},
+        "meteringMetadata":  {}
+      }
+    },
+    {
+      "eventId":  "23",
+      "eventTime":  "2026-11-08T17:22:03.273714832Z",
+      "eventType":  "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId":  "1059051",
+      "workflowExecutionCompletedEventAttributes":  {
+        "result":  {
+          "payloads":  [
+            {
+              "metadata":  {
+                "encoding":  "anNvbi9wbGFpbg=="
+              },
+              "data":  "eyJyZXNwb25kZXIiOiJhbGljZSIsImFwcHJvdmVkIjp0cnVlLCJyZWFzb24iOiJsb29rcyBmaW5lIiwiZGVjaWRlZEF0IjoiMjAyNi0xMS0wOFQxNzoyMjowMy4yNjExNjMzNTVaIn0="
+            }
+          ]
+        },
+        "workflowTaskCompletedEventId":  "22"
+      }
+    }
+  ]
+}

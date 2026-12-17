@@ -1,0 +1,213 @@
+// Package ir is the compiled workflow definition. The interpreter reads only this,
+// never the CRD types, and each run carries its own copy so edits can't affect it.
+package ir
+
+import (
+	"iter"
+	"time"
+
+	"github.com/jayaras/kagent-workflows/internal/ids"
+)
+
+// Version is bumped for changes the current interpreter can't read.
+const Version = 1
+
+// DefaultSessionIdleBudget is the longest an agent step waits for a person when the engine
+// sets no budget. It sits under kagent's default 7-day sessions.idleTtl, after which kagent
+// deletes a waiting session.
+const DefaultSessionIdleBudget = 6 * 24 * time.Hour
+
+// Definition is one immutable compiled workflow.
+type Definition struct {
+	Version   int
+	Namespace string
+	Name      string
+	Digest    string
+	Steps     []Step
+	Output    map[string]string
+	// SessionIdleBudget is the engine's limit on a human wait in an agent step, pinned here
+	// so a run keeps the one it started with. Zero means DefaultSessionIdleBudget, and is
+	// omitted so a definition compiled without one keeps its digest.
+	SessionIdleBudget time.Duration `json:",omitempty"`
+}
+
+// Policy says who may answer a human task.
+type Policy struct {
+	Users            []string
+	Groups           []string
+	ExcludeInitiator bool
+	Deadline         time.Duration
+	FailOnDeadline   bool
+	Remind           *Remind `json:",omitempty"`
+}
+
+// Remind starts Agent every interval while a human task is open.
+type Remind struct {
+	Every time.Duration
+	Agent string
+}
+
+// StepKind says which of a Step's bodies is set.
+type StepKind string
+
+const (
+	KindAgent     StepKind = "agent"
+	KindApproval  StepKind = "approval"
+	KindWaitEvent StepKind = "wait_event"
+	KindParallel  StepKind = "parallel"
+	KindForEach   StepKind = "for_each"
+)
+
+// Step is one compiled step. Kind names the one body that is set. The bodies added after
+// the first release are omitted when empty, so definitions without one keep their digest.
+type Step struct {
+	Name        string
+	Kind        StepKind
+	If          string
+	Timeout     time.Duration
+	MaxAttempts int
+	Agent       *AgentStep
+	Approval    *ApprovalStep
+	WaitEvent   *WaitEventStep `json:",omitempty"`
+	Parallel    *ParallelStep  `json:",omitempty"`
+	ForEach     *ForEachStep   `json:",omitempty"`
+}
+
+// Leaves yields every agent, approval and waitEvent step, top-level or inside a parallel
+// or forEach, in definition order.
+func Leaves(steps []Step) iter.Seq[Step] {
+	return func(yield func(Step) bool) {
+		for _, s := range steps {
+			lists := [][]Step{{s}}
+			switch {
+			case s.Parallel != nil:
+				lists = s.Parallel.Branches
+			case s.ForEach != nil:
+				lists = [][]Step{s.ForEach.Steps}
+			}
+			for _, list := range lists {
+				for _, leaf := range list {
+					if !yield(leaf) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// ParallelStep runs each branch's steps in order, and the branches at the same time.
+// Without ContinueOnFailure, a failed branch cancels the others.
+type ParallelStep struct {
+	Branches          [][]Step
+	ContinueOnFailure bool
+}
+
+// MaxItems is the most elements a forEach runs. At up to 40 events per item of the release
+// review's body, measured by TestFanOutRespectsLimits, it keeps a run's history about 20%
+// under Temporal's 10,240-event warning.
+const MaxItems = 200
+
+// DefaultConcurrency is how many items a forEach runs at once when it doesn't say, and
+// MaxConcurrency the most it may say, as the CRD allows.
+const (
+	DefaultConcurrency = 5
+	MaxConcurrency     = 50
+)
+
+// ForEachStep runs Steps once per element of the list Items returns, at most Concurrency
+// at once. Without ContinueOnFailure, a failed item cancels the others.
+type ForEachStep struct {
+	Items             string
+	Concurrency       int
+	Steps             []Step
+	ContinueOnFailure bool
+}
+
+// AgentStep runs a task on a kagent agent. Policy is nil when the agent may not pause.
+type AgentStep struct {
+	Agent   string
+	Message string
+	Data    map[string]string
+	Policy  *Policy
+}
+
+// ApprovalStep waits for a human decision.
+type ApprovalStep struct {
+	Policy           Policy
+	Title            string
+	ContinueOnReject bool
+}
+
+// WaitEventStep waits for an event in one correlation key's mailbox. Early means Value
+// reads no steps, so the run can subscribe when it starts. Inside a forEach, Early means
+// Value reads no step of the body, so the forEach subscribes every item when it starts.
+type WaitEventStep struct {
+	Source            string
+	Key               string
+	Value             string
+	Filter            string
+	ContinueOnTimeout bool
+	Early             bool
+}
+
+// MaxRetention is the default and the longest a mailbox keeps an event no run has
+// subscribed to.
+const MaxRetention = 24 * time.Hour
+
+// Correlation is a compiled EventSource correlation. Its keys have been checked against
+// the trigger scope, so the gateway only evaluates them.
+type Correlation struct {
+	Keys      map[string]string
+	Retention time.Duration
+}
+
+// Trigger is one compiled WorkflowTrigger. Its filter, inputs and concurrency key have
+// been checked against the trigger scope, so the gateway only evaluates them. Schedules
+// are its schedule sources in spec order, with the cron and time zone already validated.
+type Trigger struct {
+	Workflow    string
+	Filter      string
+	Input       map[string]string
+	Schedules   []Schedule
+	Concurrency *Concurrency `json:",omitempty"`
+}
+
+// ConcurrencyPolicy says what an event does while a run with its key is running.
+type ConcurrencyPolicy string
+
+const (
+	// Queue starts the event's run when the running one closes, keeping only the newest
+	// waiting event per key.
+	Queue ConcurrencyPolicy = "queue"
+	// Skip drops the event.
+	Skip ConcurrencyPolicy = "skip"
+	// Replace cancels the running run and starts the event's run once it has closed.
+	Replace ConcurrencyPolicy = "replace"
+)
+
+// Concurrency keys a trigger's runs. Key is a template over event. Group is the key
+// space, the trigger's name when the spec names none, so it is never empty here.
+type Concurrency struct {
+	Key    string
+	Group  string
+	Policy ConcurrencyPolicy
+}
+
+// Schedule is one schedule that starts the trigger's workflow: a cron, or once at At
+// when At is set.
+type Schedule struct {
+	Cron         string
+	At           time.Time
+	TimeZone     string
+	AllowOverlap bool
+}
+
+// Key identifies when a schedule fires: its at, or its cron and time zone. Two schedules
+// with one key fire at the same times.
+func (s Schedule) Key() string {
+	if !s.At.IsZero() {
+		return ids.Short(s.At.UTC().Format(time.RFC3339))
+	}
+	return ids.Short(s.Cron + "\x00" + s.TimeZone)
+}

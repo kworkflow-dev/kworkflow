@@ -1,0 +1,334 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: eventsources.kworkflow.dev
+spec:
+  group: kworkflow.dev
+  names:
+    kind: EventSource
+    listKind: EventSourceList
+    plural: eventsources
+    singular: eventsource
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: EventSource is an ingress for events, shared by any number of
+          triggers.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: EventSourceSpec defines one shared ingress. Exactly one of
+              webhook, direct, nats or kafka is set.
+            properties:
+              correlation:
+                description: Correlation routes a source's events to the runs that
+                  wait on them.
+                properties:
+                  keys:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Keys maps a key name to a template over event. A list result gives one value per
+                      element, and a failed or empty result gives no key.
+                    minProperties: 1
+                    type: object
+                  retention:
+                    description: |-
+                      Retention is how long an event no run has subscribed to is kept. Default and maximum
+                      24h. 0s means the default, as a typed client sends it when the field is unset. A
+                      change applies to events that arrive after it.
+                    type: string
+                required:
+                - keys
+                type: object
+                x-kubernetes-validations:
+                - message: key names must match ^[a-zA-Z][a-zA-Z0-9_]*$
+                  rule: self.keys.all(k, k.matches('^[a-zA-Z][a-zA-Z0-9_]*$'))
+                - message: retention must be from 0s to 24h, where 0s means the 24h
+                    default
+                  rule: '!has(self.retention) || (duration(self.retention) >= duration(''0s'')
+                    && duration(self.retention) <= duration(''24h''))'
+              direct:
+                description: |-
+                  DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
+                  Secret's keys, or a Kubernetes token for an identity allowed to create
+                  eventsources/events on this source.
+                properties:
+                  secretRef:
+                    description: |-
+                      SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources
+                      annotation must list this source. Without one, only Kubernetes identities may send.
+                    properties:
+                      keys:
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
+                      name:
+                        type: string
+                    required:
+                    - keys
+                    - name
+                    type: object
+                type: object
+              kafka:
+                description: |-
+                  KafkaSource consumes a topic as a consumer group, and commits a message's offset once
+                  the message is settled.
+                properties:
+                  brokers:
+                    description: Brokers to bootstrap from, as host:port.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                  credentialsRef:
+                    description: CredentialsRef names a Secret with keys username
+                      and password for SASL.
+                    properties:
+                      name:
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  deadLetterTopic:
+                    description: |-
+                      DeadLetterTopic receives malformed messages and messages out of attempts, with a
+                      kw-error header. Without one, those messages are dropped.
+                    pattern: ^[A-Za-z0-9._-]+$
+                    type: string
+                  group:
+                    description: Group names the consumer group. A new group starts
+                      at the earliest offset.
+                    minLength: 1
+                    type: string
+                  maxDeliver:
+                    description: |-
+                      MaxDeliver is how many failed attempts a message gets before it is dead-lettered.
+                      A malformed message is dead-lettered at once. When the server can't reach Temporal or
+                      Kubernetes, it retries the message for an hour first. Defaults to 5.
+                    minimum: 1
+                    type: integer
+                  saslMechanism:
+                    description: SASLMechanism applies with CredentialsRef. Defaults
+                      to SCRAM-SHA-512.
+                    enum:
+                    - SCRAM-SHA-512
+                    - SCRAM-SHA-256
+                    - PLAIN
+                    type: string
+                  tls:
+                    description: TLS connects to the brokers over TLS, verified against
+                      the system roots.
+                    type: boolean
+                  topic:
+                    pattern: ^[A-Za-z0-9._-]+$
+                    type: string
+                required:
+                - brokers
+                - group
+                - topic
+                type: object
+                x-kubernetes-validations:
+                - message: deadLetterTopic must differ from topic
+                  rule: '!has(self.deadLetterTopic) || self.deadLetterTopic != self.topic'
+              nats:
+                description: |-
+                  NATSSource consumes a JetStream stream through a durable pull consumer with explicit
+                  acks. Core NATS subjects have no acks or redelivery, so a stream is required.
+                properties:
+                  consumer:
+                    description: Consumer names the durable consumer. The server creates
+                      it, or updates it to match.
+                    pattern: ^[A-Za-z0-9_-]+$
+                    type: string
+                  credentialsRef:
+                    description: |-
+                      CredentialsRef names a Secret with key creds holding a .creds file, or keys
+                      username and password.
+                    properties:
+                      name:
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  deadLetterSubject:
+                    description: |-
+                      DeadLetterSubject receives malformed messages and messages out of deliveries, with a
+                      Kw-Error header. A stream must capture it. Without one, those messages are dropped.
+                    type: string
+                  filterSubject:
+                    description: FilterSubject limits the consumer to the stream's
+                      messages on matching subjects.
+                    type: string
+                  maxDeliver:
+                    description: |-
+                      MaxDeliver is how many failed deliveries a message gets before it is dead-lettered.
+                      A malformed message is dead-lettered at once. When the server can't reach Temporal or
+                      Kubernetes, it redelivers the message for an hour and at least MaxDeliver times. With
+                      a DeadLetterSubject, it dead-letters such a message sooner if its next delivery would
+                      come after the message is half the stream's MaxAge old. It reads MaxAge from the
+                      stream's info. When the login may not read it, the server dead-letters the message on
+                      delivery MaxDeliver. Defaults to 5.
+                    minimum: 1
+                    type: integer
+                  stream:
+                    pattern: ^[A-Za-z0-9_-]+$
+                    type: string
+                  url:
+                    description: URL of the NATS server, such as nats://nats.nats.svc:4222.
+                    pattern: ^(nats|tls|wss?)://
+                    type: string
+                required:
+                - consumer
+                - stream
+                - url
+                type: object
+              webhook:
+                description: WebhookSource receives HTTP deliveries in a sender's
+                  own format.
+                properties:
+                  maxBodyBytes:
+                    description: MaxBodyBytes defaults to 1 MiB.
+                    format: int64
+                    type: integer
+                  profile:
+                    description: |-
+                      WebhookProfile selects a sender's conventions: how a delivery is authenticated, and how
+                      it becomes an event. github deliveries carry an HMAC-SHA256 signature of the body.
+                      genericHMAC deliveries are signed as Standard Webhooks specifies, over the delivery ID,
+                      a timestamp and the body. alertmanager deliveries carry a bearer token, checked as a
+                      direct source's is.
+                    enum:
+                    - github
+                    - genericHMAC
+                    - alertmanager
+                    type: string
+                  secretRef:
+                    description: |-
+                      SecretRef holds the signing keys, or for alertmanager the shared bearer tokens. The
+                      Secret's kworkflow.dev/event-sources annotation must list this source. Without one,
+                      an alertmanager source takes only Kubernetes identities.
+                    properties:
+                      keys:
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
+                      name:
+                        type: string
+                    required:
+                    - keys
+                    - name
+                    type: object
+                required:
+                - profile
+                type: object
+                x-kubernetes-validations:
+                - message: the github and genericHMAC profiles need secretRef to check
+                    signatures
+                  rule: self.profile == 'alertmanager' || has(self.secretRef)
+            type: object
+            x-kubernetes-validations:
+            - message: set exactly one of webhook, direct, nats or kafka
+              rule: '[has(self.webhook), has(self.direct), has(self.nats), has(self.kafka)].filter(x,
+                x).size() == 1'
+          status:
+            description: EventSourceStatus reports whether the server consumes a nats
+              or kafka source.
+            properties:
+              conditions:
+                description: |-
+                  Conditions holds Ready on a nats or kafka source: True once the server consumes it,
+                  False with the reason it could not start.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

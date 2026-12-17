@@ -1,0 +1,45 @@
+# Fails a pull request that changes user-facing code but no docs, as .github/docs-paths.yml
+# lists them. The no-docs-needed label overrides it.
+#
+# pull_request, not pull_request_target: the job gets a read-only token and no secrets, and
+# it runs no code from the pull request. A pull request can edit docs-paths.yml or this file
+# to pass its own check. pr-classes.toml puts .github/** in depth deep and merge human, so a
+# reviewer sees that edit.
+name: Docs required
+
+# labeled and unlabeled apply the override as soon as someone adds or removes the label.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  docs:
+    name: docs changed with code
+    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      # On a pull_request event it lists the changed files through the API.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: .github/docs-paths.yml
+          predicate-quantifier: some-with-excludes
+          list-files: csv
+      - name: Require a docs change
+        if: >-
+          steps.filter.outputs.code == 'true' && steps.filter.outputs.docs != 'true' &&
+          !contains(github.event.pull_request.labels.*.name, 'no-docs-needed')
+        env:
+          CODE_FILES: ${{ steps.filter.outputs.code_files }}
+        run: |
+          echo "::error::This pull request changes user-facing code but no docs, skill, example or README."
+          echo "Update the docs that describe these files, or add the no-docs-needed label:"
+          tr ',' '\n' <<<"$CODE_FILES"
+          exit 1

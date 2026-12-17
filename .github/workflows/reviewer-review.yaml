@@ -1,0 +1,21 @@
+# Starts risk-labels.yaml through workflow_run when the reviewer bot that vars.REVIEWER_LOGIN
+# names submits, edits or dismisses a review. With the variable unset, it never starts it.
+name: Reviewer review
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+# CONTRIBUTING.md says which runs share a concurrency group.
+concurrency:
+  group: reviewer-review-${{ github.event.pull_request.number }}-${{ github.event.review.user.login == vars.REVIEWER_LOGIN }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.event.review.user.login == vars.REVIEWER_LOGIN
+    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    steps:
+      - run: "true"

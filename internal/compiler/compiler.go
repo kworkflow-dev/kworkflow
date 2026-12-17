@@ -1,0 +1,546 @@
+// Package compiler turns a Workflow CR into an immutable definition.
+package compiler
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/robfig/cron"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/jayaras/kagent-workflows/internal/expr"
+	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+)
+
+// defaultStepTimeout applies when a step doesn't set one. It has to outlast human waits.
+const defaultStepTimeout = 6 * 24 * time.Hour
+
+// minRemindEvery is the shortest interval between reminders.
+const minRemindEvery = time.Minute
+
+// Compile checks a Workflow's references and expressions and returns its definition.
+// The CRD schema owns shape: required fields, enums, patterns and unique step names.
+// Workflows reference agents by name only, so a workflow can't reach an agent outside
+// its own namespace (TestCompile). idleBudget is the engine's sessionIdleBudget, and zero
+// means ir.DefaultSessionIdleBudget.
+func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, error) {
+	def := &ir.Definition{
+		Version:           ir.Version,
+		Namespace:         wf.Namespace,
+		Name:              wf.Name,
+		Output:            maps.Clone(wf.Spec.Output),
+		SessionIdleBudget: idleBudget,
+	}
+	var errs []error
+	policies := map[string]ir.Policy{}
+	for name, p := range wf.Spec.HumanPolicies {
+		pol, err := lowerPolicy(p)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("policy %q: %w", name, err))
+		}
+		policies[name] = pol
+	}
+	// A step may read only the steps before it, so a misspelled or later step name
+	// fails here rather than mid-run. After a parallel, each inner step is read by its own
+	// name. After a forEach, only the forEach is, because its steps ran once per item.
+	l := &lowerer{policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
+	seen := map[string]bool{}
+	for _, s := range wf.Spec.Steps {
+		step, err := l.step(s, seen)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
+		}
+		def.Steps = append(def.Steps, step)
+		seen[s.Name] = true
+		if s.Parallel != nil {
+			for _, inner := range s.Leaves() {
+				seen[inner.Name] = true
+			}
+		}
+	}
+	for name, v := range wf.Spec.Output {
+		if err := expr.CheckTemplate(v, expr.StepScope(seen)); err != nil {
+			errs = append(errs, fmt.Errorf("output %q: %w", name, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+
+	// encoding/json sorts map keys.
+	canonical, err := json.Marshal(def)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(canonical)
+	def.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	return def, nil
+}
+
+func CompileRef(ctx context.Context, kube client.Reader, t *v1alpha1.WorkflowTrigger, idleBudget time.Duration) (*ir.Definition, error) {
+	name := t.Spec.WorkflowRef.Name
+	var wf v1alpha1.Workflow
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: name}, &wf); err != nil {
+		return nil, fmt.Errorf("workflow %q: %w", name, err)
+	}
+	return CompileApproved(t, &wf, idleBudget)
+}
+
+// CompileApproved compiles wf, the Workflow t names, if t may run it.
+func CompileApproved(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, error) {
+	if err := CheckApproved(t, wf); err != nil {
+		return nil, err
+	}
+	def, err := Compile(wf, idleBudget)
+	if err != nil {
+		return nil, fmt.Errorf("workflow %q: %w", wf.Name, err)
+	}
+	return def, nil
+}
+
+// A Workflow deleted and created again gets a new UID, so it gets a new version.
+func WorkflowVersion(wf *v1alpha1.Workflow) string {
+	return string(wf.UID) + "/" + strconv.FormatInt(wf.Generation, 10)
+}
+
+func CheckApproved(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow) error {
+	_, marked := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]
+	approved, pinned := t.Annotations[v1alpha1.ApprovedWorkflowAnnotation]
+	switch {
+	case t.Spec.Suspend || !marked || approved == WorkflowVersion(wf):
+		return nil
+	case !pinned:
+		return fmt.Errorf("workflow %q was applied by an agent, so a trigger runs it only at a version it was approved for, and this trigger has no %s annotation; a person who vouches for version %s can pin the trigger to it, or remove the Workflow's %s annotation to take it over",
+			wf.Name, v1alpha1.ApprovedWorkflowAnnotation, WorkflowVersion(wf), v1alpha1.ApprovalGatedAnnotation)
+	case approved == "":
+		return fmt.Errorf("workflow %q is version %s, and no approval has pinned a version for the trigger, so it starts no run; approve it in the inbox, or apply it again to ask for approval", wf.Name, WorkflowVersion(wf))
+	}
+	return fmt.Errorf("workflow %q is version %s, and the trigger was approved for version %s, so it starts no run; apply it again to ask for approval",
+		wf.Name, WorkflowVersion(wf), approved)
+}
+
+// CompileTrigger checks a WorkflowTrigger's filter and inputs against the event scope.
+func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
+	var errs []error
+	if t.Spec.Filter != "" {
+		if err := expr.Check(t.Spec.Filter, expr.TriggerScope); err != nil {
+			errs = append(errs, fmt.Errorf("filter: %w", err))
+		}
+	}
+	for name, v := range t.Spec.Input {
+		if err := expr.CheckTemplate(v, expr.TriggerScope); err != nil {
+			errs = append(errs, fmt.Errorf("input %q: %w", name, err))
+		}
+	}
+	trig := &ir.Trigger{Workflow: t.Spec.WorkflowRef.Name, Filter: t.Spec.Filter, Input: maps.Clone(t.Spec.Input)}
+	firstWith := map[string]int{}
+	for i, s := range t.Spec.Sources {
+		if s.Schedule == nil {
+			continue
+		}
+		sched, err := lowerSchedule(s.Schedule)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("sources[%d].schedule: %w", i, err))
+		} else if first, ok := firstWith[sched.Key()]; ok {
+			errs = append(errs, fmt.Errorf("sources[%d].schedule: fires at the same times as sources[%d].schedule", i, first))
+		} else {
+			firstWith[sched.Key()] = i
+		}
+		trig.Schedules = append(trig.Schedules, sched)
+	}
+	if c := t.Spec.Concurrency; c != nil {
+		conc, err := lowerConcurrency(c, t.Name, len(trig.Schedules) > 0)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("concurrency: %w", err))
+		}
+		trig.Concurrency = conc
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return trig, nil
+}
+
+// groupName is a DNS label, the form the CRD requires of a concurrency group.
+var groupName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// lowerConcurrency rejects a schedule source because a schedule tick has no event to key
+// on, and a schedule has overlap.
+func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string, scheduled bool) (*ir.Concurrency, error) {
+	var errs []error
+	if scheduled {
+		errs = append(errs, errors.New("not allowed on a trigger with a schedule source; a schedule has overlap"))
+	}
+	if c.Key == "" {
+		errs = append(errs, errors.New("key is empty"))
+	} else if err := expr.CheckTemplate(c.Key, expr.TriggerScope); err != nil {
+		errs = append(errs, fmt.Errorf("key: %w", err))
+	}
+	group := c.Group
+	switch {
+	case group == "":
+		group = defaultGroup(trigger)
+	case !groupName.MatchString(group) || len(group) > maxGroupLength:
+		errs = append(errs, fmt.Errorf("group %q must be a lowercase DNS label", group))
+	}
+	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
+	switch policy {
+	case ir.Queue, ir.Skip, ir.Replace:
+	default:
+		errs = append(errs, fmt.Errorf("policy %q is not queue, skip or replace", c.Policy))
+	}
+	return &ir.Concurrency{Key: c.Key, Group: group, Policy: policy}, errors.Join(errs...)
+}
+
+const (
+	maxGroupLength  = 63
+	groupHashLength = 8
+	maxGroupPrefix  = maxGroupLength - 1 - groupHashLength
+)
+
+// defaultGroup derives a group from the trigger's name. A name is a DNS subdomain, so it may
+// have dots or run to 253 bytes, where a group must be a label.
+func defaultGroup(trigger string) string {
+	if groupName.MatchString(trigger) && len(trigger) <= maxGroupLength {
+		return trigger
+	}
+	prefix := strings.Trim(strings.ReplaceAll(trigger, ".", "-"), "-")
+	if len(prefix) > maxGroupPrefix {
+		prefix = strings.TrimRight(prefix[:maxGroupPrefix], "-")
+	}
+	return prefix + "-" + ids.Short(trigger)[:groupHashLength]
+}
+
+var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+
+// MinInterval is the shortest time between two consecutive fires of a cron, and zero for
+// one that does not parse. A cron fires at the same times on every day it fires, so the
+// gaps are those between the times of one day and the gap across midnight. That last one
+// assumes the cron fires on consecutive days, so for one that does not it errs short.
+func MinInterval(c string) time.Duration {
+	s, err := cronParser.Parse(c)
+	if err != nil {
+		return 0
+	}
+	spec := s.(*cron.SpecSchedule)
+	var minutes []int
+	for h := range 24 {
+		for m := range 60 {
+			if spec.Hour&(1<<h) != 0 && spec.Minute&(1<<m) != 0 {
+				minutes = append(minutes, h*60+m)
+			}
+		}
+	}
+	gap := 24*60 - minutes[len(minutes)-1] + minutes[0]
+	for i := 1; i < len(minutes); i++ {
+		gap = min(gap, minutes[i]-minutes[i-1])
+	}
+	return time.Duration(gap) * time.Minute
+}
+
+func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {
+	sched := ir.Schedule{Cron: s.Cron, TimeZone: s.TimeZone, AllowOverlap: s.Overlap == v1alpha1.OverlapAllow}
+	var errs []error
+	switch {
+	case (s.Cron == "") == (s.At == nil):
+		errs = append(errs, errors.New("set exactly one of cron or at"))
+	case s.At != nil:
+		sched.At = s.At.UTC()
+	default:
+		if _, err := cronParser.Parse(s.Cron); err != nil {
+			errs = append(errs, fmt.Errorf("cron: %w", err))
+		}
+	}
+	if _, err := time.LoadLocation(s.TimeZone); err != nil {
+		errs = append(errs, fmt.Errorf("timeZone: %w", err))
+	}
+	return sched, errors.Join(errs...)
+}
+
+// lowerPolicy errors on an enum value the CRD doesn't allow rather than defaulting it.
+func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
+	pol := ir.Policy{Users: slices.Clone(p.Users), Groups: slices.Clone(p.Groups), Deadline: p.Deadline.Duration}
+	switch p.SeparationOfDuties {
+	case "", v1alpha1.SeparationNone:
+	case v1alpha1.SeparationExcludeInitiator:
+		pol.ExcludeInitiator = true
+	default:
+		return pol, fmt.Errorf("unknown separationOfDuties %q", p.SeparationOfDuties)
+	}
+	switch p.OnDeadline {
+	case "", v1alpha1.OnDeadlineReject:
+	case v1alpha1.OnDeadlineFail:
+		pol.FailOnDeadline = true
+	default:
+		return pol, fmt.Errorf("unknown onDeadline %q", p.OnDeadline)
+	}
+	if r := p.Remind; r != nil {
+		pol.Remind = &ir.Remind{Every: r.Every.Duration, Agent: r.AgentRef.Name}
+		switch {
+		case r.Every.Duration < minRemindEvery:
+			return pol, fmt.Errorf("remind.every is %s, must be at least %s", r.Every.Duration, minRemindEvery)
+		case pol.Deadline > 0 && r.Every.Duration >= pol.Deadline:
+			return pol, fmt.Errorf("remind.every is %s, must be shorter than the %s deadline or no reminder would start", r.Every.Duration, pol.Deadline)
+		}
+	}
+	return pol, nil
+}
+
+// lowerer lowers steps and checks that each step name is used once in the workflow, which
+// the CRD checks only within one list.
+type lowerer struct {
+	policies   map[string]ir.Policy
+	names      map[string]bool
+	idleBudget time.Duration
+}
+
+// step lowers a top-level step that may read the steps in seen.
+func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
+	if s.Parallel == nil && s.ForEach == nil {
+		return l.leaf(s.LeafStep, expr.StepScope(seen), nil)
+	}
+	step, errs := l.common(s.LeafStep, expr.StepScope(seen))
+	if s.Retry != nil {
+		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
+	}
+	if s.Agent != nil || s.Approval != nil || s.WaitEvent != nil || (s.Parallel != nil && s.ForEach != nil) {
+		errs = append(errs, errors.New("set exactly one of agent, approval, waitEvent, parallel or forEach"))
+	}
+	var err error
+	switch {
+	case s.Parallel != nil:
+		step.Kind = ir.KindParallel
+		step.Parallel = &ir.ParallelStep{}
+		step.Parallel.ContinueOnFailure, err = continueOnFailure(s.Parallel.OnFailure)
+		errs = append(errs, err)
+		for i, b := range s.Parallel.Branches {
+			branch, err := l.list(b.Steps, seen, false)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("branches[%d]: %w", i, err))
+			}
+			step.Parallel.Branches = append(step.Parallel.Branches, branch)
+		}
+	case s.ForEach != nil:
+		f := s.ForEach
+		step.Kind = ir.KindForEach
+		step.ForEach = &ir.ForEachStep{Items: f.Items, Concurrency: cmp.Or(f.Concurrency, ir.DefaultConcurrency)}
+		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
+			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
+		}
+		if err := expr.CheckTemplate(f.Items, expr.StepScope(seen)); err != nil {
+			errs = append(errs, fmt.Errorf("items: %w", err))
+		}
+		step.ForEach.ContinueOnFailure, err = continueOnFailure(f.OnFailure)
+		errs = append(errs, err)
+		step.ForEach.Steps, err = l.list(f.Steps, seen, true)
+		errs = append(errs, err)
+	}
+	return step, errors.Join(errs...)
+}
+
+// list lowers the steps of a branch or a forEach body. Each reads the steps in before and
+// the earlier steps of the list. In a body, it also reads item and index.
+func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEach bool) ([]ir.Step, error) {
+	seen := maps.Clone(before)
+	scope := expr.StepScope
+	var body map[string]bool
+	if forEach {
+		scope, body = expr.ItemScope, map[string]bool{}
+	}
+	var out []ir.Step
+	var errs []error
+	for _, s := range steps {
+		step, err := l.leaf(s, scope(seen), body)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
+		}
+		out = append(out, step)
+		seen[s.Name] = true
+		if forEach {
+			body[s.Name] = true
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// common lowers the fields every step has.
+func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []error) {
+	step := ir.Step{Name: s.Name, If: s.If, Timeout: cmp.Or(s.Timeout.Duration, defaultStepTimeout), MaxAttempts: 1}
+	var errs []error
+	if l.names[s.Name] {
+		errs = append(errs, errors.New("the name is used by another step; step names are unique across the workflow"))
+	}
+	l.names[s.Name] = true
+	if s.If != "" {
+		if err := expr.Check(s.If, scope); err != nil {
+			errs = append(errs, fmt.Errorf("if: %w", err))
+		}
+	}
+	return step, errs
+}
+
+// leaf lowers an agent, approval or waitEvent step. body holds the earlier steps of the
+// forEach body it is in, and is nil outside one.
+func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bool) (ir.Step, error) {
+	step, errs := l.common(s, scope)
+	if s.Retry != nil && s.Retry.MaxAttempts > 0 {
+		step.MaxAttempts = s.Retry.MaxAttempts
+	}
+	var err error
+	switch {
+	case s.Agent != nil:
+		step.Kind = ir.KindAgent
+		step.Agent, err = lowerAgent(s.Agent, l.policies, scope, l.idleBudget)
+	case s.Approval != nil:
+		step.Kind = ir.KindApproval
+		step.Approval, err = lowerApproval(s.Approval, l.policies, scope, body)
+	case s.WaitEvent != nil:
+		step.Kind = ir.KindWaitEvent
+		step.WaitEvent, err = lowerWaitEvent(s.WaitEvent, scope, body)
+	default:
+		err = errors.New("set exactly one of agent, approval or waitEvent")
+	}
+	return step, errors.Join(append(errs, err)...)
+}
+
+func continueOnFailure(v v1alpha1.OnFailure) (bool, error) {
+	switch v {
+	case "", v1alpha1.OnFailureFail:
+		return false, nil
+	case v1alpha1.OnFailureContinue:
+		return true, nil
+	}
+	return false, fmt.Errorf("unknown onFailure %q", v)
+}
+
+// readsStep says whether an expression's reads select any of steps.
+func readsStep(reads, steps map[string]bool) bool {
+	for name := range steps {
+		if reads["steps."+name] {
+			return true
+		}
+	}
+	return false
+}
+
+// lowerWaitEvent marks the wait Early when its value reads no steps, or in a forEach body
+// no step of the body. The EventSource is not read here, so Compile stays pure; the
+// workflow reconciler checks the reference.
+func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string]bool) (*ir.WaitEventStep, error) {
+	var errs []error
+	reads, err := expr.TemplateReads(w.Correlation.Value, scope)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("correlation.value: %w", err))
+	case reads["event"]:
+		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
+	}
+	if w.Filter != "" {
+		if err := expr.Check(w.Filter, scope); err != nil {
+			errs = append(errs, fmt.Errorf("filter: %w", err))
+		}
+	}
+	early := !reads["steps"]
+	if body != nil {
+		early = !readsStep(reads, body)
+	}
+	out := &ir.WaitEventStep{
+		Source: w.SourceRef.Name,
+		Key:    w.Correlation.Key,
+		Value:  w.Correlation.Value,
+		Filter: w.Filter,
+		Early:  early,
+	}
+	switch w.OnTimeout {
+	case "", v1alpha1.OnTimeoutFail:
+	case v1alpha1.OnTimeoutContinue:
+		out.ContinueOnTimeout = true
+	default:
+		errs = append(errs, fmt.Errorf("unknown onTimeout %q", w.OnTimeout))
+	}
+	return out, errors.Join(errs...)
+}
+
+// CompileCorrelation checks each of an EventSource's correlation keys against the event
+// scope and applies the default retention. A key that fails is left out and its error is
+// in bad, keyed by name, so one broken key doesn't stop the others.
+func CompileCorrelation(c *v1alpha1.Correlation) (corr *ir.Correlation, bad map[string]error) {
+	corr = &ir.Correlation{Keys: map[string]string{}, Retention: cmp.Or(c.Retention.Duration, ir.MaxRetention)}
+	bad = map[string]error{}
+	for name, v := range c.Keys {
+		if err := expr.CheckTemplate(v, expr.TriggerScope); err != nil {
+			bad[name] = fmt.Errorf("keys.%s: %w", name, err)
+			continue
+		}
+		corr.Keys[name] = v
+	}
+	return corr, bad
+}
+
+// lowerAgent rejects a policy deadline longer than the session idle budget. The budget caps
+// every human wait in an agent step, so that deadline could never fire as written
+// (TestAgentPolicyDeadlineMustFitTheSessionIdleBudget).
+func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr.Scope, idleBudget time.Duration) (*ir.AgentStep, error) {
+	var errs []error
+	if strings.TrimSpace(a.Message) == "" {
+		errs = append(errs, errors.New("message is blank, so the agent has no prompt"))
+	} else if err := expr.CheckTemplate(a.Message, scope); err != nil {
+		errs = append(errs, fmt.Errorf("message: %w", err))
+	}
+	for k, v := range a.Data {
+		if err := expr.CheckTemplate(v, scope); err != nil {
+			errs = append(errs, fmt.Errorf("data.%s: %w", k, err))
+		}
+	}
+	out := &ir.AgentStep{Agent: a.AgentRef.Name, Message: a.Message, Data: maps.Clone(a.Data)}
+	if a.Policy != "" {
+		pol, ok := policies[a.Policy]
+		if !ok {
+			errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
+		}
+		if pol.Deadline > idleBudget {
+			errs = append(errs, fmt.Errorf("policy %q has a %s deadline, longer than the engine's %s session idle budget", a.Policy, pol.Deadline, idleBudget))
+		}
+		out.Policy = &pol
+	}
+	return out, errors.Join(errs...)
+}
+
+// lowerApproval rejects a title in a forEach body that reads nothing that varies per item,
+// because an approver could not tell the items' tasks apart.
+func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scope expr.Scope, body map[string]bool) (*ir.ApprovalStep, error) {
+	var errs []error
+	reads, err := expr.TemplateReads(a.Title, scope)
+	switch {
+	case err != nil:
+		errs = append(errs, fmt.Errorf("title: %w", err))
+	case body != nil && !reads["item"] && !reads["index"] && !readsStep(reads, body):
+		errs = append(errs, errors.New("title reads nothing that changes per item, so every item's approval looks the same; read item, index or an earlier step of the forEach"))
+	}
+	pol, ok := policies[a.Policy]
+	if !ok {
+		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
+	}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	switch a.OnReject {
+	case "", v1alpha1.OnRejectFail:
+	case v1alpha1.OnRejectContinue:
+		out.ContinueOnReject = true
+	default:
+		errs = append(errs, fmt.Errorf("unknown onReject %q", a.OnReject))
+	}
+	return out, errors.Join(errs...)
+}

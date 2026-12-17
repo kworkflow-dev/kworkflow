@@ -1,0 +1,20 @@
+# GitHub's hosted MCP server in read-only mode. The X-MCP-Tools header limits it to the two
+# tools the reviewer uses. The egress gateway adds the Authorization header from the Secret.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: github
+  namespace: kagent
+spec:
+  description: GitHub pull requests and file contents, read-only
+  protocol: STREAMABLE_HTTP
+  url: https://api.githubcopilot.com/mcp/readonly
+  timeout: 30s
+  headersFrom:
+    - name: X-MCP-Tools
+      value: pull_request_read,get_file_contents
+    - name: Authorization
+      valueFrom:
+        type: Secret
+        name: github-mcp
+        key: authorization

@@ -1,0 +1,671 @@
+# Authentication and authorization
+
+Status: describes the code at `29d720c`, 2026-12-03.
+
+This page is reference. It covers every place where an identity enters kagent-workflows,
+where the code trusts it, and where the code uses it. It ends with the audit asked for in
+[#205](https://github.com/jayaras/kagent-workflows/issues/205). The audit lists what the
+code gets wrong, and which issue tracks each problem. The hardening design is
+[Hardening identity and auth for MCP calls](identity-and-auth.md).
+
+Each claim cites the function or chart resource that enforces it, as `file:function`. Where
+a test proves a claim, the page names the test. "Reading only" marks a claim that no test
+proves. Tests marked "envtest" need the API server that [AGENTS.md](../AGENTS.md#check-before-you-commit)
+describes, and skip without it. kagent's own behavior is not our code, so for kagent this page
+cites [tenancy](tenancy.md), which describes kagent v1.0.1.
+
+Out of scope, because the code doesn't exist:
+
+- The Slack bridge, [#133](https://github.com/jayaras/kagent-workflows/issues/133). Its
+  design is [Slack identity](slack-identity.md). Nothing in `internal/` or `cmd/` talks to
+  Slack, apart from the notification webhook, which can point at a Slack-compatible URL.
+- Per-person delegation of tool credentials,
+  [#204](https://github.com/jayaras/kagent-workflows/issues/204).
+- Tool steps, [#190](https://github.com/jayaras/kagent-workflows/issues/190). A step is
+  `agent`, `approval` or `waitEvent` (`api/v1alpha1/types.go:LeafStep`).
+
+Other pages own the details that this page links to:
+
+- [Tenancy](tenancy.md) covers invoker ServiceAccounts, and what kagent does and does not
+  authorize.
+- [Agent-authored workflows](agent-authored-workflows.md) covers the authoring modes and
+  their gates.
+- [GitHub access](github-access.md) covers webhook delivery and the GitOps GitHub token.
+- [Operations](operations.md#agent-forwards-token) covers what to do when the worker refuses
+  an agent that would forward its token.
+
+## Kinds of workflow
+
+A tenant is a Kubernetes namespace. Nothing in the API marks a workflow as private or
+shared. The difference is who can reach its namespace and its event sources.
+
+- **Private.** One team's namespace. The team's own systems send its events, and the team
+  answers its tasks.
+- **Shared.** A namespace whose triggers many people can cause, such as a GitHub
+  organization webhook. A different person causes each run.
+- **Agent-authored.** An agent adds the Workflow and WorkflowTrigger through the authoring
+  server, into either kind of namespace. See [authoring](#authoring).
+
+## The four questions
+
+Once a workflow runs, private and shared workflows go through the same code. The shared
+column says only what changes when many people cause runs in one namespace.
+
+| Question | Private | Shared, in addition |
+|---|---|---|
+| Who can start a run | Anyone who can deliver an event that one of the namespace's sources accepts, and anyone who may create or update WorkflowTriggers or EventSources there. See [who can start a run](#who-can-start-a-run). | Everyone who can cause the upstream event, such as anyone who can open a pull request in the organization. `run.initiator` names that person, but only the `github` profile and Kubernetes tokens on direct sources verify the name. `run.initiatorSystem` says which of the two did. |
+| Who can see inputs and outputs | A task's assignees see its title, questions and tool arguments, and the runs list shows each run's ID, status and start time. Anyone in `server.codecAccess`, or any client Temporal accepts, can read every payload. | Nothing separates one person's runs from another's in a namespace. Everyone who may `get` Workflows there sees every run in the runs list, and with tenancy off every inbox user does. |
+| Who can answer approvals and questions | The users and groups that the step's policy names, from the Workflow's `humanPolicies`. Nothing checks the task's namespace. | `separationOfDuties: excludeInitiator` keeps the person who caused a run from answering. It compares the initiator with the responder's account in the initiator's system, and fails closed when it can't tell them apart. |
+| Whose credentials steps use | kagent sees the worker ServiceAccount as the caller when tenancy is off, and the namespace's invoker ServiceAccount when it is on. MCP tools use the credentials kagent attaches from each `RemoteMCPServer`, not a person's. | Every person's runs use the same namespace credentials, and share kagent sessions and agent memory. See [decisions needed](#decisions-needed). |
+
+The code and tests behind each row:
+
+- **Who can start a run.** The gateway checks a webhook's HMAC key or a source's shared
+  token (`internal/gateway/gateway.go:Gateway.accept`, `profiles.go:signature`,
+  `standardWebhook`, `bearer`). It checks that a Kubernetes identity may `create`
+  `eventsources/events` on the source (`internal/gateway/callers.go:Callers.authorize`).
+  NATS and Kafka senders need only publish to a subject or topic the server consumes. Tests:
+  `TestSourceKindsAreNotInterchangeable`, `TestGenericHMACRejections`,
+  `TestAGitHubEventHeaderThatContradictsTheBodyIsRefused`,
+  `TestCallersRefuseAReviewWithoutOurAudience` (`internal/gateway`), and
+  `TestCallersAskTheAPIServer` (envtest). The shared column's initiator rules are under
+  [`run.initiator`](#runinitiator).
+- **Who can see inputs and outputs.** The inbox lists a task to its assignees, and renders the
+  title from run data (`internal/inbox/inbox.go:tasksQuery`, `listTasks`,
+  `internal/engine/run.go:runner.approval`). Tests:
+  `TestListTasksAsksForTheCallersAssignmentsInOneCall`, `TestTaskItemWireShape`. The runs
+  list is `inbox.go:listRuns` (test `TestListRuns`), filtered with tenancy on by
+  `internal/inbox/access.go:Access.readable` (test `TestListRunsShowsOnlyReadableNamespaces`).
+  The codec is `internal/encryption/encryption.go:Handler` (test `TestHandler`). Temporal
+  access is under [Temporal and the payload codec](#temporal-and-the-payload-codec). See
+  [who sees run data](#who-sees-run-data).
+- **Who can answer approvals and questions.** The responder comes from authentication, never
+  from the request (`inbox.go:respond`), and `canRespond` decides
+  (`internal/engine/humantask.go:canRespond`). Tests: `TestRespond` (`internal/inbox`),
+  `TestResponseValidation`, `TestEligibleRespondersDecide`,
+  `TestResponseAfterTheDeadlineInTheSameTaskIsRefused` (`internal/engine`). The comparison
+  by system is [#208](https://github.com/jayaras/kagent-workflows/issues/208). The
+  controller sets `SeparationOfDutiesUnenforced` on a trigger whose sources can't name an
+  inbox user (`internal/controller/trigger.go:checkSeparationOfDuties`, test
+  `TestSeparationOfDutiesUnenforcedForInitiatorsTheInboxCantMap`). See
+  [who sees and answers a task](#who-sees-and-answers-a-task).
+- **Whose credentials steps use.** The worker picks the token in
+  `internal/engine/activities.go:Activities.SendOpening` and
+  `internal/kagent/invoker.go:InvokerTokens.Token`. Tests:
+  `TestASessionKeepsTheIdentityThatOpenedIt` (`internal/engine`),
+  `TestInvokerTokensMintOneIdentityPerNamespace` (envtest). The worker refuses an agent that
+  would forward its own token (`internal/kagent/client.go:Client.refuseForwarding`, test
+  `TestASendIsRefusedWhenTheAgentForwardsItsToken`). See [agent invocation](#agent-invocation).
+
+Agent-authored workflows answer the same way once they are live. What differs is how they
+become live, which [authoring](#authoring) covers.
+
+### Who can start a run
+
+Three kinds of people can start a run in a namespace:
+
+- A sender whose event one of the namespace's sources accepts. [Event ingress](#event-ingress)
+  lists what each kind of source checks.
+- Anyone who may create or update a WorkflowTrigger there. A schedule trigger starts runs with
+  inputs its author writes and an empty initiator
+  (`internal/controller/schedule.go:desiredSchedules`). The controller serves triggers in every
+  namespace, because its manager sets no namespace limit (`controllerFlags.run` in `cmd/kagent-workflows/main.go`) and its ClusterRole reads triggers everywhere (`templates/controller.yaml`).
+  Reading only.
+- Anyone who may create or update an EventSource there, if the server serves the namespace.
+  The source's author chooses what authenticates its senders. For a webhook or direct source
+  that is the profile and the `secretRef` Secret and keys it accepts. For NATS or Kafka it is
+  the server and a `credentialsRef` Secret. Either Secret must be shared with the source, as
+  [event ingress](#event-ingress) describes. The server's Role reaches only the namespaces in
+  `server.namespaces`, and the chart passes the same list as `--event-namespaces`, the
+  namespaces whose NATS and Kafka sources it consumes. With an empty list, the server may
+  read EventSources and Secrets in every namespace and consumes no NATS or Kafka source.
+  Reading only.
+
+## The identities a run carries
+
+```mermaid
+flowchart LR
+	person["Person or system"] -- "HMAC key, bearer token,<br/>Kubernetes token, or broker login" --> gateway["Event gateway"]
+	gateway -- "run.initiator and<br/>run.initiatorSystem" --> run["Run in Temporal"]
+	run -- "TaskInput.Initiator" --> task["Human task"]
+	run -- "worker or invoker token" --> kagent["kagent A2A"]
+	kagent -- "session owner" --> memory["Sessions and agent memory"]
+	kagent -- "RemoteMCPServer credentials" --> mcp["MCP tools"]
+	responder["Inbox user"] -- "static token or OIDC ID token" --> inbox["Inbox"]
+	inbox -- "Responder" --> task
+	author["Authoring agent"] -- "actor JWT" --> authoring["Authoring server"]
+	authoring -- "authored-by label,<br/>approval initiator" --> task
+```
+
+| Identity | Where it comes from | Who verifies it | Where it becomes another identity, or stops |
+|---|---|---|---|
+| Event sender | A webhook's HMAC key, a direct source's shared token, a Kubernetes token, or the broker login for NATS and Kafka | The gateway, per source. See [event ingress](#event-ingress) | Stops at the gateway. Only `run.initiator` and `run.initiatorSystem` go on (`internal/gateway/gateway.go:Gateway.target`) |
+| `run.initiator` | Set per source. See [`run.initiator`](#runinitiator) | Verified only for the `github` profile and for Kubernetes tokens on direct sources | The CEL variable `run.initiator` (`internal/engine/run.go:interpret`), and each human task's `TaskInput.Initiator` (`run.go:runner.agent`, `runner.approval`). It never reaches kagent, because `SendOpeningInput` has no initiator field (`internal/engine/activities.go`). Reading only. A workflow can still write it into a message |
+| Worker ServiceAccount | The worker's projected token, audience `kagent-invocation` (`charts/kagent-workflows/templates/worker.yaml`, `internal/kagent/client.go:TokenFile.Token`) | kagent | Becomes the kagent session owner for every namespace when tenancy is off |
+| Invoker ServiceAccount | One per served namespace. The worker mints its token through TokenRequest, for one hour, and reuses it for four fifths of that (`internal/kagent/invoker.go:InvokerTokens.Token`, `mint`). Tests: `TestInvokerTokensRefreshBeforeTheGrantedExpiry`, `TestInvokerTokensShareAMintPerNamespace` | kagent | Becomes the kagent session owner for that namespace when tenancy is on. A session keeps the identity that opened it (`internal/engine/activities.go:Activities.kagent`, test `TestASessionKeepsTheIdentityThatOpenedIt`) |
+| kagent session owner | The caller of the A2A call, so the worker or the invoker | kagent | kagent keys sessions and agent memory by it ([tenancy](tenancy.md)). The person who caused the run is not part of the key |
+| Tool credentials | The `RemoteMCPServer`'s `headersFrom`, `actorJwt` or other settings, which kagent applies | kagent | Reach the MCP server. The worker refuses an agent whose spec, templates, Harness, servers or models set `tokenPassthrough` (`internal/kagent/agents.go:Agent.Forwarding`, test `TestASendIsRefusedWhenTheAgentForwardsItsToken`). The check has windows, listed under [decisions needed](#decisions-needed) |
+| Inbox user | A static token, or an OIDC ID token (`internal/inbox/inbox.go:Inbox.identify`) | The server | Becomes the task's `Responder` and `Groups` (`inbox.go:respond`), and the caller of `/codec/` (`inbox.go:Inbox.Authorize`) |
+| Authoring agent | A Substrate actor JWT, or a static token in development (`internal/authoring/identity.go:ActorJWT.Verify`, `Tokens.Verify`) | The authoring server, then kagent's identity service | The `kworkflow.dev/authored-by` label (`internal/authoring/bundle.go:stamp`), and the initiator of the approval task (`internal/authoring/approval.go:TriggerApproval`) |
+
+A GitHub login, a Kubernetes username, an OIDC username and a static-token user are
+different namespaces of names. The inbox maps a person to their GitHub and Kubernetes
+accounts only through `server.oidc.accountClaims` or a static token's `accounts`
+(`internal/inbox/oidc.go`, `inbox.go:LoadTokens`). The event that a
+trigger's `filter` and `inputs` see has no `event.initiator` field
+(`internal/gateway/gateway.go:Event.data`). For the `github` and `genericHMAC` profiles the
+same value is in the body, so a filter or input can read it as `event.data.sender.login` or
+`event.data.initiator`. For direct, NATS and Kafka sources the initiator is a CloudEvent
+attribute or a Kubernetes username, outside `event.data`.
+
+### `run.initiator`
+
+| Source | Where the initiator comes from | Verified | `run.initiatorSystem` |
+|---|---|---|---|
+| Webhook, `github` profile | `sender.login` from the signed body (`internal/gateway/profiles.go:githubEvent`) | Yes, as GitHub's word | `github` |
+| Webhook, `genericHMAC` profile | The body's `initiator`. The Standard Webhooks signature covers it (`profiles.go:standardWebhookEvent`). Test: `TestGenericHMACProfile` | Only that the key holder said it | Empty |
+| Webhook, `alertmanager` profile | Always empty, even when the sender authenticates with a Kubernetes token. The parse closure drops the caller (`profiles.go:webhookSource`). Test: `TestAlertmanagerAuth`, case "Kubernetes identities" | Not applicable | Empty |
+| Direct, shared token | The CloudEvent's `initiator`, as the sender wrote it (`profiles.go:directEvent`). Test: `TestDirectEvents` | No | Empty |
+| Direct, Kubernetes token | The TokenReview username, which replaces any `initiator` in the body (`profiles.go:directEvent`). Test: `TestDirectSourceTakesKubernetesIdentities` | Yes | `kubernetes` |
+| NATS JetStream, Kafka | The `initiator` of a structured CloudEvent, or Kafka's `ce_initiator` header (`internal/gateway/jetstream.go:natsEvent`, `kafka.go:kafkaEvent`) | No | Empty |
+| Schedule | Empty (`internal/controller/schedule.go:desiredSchedules`) | Not applicable | Empty |
+
+The gateway records the system with the run (`internal/gateway/gateway.go:Gateway.target`),
+and a workflow reads it as `run.initiatorSystem` (`internal/engine/run.go:interpret`). Test:
+`TestAWorkflowReadsWhichSystemVerifiedItsInitiator`. A step whose policy sets
+`excludeInitiator` fails with `InitiatorUnmapped` before its task opens when the inbox can't
+tell a responder apart from the initiator. That happens when the source didn't verify the
+name or named none, or when the inbox maps no one's accounts in that system. A run nobody caused, such as a schedule's,
+opens the task (`internal/engine/humantask.go:ExecuteHumanTask`). Test:
+`TestATaskThatExcludesAnUnmappedInitiatorFailsWhenItIsCreated`.
+
+## Event ingress
+
+The server serves `POST /hooks/{namespace}/{source}` for webhook sources and
+`POST /v1/events/{namespace}/{source}` for direct sources (`internal/gateway/gateway.go:Gateway.Routes`).
+It reads the body, authenticates it, then parses it (`Gateway.accept`). It reads the
+`EventSource` and its Secret with its own ServiceAccount, whose Role reaches only the
+namespaces in `server.namespaces` (`charts/kagent-workflows/templates/server.yaml`, Role
+`<release>-server`). When that list is empty, a ClusterRole of the same name reaches every
+namespace.
+
+| Source | What the gateway verifies | Event ID |
+|---|---|---|
+| Webhook, `github` | HMAC-SHA256 of the body (`profiles.go:signature`). `X-GitHub-Event` must match the body's shape for the event types in `githubEventShapes` (`profiles.go:githubEvent`). Tests: `TestAGitHubEventHeaderThatContradictsTheBodyIsRefused`, `TestGitHubWebhookPayloadsPassOnlyAsTheirOwnEvent` | A SHA-256 of the signed body. Test: `TestAGitHubEventsIDIsTheBodysHash` |
+| Webhook, `genericHMAC` | Standard Webhooks: a signature over the ID, the timestamp and the body, within five minutes (`profiles.go:standardWebhook`). Test: `TestGenericHMACRejections` | The signed `webhook-id` |
+| Webhook, `alertmanager` | A shared bearer token, or a Kubernetes token through the same reviews as a direct source (`profiles.go:bearer`, `callers.go:Callers.authorize`). Test: `TestAlertmanagerAuth` | A hash of the group key, the status and the alerts in that status (`profiles.go:alertmanagerEvent`) |
+| Direct, shared token | The bearer token equals the value under one of the keys that `secretRef.keys` names, compared in constant time (`profiles.go:bearer`, `gateway.go:Gateway.secrets`) | The CloudEvent's `source` and `id` |
+| Direct, Kubernetes token | A TokenReview that must name the audience `kagent-workflows`, then a SubjectAccessReview for `create` on `eventsources/events` for this source by name (`callers.go:Callers.authorize`). Tests: `TestCallersRefuseAReviewWithoutOurAudience`, `TestCallersAskTheAPIServer` (envtest) | The CloudEvent's `source` and `id` |
+| NATS JetStream, Kafka | Nothing per message. The server logs in to the broker with the source's `credentialsRef` (`jetstream.go:Gateway.newNATSConsumer`, `kafka.go:Gateway.newKafkaConsumer`) | The CloudEvent's `source` and `id` |
+
+The gateway reads the source and its Secret before it knows who sent a request. A sender
+who can't authenticate can make it call the API server only within a fixed budget:
+
+- It reads the `EventSource` from its watch cache.
+- It keeps a source's Secret data for 10 seconds (`gateway.go:Gateway.secrets`). When the
+  Secret is missing or not shared with the source, it keeps that answer for 10 seconds too,
+  and the source answers 503. When the API server fails the read or throttles it, the
+  gateway keeps that error for 1 second. Requests that arrive while the gateway reads the
+  Secret wait for that one read. It keeps at most 1,024 source and Secret pairs, and reads a pair
+  again once it drops it. Tests: `TestKeptSecretKeysExpire`, `TestAnUnreadableSecretIsKept`,
+  `TestConcurrentRequestsReadTheSecretOnce`.
+- It keeps each Kubernetes token's answer for one source for 10 seconds from when the
+  review started, refusals included (`callers.go:Callers.authorize`). It keeps at most
+  4,096 answers, under a SHA-256 of the token. A sender that repeats a token costs no API
+  calls after its first request, and requests that arrive during the review wait for it.
+  Tests: `TestRefusedSendersDontSpendAPICalls`, `TestAKeptAnswerExpires`,
+  `TestAKeptAllowCountsFromTheReview`, `TestConcurrentRequestsWithOneTokenShareAReview`.
+- Tokens without a kept answer share one budget of 50 reviews a second, with bursts of 100.
+  A review is a TokenReview, then a SubjectAccessReview if the token is valid, so a flood
+  of new tokens costs the API server a burst of up to 200 calls, then up to 100 a second.
+  When the budget is spent, the gateway answers 503 with `Retry-After` and keeps no
+  answer. A sender that sends a new random token with each request spends the budget, not
+  the API server's. Test: `TestNewTokensShareOneReviewBudget`.
+
+The gateway doesn't keep a review that the API server fails or throttles. The sender gets
+503 with `Retry-After`. Test: `TestAFailedReviewIsNotKept`.
+
+Keeping these answers has a cost. For up to 10 seconds after a change:
+
+- A key removed from the Secret, or a Secret changed or deleted, still works.
+- A key added to the Secret doesn't work yet. Neither does a Secret created, or shared
+  with the source, after the source answered 503.
+- A Kubernetes token that has been revoked, or whose RoleBinding has been removed, still
+  works on a source it was allowed on.
+- A RoleBinding added for a token that was just refused doesn't work yet.
+
+The review budget has a cost too. Each server process has one budget for every source in
+every namespace. While a sender floods any source with new tokens, a real Kubernetes token
+without a kept answer can get 503 on any source until the flood stops. That
+includes a token whose kept allow expired during the flood. Shared secrets and tokens with
+a kept allow still work. `kw_events_total` counts each 503 as `unavailable`. [#423](https://github.com/jayaras/kagent-workflows/issues/423) tracks
+checking service account tokens without the API server.
+
+Every ID the gateway and engine build starts with the source's namespace, which comes from
+the object, not the request. The IDs are `evt/{ns}/{source}/…` (`Gateway.dispatch`), `run/{ns}/{trigger}/…`
+(`internal/engine/run.go:EventRunID`), `lane/{ns}/{group}/…` and `mbx/{ns}/{source}/…`
+(`internal/engine/types.go:LaneKey.ID`, `MailboxKey.ID`). So one namespace's events can't
+collide with another's. Test: `TestNamespacesAreIsolated`. Within one source, a sender can
+take another sender's event ID first
+([#280](https://github.com/jayaras/kagent-workflows/issues/280)).
+
+A `secretRef` or `credentialsRef` Secret is used only if its `kworkflow.dev/event-sources`
+annotation names the source (`internal/gateway/consumers.go:Gateway.credentials`). Otherwise
+a webhook or direct source answers every delivery 503, as it does for a missing Secret, so a
+right guess and a wrong one get the same answer. A NATS or Kafka source doesn't start. Tests:
+`TestAnUnsharedSecretRefAnswersEveryTokenAlike`, `TestAnUnsharedSecretIsNeverSent`,
+`TestASourceStartsOnceItsSecretIsShared`. The chart also installs the
+ValidatingAdmissionPolicy `<release>-credentials`, which refuses a write of an EventSource
+whose `secretRef` or `credentialsRef` names a Secret the writer may not `get`
+(`templates/credentials-policy.yaml`). Tests: `tests/credentials_policy_test.yaml` (Helm),
+and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
+
+## The inbox
+
+The inbox runs in the server. Its routes `GET /v1/tasks`, `POST /v1/tasks/respond` and
+`GET /v1/runs` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`).
+`Inbox.identify` tries two sources in order:
+
+1. **A static token.** The token file maps each token to a user and groups, and the server
+   reloads it when the Secret changes (`inbox.go:Tokens.identify`, `TokensFile.watch`).
+   Test: `TestTokensFileChangesTakeEffectWithoutARestart`. The file can name any user and any
+   groups. It gets no prefix and no `system:` check.
+2. **An OIDC ID token.** The inbox verifies the signature, the issuer, the expiry and the
+   audience (`internal/inbox/oidc.go:NewVerifier`). With the `email` claim it refuses a token
+   whose `email_verified` is present and not `true`. A token without `email_verified` passes,
+   as it does at the API server. For any other claim it prefixes the username with `issuer#` by
+   default, as the API server does. It prefixes groups with `oidc:` by default, and refuses a
+   `system:` user or group (`oidc.go:OIDC.identify`, `UsernamePrefix`, `GroupsPrefix`). Tests:
+   `TestOIDCIdentifiesFromTheConfiguredClaims`, `TestOIDCPrefixesUsernamesAsTheAPIServerDoes`,
+   `TestOIDCRefusesSystemIdentities`.
+
+A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
+token. The inbox trusts no forwarded user header. It accepts one issuer. More than one is
+[#134](https://github.com/jayaras/kagent-workflows/issues/134).
+
+### Who sees and answers a task
+
+- **Listing.** `GET /v1/tasks` lists open tasks whose assignees include the caller's user or
+  one of their groups (`inbox.go:tasksQuery`). It hides a task from its run's initiator when
+  the policy sets `excludeInitiator` (`inbox.go:listTasks`). Test:
+  `TestListTasksHidesATaskFromItsExcludedInitiator`.
+- **Answering.** The inbox takes the responder and groups from authentication, stamps when
+  it received the response, and signs it for the task's current run with the server's key
+  (`inbox.go:respond`, `internal/engine/signature.go:SignResponse`). Test: `TestRespond`. The
+  task's update validator first refuses a response that no key the worker trusts signed for
+  this run (`internal/engine/humantask.go:humanTask`). Tests:
+  `TestAnUnsignedResponseIsRefused`, `TestAChangedSignedResponseIsRefused`,
+  `TestASignatureForAnotherTaskIsRefused`. Then `canRespond` refuses an empty user, refuses
+  the initiator under `excludeInitiator`, and accepts a listed user or a member of a listed
+  group (`humantask.go:canRespond`). Test: `TestResponseValidation`.
+- **Namespace.** Neither listing nor answering checks the task's namespace or the caller's
+  RBAC there. Assignment alone decides. Reading only.
+
+`excludeInitiator` compares the run's initiator with the responder's account in the
+initiator's system (`internal/engine/humantask.go:InitiatorRefusal`). A GitHub login matches
+in any case, and a Kubernetes username must match exactly. It refuses a responder with no
+account in that system, because the inbox can't tell they didn't cause the run. A task that
+opened before the gateway recorded systems has an initiator with no system. It refuses a
+responder whose username or any account matches the initiator, in any case. Tests:
+`TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`,
+`TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
+`TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`. The fix is
+[#208](https://github.com/jayaras/kagent-workflows/issues/208).
+
+The policy comes from the Workflow's `humanPolicies`, or, for an authoring approval, from the
+authoring server's `--approvers`, which never sets `excludeInitiator`
+(`internal/authoring/approval.go:ParseApprovers`).
+
+### Who sees run data
+
+| Where | What it shows | Who |
+|---|---|---|
+| `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
+| `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
+| Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
+| Authoring `listRuns` | Status, times, the failed step and the failure messages, never step input or output (`internal/authoring/runs.go:Server.listRuns`, `reason`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow |
+| `/codec/` | Any payload, decrypted (`internal/encryption/encryption.go:Handler`, test `TestHandler`) | The users and groups in `server.codecAccess`, for every tenant |
+| Temporal | Everything. Failure messages, search attributes and workflow IDs stay plain text with encryption on (`internal/engine/visibility.go:humanTaskVisibility`, test `TestHumanTasksCarrySearchAttributes`) | Any client the frontend accepts, which without [Temporal TLS](operations.md#temporal-tls) is anyone who reaches it ([#279](https://github.com/jayaras/kagent-workflows/issues/279)) |
+
+## Agent invocation
+
+The worker calls kagent's A2A gateway with a bearer token. Which token it sends depends on
+tenancy:
+
+- **Tenancy off, the default.** The worker sends its own projected ServiceAccount token, with
+  audience `kagent-invocation`, for every namespace (`internal/kagent/client.go:TokenFile.Token`).
+- **Tenancy on.** The worker mints a token for the run namespace's invoker ServiceAccount
+  (`internal/kagent/invoker.go:InvokerTokens.mint`). Tenancy is on when the chart sets
+  `tenancy.invokerServiceAccount`.
+
+For development, the worker's `--kagent-user-id` flag, or `KAGENT_USER_ID`, adds an
+`X-User-Id` header to every A2A call (`internal/kagent/client.go:Client.call`). Only kagent
+in insecure mode trusts that header. The chart never sets the flag or the variable.
+
+kagent authenticates the token but authorizes nothing per caller, so any token kagent accepts
+can invoke any agent in any namespace ([tenancy](tenancy.md)). A step names an agent by name
+only, and the compiler pairs the name with the Workflow's namespace
+(`api/v1alpha1/types.go:LocalRef`, `internal/compiler`). So a workflow calls only agents in
+its own namespace. Reading only.
+
+Before each opening or answer, the worker reads the Agent and everything it binds. That is
+its template, subagent templates, Harness, every `RemoteMCPServer` and every `ModelConfig`. It
+refuses the call if any of them sets `tokenPassthrough`, and fails the step
+(`internal/kagent/client.go:Client.refuseForwarding`, `Client.send`,
+`internal/kagent/agents.go:ReadAgent`, `Agent.Forwarding`). It also waits until kagent runs
+the Agent's current spec (`agents.go:Agent.Settled`). Tests:
+`TestASendIsRefusedWhenTheAgentForwardsItsToken`,
+`TestASendWaitsUntilKagentRunsTheAgentsCurrentSpec` (`internal/kagent`),
+`TestAnAgentThatForwardsTheTokenFailsTheStep` (`internal/engine`). `GetTask` and
+`CancelTask` carry the token without this check. [Operations](operations.md#agent-forwards-token)
+describes a window in which removing `tokenPassthrough` can let one session reach the old
+revision, which still forwards.
+
+## Authoring
+
+Agents add Workflows, WorkflowTriggers and tools through an MCP server, in one of two modes.
+
+### Who the caller is
+
+The authoring server accepts an actor JWT that Substrate's egress gateway mints for the
+agent's session. It checks the signature, the issuer and the audience
+`kagent-workflows-authoring`, and refuses a token that also carries `kagent-runtime`. It then
+asks kagent's `AgentIdentityService` which Agent runs the session, and accepts only an Agent in
+the authoring namespace (`internal/authoring/identity.go:ActorJWT.Verify`). It reaches kagent
+over gRPC without TLS (`identity.go:NewActorJWT`). A static token file maps tokens to agent
+names for development (`identity.go:Tokens.Verify`). Tests:
+`TestActorJWTNamesTheAgentKagentResolves`, `TestTokensFile`.
+
+The server keeps only the name, labels, annotations and spec of what an agent sends, stamps
+the namespace and the `authored-by` label, and refuses any `kworkflow.dev/` annotation
+(`internal/authoring/bundle.go:Parse`, `stamp`). Test: `TestParseRejectsWhatTheAgentCannotDecide`.
+
+### Direct mode
+
+Without auto-approve, `applyWorkflow` writes the trigger suspended and marks the Workflow as
+needing approval (`internal/authoring/submit.go:directApply.Submit`, `Check`). An approval task
+goes to `--approvers`, with the agent as its initiator (`approval.go:TriggerApproval`). On
+approval, `Settle` sets the trigger live only if the trigger, its spec and the Workflow's UID
+and generation are those the approval was opened for, and the trigger's
+`kworkflow.dev/authored-by` label still names the agent. It then pins that Workflow version
+(`approval.go:Activities.Settle`). A live trigger runs a marked Workflow only at its pinned
+version, whoever owns the trigger (`internal/compiler/compiler.go:CheckApproved`). Tests:
+`TestSettleSetsLiveOnlyTheApprovedWorkflow`, `TestATriggerOfAnotherAuthorRunsNoAgentWorkflowWithoutAPin`
+(`internal/authoring`), `TestCheckApproved` (`internal/compiler`). The task shows the approver
+the Workflow spec and the trigger spec that the approval pins, as the apply wrote them, with
+each Unicode format character written as `<U+XXXX>` (`approval.go:shownSpec`). `Check`
+refuses a spec over 16 KiB as shown, so `compileWorkflow` reports it and `applyWorkflow`
+writes nothing and opens no approval. The approver never sees part of a spec. The inbox page
+shows the specs as wrapped text, not HTML, with multi-line strings on their own lines
+(`internal/inbox/ui.html`). Tests: `TestDirectMode` (`the approval shows the specs it pins`,
+`a spec too long to show in full is refused, and nothing lands`, `a spec under the limit is
+shown in full, with format characters made visible`).
+
+With `authoring.autoApprove`, `Submit` sets the trigger live at once and logs an audit line.
+The admission policy's lists of agents, event sources and assignees stand in for the
+approval. A per-agent limit on live triggers and a minimum schedule interval apply. Tools
+still wait for a person. Test: `TestDirectModeAutoApprove` (envtest). The chart refuses
+direct mode, with or without `autoApprove`, unless the policy is on
+(`templates/authoring.yaml`), but the binary doesn't
+([#281](https://github.com/jayaras/kagent-workflows/issues/281)).
+
+The authoring ServiceAccount has a Role in the authoring namespace that writes Workflows,
+WorkflowTriggers and `RemoteMCPServer`s, reads Agents, AgentTemplates and Harnesses, and may
+`get` and `patch` `workflowtriggers/status` to record an approval's outcome. A ClusterRole lets it `get` every `ModelConfig` and `RemoteMCPServer` in the cluster, so it can
+check an agent that uses one from another namespace. It has no access to Secrets
+(`templates/authoring.yaml`, Role and ClusterRole `<release>-authoring`). Test: `TestDirectMode`
+(envtest).
+
+The worker runs the approvals and carries out each decision
+(`internal/authoring/approval.go:Settle`, `CreateTool`). Its Role `<release>-worker-approvals`
+in the authoring namespace lets it `get` Workflows, `get` and `patch` WorkflowTriggers and
+`workflowtriggers/status`, and `get`, `create` and `patch` `RemoteMCPServer`s. It can't
+create or delete a Workflow or a trigger. The chart binds this Role only with
+`authoring.enabled` (`templates/authoring.yaml`). Tests: `TestTheWorkerChangesOnlyWhatAnAgentAuthored`,
+`TestDirectMode` and `TestSettleSetsLiveOnlyTheApprovedWorkflow` (envtest), which settle as
+the worker. The Role alone would let the worker set a person's trigger live or create any
+`RemoteMCPServer` in the namespace. The admission policy below limits it to agent-authored
+objects, so the chart refuses `authoring.enabled` without `authoring.policy.enabled`
+(`helm unittest`, `TestChartRefusesDirectModeWithoutThePolicy`). The worker also refuses an
+approval for a namespace other than its `--namespace` (`TestActivitiesRefuseAnotherNamespace`).
+
+### GitOps mode
+
+`proposeWorkflow` and `proposeTool` open a pull request with the token from the
+`authoring.gitops.tokenSecret` Secret (`internal/authoring/gitops.go`). A merged pull request
+is the gate, and the GitOps tool applies the files with its own identity. The GitOps
+ServiceAccount has no Role and mounts no token (`templates/authoring-gitops.yaml`). The GitHub
+token can push to any branch it reaches, so branch protection is the real gate
+([GitHub access](github-access.md)). Tests: `TestGitOpsMode`, `TestGitOpsModeTools`.
+
+### Tools an agent adds
+
+`applyTool` and `proposeTool` take one `RemoteMCPServer`. The server decodes it strictly into
+`description`, `protocol`, `url`, `timeout`, `sseReadTimeout` and `terminateOnClose`, and refuses
+every other field. The URL must be `http` or `https` on a host in `authoring.policy.toolHosts`,
+with no userinfo (`internal/authoring/tool.go`). So an agent can add only servers that need no
+credential, and none at all with the chart default `toolHosts: []`. A direct-mode tool exists
+only after a person approves it (`approval.go:ToolApproval`). Tests: `TestParseToolRefuses`,
+`TestToolApprovalCreatesOnlyOnApproval`.
+
+### The admission policy
+
+`authoring.policy.enabled` installs a ValidatingAdmissionPolicy for the authoring namespace
+(`templates/authoring-policy.yaml`). Direct mode needs it. On CREATE and UPDATE of a labelled Workflow, WorkflowTrigger
+or `RemoteMCPServer`, and on every write by the direct-mode ServiceAccount or the worker, it
+checks these rules:
+
+- The direct-mode ServiceAccount and the worker write only labelled objects.
+- Every agent a Workflow runs, at any depth and as a reminder notifier, is in
+  `authoring.policy.agents`.
+- Every event source a trigger or a `waitEvent` names is in `authoring.policy.eventSources`.
+- A trigger's `workflowRef` names the Workflow with the trigger's own name, as the authoring
+  server's bundles do.
+- Every user and group a Workflow's `humanPolicies` name is in `authoring.policy.assignees`.
+  So with the default empty lists, an authored Workflow has no `humanPolicies`.
+- A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
+  fields.
+- Without auto-approve, the direct-mode ServiceAccount creates triggers suspended.
+
+A second policy, `<release>-authoring-owned`, refuses every UPDATE, DELETE and status write by
+the direct-mode ServiceAccount or the worker to a Workflow, WorkflowTrigger or
+`RemoteMCPServer` that lacks the label. It also refuses their updates that change which
+agent the label names. That keeps both away from objects people wrote. Every agent writes as that
+one ServiceAccount, so the policy can't tell which agent sends a write. The server keeps one
+agent away from another agent's objects, with the policy or without it:
+
+- `owned()` in `internal/authoring/submit.go` refuses a name that another author holds.
+- `write()` in the same file creates an object only while the name is free. It updates an
+  object only while the object has the UID that `owned()` read. `dryWrite()`, the dry run
+  that `Submit()` and `SubmitTool()` send before they write or open an approval, checks the
+  same.
+- `Delete()` and `DeleteTool()` send that UID as a delete precondition.
+- When the API server refuses a write or a delete because another agent took the name
+  meanwhile, the server returns the same `ErrNotYours` error that `owned()` returns. An
+  approved tool whose name another agent took that way isn't created, and its approval ends.
+
+Tests: `TestDirectModeAutoApprove`,
+`TestAdmissionOfAuthoredObjects`, `TestAdmissionWithNoAssignees`,
+`TestTheWorkerChangesOnlyWhatAnAgentAuthored`, the subtest of
+`TestDirectMode` on objects no agent authored, and the tests in
+`internal/authoring/ownership_race_test.go` (envtest).
+
+## Temporal and the payload codec
+
+Every process connects to one Temporal namespace, `kagent-workflows` by default
+(`cmd/kagent-workflows/main.go:commonFlags.temporal`). By default the connection is plaintext
+with no client credentials. The chart's `temporal.tls` and `temporal.apiKey` values turn on
+TLS, a client certificate, or an API key, as [Temporal TLS](operations.md#temporal-tls)
+describes. Test: `TestTemporalMutualTLS`.
+
+Only Temporal checks who its clients are, and nothing in kagent-workflows narrows what a
+client may do. So any client that Temporal accepts is fully trusted. It can read and write
+every run of every tenant, and read search attributes, workflow IDs and failure messages in
+plain text. Its `respond` update can't answer a human task in someone's name, because a task
+accepts only a response the server signed, as [Response signing](operations.md#response-signing)
+describes. Test: `TestOnlyTheServersSignedResponsesDecideATask`. But Temporal doesn't tell
+workers from other clients. A client can poll the worker's task queue and run its own code
+for a task or any other workflow, and so decide the task without a response
+([#295](https://github.com/jayaras/kagent-workflows/issues/295)). The chart's
+[Temporal proxy](operations.md#let-only-the-worker-poll) lets only the worker's certificate
+poll or answer tasks. It's off by default. Either way, turn on mutual TLS, and give
+certificates only to kagent-workflows, Temporal's own services and its UI, and people who may
+act as anyone.
+[Who can decide tasks through Temporal](operations.md#who-can-decide-tasks-through-temporal)
+lists this and the other mitigations. Temporal's authorizer and claim mapper can limit a
+client to some namespaces or to reading. Temporal's default is no authorizer and no claim
+mapper, so it allows every call. The chart configures neither.
+
+`--payload-keys-dir` turns on payload encryption with one key ring for every process and tenant.
+It covers inputs, outputs and task memos, including each task's initiator. Search attributes,
+workflow IDs and failure messages stay plain text. The server serves `/codec/` to decrypt
+payloads for Temporal's UI and CLI. It authenticates the caller as the inbox does, and allows
+only `server.codecAccess` (`internal/encryption/encryption.go:Handler`, `inbox.go:Inbox.Authorize`).
+Test: `TestHandler`.
+
+## Trust boundaries
+
+This diagram shows which process holds which credential, in which namespace, as the chart
+mounts them (`templates/_helpers.tpl`, `server.yaml`, `worker.yaml`, `controller.yaml`,
+`authoring.yaml`, `authoring-gitops.yaml`, `tenancy.yaml`). A credential marked "if set"
+exists only when its chart value is set. The NetworkPolicy is
+[`examples/temporal-network-policy`](../examples/temporal-network-policy/network-policy.yaml),
+which the chart doesn't install. The dotted edges are
+[#295](https://github.com/jayaras/kagent-workflows/issues/295), open while the
+[Temporal proxy](operations.md#let-only-the-worker-poll) is off, the default.
+
+```mermaid
+flowchart TB
+	subgraph release["Release namespace"]
+		server["server<br/>response signing private key, inbox tokens"]
+		worker["worker<br/>response public keys, kagent token,<br/>notify webhook URL if set"]
+		controller["controller<br/>status writes"]
+		authoring["authoring<br/>agent token file or actor JWT trust bundle"]
+		gitops["authoring-gitops<br/>GitHub token, agent token file or actor JWT trust bundle,<br/>no ServiceAccount token"]
+		common[("Also in server, worker, controller and authoring<br/>ServiceAccount token, payload key ring if set,<br/>S3 credentials if set")]
+		cert[("Temporal client certificate or API key if set,<br/>the same one in every process")]
+	end
+	authored[("authoring.namespace, the release namespace by default<br/>Workflows, WorkflowTriggers, RemoteMCPServers")]
+	subgraph served["Each namespace in server.namespaces"]
+		secrets[("EventSources and their<br/>secretRef and credentialsRef Secrets")]
+		invoker["Invoker ServiceAccount, with tenancy.<br/>Other namespaces have none"]
+	end
+	subgraph temporalNs["Temporal's namespace"]
+		policy{{"NetworkPolicy on the frontend"}}
+		frontend["Temporal frontend"]
+		queue[("Task queue kagent-workflows")]
+	end
+	subgraph kagentNs["kagent's namespace"]
+		a2a["kagent A2A gateway"]
+	end
+	authoring -- "writes, through its Role" --> authored
+	server -- "get, through its Role" --> secrets
+	worker -- "TokenRequest" --> invoker
+	worker -- "its own token or the invoker's" --> a2a
+	release -- "every process, rpc port,<br/>if the namespace is named kagent-workflows<br/>and the pod has the label" --> policy
+	policy --> frontend
+	frontend -- "the worker polls and decides tasks" --> queue
+	others(["Other clients the policy admits<br/>any labeled pod in the release namespace,<br/>Temporal web and admintools,<br/>with mutual TLS, any holder of the shared certificate"]) -. "poll and decide tasks if the frontend accepts them<br/>while the Temporal proxy is off, issue 295" .-> policy
+	cert -. "any holder the policy admits<br/>can poll as the worker" .-> frontend
+```
+
+The server signs each answer with the private key, and the worker decides a task only on an
+answer one of its public keys verifies. See [Response signing](operations.md#response-signing).
+A client that polls the task queue never sends an answer, so the signature doesn't stop it.
+
+The example policy admits pods labeled `app.kubernetes.io/name: kagent-workflows` from the
+namespace named `kagent-workflows` exactly. A release in another namespace must change its
+`namespaceSelector`. The policy also admits Temporal's web and admintools pods on the rpc
+port. So with the policy on, these clients can still poll the task queue as the worker:
+
+- Any pod in the release namespace that carries the label, when Temporal doesn't require a
+  client certificate.
+- Anything running in Temporal's web or admintools pods, which the policy admits on rpc.
+- With mutual TLS on, any process that holds a client certificate the frontend accepts. By
+  default every kagent-workflows process mounts the same one.
+  [A client certificate per process](operations.md#a-client-certificate-per-process) gives
+  each its own. Without the [Temporal proxy](operations.md#let-only-the-worker-poll), any of
+  them can still poll.
+
+[Who can decide tasks through Temporal](operations.md#who-can-decide-tasks-through-temporal)
+lists the mitigations.
+
+With tenancy on, the chart creates an invoker only in each namespace in `server.namespaces`,
+so the worker can't mint a token for a run in any other namespace
+([tenancy](tenancy.md)).
+
+## The chart's RBAC
+
+| ServiceAccount | Grants |
+|---|---|
+| `<release>-controller` | ClusterRole: read Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace (`templates/controller.yaml`) |
+| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, and `get` any Secret (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
+| `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
+| The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
+| `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
+| `<release>-authoring-gitops` | None, and no token mounted (`templates/authoring-gitops.yaml`) |
+
+The chart also installs the credentials policy (`templates/credentials-policy.yaml`), on by
+default, and the optional authoring policy (`templates/authoring-policy.yaml`). It creates
+nothing in Temporal and no Role for kagent.
+
+## Findings
+
+These findings come from the #205 audit at `29d720c`. "Proven" means a test or a throwaway
+test showed the behavior. "Read" means the finding comes from reading the code.
+
+### Fixed since the first audit
+
+| Gap | Fixed by |
+|---|---|
+| The `genericHMAC` profile trusted unsigned headers for the type, the initiator and the ID | [#207](https://github.com/jayaras/kagent-workflows/issues/207) |
+| The `github` profile trusted the unsigned delivery and event headers | [#265](https://github.com/jayaras/kagent-workflows/issues/265) |
+| `excludeInitiator` compared names from different systems as plain strings | [#208](https://github.com/jayaras/kagent-workflows/issues/208) |
+| The OIDC username was taken without `email_verified` or an issuer prefix | [#209](https://github.com/jayaras/kagent-workflows/issues/209) |
+| OIDC groups reached the tenancy check unprefixed, so an IdP group named `system:masters` passed | [#268](https://github.com/jayaras/kagent-workflows/issues/268) |
+| An agent step could forward the worker's or invoker's token through `tokenPassthrough` | [#210](https://github.com/jayaras/kagent-workflows/issues/210) |
+| A `credentialsRef` could send any Secret's username and password to a server the source's author chose | [#212](https://github.com/jayaras/kagent-workflows/issues/212) |
+| `run.initiator` recorded neither its source nor whether it was verified | [#275](https://github.com/jayaras/kagent-workflows/issues/275) |
+| The authoring admission policy didn't check `humanPolicies` or cover DELETE, so an auto-approved Workflow sent approvals to whoever the agent named | [#277](https://github.com/jayaras/kagent-workflows/issues/277) |
+| A trigger approval showed only `Set <name> live?` | [#278](https://github.com/jayaras/kagent-workflows/issues/278) |
+| Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in | [#276](https://github.com/jayaras/kagent-workflows/issues/276) |
+| A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it | [#274](https://github.com/jayaras/kagent-workflows/issues/274) |
+| A task accepted any `Responder` that reached it through Temporal, so any client Temporal accepts could forge an approval or answer. The server now signs each response, and a task refuses one without the signature | [#290](https://github.com/jayaras/kagent-workflows/issues/290) |
+| Any client Temporal accepts could poll the worker's task queue, and so decide a human task, or any step, with code of its own. The chart's [Temporal proxy](operations.md#let-only-the-worker-poll) now lets only the worker's certificate poll or answer tasks, or call `OperatorService` and `AdminService`. The proxy stays opt-in, and the frontend needs a NetworkPolicy that admits only the proxy | [#295](https://github.com/jayaras/kagent-workflows/issues/295) |
+
+### Open
+
+| Finding | Evidence | Issue |
+|---|---|---|
+| Failure messages stay plain text with encryption on, and authoring `listRuns` returns them, including an earlier Workflow's under a reused name in GitOps mode | Read | [#279](https://github.com/jayaras/kagent-workflows/issues/279), p3 |
+| Another sender can take a direct event's ID first, and a GitHub delivery can be replayed after Temporal's retention | Read | [#280](https://github.com/jayaras/kagent-workflows/issues/280), p3 |
+| `--auto-approve` runs without the admission policy outside the chart | Read | [#281](https://github.com/jayaras/kagent-workflows/issues/281), p3 |
+| A labelled trigger can run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked | Read | [#292](https://github.com/jayaras/kagent-workflows/issues/292), p3 |
+
+### Decisions needed
+
+Each of these is a property of the design rather than a bug. Each needs a decision from the
+project's owner, either to accept the risk or to open an issue. None is accepted yet.
+
+- **Agent sessions and memory are shared per invoker.** kagent keys them by caller, and the
+  caller is the namespace's invoker, or the worker for every namespace when tenancy is off.
+  Everyone whose runs reach a namespace shares them. [Tenancy](tenancy.md) describes this as
+  per-tenant isolation. Per-person keys need per-person invocation
+  ([#204](https://github.com/jayaras/kagent-workflows/issues/204)) or a kagent change. Read.
+- **One Temporal namespace and one key ring hold every tenant's data.** Anyone in
+  `server.codecAccess` can decrypt every tenant's payloads. Read, plus `TestHandler`.
+- **Tasks follow assignment, not namespace.** A Workflow's author can name any user or group,
+  who then sees and answers the task without any RBAC in its namespace. Tenancy gates only the
+  runs list. Read.
+- **With tenancy off, the default, every inbox user sees every run's ID, status and start
+  time.** Read, plus `TestListRuns`.
+- **The worker and authoring ClusterRoles read kagent objects in every namespace**, and the
+  server may `get` every Secret in each served namespace. Read from the chart.
+- **Static inbox tokens skip the OIDC prefix and `system:` rules**, so the token file can give
+  a user `system:masters` for the runs-list check. The file is the operator's. Read.
+- **The `tokenPassthrough` check has windows.** [Operations](operations.md#agent-forwards-token)
+  describes one, in which removing `tokenPassthrough` can let a session reach the old revision. Two more
+  windows are read only and undocumented. Turning `tokenPassthrough` on between the check and
+  the send could let one opening through. kagent's install-wide token propagation
+  ([tenancy](tenancy.md)) is invisible to the check.

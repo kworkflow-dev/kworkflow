@@ -1,0 +1,551 @@
+package kagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// taskAtPause is the status kagent v1.0.0-rc3 returned at a pause.
+const taskAtPause = `{"jsonrpc":"2.0","id":"get","result":{
+  "id":"t1","contextId":"c1",
+  "status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{
+    "messageId":"m","role":"ROLE_AGENT","taskId":"t1",
+    "extensions":["https://kagent.dev/extensions/hitl/v1"],
+    "metadata":{"https://kagent.dev/extensions/hitl/v1":{
+      "id":"adk-1","type":"ask_user_request",
+      "questions":[{"question":"Which database?","choices":["PostgreSQL","MySQL"],"multiple":false}]}},
+    "parts":[{"text":"Which database?"}]}},
+  "history":[{"messageId":"open-1","role":"ROLE_USER","parts":[{"text":"hi"}]}],
+  "artifacts":[{"artifactId":"a","parts":[{"text":"first"},{"data":{"name":"ask_user"}}]},{"parts":[{"text":"CHOSEN: PostgreSQL"}]}]
+}}`
+
+func serve(t *testing.T, body string, check func(*http.Request, map[string]any)) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if check != nil {
+			check(r, req)
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{BaseURL: srv.URL}
+}
+
+func TestGetTaskDecodesARealPause(t *testing.T) {
+	c := serve(t, taskAtPause, nil)
+	task, err := c.GetTask(context.Background(), "ns", "agent", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := task.PendingRequest()
+	if err != nil || req == nil {
+		t.Fatalf("PendingRequest = %v, %v", req, err)
+	}
+	if req.Key() != "adk-1" || req.Type != TypeAskUserRequest || req.Questions[0].Choices[1] != "MySQL" {
+		t.Errorf("request = %+v", req)
+	}
+	if !task.HasMessage("open-1") || task.HasMessage("other") {
+		t.Error("HasMessage is wrong")
+	}
+	if got := task.FinalText(); got != "CHOSEN: PostgreSQL" {
+		t.Errorf("FinalText = %q", got)
+	}
+}
+
+// claudeHarnessReply is the end of a task Claude Code ran on kagent v1.0.1's claude
+// harness: a tool call, then the reply streamed as one artifact of many text parts.
+const claudeHarnessReply = `{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},
+  "artifacts":[
+    {"artifactId":"a1","parts":[{"data":{"args":{"skill":"kagent-skills:review-rules"},"id":"toolu_1","name":"Skill"},
+      "metadata":{"kagent.dev/a2a/part-type":"function_call"}}]},
+    {"artifactId":"a2","parts":[{"text":"Risk: low |"},{"text":" Confidence: 0."},{"text":"93"},{"text":"\n\nNo findings."},
+      {"text":" The diff only"},{"text":" rewords prose in"},{"text":" ` + "`" + `"},{"text":"docs/operations.md` + "`" + `"},
+      {"text":" and ` + "`" + `docs/agent-"},{"text":"authored-workflows.md"},{"text":"` + "`" + `. It"},{"text":" chang"},
+      {"text":"es no facts, commands,"},{"text":" links or code"},{"text":". The PR body's"},{"text":" checklist is"},
+      {"text":" present,"},{"text":" and its description"},{"text":" of the changes matches the di"},
+      {"text":"ff. I read no"},{"text":" other files."}]}]}`
+
+func TestFinalTextIsTheWholeLastReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, task, want string
+	}{{
+		name: "a reply streamed in chunks",
+		task: claudeHarnessReply,
+		want: "Risk: low | Confidence: 0.93\n\nNo findings. The diff only rewords prose in `docs/operations.md` and " +
+			"`docs/agent-authored-workflows.md`. It changes no facts, commands, links or code. The PR body's checklist " +
+			"is present, and its description of the changes matches the diff. I read no other files.",
+	}, {
+		name: "a reply in one part",
+		task: `{"artifacts":[{"parts":[{"text":"{\"risk\":\"low\"}"}]}]}`,
+		want: `{"risk":"low"}`,
+	}, {
+		name: "text around a tool call in one artifact",
+		task: `{"artifacts":[{"parts":[{"text":"Checking "},{"data":{"name":"get_pods"}},{"text":"done."}]}]}`,
+		want: "Checking done.",
+	}, {
+		name: "only the last artifact with text",
+		task: `{"artifacts":[{"parts":[{"text":"Let me look."}]},{"parts":[{"data":{"name":"get_pods"}}]},
+			{"parts":[{"text":"All "},{"text":"healthy."}]},{"parts":[{"data":{"name":"done"}}]}]}`,
+		want: "All healthy.",
+	}, {
+		name: "reasoning left out",
+		task: `{"artifacts":[{"parts":[{"text":"The user wants JSON.","metadata":{"kagent.dev/a2a/thought":true}},
+			{"text":"{\"risk\":\"low\"}"}]},{"parts":[{"text":"Done thinking.","metadata":{"kagent.dev/a2a/thought":true}}]}]}`,
+		want: `{"risk":"low"}`,
+	}, {
+		name: "a whitespace-only artifact after the reply",
+		task: `{"artifacts":[{"parts":[{"text":"All "},{"text":"healthy."}]},{"parts":[{"data":{"name":"get_pods"}}]},
+			{"parts":[{"text":"\n"},{"text":" "}]}]}`,
+		want: "All healthy.",
+	}, {
+		name: "no text",
+		task: `{"artifacts":[{"parts":[{"data":{"name":"get_pods"}}]}]}`,
+		want: "",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var task Task
+			if err := json.Unmarshal([]byte(tc.task), &task); err != nil {
+				t.Fatal(err)
+			}
+			if got := task.FinalText(); got != tc.want {
+				t.Errorf("FinalText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFinalTextOfAChunkedJSONReplyParses(t *testing.T) {
+	var task Task
+	err := json.Unmarshal([]byte(`{"artifacts":[{"parts":[{"text":"{\"ri"},{"text":"sk\": \"hi"},{"text":"gh\", \"summ"},
+		{"text":"ary\": \"Dele"},{"text":"tes the bucket.\"}"}]}]}`), &task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]string
+	if err := json.Unmarshal([]byte(task.FinalText()), &data); err != nil {
+		t.Fatalf("FinalText %q is not JSON: %v", task.FinalText(), err)
+	}
+	if data["risk"] != "high" || data["summary"] != "Deletes the bucket." {
+		t.Errorf("data = %v", data)
+	}
+}
+
+func TestSendAnswerWireShape(t *testing.T) {
+	var got map[string]any
+	var ext, path string
+	c := serve(t, `{"result":{"task":{"id":"t1","status":{"state":"TASK_STATE_WORKING"}}}}`, func(r *http.Request, req map[string]any) {
+		got, ext, path = req, r.Header.Get("A2A-Extensions"), r.URL.Path
+	})
+	err := c.SendAnswer(context.Background(), "ns", "agent", "t1", "c1", "m2", Answer{Type: TypeAskUserResponse, RequestID: "adk-1", Answers: [][]string{{"PostgreSQL"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ext != HITLExtension {
+		t.Errorf("missing extension header, got %q", ext)
+	}
+	if path != "/agents/ns/agent" {
+		t.Errorf("path = %q", path)
+	}
+	msg := got["params"].(map[string]any)["message"].(map[string]any)
+	if msg["taskId"] != "t1" || msg["contextId"] != "c1" || msg["messageId"] != "m2" || msg["role"] != "ROLE_USER" {
+		t.Errorf("message = %v", msg)
+	}
+	if exts := msg["extensions"].([]any); len(exts) != 1 || exts[0] != HITLExtension {
+		t.Errorf("extensions = %v", exts)
+	}
+	payload := msg["metadata"].(map[string]any)[HITLExtension].(map[string]any)
+	answers := payload["answers"].([]any)[0].(map[string]any)["answer"].([]any)
+	if payload["type"] != string(TypeAskUserResponse) || payload["id"] != "adk-1" || answers[0] != "PostgreSQL" {
+		t.Errorf("payload = %v", payload)
+	}
+}
+
+func TestSendAnswerToolApprovalShape(t *testing.T) {
+	var got map[string]any
+	c := serve(t, `{"result":{"task":{"id":"t1"}}}`, func(_ *http.Request, req map[string]any) { got = req })
+	err := c.SendAnswer(context.Background(), "ns", "a", "t1", "c1", "m", Answer{Type: TypeToolApprovalResponse, Approvals: map[string]bool{"tool-2": false, "tool-1": false}, Reason: "too risky"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := got["params"].(map[string]any)["message"].(map[string]any)
+	payload := msg["metadata"].(map[string]any)[HITLExtension].(map[string]any)
+	approvals := payload["approvals"].([]any)
+	first := approvals[0].(map[string]any)
+	if payload["type"] != string(TypeToolApprovalResponse) || first["id"] != "tool-1" || first["approved"] != false || first["rejection_reason"] != "too risky" {
+		t.Errorf("payload = %v", payload)
+	}
+	// A retry must send the same bytes, so the approvals are in a fixed order.
+	if len(approvals) != 2 || approvals[1].(map[string]any)["id"] != "tool-2" {
+		t.Errorf("approvals = %v", approvals)
+	}
+	if err := c.SendAnswer(context.Background(), "ns", "a", "t1", "c1", "m", Answer{}); err == nil {
+		t.Error("an answer without a type must not be sent")
+	}
+}
+
+func TestNestedIsPresenceOnly(t *testing.T) {
+	for raw, want := range map[string]bool{`{}`: false, `{"nested":null}`: false, `{"nested":false}`: false, `{"nested":{"subagent_name":"x"}}`: true, `{"nested":true}`: true} {
+		var r Request
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Nested != want {
+			t.Errorf("%s: Nested = %v", raw, r.Nested)
+		}
+	}
+}
+
+func TestErrorClassificationMatchesObservedResponses(t *testing.T) {
+	// The session-locked and conflict rows are errors kagent v1.0.0-rc3 returned. The
+	// not-found row has its code, message and reason, and the terminal row its reason. The
+	// rest, and the not-found "@type", are synthetic.
+	tests := []struct {
+		name string
+		body string
+		want Reason
+	}{
+		{"not found", `{"error":{"code":-32001,"message":"task not found","data":[{"@type":"x","reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
+		{"terminal", `{"error":{"code":-32004,"message":"executor setup failed","data":[{"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonTerminal},
+		{"session locked", `{"error":{"code":-32004,"message":"input was not accepted; retry after the session becomes available","data":[{"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonSessionLocked},
+		{"conflict", `{"error":{"code":-32004,"message":"resource conflict"}}`, ReasonConflict},
+		{"not accepted", `{"error":{"code":-32000,"message":"x","data":[{"reason":"KAGENT_SEND_NOT_ACCEPTED"}]}}`, ReasonNotAccepted},
+		{"reason after other details", `{"error":{"code":-32001,"message":"x","data":[{"@type":"y"},{"reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
+		{"unclassified", `{"error":{"code":-32000,"message":"internal"}}`, ReasonUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := serve(t, tt.body, nil).GetTask(context.Background(), "n", "a", "t")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := ReasonOf(err); got != tt.want {
+				t.Fatalf("ReasonOf = %q, want %q (%v)", got, tt.want, err)
+			}
+		})
+	}
+	if ReasonOf(context.Canceled) != ReasonUnknown {
+		t.Error("a non-gateway error has no reason")
+	}
+}
+
+func TestToolApprovalKey(t *testing.T) {
+	r := Request{Tools: []Tool{{ID: "a"}, {ID: "b"}}}
+	if r.Key() != "a,b" {
+		t.Errorf("Key = %q", r.Key())
+	}
+}
+
+func TestCredentials(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var auth, user string
+	c := serve(t, `{"result":{"id":"t"}}`, func(r *http.Request, _ map[string]any) {
+		auth, user = r.Header.Get("Authorization"), r.Header.Get("X-User-Id")
+	})
+	c.Tokens, c.UserID = TokenFile(file), "dev"
+	if _, err := c.GetTask(context.Background(), "n", "a", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer first" || user != "dev" {
+		t.Errorf("auth = %q, user = %q", auth, user)
+	}
+	// Projected tokens rotate, so the file must be read on every call.
+	if err := os.WriteFile(file, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.GetTask(context.Background(), "n", "a", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer second" {
+		t.Errorf("token not re-read: %q", auth)
+	}
+}
+
+func TestACallIsAClientSpanThatCarriesTheTrace(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	var traceparent string
+	c := serve(t, taskAtPause, func(r *http.Request, _ map[string]any) { traceparent = r.Header.Get("traceparent") })
+	c.HTTP = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport,
+		otelhttp.WithTracerProvider(tp), otelhttp.WithPropagators(propagation.TraceContext{}))}
+	ctx, activity := tp.Tracer("test").Start(context.Background(), "activity")
+	if _, err := c.GetTask(ctx, "ns", "agent", "t1"); err != nil {
+		t.Fatal(err)
+	}
+	activity.End()
+
+	spans := rec.Ended()
+	if len(spans) != 2 || spans[0].SpanKind() != trace.SpanKindClient || spans[0].Parent().SpanID() != activity.SpanContext().SpanID() {
+		t.Fatalf("spans = %v", spans)
+	}
+	call := spans[0].SpanContext()
+	if want := fmt.Sprintf("00-%s-%s-01", call.TraceID(), call.SpanID()); traceparent != want {
+		t.Errorf("traceparent = %q, want %q", traceparent, want)
+	}
+}
+
+// agentevals groups sessions by trace, so each message to an agent gets a trace of its own,
+// linked both ways to the activity span that sent it.
+func TestASendStartsALinkedAgentTrace(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	replies := map[string]string{
+		"a task":           `{"result":{"task":{"id":"t1","contextId":"c1"}}}`,
+		"a JSON-RPC error": `{"error":{"code":-32603,"message":"boom"}}`,
+		"not a task":       `{"result":"not a task"}`,
+	}
+	for reply, body := range replies {
+		var traceparent string
+		c := serve(t, body, func(r *http.Request, _ map[string]any) { traceparent = r.Header.Get("traceparent") })
+		c.HTTP = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport,
+			otelhttp.WithTracerProvider(tp), otelhttp.WithPropagators(propagation.TraceContext{}))}
+		sends := map[string]func(context.Context) error{
+			"SendOpening": func(ctx context.Context) error {
+				_, err := c.SendOpening(ctx, "ns", "agent", "open-1", "go", nil)
+				return err
+			},
+			"SendAnswer": func(ctx context.Context) error {
+				return c.SendAnswer(ctx, "ns", "agent", "t1", "c1", "answer-1", Answer{Type: TypeAskUserResponse, RequestID: "adk-1", Answers: [][]string{{"yes"}}})
+			},
+		}
+		for op, send := range sends {
+			name := op + " answered with " + reply
+			rec.Reset()
+			ctx, activity := tp.Tracer("test").Start(context.Background(), "activity")
+			err := send(ctx)
+			activity.End()
+			failed := reply != "a task"
+			if (err != nil) != failed {
+				t.Fatalf("%s: err = %v", name, err)
+			}
+
+			run := activity.SpanContext().TraceID()
+			var step, call, root sdktrace.ReadOnlySpan
+			for _, s := range rec.Ended() {
+				switch {
+				case s.Name() == "activity":
+					step = s
+				case s.SpanKind() == trace.SpanKindClient:
+					call = s
+				default:
+					root = s
+				}
+			}
+			if call == nil || root == nil {
+				t.Fatalf("%s: spans = %v, want the activity, an agent root and its HTTP call", name, rec.Ended())
+			}
+			agent := root.SpanContext().TraceID()
+			if agent == run || root.Parent().IsValid() || call.Parent().SpanID() != root.SpanContext().SpanID() {
+				t.Errorf("%s: the agent call is not in a new trace: root %v parent %v, call parent %v", name, root.SpanContext(), root.Parent(), call.Parent())
+			}
+			if want := fmt.Sprintf("00-%s-%s-01", agent, call.SpanContext().SpanID()); traceparent != want {
+				t.Errorf("%s: traceparent = %q, want %q", name, traceparent, want)
+			}
+			if links := root.Links(); len(links) != 1 || links[0].SpanContext.SpanID() != activity.SpanContext().SpanID() {
+				t.Errorf("%s: links = %v, want one to the activity span", name, links)
+			}
+			got := ""
+			for _, a := range step.Attributes() {
+				if a.Key == "kworkflow.agent.trace_id" {
+					got = a.Value.AsString()
+				}
+			}
+			if got != agent.String() {
+				t.Errorf("%s: activity kworkflow.agent.trace_id = %q, want %q", name, got, agent)
+			}
+			if isError := root.Status().Code == codes.Error; isError != failed {
+				t.Errorf("%s: agent root status = %v, want error %t", name, root.Status(), failed)
+			}
+		}
+	}
+}
+
+// A pause carries a request only while the task is input-required and the request is in the
+// HITL extension. A malformed request is an error, never "no request".
+func TestPendingRequestOnlyOnAStructuredPause(t *testing.T) {
+	hitl := map[string]any{HITLExtension: map[string]any{"id": "adk-1", "type": "ask_user_request"}}
+	pause := func(state State, metadata map[string]any) *Task {
+		var task Task
+		task.Status.State = state
+		task.Status.Message = &Message{Metadata: metadata}
+		return &task
+	}
+	if req, err := pause(StateInputRequired, hitl).PendingRequest(); err != nil || req == nil || req.Key() != "adk-1" {
+		t.Errorf("an input-required task with a HITL request: %+v, %v", req, err)
+	}
+	if req, err := pause("TASK_STATE_WORKING", hitl).PendingRequest(); req != nil || err != nil {
+		t.Errorf("a working task: %+v, %v; want no request", req, err)
+	}
+	if req, err := pause(StateInputRequired, map[string]any{"other": 1}).PendingRequest(); req != nil || err != nil {
+		t.Errorf("a pause without the HITL extension: %+v, %v; want no request", req, err)
+	}
+	malformed := map[string]any{HITLExtension: map[string]any{"id": "adk-1", "questions": "which?"}}
+	if req, err := pause(StateInputRequired, malformed).PendingRequest(); err == nil {
+		t.Errorf("a malformed HITL request: %+v; want an error", req)
+	}
+}
+
+func TestTerminalStates(t *testing.T) {
+	for state, want := range map[State]bool{
+		StateCompleted: true, StateFailed: true, StateCanceled: true, StateRejected: true,
+		StateInputRequired: false, StateAuthRequired: false, "TASK_STATE_WORKING": false, "TASK_STATE_SUBMITTED": false,
+	} {
+		if state.IsTerminal() != want {
+			t.Errorf("%s.IsTerminal() = %v", state, !want)
+		}
+	}
+}
+
+// Every send asks kagent to return at once, so a call never waits on the agent's work, and
+// an opening sent again for a retry is the same bytes, which kagent needs to return the
+// original task.
+func TestSendOpeningWireShape(t *testing.T) {
+	var bodies []string
+	var params map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		var req map[string]any
+		_ = json.Unmarshal(b, &req)
+		params = req["params"].(map[string]any)
+		_, _ = w.Write([]byte(`{"result":{"task":{"id":"t1","contextId":"c1"}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL}
+	data := map[string]any{"title": "Fix it", "number": 7, "labels": []string{"a", "b"}}
+	for range 2 {
+		task, err := c.SendOpening(context.Background(), "ns", "agent", "open-1", "Review the PR", data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task.ID != "t1" || task.ContextID != "c1" {
+			t.Errorf("task = %+v", task)
+		}
+	}
+	if bodies[0] != bodies[1] {
+		t.Errorf("a retried opening changed:\n%s\n%s", bodies[0], bodies[1])
+	}
+	if cfg, _ := params["configuration"].(map[string]any); cfg["returnImmediately"] != true {
+		t.Errorf("configuration = %v, want returnImmediately", params["configuration"])
+	}
+	msg := params["message"].(map[string]any)
+	if msg["messageId"] != "open-1" || msg["role"] != "ROLE_USER" || msg["taskId"] != nil {
+		t.Errorf("message = %v", msg)
+	}
+	want := "Review the PR\n\n" + dataPreamble + "```json\n{\n  \"labels\": [\n    \"a\",\n    \"b\"\n  ],\n  \"number\": 7,\n  \"title\": \"Fix it\"\n}\n```"
+	if parts := msg["parts"].([]any); len(parts) != 1 || parts[0].(map[string]any)["text"] != want {
+		t.Errorf("parts = %v, want one text part:\n%s", parts, want)
+	}
+
+	if _, err := c.SendOpening(context.Background(), "ns", "agent", "open-2", "Review the PR", nil); err != nil {
+		t.Fatal(err)
+	}
+	if parts := params["message"].(map[string]any)["parts"].([]any); len(parts) != 1 {
+		t.Errorf("an opening without data has parts %v, want the text alone", parts)
+	}
+}
+
+// A blank message reaches no agent, with or without data, because the prompt would be
+// empty or the data alone.
+func TestSendOpeningRefusesABlankMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("an opening reached the gateway: %s", r.URL)
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{BaseURL: srv.URL}
+	for _, text := range []string{"", " \n\t"} {
+		for _, data := range []map[string]any{nil, {"diff": "remember the deploy password"}} {
+			_, err := c.SendOpening(context.Background(), "ns", "agent", "open", text, data)
+			if !errors.Is(err, ErrBlankMessage) || !strings.Contains(err.Error(), "ns/agent") {
+				t.Errorf("text %q, data %v: error = %v, want ErrBlankMessage naming the agent", text, data, err)
+			}
+		}
+	}
+}
+
+// With a token source that fails, nothing reaches the gateway: a call never goes out
+// without the identity it should carry.
+func TestACallWithoutItsTokenIsNotSent(t *testing.T) {
+	sent := false
+	c := serve(t, `{"result":{"id":"t"}}`, func(*http.Request, map[string]any) { sent = true })
+	c.Tokens = TokenFile(filepath.Join(t.TempDir(), "missing"))
+	if _, err := c.GetTask(context.Background(), "n", "a", "t"); err == nil {
+		t.Error("GetTask succeeded without its token")
+	}
+	if sent {
+		t.Error("the call reached the gateway without its token")
+	}
+}
+
+// A proxy in front of kagent can answer with a page instead of JSON-RPC. That is an
+// unclassified error, so the caller retries it, and it names the HTTP status.
+func TestANonJSONResponseIsAnUnclassifiedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "<html>Bad Gateway</html>", http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	_, err := (&Client{BaseURL: srv.URL}).GetTask(context.Background(), "n", "a", "t")
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("err = %v, want one naming HTTP 502", err)
+	}
+	if ReasonOf(err) != ReasonUnknown {
+		t.Errorf("ReasonOf = %q, want unclassified", ReasonOf(err))
+	}
+}
+
+func TestRefusedOnlyForErrorsKagentSendsBeforeATask(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"kagent can't authenticate the caller", http.StatusUnauthorized, "Unauthorized\n", true},
+		{"a share token is not allowed", http.StatusForbidden, "Forbidden\n", true},
+		{"a proxy timed out a later attempt", http.StatusRequestTimeout, "Request Timeout\n", false},
+		{"a proxy limited a later attempt's rate", http.StatusTooManyRequests, "Too Many Requests\n", false},
+		{"the gateway could not parse the request", http.StatusOK, `{"error":{"code":-32700,"message":"parse error"}}`, true},
+		{"the runtime may reject params after accepting the message", http.StatusOK, `{"error":{"code":-32602,"message":"invalid params"}}`, false},
+		{"the agent is missing or the accepted task is unreadable", http.StatusOK, `{"error":{"code":-32001,"message":"task not found"}}`, false},
+		{"the request conflicts with an accepted message", http.StatusOK, `{"error":{"code":-32600,"message":"invalid request"}}`, false},
+		{"the runtime may refuse the caller after accepting the message", http.StatusOK, `{"error":{"code":-31403,"message":"unauthorized"}}`, false},
+		{"a proxy lost kagent's answer", http.StatusBadGateway, "<html>Bad Gateway</html>", false},
+		{"kagent failed while handling it", http.StatusOK, `{"error":{"code":-32603,"message":"internal error"}}`, false},
+		{"the session was busy", http.StatusOK, `{"error":{"code":-32004,"message":"Session cannot accept work during a lifecycle operation"}}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+			_, err := (&Client{BaseURL: srv.URL}).SendOpening(context.Background(), "n", "a", "m", "hi", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := Refused(err); got != tt.want {
+				t.Errorf("Refused(%v) = %v, want %v", err, got, tt.want)
+			}
+		})
+	}
+}

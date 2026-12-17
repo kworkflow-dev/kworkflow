@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow Inbox</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #2563eb; --bad: #b91c1c; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; } h2 { font-size: 15px; margin-top: 28px; color: var(--muted); }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 10px 0; }
+  .meta, .empty { color: var(--muted); font-size: 13px; } .title { font-weight: 600; }
+  label { display: block; margin: 4px 0; } button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); } input[type=password], input[type=text] { font: inherit; padding: 6px; width: 100%; box-sizing: border-box; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: isolate; font-size: 13px; } .error { color: var(--bad); } td, th { padding: 2px 10px 2px 0; text-align: left; font-size: 13px; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Workflow Inbox</h1>
+<div id="login" class="card">
+  <label for="token">Access token</label>
+  <input id="token" type="password" autocomplete="off">
+  <button class="primary" id="signin">Sign in</button>
+</div>
+<div id="error" class="error" role="alert"></div>
+<div id="app" hidden>
+  <div class="meta" id="who"></div>
+  <h2>Waiting for you</h2>
+  <div id="tasks"></div>
+  <h2>Running runs, and runs finished in the last 24 hours</h2>
+  <div id="runs-error" class="error" role="alert"></div>
+  <table><tbody id="runs"></tbody></table>
+  <div id="runs-cut" class="meta"></div>
+</div>
+<script>
+let token = '';
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+
+async function api(path, options = {}) {
+  const res = await fetch(path, { ...options, headers: { Authorization: 'Bearer ' + token } });
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+
+function questionFields(task, form) {
+  (task.questions || []).forEach((q, i) => {
+    form.append(el('div', { className: 'title', textContent: q.question }));
+    const choices = q.choices || [];
+    if (choices.length) {
+      choices.forEach(c => form.append(el('label', {}, el('input', {
+        type: q.multiple ? 'checkbox' : 'radio', name: 'q' + i, value: c }), ' ' + c)));
+    } else {
+      form.append(el('input', { type: 'text', name: 'q' + i, 'aria-label': q.question }));
+    }
+  });
+}
+
+function answers(task, form) {
+  return (task.questions || []).map((_, i) =>
+    [...form.querySelectorAll(`[name=q${i}]`)]
+      .filter(n => n.type === 'text' ? n.value.trim() : n.checked)
+      .map(n => n.value.trim()));
+}
+
+// yamlish lays out a tool's arguments like YAML, with each line of a multi-line string on its own line.
+function yamlish(v, pad = '') {
+  if (Array.isArray(v)) return v.length ? v.map(x => `\n${pad}- ${yamlish(x, pad + '  ').trimStart()}`).join('') : ' []';
+  if (v && typeof v === 'object') {
+    const keys = Object.keys(v);
+    return keys.length ? keys.map(k => `\n${pad}${/^[\w./-]+$/.test(k) ? k : JSON.stringify(k)}:${yamlish(v[k], pad + '  ')}`).join('') : ' {}';
+  }
+  if (typeof v === 'string' && v.includes('\n')) return ' |' + v.split('\n').map(l => `\n${pad}${l}`).join('');
+  return ' ' + JSON.stringify(v);
+}
+
+// shown falls back to JSON for arguments nested too deep for yamlish's recursion, so one
+// such task can't empty the list.
+function shown(args) {
+  try { return yamlish(args); } catch { return '\n' + JSON.stringify(args, null, 2); }
+}
+
+// visible writes each Unicode format character, such as a right-to-left override, as <U+XXXX>.
+const visible = s => s.replace(/\p{Cf}/gu, c => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`);
+
+function renderTask(task) {
+  const form = el('form');
+  const card = el('div', { className: 'card' },
+    el('div', { className: 'title', textContent: task.title }),
+    el('div', { className: 'meta', textContent:
+      `${task.namespace}/${task.workflow} · step ${task.step}` +
+      (task.item !== undefined ? ` · item ${task.item}` : '') +
+      (task.deadlineAt ? ` · due ${new Date(task.deadlineAt).toLocaleString()}` : '') }),
+    form);
+  const send = async body => {
+    try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); $('error').textContent = ''; }
+    catch (e) { $('error').textContent = e.message; }
+    refresh();
+  };
+  form.onsubmit = e => e.preventDefault();
+  if (task.kind === 'question') {
+    questionFields(task, form);
+    form.append(el('button', { className: 'primary', textContent: 'Send answer', onclick: () => send({ answers: answers(task, form) }) }));
+  } else {
+    (task.tools || []).forEach(t => form.append(el('pre', { textContent: visible(t.name + shown(t.args ?? {})) })));
+    const reason = el('input', { type: 'text', placeholder: 'Reason (optional)', 'aria-label': 'Reason' });
+    form.append(reason,
+      el('button', { className: 'primary', textContent: 'Approve', onclick: () => send({ approved: true, reason: reason.value }) }),
+      el('button', { textContent: 'Reject', onclick: () => send({ approved: false, reason: reason.value }) }));
+  }
+  return card;
+}
+
+let lastTasks = '';
+async function refresh() {
+  try {
+    const data = await api('/v1/tasks');
+    $('who').textContent = 'Signed in as ' + data.user.user;
+    // Leave the forms alone unless the list changed, so polling can't clear a half-typed answer.
+    const snapshot = JSON.stringify(data.tasks);
+    if (snapshot !== lastTasks) {
+      lastTasks = snapshot;
+      $('tasks').replaceChildren(...(data.tasks.length ? data.tasks.map(renderTask) : [el('div', { className: 'empty', textContent: 'Nothing is waiting for you.' })]));
+    }
+    $('error').textContent = '';
+  } catch (e) { $('error').textContent = e.message; }
+}
+
+async function refreshRuns() {
+  try {
+    const runs = await api('/v1/runs');
+    $('runs').replaceChildren(...runs.runs.map(r => el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.id }))));
+    $('runs-cut').textContent = runs.truncated ? 'More runs exist than this list shows.' : '';
+    $('runs-error').textContent = '';
+  } catch (e) { $('runs-error').textContent = e.message; }
+}
+
+$('signin').onclick = async () => {
+  token = $('token').value;
+  try { await api('/v1/tasks'); } catch (e) { $('error').textContent = e.message; return; }
+  $('error').textContent = '';
+  $('login').hidden = true; $('app').hidden = false;
+  refresh(); setInterval(refresh, 4000);
+  refreshRuns(); setInterval(refreshRuns, 30000);
+};
+</script>
+</body>
+</html>

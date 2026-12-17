@@ -1,0 +1,432 @@
+{
+  "branch_protection_configuration": [
+    {"webhook":"branch-protection-configuration-disabled","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"branch-protection-configuration-enabled","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]}
+  ],
+  "branch_protection_rule": [
+    {"webhook":"branch-protection-rule-created","required":["action","repository","rule","sender"],"properties":["action","enterprise","installation","organization","repository","rule","sender"]},
+    {"webhook":"branch-protection-rule-deleted","required":["action","repository","rule","sender"],"properties":["action","enterprise","installation","organization","repository","rule","sender"]},
+    {"webhook":"branch-protection-rule-edited","required":["action","repository","rule","sender"],"properties":["action","changes","enterprise","installation","organization","repository","rule","sender"]}
+  ],
+  "check_run": [
+    {"webhook":"check-run-completed","required":["check_run","repository","sender"],"properties":["action","check_run","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"check-run-created","required":["check_run","repository","sender"],"properties":["action","check_run","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"check-run-requested-action","required":["action","check_run","repository","sender"],"properties":["action","check_run","enterprise","installation","organization","repository","requested_action","sender"]},
+    {"webhook":"check-run-rerequested","required":["check_run","repository","sender"],"properties":["action","check_run","enterprise","installation","organization","repository","sender"]}
+  ],
+  "check_suite": [
+    {"webhook":"check-suite-completed","required":["action","check_suite","repository","sender"],"properties":["action","check_suite","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"check-suite-requested","required":["action","check_suite","repository","sender"],"properties":["action","check_suite","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"check-suite-rerequested","required":["action","check_suite","repository","sender"],"properties":["action","check_suite","enterprise","installation","organization","repository","sender"]}
+  ],
+  "code_scanning_alert": [
+    {"webhook":"code-scanning-alert-appeared-in-branch","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-closed-by-user","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-created","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-fixed","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-reopened","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-reopened-by-user","required":["action","alert","commit_oid","ref","repository","sender"],"properties":["action","alert","commit_oid","enterprise","installation","organization","ref","repository","sender"]},
+    {"webhook":"code-scanning-alert-updated-assignment","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]}
+  ],
+  "commit_comment": [
+    {"webhook":"commit-comment-created","required":["action","comment","repository","sender"],"properties":["action","comment","enterprise","installation","organization","repository","sender"]}
+  ],
+  "create": [
+    {"webhook":"create","required":["description","master_branch","pusher_type","ref","ref_type","repository","sender"],"properties":["description","enterprise","installation","master_branch","organization","pusher_type","ref","ref_type","repository","sender"]}
+  ],
+  "custom-property-values": [
+    {"webhook":"custom-property-values-updated","required":["action","new_property_values","old_property_values","organization","repository"],"properties":["action","enterprise","installation","new_property_values","old_property_values","organization","repository","sender"]}
+  ],
+  "custom_property": [
+    {"webhook":"custom-property-created","required":["action","definition"],"properties":["action","definition","enterprise","installation","organization","sender"]},
+    {"webhook":"custom-property-deleted","required":["action","definition"],"properties":["action","definition","enterprise","installation","organization","sender"]},
+    {"webhook":"custom-property-promoted-to-enterprise","required":["action","definition"],"properties":["action","definition","enterprise","installation","organization","sender"]},
+    {"webhook":"custom-property-updated","required":["action","definition"],"properties":["action","definition","enterprise","installation","organization","sender"]}
+  ],
+  "delete": [
+    {"webhook":"delete","required":["pusher_type","ref","ref_type","repository","sender"],"properties":["enterprise","installation","organization","pusher_type","ref","ref_type","repository","sender"]}
+  ],
+  "dependabot_alert": [
+    {"webhook":"dependabot-alert-assignees-changed","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-auto-dismissed","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-auto-reopened","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-created","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-dismissed","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-fixed","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-reintroduced","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-reopened","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"dependabot-alert-withdrawn","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]}
+  ],
+  "deploy_key": [
+    {"webhook":"deploy-key-created","required":["action","key","repository","sender"],"properties":["action","enterprise","installation","key","organization","repository","sender"]},
+    {"webhook":"deploy-key-deleted","required":["action","key","repository","sender"],"properties":["action","enterprise","installation","key","organization","repository","sender"]}
+  ],
+  "deployment": [
+    {"webhook":"deployment-created","required":["action","deployment","repository","sender","workflow","workflow_run"],"properties":["action","deployment","enterprise","installation","organization","repository","sender","workflow","workflow_run"]}
+  ],
+  "deployment_protection_rule": [
+    {"webhook":"deployment-protection-rule-requested","required":[],"properties":["action","deployment","deployment_callback_url","environment","event","installation","organization","pull_requests","ref","repository","sender","sha"]}
+  ],
+  "deployment_review": [
+    {"webhook":"deployment-review-approved","required":["action","organization","repository","sender","since","workflow_run"],"properties":["action","approver","comment","enterprise","installation","organization","repository","reviewers","sender","since","workflow_job_run","workflow_job_runs","workflow_run"]},
+    {"webhook":"deployment-review-rejected","required":["action","organization","repository","sender","since","workflow_run"],"properties":["action","approver","comment","enterprise","installation","organization","repository","reviewers","sender","since","workflow_job_run","workflow_job_runs","workflow_run"]},
+    {"webhook":"deployment-review-requested","required":["action","environment","organization","repository","requestor","reviewers","sender","since","workflow_job_run","workflow_run"],"properties":["action","enterprise","environment","installation","organization","repository","requestor","reviewers","sender","since","workflow_job_run","workflow_run"]}
+  ],
+  "deployment_status": [
+    {"webhook":"deployment-status-created","required":["action","deployment","deployment_status","repository","sender"],"properties":["action","check_run","deployment","deployment_status","enterprise","installation","organization","repository","sender","workflow","workflow_run"]}
+  ],
+  "discussion": [
+    {"webhook":"discussion-answered","required":["action","answer","discussion","repository","sender"],"properties":["action","answer","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-category-changed","required":["action","changes","discussion","repository","sender"],"properties":["action","changes","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-closed","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-created","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-deleted","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-edited","required":["action","discussion","repository","sender"],"properties":["action","changes","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-labeled","required":["action","discussion","label","repository","sender"],"properties":["action","discussion","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"discussion-locked","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-pinned","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-reopened","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-transferred","required":["action","changes","discussion","repository","sender"],"properties":["action","changes","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-unanswered","required":["action","discussion","old_answer","repository"],"properties":["action","discussion","old_answer","organization","repository","sender"]},
+    {"webhook":"discussion-unlabeled","required":["action","discussion","label","repository","sender"],"properties":["action","discussion","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"discussion-unlocked","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-unpinned","required":["action","discussion","repository","sender"],"properties":["action","discussion","enterprise","installation","organization","repository","sender"]}
+  ],
+  "discussion_comment": [
+    {"webhook":"discussion-comment-created","required":["action","comment","discussion","repository","sender"],"properties":["action","comment","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-comment-deleted","required":["action","comment","discussion","repository","sender"],"properties":["action","comment","discussion","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"discussion-comment-edited","required":["action","changes","comment","discussion","repository","sender"],"properties":["action","changes","comment","discussion","enterprise","installation","organization","repository","sender"]}
+  ],
+  "fork": [
+    {"webhook":"fork","required":["forkee","repository","sender"],"properties":["enterprise","forkee","installation","organization","repository","sender"]}
+  ],
+  "github_app_authorization": [
+    {"webhook":"github-app-authorization-revoked","required":["action","sender"],"properties":["action","sender"]}
+  ],
+  "gollum": [
+    {"webhook":"gollum","required":["pages","repository","sender"],"properties":["enterprise","installation","organization","pages","repository","sender"]}
+  ],
+  "installation": [
+    {"webhook":"installation-created","required":["action","installation","sender"],"properties":["action","enterprise","installation","organization","repositories","repository","requester","sender"]},
+    {"webhook":"installation-deleted","required":["action","installation","sender"],"properties":["action","enterprise","installation","organization","repositories","repository","requester","sender"]},
+    {"webhook":"installation-new-permissions-accepted","required":["action","installation","sender"],"properties":["action","enterprise","installation","organization","repositories","repository","requester","sender"]},
+    {"webhook":"installation-suspend","required":["action","installation","sender"],"properties":["action","enterprise","installation","organization","repositories","repository","requester","sender"]},
+    {"webhook":"installation-unsuspend","required":["action","installation","sender"],"properties":["action","enterprise","installation","organization","repositories","repository","requester","sender"]}
+  ],
+  "installation_repositories": [
+    {"webhook":"installation-repositories-added","required":["action","installation","repositories_added","repositories_removed","repository_selection","requester","sender"],"properties":["action","enterprise","installation","organization","repositories_added","repositories_removed","repository","repository_selection","requester","sender"]},
+    {"webhook":"installation-repositories-removed","required":["action","installation","repositories_added","repositories_removed","repository_selection","requester","sender"],"properties":["action","enterprise","installation","organization","repositories_added","repositories_removed","repository","repository_selection","requester","sender"]}
+  ],
+  "installation_target": [
+    {"webhook":"installation-target-renamed","required":["account","action","changes","installation","target_type"],"properties":["account","action","changes","enterprise","installation","organization","repository","sender","target_type"]}
+  ],
+  "issue-dependencies": [
+    {"webhook":"issue-dependencies-blocked-by-added","required":["action","organization","repository","sender"],"properties":["action","blocked_issue","blocked_issue_id","blocking_issue","blocking_issue_id","blocking_issue_repo","installation","organization","repository","sender"]},
+    {"webhook":"issue-dependencies-blocked-by-removed","required":["action","organization","repository","sender"],"properties":["action","blocked_issue","blocked_issue_id","blocking_issue","blocking_issue_id","blocking_issue_repo","installation","organization","repository","sender"]},
+    {"webhook":"issue-dependencies-blocking-added","required":["action","organization","repository","sender"],"properties":["action","blocked_issue","blocked_issue_id","blocked_issue_repo","blocking_issue","blocking_issue_id","installation","organization","repository","sender"]},
+    {"webhook":"issue-dependencies-blocking-removed","required":["action","organization","repository","sender"],"properties":["action","blocked_issue","blocked_issue_id","blocked_issue_repo","blocking_issue","blocking_issue_id","installation","organization","repository","sender"]}
+  ],
+  "issue-relates-to": [
+    {"webhook":"issue-relates-to-added","required":["action","organization","repository","sender"],"properties":["action","installation","issue","issue_id","organization","related_issue","related_issue_id","repository","sender"]},
+    {"webhook":"issue-relates-to-removed","required":["action","organization","repository","sender"],"properties":["action","installation","issue","issue_id","organization","related_issue","related_issue_id","repository","sender"]}
+  ],
+  "issue_comment": [
+    {"webhook":"issue-comment-created","required":["action","comment","issue","repository","sender"],"properties":["action","comment","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issue-comment-deleted","required":["action","comment","issue","repository","sender"],"properties":["action","comment","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issue-comment-edited","required":["action","changes","comment","issue","repository","sender"],"properties":["action","changes","comment","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issue-comment-pinned","required":["action","comment","issue","repository","sender"],"properties":["action","comment","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issue-comment-unpinned","required":["action","comment","issue","repository","sender"],"properties":["action","comment","enterprise","installation","issue","organization","repository","sender"]}
+  ],
+  "issues": [
+    {"webhook":"issues-assigned","required":["action","issue","repository","sender"],"properties":["action","assignee","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-closed","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-deleted","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-demilestoned","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","milestone","organization","repository","sender"]},
+    {"webhook":"issues-edited","required":["action","changes","issue","repository","sender"],"properties":["action","changes","enterprise","installation","issue","label","organization","repository","sender"]},
+    {"webhook":"issues-field-added","required":["action","issue","issue_field","repository","sender"],"properties":["action","changes","enterprise","installation","issue","issue_field","issue_field_value","organization","repository","sender"]},
+    {"webhook":"issues-field-removed","required":["action","issue","issue_field","repository","sender"],"properties":["action","enterprise","installation","issue","issue_field","issue_field_value","organization","repository","sender"]},
+    {"webhook":"issues-labeled","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","label","organization","repository","sender"]},
+    {"webhook":"issues-locked","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-milestoned","required":["action","issue","milestone","repository","sender"],"properties":["action","enterprise","installation","issue","milestone","organization","repository","sender"]},
+    {"webhook":"issues-opened","required":["action","issue","repository","sender"],"properties":["action","changes","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-pinned","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-reopened","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-status-changed","required":["action","changes","issue","repository","sender","status"],"properties":["action","changes","enterprise","installation","issue","organization","repository","sender","status"]},
+    {"webhook":"issues-transferred","required":["action","changes","issue","repository","sender"],"properties":["action","changes","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-typed","required":["action","issue","repository","sender","type"],"properties":["action","enterprise","installation","issue","organization","repository","sender","type"]},
+    {"webhook":"issues-unassigned","required":["action","issue","repository","sender"],"properties":["action","assignee","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-unlabeled","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","label","organization","repository","sender"]},
+    {"webhook":"issues-unlocked","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-unpinned","required":["action","issue","repository","sender"],"properties":["action","enterprise","installation","issue","organization","repository","sender"]},
+    {"webhook":"issues-untyped","required":["action","issue","repository","sender","type"],"properties":["action","enterprise","installation","issue","organization","repository","sender","type"]}
+  ],
+  "label": [
+    {"webhook":"label-archived","required":["action","label","repository","sender"],"properties":["action","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"label-created","required":["action","label","repository"],"properties":["action","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"label-deleted","required":["action","label","repository","sender"],"properties":["action","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"label-edited","required":["action","label","repository","sender"],"properties":["action","changes","enterprise","installation","label","organization","repository","sender"]},
+    {"webhook":"label-unarchived","required":["action","label","repository","sender"],"properties":["action","enterprise","installation","label","organization","repository","sender"]}
+  ],
+  "marketplace_purchase": [
+    {"webhook":"marketplace-purchase-cancelled","required":["action","effective_date","marketplace_purchase","sender"],"properties":["action","effective_date","enterprise","installation","marketplace_purchase","organization","previous_marketplace_purchase","repository","sender"]},
+    {"webhook":"marketplace-purchase-changed","required":["action","effective_date","marketplace_purchase","sender"],"properties":["action","effective_date","enterprise","installation","marketplace_purchase","organization","previous_marketplace_purchase","repository","sender"]},
+    {"webhook":"marketplace-purchase-pending-change","required":["action","effective_date","marketplace_purchase","sender"],"properties":["action","effective_date","enterprise","installation","marketplace_purchase","organization","previous_marketplace_purchase","repository","sender"]},
+    {"webhook":"marketplace-purchase-pending-change-cancelled","required":["action","effective_date","marketplace_purchase","sender"],"properties":["action","effective_date","enterprise","installation","marketplace_purchase","organization","previous_marketplace_purchase","repository","sender"]},
+    {"webhook":"marketplace-purchase-purchased","required":["action","effective_date","marketplace_purchase","sender"],"properties":["action","effective_date","enterprise","installation","marketplace_purchase","organization","previous_marketplace_purchase","repository","sender"]}
+  ],
+  "member": [
+    {"webhook":"member-added","required":["action","member","repository","sender"],"properties":["action","changes","enterprise","installation","member","organization","repository","sender"]},
+    {"webhook":"member-edited","required":["action","changes","member","repository","sender"],"properties":["action","changes","enterprise","installation","member","organization","repository","sender"]},
+    {"webhook":"member-removed","required":["action","member","repository","sender"],"properties":["action","enterprise","installation","member","organization","repository","sender"]}
+  ],
+  "membership": [
+    {"webhook":"membership-added","required":["action","member","organization","scope","sender","team"],"properties":["action","enterprise","installation","member","organization","repository","scope","sender","team"]},
+    {"webhook":"membership-removed","required":["action","member","organization","scope","sender","team"],"properties":["action","enterprise","installation","member","organization","repository","scope","sender","team"]}
+  ],
+  "merge_group": [
+    {"webhook":"merge-group-checks-requested","required":["action","merge_group"],"properties":["action","installation","merge_group","organization","repository","sender"]},
+    {"webhook":"merge-group-destroyed","required":["action","merge_group"],"properties":["action","installation","merge_group","organization","reason","repository","sender"]}
+  ],
+  "meta": [
+    {"webhook":"meta-deleted","required":["action","hook","hook_id"],"properties":["action","enterprise","hook","hook_id","installation","organization","repository","sender"]}
+  ],
+  "milestone": [
+    {"webhook":"milestone-closed","required":["action","milestone","repository","sender"],"properties":["action","enterprise","installation","milestone","organization","repository","sender"]},
+    {"webhook":"milestone-created","required":["action","milestone","repository","sender"],"properties":["action","enterprise","installation","milestone","organization","repository","sender"]},
+    {"webhook":"milestone-deleted","required":["action","milestone","repository","sender"],"properties":["action","enterprise","installation","milestone","organization","repository","sender"]},
+    {"webhook":"milestone-edited","required":["action","changes","milestone","repository","sender"],"properties":["action","changes","enterprise","installation","milestone","organization","repository","sender"]},
+    {"webhook":"milestone-opened","required":["action","milestone","repository","sender"],"properties":["action","enterprise","installation","milestone","organization","repository","sender"]}
+  ],
+  "org_block": [
+    {"webhook":"org-block-blocked","required":["action","blocked_user","organization","sender"],"properties":["action","blocked_user","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"org-block-unblocked","required":["action","blocked_user","organization","sender"],"properties":["action","blocked_user","enterprise","installation","organization","repository","sender"]}
+  ],
+  "organization": [
+    {"webhook":"organization-deleted","required":["action","organization","sender"],"properties":["action","enterprise","installation","membership","organization","repository","sender"]},
+    {"webhook":"organization-member-added","required":["action","membership","organization","sender"],"properties":["action","enterprise","installation","membership","organization","repository","sender"]},
+    {"webhook":"organization-member-invited","required":["action","invitation","organization","sender"],"properties":["action","enterprise","installation","invitation","organization","repository","sender","user"]},
+    {"webhook":"organization-member-removed","required":["action","membership","organization","sender"],"properties":["action","enterprise","installation","membership","organization","repository","sender"]},
+    {"webhook":"organization-renamed","required":["action","organization","sender"],"properties":["action","changes","enterprise","installation","membership","organization","repository","sender"]}
+  ],
+  "package": [
+    {"webhook":"package-published","required":["action","package","sender"],"properties":["action","enterprise","installation","organization","package","repository","sender"]},
+    {"webhook":"package-updated","required":["action","package","repository","sender"],"properties":["action","enterprise","installation","organization","package","repository","sender"]}
+  ],
+  "page_build": [
+    {"webhook":"page-build","required":["build","id","repository","sender"],"properties":["build","enterprise","id","installation","organization","repository","sender"]}
+  ],
+  "personal_access_token_request": [
+    {"webhook":"personal-access-token-request-approved","required":["action","installation","organization","personal_access_token_request","sender"],"properties":["action","enterprise","installation","organization","personal_access_token_request","sender"]},
+    {"webhook":"personal-access-token-request-cancelled","required":["action","installation","organization","personal_access_token_request","sender"],"properties":["action","enterprise","installation","organization","personal_access_token_request","sender"]},
+    {"webhook":"personal-access-token-request-created","required":["action","organization","personal_access_token_request","sender"],"properties":["action","enterprise","installation","organization","personal_access_token_request","sender"]},
+    {"webhook":"personal-access-token-request-denied","required":["action","installation","organization","personal_access_token_request","sender"],"properties":["action","enterprise","installation","organization","personal_access_token_request","sender"]}
+  ],
+  "ping": [
+    {"webhook":"ping","required":[],"properties":["hook","hook_id","organization","repository","sender","zen"]}
+  ],
+  "project": [
+    {"webhook":"project-closed","required":["action","project","sender"],"properties":["action","enterprise","installation","organization","project","repository","sender"]},
+    {"webhook":"project-created","required":["action","project","sender"],"properties":["action","enterprise","installation","organization","project","repository","sender"]},
+    {"webhook":"project-deleted","required":["action","project"],"properties":["action","enterprise","installation","organization","project","repository","sender"]},
+    {"webhook":"project-edited","required":["action","project"],"properties":["action","changes","enterprise","installation","organization","project","repository","sender"]},
+    {"webhook":"project-reopened","required":["action","project","sender"],"properties":["action","enterprise","installation","organization","project","repository","sender"]}
+  ],
+  "project_card": [
+    {"webhook":"project-card-converted","required":["action","changes","project_card","sender"],"properties":["action","changes","enterprise","installation","organization","project_card","repository","sender"]},
+    {"webhook":"project-card-created","required":["action","project_card","sender"],"properties":["action","enterprise","installation","organization","project_card","repository","sender"]},
+    {"webhook":"project-card-deleted","required":["action","project_card","sender"],"properties":["action","enterprise","installation","organization","project_card","repository","sender"]},
+    {"webhook":"project-card-edited","required":["action","changes","project_card","sender"],"properties":["action","changes","enterprise","installation","organization","project_card","repository","sender"]},
+    {"webhook":"project-card-moved","required":["action","project_card","sender"],"properties":["action","changes","enterprise","installation","organization","project_card","repository","sender"]}
+  ],
+  "project_column": [
+    {"webhook":"project-column-created","required":["action","project_column"],"properties":["action","enterprise","installation","organization","project_column","repository","sender"]},
+    {"webhook":"project-column-deleted","required":["action","project_column"],"properties":["action","enterprise","installation","organization","project_column","repository","sender"]},
+    {"webhook":"project-column-edited","required":["action","changes","project_column"],"properties":["action","changes","enterprise","installation","organization","project_column","repository","sender"]},
+    {"webhook":"project-column-moved","required":["action","project_column","sender"],"properties":["action","enterprise","installation","organization","project_column","repository","sender"]}
+  ],
+  "projects_v2": [
+    {"webhook":"projects-v2-closed","required":["action","organization","projects_v2","sender"],"properties":["action","installation","organization","projects_v2","sender"]},
+    {"webhook":"projects-v2-created","required":["action","organization","projects_v2","sender"],"properties":["action","installation","organization","projects_v2","sender"]},
+    {"webhook":"projects-v2-deleted","required":["action","organization","projects_v2","sender"],"properties":["action","installation","organization","projects_v2","sender"]},
+    {"webhook":"projects-v2-edited","required":["action","changes","organization","projects_v2","sender"],"properties":["action","changes","installation","organization","projects_v2","sender"]},
+    {"webhook":"projects-v2-reopened","required":["action","organization","projects_v2","sender"],"properties":["action","installation","organization","projects_v2","sender"]}
+  ],
+  "projects_v2_item": [
+    {"webhook":"projects-v2-item-archived","required":["action","changes","organization","projects_v2_item","sender"],"properties":["action","changes","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-converted","required":["action","changes","organization","projects_v2_item","sender"],"properties":["action","changes","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-created","required":["action","organization","projects_v2_item","sender"],"properties":["action","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-deleted","required":["action","organization","projects_v2_item","sender"],"properties":["action","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-edited","required":["action","organization","projects_v2_item","sender"],"properties":["action","changes","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-reordered","required":["action","changes","organization","projects_v2_item","sender"],"properties":["action","changes","installation","organization","projects_v2_item","sender"]},
+    {"webhook":"projects-v2-item-restored","required":["action","changes","organization","projects_v2_item","sender"],"properties":["action","changes","installation","organization","projects_v2_item","sender"]}
+  ],
+  "projects_v2_status_update": [
+    {"webhook":"projects-v2-status-update-created","required":["action","organization","projects_v2_status_update","sender"],"properties":["action","installation","organization","projects_v2_status_update","sender"]},
+    {"webhook":"projects-v2-status-update-deleted","required":["action","organization","projects_v2_status_update","sender"],"properties":["action","installation","organization","projects_v2_status_update","sender"]},
+    {"webhook":"projects-v2-status-update-edited","required":["action","organization","projects_v2_status_update","sender"],"properties":["action","changes","installation","organization","projects_v2_status_update","sender"]}
+  ],
+  "public": [
+    {"webhook":"public","required":["repository","sender"],"properties":["enterprise","installation","organization","repository","sender"]}
+  ],
+  "pull_request": [
+    {"webhook":"pull-request-assigned","required":["action","assignee","number","pull_request","repository","sender"],"properties":["action","assignee","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-auto-merge-disabled","required":["action","number","pull_request","reason","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","reason","repository","sender"]},
+    {"webhook":"pull-request-auto-merge-enabled","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","reason","repository","sender"]},
+    {"webhook":"pull-request-closed","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-converted-to-draft","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-demilestoned","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","milestone","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-dequeued","required":["action","number","pull_request","reason","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","reason","repository","sender"]},
+    {"webhook":"pull-request-edited","required":["action","changes","number","pull_request","repository","sender"],"properties":["action","changes","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-enqueued","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-labeled","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","label","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-locked","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-milestoned","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","milestone","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-opened","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-ready-for-review","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-reopened","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-review-request-removed","required":["action","number","pull_request","repository","requested_reviewer","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","requested_reviewer","sender"]},
+    {"webhook":"pull-request-review-request-removed","required":["action","number","pull_request","repository","requested_team","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","requested_team","sender"]},
+    {"webhook":"pull-request-review-requested","required":["action","number","pull_request","repository","requested_reviewer","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","requested_reviewer","sender"]},
+    {"webhook":"pull-request-review-requested","required":["action","number","pull_request","repository","requested_team","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","requested_team","sender"]},
+    {"webhook":"pull-request-stacked","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender","stack"]},
+    {"webhook":"pull-request-synchronize","required":["action","after","before","number","pull_request","repository","sender"],"properties":["action","after","before","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-unassigned","required":["action","number","pull_request","repository","sender"],"properties":["action","assignee","enterprise","installation","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-unlabeled","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","label","number","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-unlocked","required":["action","number","pull_request","repository","sender"],"properties":["action","enterprise","installation","number","organization","pull_request","repository","sender"]}
+  ],
+  "pull_request_review": [
+    {"webhook":"pull-request-review-dismissed","required":["action","pull_request","repository","review","sender"],"properties":["action","enterprise","installation","organization","pull_request","repository","review","sender"]},
+    {"webhook":"pull-request-review-edited","required":["action","changes","pull_request","repository","review","sender"],"properties":["action","changes","enterprise","installation","organization","pull_request","repository","review","sender"]},
+    {"webhook":"pull-request-review-submitted","required":["action","pull_request","repository","review","sender"],"properties":["action","enterprise","installation","organization","pull_request","repository","review","sender"]}
+  ],
+  "pull_request_review_comment": [
+    {"webhook":"pull-request-review-comment-created","required":["action","comment","pull_request","repository","sender"],"properties":["action","comment","enterprise","installation","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-review-comment-deleted","required":["action","comment","pull_request","repository","sender"],"properties":["action","comment","enterprise","installation","organization","pull_request","repository","sender"]},
+    {"webhook":"pull-request-review-comment-edited","required":["action","changes","comment","pull_request","repository","sender"],"properties":["action","changes","comment","enterprise","installation","organization","pull_request","repository","sender"]}
+  ],
+  "pull_request_review_thread": [
+    {"webhook":"pull-request-review-thread-resolved","required":["action","pull_request","repository","thread"],"properties":["action","enterprise","installation","organization","pull_request","repository","sender","thread","updated_at"]},
+    {"webhook":"pull-request-review-thread-unresolved","required":["action","pull_request","repository","thread"],"properties":["action","enterprise","installation","organization","pull_request","repository","sender","thread","updated_at"]}
+  ],
+  "push": [
+    {"webhook":"push","required":["after","base_ref","before","commits","compare","created","deleted","forced","head_commit","pusher","ref","repository"],"properties":["after","base_ref","before","commits","compare","created","deleted","enterprise","forced","head_commit","installation","organization","pusher","ref","repository","sender"]}
+  ],
+  "registry_package": [
+    {"webhook":"registry-package-published","required":["action","registry_package","sender"],"properties":["action","enterprise","installation","organization","registry_package","repository","sender"]},
+    {"webhook":"registry-package-updated","required":["action","registry_package","sender"],"properties":["action","enterprise","installation","organization","registry_package","repository","sender"]}
+  ],
+  "release": [
+    {"webhook":"release-created","required":["action","release","repository","sender"],"properties":["action","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-deleted","required":["action","release","repository","sender"],"properties":["action","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-edited","required":["action","changes","release","repository"],"properties":["action","changes","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-prereleased","required":["action","release","repository"],"properties":["action","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-published","required":["action","release","repository"],"properties":["action","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-released","required":["action","release","repository"],"properties":["action","enterprise","installation","organization","release","repository","sender"]},
+    {"webhook":"release-unpublished","required":["action","release","repository"],"properties":["action","enterprise","installation","organization","release","repository","sender"]}
+  ],
+  "repository": [
+    {"webhook":"repository-archived","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-created","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-deleted","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-edited","required":["action","changes","repository","sender"],"properties":["action","changes","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-privatized","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-publicized","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-renamed","required":["action","changes","repository","sender"],"properties":["action","changes","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-transferred","required":["action","changes","repository","sender"],"properties":["action","changes","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-unarchived","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]}
+  ],
+  "repository_advisory": [
+    {"webhook":"repository-advisory-published","required":["action","repository","repository_advisory"],"properties":["action","enterprise","installation","organization","repository","repository_advisory","sender"]},
+    {"webhook":"repository-advisory-reported","required":["action","repository","repository_advisory"],"properties":["action","enterprise","installation","organization","repository","repository_advisory","sender"]}
+  ],
+  "repository_dispatch": [
+    {"webhook":"repository-dispatch-sample.collected","required":["action","branch","client_payload","installation","repository","sender"],"properties":["action","branch","client_payload","enterprise","installation","organization","repository","sender"]}
+  ],
+  "repository_import": [
+    {"webhook":"repository-import","required":["repository","sender","status"],"properties":["enterprise","installation","organization","repository","sender","status"]}
+  ],
+  "repository_ruleset": [
+    {"webhook":"repository-ruleset-created","required":["action","repository_ruleset","sender"],"properties":["action","enterprise","installation","organization","repository","repository_ruleset","sender"]},
+    {"webhook":"repository-ruleset-deleted","required":["action","repository_ruleset","sender"],"properties":["action","enterprise","installation","organization","repository","repository_ruleset","sender"]},
+    {"webhook":"repository-ruleset-edited","required":["action","repository_ruleset","sender"],"properties":["action","changes","enterprise","installation","organization","repository","repository_ruleset","sender"]}
+  ],
+  "repository_vulnerability_alert": [
+    {"webhook":"repository-vulnerability-alert-create","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-vulnerability-alert-dismiss","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-vulnerability-alert-reopen","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"repository-vulnerability-alert-resolve","required":["action","alert","repository","sender"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]}
+  ],
+  "secret_scanning_alert": [
+    {"webhook":"secret-scanning-alert-assigned","required":["action","alert","repository"],"properties":["action","alert","assignee","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-created","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-metadata-created","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-metadata-removed","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-publicly-leaked","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-reopened","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-resolved","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-unassigned","required":["action","alert","repository"],"properties":["action","alert","assignee","enterprise","installation","organization","repository","sender"]},
+    {"webhook":"secret-scanning-alert-validated","required":["action","alert","repository"],"properties":["action","alert","enterprise","installation","organization","repository","sender"]}
+  ],
+  "secret_scanning_alert_location": [
+    {"webhook":"secret-scanning-alert-location-created","required":["alert","location","repository","sender"],"properties":["action","alert","installation","location","organization","repository","sender"]}
+  ],
+  "secret_scanning_scan": [
+    {"webhook":"secret-scanning-scan-completed","required":["action","completed_at","source","started_at","type"],"properties":["action","completed_at","custom_pattern_name","custom_pattern_scope","enterprise","installation","organization","repository","secret_types","sender","source","started_at","type"]}
+  ],
+  "security_advisory": [
+    {"webhook":"security-advisory-published","required":["action","security_advisory"],"properties":["action","enterprise","installation","organization","repository","security_advisory","sender"]},
+    {"webhook":"security-advisory-updated","required":["action","security_advisory"],"properties":["action","enterprise","installation","organization","repository","security_advisory","sender"]},
+    {"webhook":"security-advisory-withdrawn","required":["action","security_advisory"],"properties":["action","enterprise","installation","organization","repository","security_advisory","sender"]}
+  ],
+  "security_and_analysis": [
+    {"webhook":"security-and-analysis","required":["changes","repository"],"properties":["changes","enterprise","installation","organization","repository","sender"]}
+  ],
+  "sponsorship": [
+    {"webhook":"sponsorship-cancelled","required":["action","sender","sponsorship"],"properties":["action","enterprise","installation","organization","repository","sender","sponsorship"]},
+    {"webhook":"sponsorship-created","required":["action","sender","sponsorship"],"properties":["action","enterprise","installation","organization","repository","sender","sponsorship"]},
+    {"webhook":"sponsorship-edited","required":["action","changes","sender","sponsorship"],"properties":["action","changes","enterprise","installation","organization","repository","sender","sponsorship"]},
+    {"webhook":"sponsorship-pending-cancellation","required":["action","sender","sponsorship"],"properties":["action","effective_date","enterprise","installation","organization","repository","sender","sponsorship"]},
+    {"webhook":"sponsorship-pending-tier-change","required":["action","changes","sender","sponsorship"],"properties":["action","changes","effective_date","enterprise","installation","organization","repository","sender","sponsorship"]},
+    {"webhook":"sponsorship-tier-changed","required":["action","changes","sender","sponsorship"],"properties":["action","changes","enterprise","installation","organization","repository","sender","sponsorship"]}
+  ],
+  "star": [
+    {"webhook":"star-created","required":["action","repository","sender","starred_at"],"properties":["action","enterprise","installation","organization","repository","sender","starred_at"]},
+    {"webhook":"star-deleted","required":["action","repository","sender","starred_at"],"properties":["action","enterprise","installation","organization","repository","sender","starred_at"]}
+  ],
+  "status": [
+    {"webhook":"status","required":["branches","commit","context","created_at","description","id","name","repository","sender","sha","state","target_url","updated_at"],"properties":["avatar_url","branches","commit","context","created_at","description","enterprise","id","installation","name","organization","repository","sender","sha","state","target_url","updated_at"]}
+  ],
+  "sub-issues": [
+    {"webhook":"sub-issues-parent-issue-added","required":["action","repository","sender","sub_issue","sub_issue_id"],"properties":["action","installation","organization","parent_issue","parent_issue_id","parent_issue_repo","repository","sender","sub_issue","sub_issue_id"]},
+    {"webhook":"sub-issues-parent-issue-removed","required":["action","repository","sender","sub_issue","sub_issue_id"],"properties":["action","installation","organization","parent_issue","parent_issue_id","parent_issue_repo","repository","sender","sub_issue","sub_issue_id"]},
+    {"webhook":"sub-issues-sub-issue-added","required":["action","parent_issue","parent_issue_id","repository","sender"],"properties":["action","installation","organization","parent_issue","parent_issue_id","repository","sender","sub_issue","sub_issue_id","sub_issue_repo"]},
+    {"webhook":"sub-issues-sub-issue-removed","required":["action","parent_issue","parent_issue_id","repository","sender"],"properties":["action","installation","organization","parent_issue","parent_issue_id","repository","sender","sub_issue","sub_issue_id","sub_issue_repo"]}
+  ],
+  "team": [
+    {"webhook":"team-added-to-repository","required":["action","organization","team"],"properties":["action","enterprise","installation","organization","repository","sender","team"]},
+    {"webhook":"team-created","required":["action","organization","sender","team"],"properties":["action","enterprise","installation","organization","repository","sender","team"]},
+    {"webhook":"team-deleted","required":["action","organization","team"],"properties":["action","enterprise","installation","organization","repository","sender","team"]},
+    {"webhook":"team-edited","required":["action","changes","organization","sender","team"],"properties":["action","changes","enterprise","installation","organization","repository","sender","team"]},
+    {"webhook":"team-removed-from-repository","required":["action","organization","sender","team"],"properties":["action","enterprise","installation","organization","repository","sender","team"]}
+  ],
+  "team_add": [
+    {"webhook":"team-add","required":["repository","sender","team"],"properties":["enterprise","installation","organization","repository","sender","team"]}
+  ],
+  "watch": [
+    {"webhook":"watch-started","required":["action","repository","sender"],"properties":["action","enterprise","installation","organization","repository","sender"]}
+  ],
+  "workflow_dispatch": [
+    {"webhook":"workflow-dispatch","required":["inputs","ref","repository","sender","workflow"],"properties":["enterprise","inputs","installation","organization","ref","repository","sender","workflow"]}
+  ],
+  "workflow_job": [
+    {"webhook":"workflow-job-completed","required":["action","repository","sender","workflow_job"],"properties":["action","deployment","enterprise","installation","organization","repository","sender","workflow_job"]},
+    {"webhook":"workflow-job-in-progress","required":["action","repository","sender","workflow_job"],"properties":["action","deployment","enterprise","installation","organization","repository","sender","workflow_job"]},
+    {"webhook":"workflow-job-queued","required":["action","repository","sender","workflow_job"],"properties":["action","deployment","enterprise","installation","organization","repository","sender","workflow_job"]},
+    {"webhook":"workflow-job-waiting","required":["action","repository","sender","workflow_job"],"properties":["action","deployment","enterprise","installation","organization","repository","sender","workflow_job"]}
+  ],
+  "workflow_run": [
+    {"webhook":"workflow-run-completed","required":["action","repository","sender","workflow","workflow_run"],"properties":["action","enterprise","installation","organization","repository","sender","workflow","workflow_run"]},
+    {"webhook":"workflow-run-in-progress","required":["action","repository","sender","workflow","workflow_run"],"properties":["action","enterprise","installation","organization","repository","sender","workflow","workflow_run"]},
+    {"webhook":"workflow-run-requested","required":["action","repository","sender","workflow","workflow_run"],"properties":["action","enterprise","installation","organization","repository","sender","workflow","workflow_run"]}
+  ]
+}

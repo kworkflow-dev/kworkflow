@@ -1,0 +1,72 @@
+# Fails only on HIGH and CRITICAL findings that have a fix, because each one has a next step:
+# a dependency or base image bump and a release. Unfixed findings and lower severities would
+# fail it on days with nothing to do.
+name: Scan the release image
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+  # workflow_dispatch and schedule run only from the default branch, so a pull request that
+  # changes this file runs it.
+  pull_request:
+    paths: [.github/workflows/image-scan.yaml]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  scan:
+    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    name: scan (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            image: ghcr.io/${{ github.repository }}
+          # Releases before the first that published the scorer have no scorer image, so its
+          # job checks the registry for the tag first.
+          - name: agentevals-scorer
+            image: ghcr.io/${{ github.repository }}/agentevals-scorer
+            optional: true
+    steps:
+      - name: Find the latest release's image
+        id: release
+        env:
+          IMAGE: ${{ matrix.image }}
+          OPTIONAL: ${{ matrix.optional }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(curl -sSf -H "Authorization: Bearer $TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -r .tag_name)
+          version=${tag#v}
+          if [ -n "$OPTIONAL" ]; then
+            repo=${IMAGE#ghcr.io/}
+            registry_token=$(curl -sSf --max-time 30 -u "$GITHUB_ACTOR:$TOKEN" \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -r .token)
+            code=$(curl -sS --max-time 30 -o manifest.json -w '%{http_code}' \
+              -H "Authorization: Bearer $registry_token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/$repo/manifests/$version")
+            if [ "$code" = 404 ] && jq -e 'any(.errors[]; .code == "MANIFEST_UNKNOWN" or .code == "NAME_UNKNOWN")' manifest.json > /dev/null; then
+              echo "::notice::Skipping $IMAGE: release $version didn't publish it."
+              exit 0
+            fi
+            if [ "$code" != 200 ]; then
+              cat manifest.json
+              exit 1
+            fi
+          fi
+          echo "image=$IMAGE:$version" >> "$GITHUB_OUTPUT"
+      - if: steps.release.outputs.image != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: v0.76.1
+          image-ref: ${{ steps.release.outputs.image }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

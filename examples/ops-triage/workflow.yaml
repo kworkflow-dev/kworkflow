@@ -1,0 +1,71 @@
+# A critical alert group from Alertmanager starts a run. The incident-manager agent triages
+# it, and the run then waits for the group to resolve, so its output records how the alert
+# ended. Nothing is changed and nothing is dispatched.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: alertmanager
+  namespace: kagent
+spec:
+  # No secretRef: Alertmanager sends a Kubernetes token for its own ServiceAccount.
+  webhook:
+    profile: alertmanager
+  correlation:
+    keys:
+      group: ${{ event.data.groupKey }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: ops-triage
+  namespace: kagent
+spec:
+  steps:
+    - name: triage
+      timeout: 30m
+      agent:
+        agentRef:
+          name: incident-manager
+        message: >-
+          An alert group is firing. Triage it and reply with the JSON object your
+          instructions describe.
+        # Alert labels and annotations can hold text from any workload, so they travel in
+        # data, apart from the prompt.
+        data:
+          commonLabels: ${{ input.commonLabels }}
+          alerts: ${{ input.alerts }}
+    - name: resolved
+      timeout: 24h
+      # The value reads only input, so the run subscribes when it starts, and a group
+      # that resolves during the triage still ends this step.
+      waitEvent:
+        sourceRef:
+          name: alertmanager
+        correlation:
+          key: group
+          value: ${{ input.group }}
+        filter: event.type == 'alertmanager.resolved'
+        onTimeout: continue
+  output:
+    # data is {} when the agent answers in prose, so fall back to the reply text.
+    triage: "${{ size(steps.triage.output.data) > 0 ? steps.triage.output.data : steps.triage.output.text }}"
+    resolved: ${{ steps.resolved.status != 'timed_out' }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: critical-alerts
+  namespace: kagent
+spec:
+  workflowRef:
+    name: ops-triage
+  sources:
+    - eventSourceRef:
+        name: alertmanager
+  filter: >-
+    event.type == 'alertmanager.firing' &&
+    has(event.data.commonLabels.severity) && event.data.commonLabels.severity == 'critical'
+  input:
+    group: ${{ event.data.groupKey }}
+    commonLabels: ${{ event.data.commonLabels }}
+    alerts: ${{ event.data.alerts }}

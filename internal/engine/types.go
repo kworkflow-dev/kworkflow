@@ -1,0 +1,351 @@
+// Package engine holds the Temporal workflows and activities. Nothing outside the
+// compiler output and this package knows how a run executes.
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/jayaras/kagent-workflows/internal/kagent"
+)
+
+// TaskQueue is the Temporal task queue for all workflows and activities.
+const TaskQueue = "kagent-workflows"
+
+// Workflow type names. Breaking changes get a new suffix, and old types stay registered
+// until no open run uses them.
+const (
+	RunWorkflowName       = "WorkflowRun_v1"
+	AgentStepWorkflowName = "AgentStep_v1"
+	HumanTaskWorkflowName = "HumanTask_v1"
+	DispatchWorkflowName  = "EventDispatch_v2"
+	// DispatchV1WorkflowName is the dispatch that copied the event and Definition into
+	// every target. It can go once no dispatch started before EventDispatch_v2 is open.
+	DispatchV1WorkflowName = "EventDispatch_v1"
+	MailboxWorkflowName    = "EventMailbox_v1"
+	LaneWorkflowName       = "RunLane_v1"
+)
+
+// RespondUpdate is the Temporal update a human task is answered with.
+const RespondUpdate = "respond"
+
+// StepStatus is how a step ended, as later steps see it in steps.<name>.status.
+type StepStatus string
+
+const (
+	StatusSucceeded StepStatus = "succeeded"
+	StatusSkipped   StepStatus = "skipped"
+	StatusRejected  StepStatus = "rejected"
+	StatusTimedOut  StepStatus = "timed_out"
+	// A step reads as failed or canceled only inside a parallel or forEach with
+	// onFailure: continue. Elsewhere its failure ends the run.
+	StatusFailed   StepStatus = "failed"
+	StatusCanceled StepStatus = "canceled"
+)
+
+// Human task kinds.
+const (
+	KindApproval     = "approval"
+	KindQuestion     = "question"
+	KindToolApproval = "tool_approval"
+)
+
+const (
+	ErrExpression     = "ExpressionError"
+	ErrStepFailed     = "StepFailed"
+	ErrAgentFailed    = "AgentFailed"
+	ErrSessionLost    = "SessionLost"
+	ErrSessionLocked  = "SessionLocked"
+	ErrTimedOut       = "StepTimedOut"
+	ErrNoPolicy       = "HumanInputNotConfigured"
+	ErrNested         = "NestedRequestUnsupported"
+	ErrUnanswerable   = "UnanswerablePause"
+	ErrRequestChanged = "RequestChanged"
+	ErrTaskEnded      = "TaskEnded"
+	ErrRejected       = "ApprovalRejected"
+	ErrHumanDeadline  = "HumanDeadlineExceeded"
+	ErrTooManyItems   = "TooManyItems"
+	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
+	// when the inbox can't tell whether a responder is that initiator.
+	ErrInitiatorUnmapped = "InitiatorUnmapped"
+)
+
+const ErrOpeningRefused = "OpeningRefused"
+
+// ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.
+const ErrForwardsToken = "AgentForwardsToken"
+
+var failures = map[string]struct {
+	retry  bool
+	status string
+}{
+	ErrAgentFailed:    {retry: true},
+	ErrSessionLost:    {retry: true},
+	ErrSessionLocked:  {retry: true},
+	ErrTaskEnded:      {retry: true},
+	ErrRequestChanged: {retry: true},
+	ErrOpeningRefused: {retry: true},
+	ErrTimedOut:       {retry: true, status: "timed_out"},
+	ErrHumanDeadline:  {status: "timed_out"},
+	ErrRejected:       {status: "rejected"},
+}
+
+// ErrorType is the type of the first application error in err's chain, or "".
+func ErrorType(err error) string {
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+		return app.Type()
+	}
+	return ""
+}
+
+// Response rejection types, built with rejection. They refuse one update and leave the
+// task open; the inbox maps them to HTTP statuses.
+const (
+	ErrIneligible      = "Ineligible"
+	ErrAlreadyDecided  = "AlreadyDecided"
+	ErrInvalidResponse = "InvalidResponse"
+	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
+	// trusts.
+	ErrUnsigned = "Unsigned"
+)
+
+// The systems the gateway verifies an initiator in, as RunInput.InitiatorSystem names them.
+const (
+	SystemGitHub     = "github"
+	SystemKubernetes = "kubernetes"
+)
+
+// RunInput starts a workflow run. It carries the whole definition, so history is the
+// revision pin: editing the CR can't change a run in progress.
+type RunInput struct {
+	Definition ir.Definition
+	Input      map[string]any
+	Event      map[string]any
+	Initiator  string
+	// InitiatorSystem is the system Initiator is a name in, such as github or kubernetes,
+	// when the gateway verified the name. It is empty when the sender chose the name.
+	// InitiatorUnmapped says someone sent the event but the inbox can't tell a responder
+	// is not them. Both are zero on a run nobody caused, and on runs from before they existed.
+	InitiatorSystem   string `json:",omitempty"`
+	InitiatorUnmapped bool   `json:",omitempty"`
+	// Lane is the workflow ID of the lane that started the run, which the run tells when it
+	// closes. It is empty on a run no lane started, and on every run from before lanes.
+	Lane string `json:",omitempty"`
+}
+
+// StepResult is what later steps see as steps.<name>.
+type StepResult struct {
+	Status StepStatus     `json:"status"`
+	Output map[string]any `json:"output"`
+}
+
+// RunResult is the outcome of a run.
+type RunResult struct {
+	Digest string                `json:"digest"`
+	Steps  map[string]StepResult `json:"steps"`
+	Output map[string]any        `json:"output,omitempty"`
+}
+
+// AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may
+// not pause for a human.
+type AgentStepInput struct {
+	Namespace string
+	Workflow  string
+	Step      string
+	Agent     string
+	Message   string
+	Data      map[string]any
+	Policy    *ir.Policy
+	Initiator string
+	// InitiatorSystem and InitiatorUnmapped are the run's.
+	InitiatorSystem   string `json:",omitempty"`
+	InitiatorUnmapped bool   `json:",omitempty"`
+	Timeout           time.Duration
+	// Item is the index of the forEach item the step runs for, and nil outside a forEach.
+	Item *int `json:",omitempty"`
+	// SessionIdleBudget is the definition's. It is zero in histories from before it existed.
+	SessionIdleBudget time.Duration `json:",omitempty"`
+}
+
+// AgentStepResult is a completed agent task.
+type AgentStepResult struct {
+	TaskID    string
+	ContextID string
+	Text      string
+}
+
+// TaskInput creates a human task.
+type TaskInput struct {
+	Namespace string
+	Workflow  string
+	Step      string
+	Kind      string
+	Title     string
+	Questions []kagent.Question
+	Tools     []kagent.Tool
+	Policy    ir.Policy
+	Deadline  time.Duration
+	// DeadlineAt is when the task times out, the time the inbox shows. It is zero in tasks
+	// started before it existed, which time out Deadline after they start.
+	DeadlineAt time.Time `json:",omitzero"`
+	Initiator  string
+	// InitiatorSystem and InitiatorUnmapped are the run's.
+	InitiatorSystem   string `json:",omitempty"`
+	InitiatorUnmapped bool   `json:",omitempty"`
+	// Item is the index of the forEach item the task is for, and nil outside a forEach.
+	Item *int `json:",omitempty"`
+}
+
+// Response is a human's submission, with identity set by the inbox after authentication.
+// A task refuses one without the inbox's signature, made by SignResponse.
+type Response struct {
+	Responder string   `json:"responder"`
+	Groups    []string `json:"groups,omitempty"`
+	// Accounts names the responder in other systems, by system, as the inbox knows them.
+	Accounts map[string]string `json:"accounts,omitempty"`
+	// Approved answers an approval or tool approval.
+	Approved bool `json:"approved"`
+	// Answers holds one list per question.
+	Answers [][]string `json:"answers,omitempty"`
+	Reason  string     `json:"reason,omitempty"`
+	// At is when the inbox received the response. A response counts only if At is before
+	// the deadline.
+	At time.Time `json:"at,omitzero"`
+	// Signature is the inbox's Ed25519 signature over the task's IDs and every other field.
+	Signature []byte `json:"signature,omitempty"`
+}
+
+// Decision is the single outcome of a human task.
+type Decision struct {
+	Responder string     `json:"responder,omitempty"`
+	Approved  bool       `json:"approved"`
+	Answers   [][]string `json:"answers,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+	TimedOut  bool       `json:"timedOut,omitempty"`
+	DecidedAt time.Time  `json:"decidedAt"`
+}
+
+// DispatchInput fans one accepted event out to its matched targets and its correlation
+// keys' mailboxes. Both are a snapshot from accept time, so a sender's retry can't change
+// what this event started. The event, its initiator and each Definition are here once,
+// and each target refers to them, so a target adds only its own Input and names. Event
+// also goes to each of Mailboxes with the source's Retention.
+type DispatchInput struct {
+	EventID string
+	Event   map[string]any `json:",omitempty"`
+	// Initiator, InitiatorSystem and InitiatorUnmapped are every run's, as in RunInput.
+	Initiator         string          `json:",omitempty"`
+	InitiatorSystem   string          `json:",omitempty"`
+	InitiatorUnmapped bool            `json:",omitempty"`
+	Definitions       []ir.Definition `json:",omitempty"`
+	Targets           []Target        `json:",omitempty"`
+	Retention         time.Duration   `json:",omitempty"`
+	Mailboxes         []MailboxKey    `json:",omitempty"`
+}
+
+// Target is one run to start, with its Definition's index in DispatchInput.Definitions.
+type Target struct {
+	Trigger    string
+	WorkflowID string
+	Definition int
+	Input      map[string]any
+	Lane       *Lane `json:",omitempty"`
+}
+
+// Add appends t, which runs def. Targets that run the same Definition share one copy.
+func (in *DispatchInput) Add(t Target, def ir.Definition) {
+	i := slices.IndexFunc(in.Definitions, func(d ir.Definition) bool {
+		return d.Namespace == def.Namespace && d.Name == def.Name && d.Digest == def.Digest && d.SessionIdleBudget == def.SessionIdleBudget
+	})
+	if i < 0 {
+		i = len(in.Definitions)
+		in.Definitions = append(in.Definitions, def)
+	}
+	t.Definition = i
+	in.Targets = append(in.Targets, t)
+}
+
+// Target is the run target i starts.
+func (in *DispatchInput) Target(i int) DispatchTarget {
+	t := in.Targets[i]
+	return DispatchTarget{Trigger: t.Trigger, WorkflowID: t.WorkflowID, Lane: t.Lane, Run: RunInput{
+		Definition:        in.Definitions[t.Definition],
+		Input:             t.Input,
+		Event:             in.Event,
+		Initiator:         in.Initiator,
+		InitiatorSystem:   in.InitiatorSystem,
+		InitiatorUnmapped: in.InitiatorUnmapped,
+	}}
+}
+
+// dispatchInputV1 is EventDispatch_v1's input, which copied the event and Definition into
+// every target.
+type dispatchInputV1 struct {
+	EventID   string
+	Targets   []DispatchTarget
+	Event     map[string]any `json:",omitempty"`
+	Retention time.Duration  `json:",omitempty"`
+	Mailboxes []MailboxKey   `json:",omitempty"`
+}
+
+// MailboxKey names one correlation key value's mailbox.
+type MailboxKey struct {
+	Namespace string
+	Source    string
+	Key       string
+	Value     string
+}
+
+// ID is the mailbox's workflow ID. The value is hashed, so any value makes a safe ID.
+func (k MailboxKey) ID() string {
+	return fmt.Sprintf("mbx/%s/%s/%s/%s", k.Namespace, k.Source, k.Key, ids.Short(k.Value))
+}
+
+// Delivery is one event for one mailbox, the Deliver activity's input. Retention is the
+// source's, at accept time.
+type Delivery struct {
+	MailboxKey
+	Retention time.Duration
+	Event     map[string]any
+}
+
+// DispatchTarget is one run to start, whole, as a lane receives it. With a Lane, the run
+// goes through the lane, which starts it when no run with its key is running.
+type DispatchTarget struct {
+	Trigger    string
+	WorkflowID string
+	Run        RunInput
+	Lane       *Lane `json:",omitempty"`
+}
+
+// Lane is a target's concurrency lane and the policy its event brings to it.
+type Lane struct {
+	LaneKey
+	Policy ir.ConcurrencyPolicy
+}
+
+// LaneKey names one concurrency key value's lane.
+type LaneKey struct {
+	Namespace string
+	Group     string
+	Key       string
+}
+
+// ID is the lane's workflow ID. The key is hashed, so any value makes a safe ID.
+func (k LaneKey) ID() string {
+	return fmt.Sprintf("lane/%s/%s/%s", k.Namespace, k.Group, ids.Short(k.Key))
+}
+
+// DispatchResult reports each target and delivery independently. Failed is keyed by
+// trigger name for a target and by mailbox ID for a delivery.
+type DispatchResult struct {
+	Started   []string
+	Delivered []string `json:",omitempty"`
+	Failed    map[string]string
+}

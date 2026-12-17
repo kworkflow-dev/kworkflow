@@ -1,0 +1,667 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workflows.kworkflow.dev
+spec:
+  group: kworkflow.dev
+  names:
+    kind: Workflow
+    listKind: WorkflowList
+    plural: workflows
+    singular: workflow
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.latestRevision
+      name: Revision
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Compiled")].status
+      name: Compiled
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Workflow is a declarative multi-step workflow across agents and
+          humans.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: WorkflowSpec defines a workflow.
+            properties:
+              humanPolicies:
+                additionalProperties:
+                  description: HumanPolicy says who may answer a human task and what
+                    happens if nobody does.
+                  properties:
+                    deadline:
+                      description: Deadline for a response, as a Go duration. On an
+                        agent step it may not exceed the engine's session idle budget.
+                      type: string
+                    groups:
+                      description: Groups whose members may respond.
+                      items:
+                        type: string
+                      type: array
+                    onDeadline:
+                      description: OnDeadline decides whether the deadline rejects
+                        the task or fails the step.
+                      enum:
+                      - reject
+                      - fail
+                      type: string
+                    remind:
+                      description: Remind starts a notifier agent on an interval while
+                        the task is open.
+                      properties:
+                        agentRef:
+                          description: AgentRef names an Agent in the workflow's namespace.
+                            Cross-namespace references are not allowed.
+                          properties:
+                            name:
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        every:
+                          description: Every is the interval between reminders, as
+                            a Go duration of at least 1m.
+                          type: string
+                      required:
+                      - agentRef
+                      - every
+                      type: object
+                    separationOfDuties:
+                      description: |-
+                        SeparationOfDuties set to excludeInitiator stops the run's initiator responding. The
+                        inbox matches the initiator by each responder's account in the initiator's system, and
+                        a step whose run has an initiator it can't map fails when its task would open.
+                      enum:
+                      - none
+                      - excludeInitiator
+                      type: string
+                    users:
+                      description: Users who may respond.
+                      items:
+                        type: string
+                      type: array
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set users or groups
+                    rule: has(self.users) || has(self.groups)
+                description: HumanPolicies names the policies that approval and agent
+                  steps refer to.
+                type: object
+              output:
+                additionalProperties:
+                  type: string
+                description: Output maps result names to expressions.
+                type: object
+              steps:
+                items:
+                  description: |-
+                    Step is one workflow step. Exactly one of agent, approval, waitEvent, parallel or forEach
+                    is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
+                  properties:
+                    agent:
+                      description: AgentStep runs one kagent agent task in its own
+                        session.
+                      properties:
+                        agentRef:
+                          description: AgentRef names an Agent in the workflow's namespace.
+                            Cross-namespace references are not allowed.
+                          properties:
+                            name:
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        data:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            Data is sent after the message as a fenced JSON block labelled as content rather
+                            than instructions. Put untrusted content here. When the worker sends a kagent token,
+                            an agent on a kagent Harness gets it in a second text part. Any other agent gets it
+                            in the message's text part.
+                          type: object
+                        message:
+                          description: |-
+                            Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
+                            compile, and a message that renders blank fails the step.
+                          type: string
+                        policy:
+                          description: Policy answers the agent's questions and tool
+                            approvals. Without one, a pause fails the step.
+                          type: string
+                      required:
+                      - agentRef
+                      - message
+                      type: object
+                    approval:
+                      description: ApprovalStep waits for a human decision with no
+                        agent involved.
+                      properties:
+                        onReject:
+                          description: OnReject decides whether a rejection fails
+                            the run or lets it continue.
+                          enum:
+                          - fail
+                          - continue
+                          type: string
+                        policy:
+                          type: string
+                        title:
+                          description: Title is shown to the approver. May contain
+                            ${{ }} expressions.
+                          type: string
+                      required:
+                      - policy
+                      - title
+                      type: object
+                    forEach:
+                      description: ForEachStep runs its steps once per element of
+                        a list, read in them as item and index.
+                      properties:
+                        concurrency:
+                          description: Concurrency is how many items run at once.
+                            Defaults to 5.
+                          maximum: 50
+                          minimum: 1
+                          type: integer
+                        items:
+                          description: Items is a template that returns a list of
+                            at most 200 elements, evaluated when the step starts.
+                          type: string
+                        onFailure:
+                          description: OnFailure set to fail cancels the other items
+                            when one fails.
+                          enum:
+                          - fail
+                          - continue
+                          type: string
+                        steps:
+                          items:
+                            description: |-
+                              LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
+                              Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
+                              LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+                            properties:
+                              agent:
+                                description: AgentStep runs one kagent agent task
+                                  in its own session.
+                                properties:
+                                  agentRef:
+                                    description: AgentRef names an Agent in the workflow's
+                                      namespace. Cross-namespace references are not
+                                      allowed.
+                                    properties:
+                                      name:
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  data:
+                                    additionalProperties:
+                                      type: string
+                                    description: |-
+                                      Data is sent after the message as a fenced JSON block labelled as content rather
+                                      than instructions. Put untrusted content here. When the worker sends a kagent token,
+                                      an agent on a kagent Harness gets it in a second text part. Any other agent gets it
+                                      in the message's text part.
+                                    type: object
+                                  message:
+                                    description: |-
+                                      Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
+                                      compile, and a message that renders blank fails the step.
+                                    type: string
+                                  policy:
+                                    description: Policy answers the agent's questions
+                                      and tool approvals. Without one, a pause fails
+                                      the step.
+                                    type: string
+                                required:
+                                - agentRef
+                                - message
+                                type: object
+                              approval:
+                                description: ApprovalStep waits for a human decision
+                                  with no agent involved.
+                                properties:
+                                  onReject:
+                                    description: OnReject decides whether a rejection
+                                      fails the run or lets it continue.
+                                    enum:
+                                    - fail
+                                    - continue
+                                    type: string
+                                  policy:
+                                    type: string
+                                  title:
+                                    description: Title is shown to the approver. May
+                                      contain ${{ }} expressions.
+                                    type: string
+                                required:
+                                - policy
+                                - title
+                                type: object
+                              if:
+                                description: If is a CEL condition. The step is skipped
+                                  when it is false.
+                                type: string
+                              name:
+                                pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                type: string
+                              retry:
+                                description: RetryPolicy retries a failed agent step
+                                  in a new session.
+                                properties:
+                                  maxAttempts:
+                                    minimum: 1
+                                    type: integer
+                                type: object
+                              timeout:
+                                description: Timeout bounds the whole step attempt,
+                                  as a Go duration.
+                                type: string
+                              waitEvent:
+                                description: WaitEventStep pauses the run until a
+                                  correlated event arrives.
+                                properties:
+                                  correlation:
+                                    description: WaitCorrelation names the mailbox
+                                      a wait listens on.
+                                    properties:
+                                      key:
+                                        description: Key is a key name from the source's
+                                          correlation.keys.
+                                        type: string
+                                      value:
+                                        description: Value is a template over input,
+                                          run and earlier steps. It cannot read event.
+                                        type: string
+                                    required:
+                                    - key
+                                    - value
+                                    type: object
+                                  filter:
+                                    description: Filter is a CEL condition over each
+                                      incoming event, read as event.
+                                    type: string
+                                  onTimeout:
+                                    description: OnTimeout decides whether a timeout
+                                      fails the step or lets the run continue.
+                                    enum:
+                                    - fail
+                                    - continue
+                                    type: string
+                                  sourceRef:
+                                    description: SourceRef names an EventSource in
+                                      the workflow's namespace.
+                                    properties:
+                                      name:
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                required:
+                                - correlation
+                                - sourceRef
+                                type: object
+                            required:
+                            - name
+                            type: object
+                            x-kubernetes-validations:
+                            - message: set exactly one of agent, approval or waitEvent
+                              rule: '(has(self.agent) ? 1 : 0) + (has(self.approval)
+                                ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1'
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                      required:
+                      - items
+                      - steps
+                      type: object
+                    if:
+                      description: If is a CEL condition. The step is skipped when
+                        it is false.
+                      type: string
+                    name:
+                      pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                      type: string
+                    parallel:
+                      description: ParallelStep runs its branches at the same time.
+                      properties:
+                        branches:
+                          items:
+                            description: Branch is one list of steps in a parallel,
+                              run in order.
+                            properties:
+                              steps:
+                                items:
+                                  description: |-
+                                    LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
+                                    Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
+                                    LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+                                  properties:
+                                    agent:
+                                      description: AgentStep runs one kagent agent
+                                        task in its own session.
+                                      properties:
+                                        agentRef:
+                                          description: AgentRef names an Agent in
+                                            the workflow's namespace. Cross-namespace
+                                            references are not allowed.
+                                          properties:
+                                            name:
+                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                              type: string
+                                          required:
+                                          - name
+                                          type: object
+                                        data:
+                                          additionalProperties:
+                                            type: string
+                                          description: |-
+                                            Data is sent after the message as a fenced JSON block labelled as content rather
+                                            than instructions. Put untrusted content here. When the worker sends a kagent token,
+                                            an agent on a kagent Harness gets it in a second text part. Any other agent gets it
+                                            in the message's text part.
+                                          type: object
+                                        message:
+                                          description: |-
+                                            Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
+                                            compile, and a message that renders blank fails the step.
+                                          type: string
+                                        policy:
+                                          description: Policy answers the agent's
+                                            questions and tool approvals. Without
+                                            one, a pause fails the step.
+                                          type: string
+                                      required:
+                                      - agentRef
+                                      - message
+                                      type: object
+                                    approval:
+                                      description: ApprovalStep waits for a human
+                                        decision with no agent involved.
+                                      properties:
+                                        onReject:
+                                          description: OnReject decides whether a
+                                            rejection fails the run or lets it continue.
+                                          enum:
+                                          - fail
+                                          - continue
+                                          type: string
+                                        policy:
+                                          type: string
+                                        title:
+                                          description: Title is shown to the approver.
+                                            May contain ${{ }} expressions.
+                                          type: string
+                                      required:
+                                      - policy
+                                      - title
+                                      type: object
+                                    if:
+                                      description: If is a CEL condition. The step
+                                        is skipped when it is false.
+                                      type: string
+                                    name:
+                                      pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
+                                      type: string
+                                    retry:
+                                      description: RetryPolicy retries a failed agent
+                                        step in a new session.
+                                      properties:
+                                        maxAttempts:
+                                          minimum: 1
+                                          type: integer
+                                      type: object
+                                    timeout:
+                                      description: Timeout bounds the whole step attempt,
+                                        as a Go duration.
+                                      type: string
+                                    waitEvent:
+                                      description: WaitEventStep pauses the run until
+                                        a correlated event arrives.
+                                      properties:
+                                        correlation:
+                                          description: WaitCorrelation names the mailbox
+                                            a wait listens on.
+                                          properties:
+                                            key:
+                                              description: Key is a key name from
+                                                the source's correlation.keys.
+                                              type: string
+                                            value:
+                                              description: Value is a template over
+                                                input, run and earlier steps. It cannot
+                                                read event.
+                                              type: string
+                                          required:
+                                          - key
+                                          - value
+                                          type: object
+                                        filter:
+                                          description: Filter is a CEL condition over
+                                            each incoming event, read as event.
+                                          type: string
+                                        onTimeout:
+                                          description: OnTimeout decides whether a
+                                            timeout fails the step or lets the run
+                                            continue.
+                                          enum:
+                                          - fail
+                                          - continue
+                                          type: string
+                                        sourceRef:
+                                          description: SourceRef names an EventSource
+                                            in the workflow's namespace.
+                                          properties:
+                                            name:
+                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                              type: string
+                                          required:
+                                          - name
+                                          type: object
+                                      required:
+                                      - correlation
+                                      - sourceRef
+                                      type: object
+                                  required:
+                                  - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: set exactly one of agent, approval or
+                                      waitEvent
+                                    rule: '(has(self.agent) ? 1 : 0) + (has(self.approval)
+                                      ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) ==
+                                      1'
+                                minItems: 1
+                                type: array
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
+                            required:
+                            - steps
+                            type: object
+                          maxItems: 50
+                          minItems: 2
+                          type: array
+                        onFailure:
+                          description: OnFailure set to fail cancels the other branches
+                            when one fails.
+                          enum:
+                          - fail
+                          - continue
+                          type: string
+                      required:
+                      - branches
+                      type: object
+                    retry:
+                      description: RetryPolicy retries a failed agent step in a new
+                        session.
+                      properties:
+                        maxAttempts:
+                          minimum: 1
+                          type: integer
+                      type: object
+                    timeout:
+                      description: Timeout bounds the whole step attempt, as a Go
+                        duration.
+                      type: string
+                    waitEvent:
+                      description: WaitEventStep pauses the run until a correlated
+                        event arrives.
+                      properties:
+                        correlation:
+                          description: WaitCorrelation names the mailbox a wait listens
+                            on.
+                          properties:
+                            key:
+                              description: Key is a key name from the source's correlation.keys.
+                              type: string
+                            value:
+                              description: Value is a template over input, run and
+                                earlier steps. It cannot read event.
+                              type: string
+                          required:
+                          - key
+                          - value
+                          type: object
+                        filter:
+                          description: Filter is a CEL condition over each incoming
+                            event, read as event.
+                          type: string
+                        onTimeout:
+                          description: OnTimeout decides whether a timeout fails the
+                            step or lets the run continue.
+                          enum:
+                          - fail
+                          - continue
+                          type: string
+                        sourceRef:
+                          description: SourceRef names an EventSource in the workflow's
+                            namespace.
+                          properties:
+                            name:
+                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                      required:
+                      - correlation
+                      - sourceRef
+                      type: object
+                  required:
+                  - name
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set exactly one of agent, approval, waitEvent, parallel
+                      or forEach
+                    rule: '(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0)
+                      + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 :
+                      0) + (has(self.forEach) ? 1 : 0) == 1'
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+            required:
+            - steps
+            type: object
+          status:
+            description: WorkflowStatus reports compilation results.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              latestRevision:
+                description: LatestRevision is the digest of the compiled definition.
+                  Runs carry their own copy.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

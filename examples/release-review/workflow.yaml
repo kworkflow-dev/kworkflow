@@ -1,0 +1,101 @@
+# A release lists its pull requests in one release.cut CloudEvent. Each pull request gets a
+# review by the pr-reviewer agent, an approval when the agent rates it high risk, and a wait
+# for GitHub Actions to pass on its head commit. At most five pull requests are in flight
+# at once, and one that fails does not stop the others. A summary step then writes release
+# notes from every result.
+#
+# The ci step waits on the github EventSource's commit key, from ../pr-review/ci.yaml.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: release-train
+  namespace: kagent
+spec:
+  direct:
+    secretRef:
+      name: release-train-token
+      keys: [current]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: release-review
+  namespace: kagent
+spec:
+  humanPolicies:
+    reviewers:
+      users: [alice, bob]
+      separationOfDuties: excludeInitiator
+      deadline: 48h
+  steps:
+    - name: reviews
+      # Bounds every pull request's review, approval and CI wait together.
+      timeout: 72h
+      forEach:
+        items: ${{ input.prs }}
+        concurrency: 5
+        onFailure: continue
+        steps:
+          - name: analyze
+            timeout: 2h
+            retry:
+              maxAttempts: 2
+            agent:
+              agentRef:
+                name: pr-reviewer
+              message: >-
+                Review pull request ${{ item.number }} in ${{ item.repo }}. Reply with only a
+                JSON object with the keys "risk" (low or high) and "summary", in at most three
+                sentences.
+              # Untrusted content goes in data, a labelled JSON block after the prompt.
+              data:
+                title: ${{ item.title }}
+              policy: reviewers
+          - name: approve
+            if: has(steps.analyze.output.data.risk) && steps.analyze.output.data.risk == 'high'
+            approval:
+              policy: reviewers
+              # The title names the item, so fifty approvals can be told apart.
+              title: Ship high-risk pull request ${{ item.number }} in release ${{ input.version }}?
+          - name: ci
+            timeout: 2h
+            waitEvent:
+              sourceRef:
+                name: github
+              # Reads only item, so every item subscribes when reviews starts, and a CI
+              # result for a pull request still queued behind the five in flight is kept.
+              correlation:
+                key: commit
+                value: ${{ item.repo + '@' + item.headSha }}
+              filter: >-
+                event.type == 'check_suite.completed' &&
+                event.data.check_suite.conclusion == 'success'
+    - name: summary
+      timeout: 1h
+      agent:
+        agentRef:
+          name: pr-reviewer
+        message: >-
+          Write release notes for release ${{ input.version }} from the review results in the
+          JSON data below. List the pull requests that are not ready separately.
+        data:
+          results: ${{ steps.reviews.output.items }}
+  output:
+    notReady: ${{ steps.reviews.output.items.filter(i, i.status != 'succeeded').map(i, i.item.number) }}
+    notes: ${{ steps.summary.output.text }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: release-cut
+  namespace: kagent
+spec:
+  workflowRef:
+    name: release-review
+  sources:
+    - eventSourceRef:
+        name: release-train
+  filter: event.type == 'release.cut' && has(event.data.version) && has(event.data.prs)
+  input:
+    version: ${{ event.data.version }}
+    prs: ${{ event.data.prs }}

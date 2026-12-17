@@ -1,0 +1,38 @@
+# What the agent writes for "Watch this Jira dashboard every ten minutes and Slack me the
+# changes". It is here so you can compile and read it. The agent applies its own copy.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: jira-dashboard-watch
+  labels:
+    kworkflow.dev/authored-by: assistant
+spec:
+  steps:
+    - name: diff
+      agent:
+        agentRef:
+          name: assistant
+        message: >-
+          List the issues on the Jira dashboard ${{ input.dashboard }} that were created
+          or updated from ${{ string(run.scheduledTime - duration('10m')) }} to
+          ${{ string(run.scheduledTime) }}, by adding that range to the JQL of its filters,
+          and post a summary of them to the Slack channel ${{ input.channel }}. Post
+          nothing if there are none.
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: jira-dashboard-watch
+  labels:
+    kworkflow.dev/authored-by: assistant
+spec:
+  workflowRef:
+    name: jira-dashboard-watch
+  sources:
+    - schedule:
+        cron: "*/10 * * * *"
+        overlap: skip
+  input:
+    dashboard: "https://jira.example.com/secure/Dashboard.jspa?selectPageId=10100"
+    channel: "#jay"
+  suspend: true   # Direct mode creates the trigger suspended, and the approval clears this.

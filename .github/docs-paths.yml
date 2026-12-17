@@ -1,0 +1,31 @@
+# Read by .github/workflows/docs-required.yaml through dorny/paths-filter. A pull request
+# that changes a file under code and none under docs fails, unless it has the
+# no-docs-needed label.
+#
+# The workflow sets predicate-quantifier: some-with-excludes, so a file matches when it
+# matches a pattern and no pattern starting with "!" excludes it. A renamed file matches by
+# its new path and by its old one.
+#
+# code takes all of internal/ and cmd/ rather than the files that define user-facing names,
+# because those names are string literals spread across many files: metrics, condition
+# reasons, error types and environment variables. A list of those files let renames
+# through. A refactor that renames none of them needs the label.
+code:
+  - api/**
+  - cmd/**
+  - internal/**
+  # The chart's settings, manifests and alert rules (files/alerts.yaml).
+  - charts/*/values.yaml
+  - charts/*/templates/**
+  - charts/*/files/**
+  - "!**/*_test.go"
+  - "!**/testdata/**"
+  - "!internal/fakegithub/**"
+  - "!internal/metrics/metricstest/**"
+
+docs:
+  - docs/**
+  - skills/**
+  - examples/**
+  - "**/README*"
+  - AGENTS.md

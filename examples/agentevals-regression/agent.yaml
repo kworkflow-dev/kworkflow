@@ -1,0 +1,24 @@
+# The agent under test. Replace it with your own agent, and make a golden EvalSet from one of
+# its known-good runs.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: cluster-check
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: default-model-config
+      description: Lists what a cluster runs, with read-only Kubernetes tools.
+      systemPrompt: >-
+        You check a Kubernetes cluster with read-only tools. Use the tool that answers the
+        question directly, and report what it returns. Do not ask questions.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: kagent-tool-server
+            tools: [k8s_get_resources, k8s_get_events]
+  harnessRef:
+    name: kagent-default

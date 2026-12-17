@@ -1,0 +1,21 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["gomod", "github-actions", "helmv3", "dockerfile"],
+  "postUpdateOptions": ["gomodTidy"],
+  "automerge": false,
+  "packageRules": [
+    {
+      "groupName": "OpenTelemetry",
+      "matchPackageNames": ["go.opentelemetry.io/**"]
+    },
+    {
+      "groupName": "Kubernetes",
+      "matchPackageNames": ["k8s.io/**", "sigs.k8s.io/controller-runtime"]
+    },
+    {
+      "groupName": "Temporal",
+      "matchPackageNames": ["go.temporal.io/**"]
+    }
+  ]
+}

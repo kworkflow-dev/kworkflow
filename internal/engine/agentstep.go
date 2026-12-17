@@ -1,0 +1,229 @@
+package engine
+
+import (
+	"cmp"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/jayaras/kagent-workflows/internal/kagent"
+)
+
+var idNamespace = uuid.MustParse("6f1ad1a1-8f3c-4d0a-9d55-6a4f2a1c7e10")
+
+// deterministicID derives a stable A2A message ID, so a retry reuses the same identity.
+func deterministicID(name string) string { return uuid.NewSHA1(idNamespace, []byte(name)).String() }
+
+var (
+	// kagent dedupes a first send's message ID through the session it creates. It deletes the
+	// session, and with it the message ID, once the session's idle TTL passes with no task
+	// event. The TTL is seven days by default and may be set to any duration
+	// (go/core/pkg/config/defaults.go, go/core/internal/service/session/expiration.go and
+	// go/core/internal/database/session_deletion.go at kagent 558e3d7).
+	sendOpeningOptions = workflow.ActivityOptions{
+		ScheduleToCloseTimeout: 15 * time.Minute,
+		StartToCloseTimeout:    3 * time.Minute,
+		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 30 * time.Second},
+	}
+	resendOpeningOptions = workflow.ActivityOptions{
+		ScheduleToCloseTimeout: 5 * time.Minute,
+		StartToCloseTimeout:    sendOpeningOptions.StartToCloseTimeout,
+	}
+	// deliverAnswerOptions give kagent time to apply an answer and let DeliverAnswer recheck
+	// history between attempts, so a lost response is not delivered twice
+	// (TestAnswerConflictChecksHistoryAndDoesNotDoubleDeliver). DeliverAnswer
+	// bounds its own retries, because a ScheduleToClose would also count time in the task
+	// queue and fail a decided answer when no worker runs.
+	deliverAnswerOptions = workflow.ActivityOptions{
+		StartToCloseTimeout: 3 * time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: 5 * time.Second, MaximumInterval: time.Minute},
+	}
+	// cancelTaskOptions are short: cancellation runs on a disconnected context after the
+	// step has already failed, and a task that is already gone counts as cancelled.
+	cancelTaskOptions = workflow.ActivityOptions{
+		ScheduleToCloseTimeout: 2 * time.Minute,
+		StartToCloseTimeout:    30 * time.Second,
+	}
+)
+
+// answerMargin is how long before the step's deadline a human task in it closes, so the
+// agent has time to act on a timed-out tool approval's "no". A step with less than ten
+// times that left keeps a tenth of it instead.
+const answerMargin = 5 * time.Minute
+
+// AgentStep runs one attempt: one session, one task, any number of human questions.
+func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
+	var a *Activities
+	id := workflow.GetInfo(ctx).WorkflowExecution.ID
+	deadline := workflow.Now(ctx).Add(in.Timeout)
+
+	opening := SendOpeningInput{
+		Namespace: in.Namespace,
+		Agent:     in.Agent,
+		MessageID: deterministicID(id + "/open"),
+		Text:      in.Message,
+		Data:      in.Data,
+	}
+	var opened TaskRef
+
+	// Leave no agent task running or paused behind a failed or cancelled step.
+	defer func() {
+		if err == nil {
+			return
+		}
+		dctx, cancel := workflow.NewDisconnectedContext(ctx)
+		defer cancel()
+		// A failed opening may still have created a task whose replies were all lost. kagent
+		// returns the saved task for a repeated opening (InteractionService.PrepareSend in
+		// go/core/internal/service/session/interactions.go at kagent 558e3d7), and
+		// TestSendOpeningWireShape pins that the opening's bytes repeat, so one more send finds
+		// the task. When kagent never had the opening, the resend creates a task that the agent
+		// may start on before it is cancelled. When kagent refuses the resend for its whole
+		// window, a task from an earlier attempt stays running, as a case of
+		// TestAFailedOpeningCancelsTheTaskItCreated shows. #237 tracks finding the task
+		// without a resend.
+		if opened.TaskID == "" {
+			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+				return
+			}
+			rctx := workflow.WithActivityOptions(dctx, resendOpeningOptions)
+			if oerr := workflow.ExecuteActivity(rctx, a.SendOpening, opening).Get(rctx, &opened); oerr != nil {
+				workflow.GetLogger(ctx).Warn("could not find the agent task to cancel", "message", opening.MessageID, "error", oerr)
+				return
+			}
+		}
+		dctx = workflow.WithActivityOptions(dctx, cancelTaskOptions)
+		if cerr := workflow.ExecuteActivity(dctx, a.CancelTask, in.Namespace, in.Agent, opened.TaskID, opened.Tenant).Get(dctx, nil); cerr != nil {
+			workflow.GetLogger(ctx).Warn("could not cancel agent task", "task", opened.TaskID, "error", cerr)
+		}
+	}()
+
+	// kagent may create the task before a cancellation reaches the step, so the send finishes
+	// on a disconnected context and the step learns the task ID it has to cancel.
+	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
+	defer cancelOpen()
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, sendOpeningOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+		return nil, err
+	}
+
+	lastKey := ""
+	for {
+		remaining := deadline.Sub(workflow.Now(ctx))
+		if remaining <= 0 {
+			return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+		}
+		awaitCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+			ScheduleToCloseTimeout: remaining,
+			StartToCloseTimeout:    time.Minute,
+			RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, BackoffCoefficient: 1.5, MaximumInterval: time.Minute},
+		})
+		var snap TaskSnapshot
+		err := workflow.ExecuteActivity(awaitCtx, a.AwaitTask, AwaitTaskInput{
+			Namespace: in.Namespace,
+			Agent:     in.Agent,
+			TaskID:    opened.TaskID,
+			Tenant:    opened.Tenant,
+			LastKey:   lastKey,
+		}).Get(ctx, &snap)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, temporal.NewCanceledError()
+			}
+			if temporal.IsTimeoutError(err) || ErrorType(err) == errNoChange {
+				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+			}
+			return nil, err
+		}
+
+		switch snap.Outcome {
+		case OutcomeCompleted:
+			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text}, nil
+		case OutcomeNeedsHuman:
+			if in.Policy == nil {
+				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")
+			}
+		default:
+			return nil, finalError(ErrStepFailed, "unexpected task outcome %q", snap.Outcome)
+		}
+
+		key := snap.Request.Key()
+		answer, err := askHuman(ctx, id, in, snap.Request, key, deadline)
+		if err != nil {
+			return nil, err
+		}
+		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, deliverAnswerOptions), a.DeliverAnswer, DeliverInput{
+			Namespace:  in.Namespace,
+			Agent:      in.Agent,
+			TaskID:     opened.TaskID,
+			Tenant:     opened.Tenant,
+			ContextID:  opened.ContextID,
+			MessageID:  deterministicID(id + "/answer/" + key),
+			RequestKey: key,
+			Answer:     answer,
+		}).Get(ctx, nil); err != nil {
+			return nil, err
+		}
+		lastKey = key
+	}
+}
+
+func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Request, key string, stepDeadline time.Time) (kagent.Answer, error) {
+	stepLeft := stepDeadline.Sub(workflow.Now(ctx))
+	// A question can arrive after the deadline when the workflow task that reads it runs
+	// late. Without this, minPositive would drop the spent step time and the task would wait
+	// for the policy deadline or the session budget instead. Older runs keep their path.
+	if stepLeft <= 0 && workflow.GetVersion(ctx, "question-after-step-deadline", workflow.DefaultVersion, 1) == 1 {
+		return kagent.Answer{}, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+	}
+	stepLeft -= min(stepLeft/10, answerMargin)
+	task := TaskInput{
+		Namespace:         in.Namespace,
+		Workflow:          in.Workflow,
+		Step:              in.Step,
+		Policy:            *in.Policy,
+		Initiator:         in.Initiator,
+		InitiatorSystem:   in.InitiatorSystem,
+		InitiatorUnmapped: in.InitiatorUnmapped,
+		Deadline:          minPositive(in.Policy.Deadline, cmp.Or(in.SessionIdleBudget, ir.DefaultSessionIdleBudget), stepLeft),
+		Item:              in.Item,
+	}
+	switch req.Type {
+	case kagent.TypeAskUserRequest:
+		task.Kind, task.Title, task.Questions = KindQuestion, fmt.Sprintf("%s asks", in.Agent), req.Questions
+	case kagent.TypeToolApprovalRequest:
+		task.Kind, task.Title, task.Tools = KindToolApproval, fmt.Sprintf("%s wants to run a tool", in.Agent), req.Tools
+	default:
+		return kagent.Answer{}, finalError(ErrUnanswerable, "unknown human request type %q", req.Type)
+	}
+	d, err := ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
+		// Open runs' task IDs use the first 16 hex digits.
+		WorkflowID:          fmt.Sprintf("%s/h/%s", id, ids.Short(key)[:16]),
+		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		WaitForCancellation: true,
+	}, task)
+	if err != nil {
+		return kagent.Answer{}, err
+	}
+
+	answer := kagent.Answer{Type: kagent.TypeAskUserResponse, RequestID: req.ID, Answers: d.Answers, Reason: d.Reason}
+	if task.Kind == KindToolApproval {
+		answer.Type, answer.Approvals = kagent.TypeToolApprovalResponse, map[string]bool{}
+		for _, t := range req.Tools {
+			answer.Approvals[t.ID] = d.Approved
+		}
+	}
+	if d.TimedOut {
+		// A tool approval has a safe default: no. A question has no valid default answer.
+		if task.Kind != KindToolApproval || in.Policy.FailOnDeadline {
+			return kagent.Answer{}, finalError(ErrHumanDeadline, "no answer before the deadline")
+		}
+		answer.Reason = "no decision before the deadline"
+	}
+	return answer, nil
+}

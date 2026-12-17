@@ -1,0 +1,9 @@
+*
+!go.mod
+!go.sum
+!api
+!cmd
+!internal
+!deploy/crds
+internal/engine/testdata
+**/*_test.go

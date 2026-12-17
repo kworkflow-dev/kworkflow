@@ -1,0 +1,165 @@
+{{- if .Values.authoring.policy.enabled }}
+{{- $policy := .Values.authoring.policy }}
+{{- $sa := printf "system:serviceaccount:%s:%s-authoring" .Release.Namespace .Release.Name }}
+{{- $writers := list $sa (printf "system:serviceaccount:%s:%s-worker" .Release.Namespace .Release.Name) | toJson }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-authoring
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kworkflow.dev]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [workflows, workflowtriggers]
+      - apiGroups: [api.kagent.dev]
+        apiVersions: [v1alpha3]
+        operations: [CREATE, UPDATE]
+        resources: [remotemcpservers]
+  # The policy matches objects labelled as agent-authored before or after the change, and
+  # every write of the authoring server and the worker, so leaving the label off doesn't skip it.
+  # TestDirectMode and TestTheWorkerChangesOnlyWhatAnAgentAuthored in internal/authoring
+  # check this.
+  matchConditions:
+    - name: authored
+      expression: >-
+        request.userInfo.username in {{ $writers }} ||
+        (has(object.metadata.labels) && 'kworkflow.dev/authored-by' in object.metadata.labels) ||
+        (oldObject != null && has(oldObject.metadata.labels) && 'kworkflow.dev/authored-by' in oldObject.metadata.labels)
+  validations:
+    - expression: >-
+        !(request.userInfo.username in {{ $writers }}) ||
+        (has(object.metadata.labels) && 'kworkflow.dev/authored-by' in object.metadata.labels)
+      message: the authoring server and the worker write only objects labelled with the agent that authored them
+    # A step's leaves are the step itself and the LeafSteps of its parallel branches or its
+    # forEach body. A LeafStep has no parallel or forEach. Each check covers all three.
+    {{- $agents := $policy.agents | toJson }}
+    - expression: >-
+        request.kind.kind != 'Workflow' ||
+        object.spec.steps.all(s,
+          (!has(s.agent) || s.agent.agentRef.name in {{ $agents }}) &&
+          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.agent) || l.agent.agentRef.name in {{ $agents }}))) &&
+          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.agent) || l.agent.agentRef.name in {{ $agents }})))
+      message: {{ printf "an authored Workflow may use only these agents: %s" (join ", " $policy.agents) | quote }}
+    # A policy's notifier is an agent the Workflow starts, too.
+    - expression: >-
+        request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+        object.spec.humanPolicies.all(p, !has(object.spec.humanPolicies[p].remind) ||
+          object.spec.humanPolicies[p].remind.agentRef.name in {{ $agents }})
+      message: {{ printf "an authored Workflow may use only these agents: %s" (join ", " $policy.agents) | quote }}
+    {{- $assignees := $policy.assignees | default dict }}
+    {{- $users := $assignees.users | default list }}
+    {{- $groups := $assignees.groups | default list }}
+    - expression: >-
+        request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+        object.spec.humanPolicies.all(p,
+          (!has(object.spec.humanPolicies[p].users) || object.spec.humanPolicies[p].users.all(u, u in {{ $users | toJson }})) &&
+          (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in {{ $groups | toJson }})))
+      {{- if or $users $groups }}
+      message: {{ printf "an authored Workflow's humanPolicies may name only these users: %s; and these groups: %s" (join ", " $users) (join ", " $groups) | quote }}
+      {{- else }}
+      message: the operator allows no users or groups in an authored Workflow's humanPolicies
+      {{- end }}
+    {{- $sources := $policy.eventSources | toJson }}
+    - expression: >-
+        request.kind.kind != 'Workflow' ||
+        object.spec.steps.all(s,
+          (!has(s.waitEvent) || s.waitEvent.sourceRef.name in {{ $sources }}) &&
+          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in {{ $sources }}))) &&
+          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in {{ $sources }})))
+      message: {{ printf "an authored Workflow may wait only on these event sources: %s" (join ", " $policy.eventSources) | quote }}
+    - expression: >-
+        request.kind.kind != 'WorkflowTrigger' ||
+        object.spec.sources.all(s, !has(s.eventSourceRef) || s.eventSourceRef.name in {{ $policy.eventSources | toJson }})
+      message: {{ printf "an authored WorkflowTrigger may use only these event sources: %s" (join ", " $policy.eventSources) | quote }}
+    - expression: >-
+        request.kind.kind != 'WorkflowTrigger' || object.spec.workflowRef.name == object.metadata.name
+      message: an authored WorkflowTrigger may run only the Workflow of the same name
+    {{- /* Trimmed as the server trims --tool-hosts, so both accept the same hosts. */}}
+    {{- $toolHosts := list }}
+    {{- range $policy.toolHosts }}{{ $toolHosts = append $toolHosts (trim .) }}{{ end }}
+    - expression: >-
+        request.kind.kind != 'RemoteMCPServer' ||
+        (isURL(object.spec.url) && url(object.spec.url).getScheme() in ['http', 'https'] &&
+        url(object.spec.url).getHostname() in {{ $toolHosts | toJson }} &&
+        object.spec.url.startsWith(url(object.spec.url).getScheme() + '://' + url(object.spec.url).getHost()))
+      message: {{ printf "an authored RemoteMCPServer may reach only http or https on these hosts, without userinfo: %s" (join ", " $toolHosts) | quote }}
+    - expression: >-
+        request.kind.kind != 'RemoteMCPServer' ||
+        (!has(object.spec.actorJwt) && !has(object.spec.tokenPassthrough) && !has(object.spec.allowedNamespaces) && !has(object.spec.tls) &&
+        !has(object.spec.headersFrom))
+      message: an authored RemoteMCPServer may not set headers, pass a token through, use an actor JWT, share itself with other namespaces or set tls
+    # Direct mode's gate. In GitOps mode the merged pull request is the gate, and the
+    # GitOps tool applies the trigger live. With autoApprove, the rules above are the gate.
+    {{- if not .Values.authoring.autoApprove }}
+    - expression: >-
+        request.kind.kind != 'WorkflowTrigger' || request.operation != 'CREATE' ||
+        request.userInfo.username != {{ $sa | quote }} ||
+        (has(object.spec.suspend) && object.spec.suspend)
+      message: the authoring server must create a WorkflowTrigger with suspend true
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-authoring
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-authoring
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.authoring.namespace | default .Release.Namespace }}
+---
+# The authoring server and the worker may change or delete only what an agent authored.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-authoring-owned
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kworkflow.dev]
+        apiVersions: [v1alpha1]
+        operations: [UPDATE, DELETE]
+        resources: [workflows, workflows/status, workflowtriggers, workflowtriggers/status]
+      - apiGroups: [api.kagent.dev]
+        apiVersions: [v1alpha3]
+        operations: [UPDATE, DELETE]
+        resources: [remotemcpservers, remotemcpservers/status]
+  matchConditions:
+    - name: authoring-server-or-worker
+      expression: request.userInfo.username in {{ $writers }}
+  validations:
+    - expression: has(oldObject.metadata.labels) && 'kworkflow.dev/authored-by' in oldObject.metadata.labels
+      message: the authoring server and the worker may not change or delete an object that no agent authored
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        !has(object.metadata.labels) || !('kworkflow.dev/authored-by' in object.metadata.labels) ||
+        !has(oldObject.metadata.labels) || !('kworkflow.dev/authored-by' in oldObject.metadata.labels) ||
+        object.metadata.labels['kworkflow.dev/authored-by'] == oldObject.metadata.labels['kworkflow.dev/authored-by']
+      message: the authoring server and the worker may not change which agent authored an object
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-authoring-owned
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-authoring-owned
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Values.authoring.namespace | default .Release.Namespace }}
+{{- end }}

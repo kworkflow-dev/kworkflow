@@ -1,0 +1,68 @@
+# A GitHub pull request starts a review. The pr-reviewer agent reads it and can ask a
+# reviewer a question. If it rates the risk high, a reviewer must approve the merge.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: github
+  namespace: kagent
+spec:
+  webhook:
+    profile: github
+    secretRef:
+      name: github-hook
+      keys: [current]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: pr-review
+  namespace: kagent
+spec:
+  humanPolicies:
+    reviewers:
+      users: [alice, bob]
+      separationOfDuties: excludeInitiator
+      deadline: 48h
+      onDeadline: reject
+  steps:
+    - name: analyze
+      timeout: 72h
+      retry:
+        maxAttempts: 2
+      agent:
+        agentRef:
+          name: pr-reviewer
+        message: >-
+          Review pull request ${{ input.pr }} in ${{ input.repo }} and reply with JSON
+          containing "risk" (low or high) and "summary".
+        # Untrusted content goes in data, a labelled JSON block after the prompt. This reduces the
+        # risk of prompt injection but does not remove it.
+        data:
+          title: ${{ input.title }}
+        policy: reviewers
+    - name: approve
+      # data is {} when the agent answers in prose, so test the key before reading it.
+      if: has(steps.analyze.output.data.risk) && steps.analyze.output.data.risk == 'high'
+      approval:
+        policy: reviewers
+        title: Merge high-risk PR ${{ input.pr }}?
+  output:
+    # Fall back to the reply text when the agent didn't answer in JSON.
+    summary: "${{ has(steps.analyze.output.data.summary) ? steps.analyze.output.data.summary : steps.analyze.output.text }}"
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: pr-opened
+  namespace: kagent
+spec:
+  workflowRef:
+    name: pr-review
+  sources:
+    - eventSourceRef:
+        name: github
+  filter: event.type == 'pull_request.opened'
+  input:
+    pr: ${{ event.data.number }}
+    repo: ${{ event.data.repository.full_name }}
+    title: ${{ event.data.pull_request.title }}

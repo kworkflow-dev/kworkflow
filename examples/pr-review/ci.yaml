@@ -1,0 +1,97 @@
+# The review in workflow.yaml, extended to wait for GitHub Actions to pass on the reviewed
+# commit before the run completes. It uses the same names, so apply it instead of
+# workflow.yaml. Each push to the pull request starts a fresh review of the new head
+# commit and cancels the review of the older one.
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: github
+  namespace: kagent
+spec:
+  webhook:
+    profile: github
+    secretRef:
+      name: github-hook
+      keys: [current]
+  correlation:
+    keys:
+      # A pull_request event has no check_suite, so the expression fails and the event
+      # has no key. Keying on the commit works for pull requests from forks too.
+      commit: ${{ event.data.repository.full_name + '@' + event.data.check_suite.head_sha }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: pr-review
+  namespace: kagent
+spec:
+  humanPolicies:
+    reviewers:
+      users: [alice, bob]
+      separationOfDuties: excludeInitiator
+      deadline: 48h
+      onDeadline: reject
+  steps:
+    - name: analyze
+      timeout: 72h
+      retry:
+        maxAttempts: 2
+      agent:
+        agentRef:
+          name: pr-reviewer
+        message: >-
+          Review pull request ${{ input.pr }} in ${{ input.repo }} and reply with JSON
+          containing "risk" (low or high) and "summary".
+        # Untrusted content goes in data, a labelled JSON block after the prompt. This reduces the
+        # risk of prompt injection but does not remove it.
+        data:
+          title: ${{ input.title }}
+        policy: reviewers
+    - name: approve
+      # data is {} when the agent answers in prose, so test the key before reading it.
+      if: has(steps.analyze.output.data.risk) && steps.analyze.output.data.risk == 'high'
+      approval:
+        policy: reviewers
+        title: Merge high-risk PR ${{ input.pr }}?
+    - name: ci
+      timeout: 2h
+      # The value reads only input, so the run subscribes when it starts. A suite that
+      # passes during the review waits in the run, and this step ends as soon as it starts.
+      waitEvent:
+        sourceRef:
+          name: github
+        correlation:
+          key: commit
+          value: ${{ input.repo + '@' + input.headSha }}
+        filter: >-
+          event.type == 'check_suite.completed' &&
+          event.data.check_suite.app.slug == 'github-actions' &&
+          event.data.check_suite.conclusion == 'success'
+        onTimeout: fail
+  output:
+    # Fall back to the reply text when the agent didn't answer in JSON.
+    summary: "${{ has(steps.analyze.output.data.summary) ? steps.analyze.output.data.summary : steps.analyze.output.text }}"
+    ciRun: ${{ steps.ci.output.event.data.check_suite.id }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: pr-opened
+  namespace: kagent
+spec:
+  workflowRef:
+    name: pr-review
+  sources:
+    - eventSourceRef:
+        name: github
+  filter: event.type == 'pull_request.opened' || event.type == 'pull_request.synchronize'
+  input:
+    pr: ${{ event.data.number }}
+    repo: ${{ event.data.repository.full_name }}
+    title: ${{ event.data.pull_request.title }}
+    headSha: ${{ event.data.pull_request.head.sha }}
+  # Pushes to one pull request take turns. A push during a review cancels it and reviews
+  # the new head instead, so a rebase storm ends in one review of the last commit.
+  concurrency:
+    key: ${{ event.data.repository.full_name + '#' + string(event.data.number) }}
+    policy: replace

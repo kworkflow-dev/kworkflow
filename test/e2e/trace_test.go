@@ -1,0 +1,134 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/opentelemetry"
+	"go.temporal.io/sdk/interceptor"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/jayaras/kagent-workflows/internal/gateway"
+	"github.com/jayaras/kagent-workflows/test/fakea2a"
+)
+
+// TestTraceFromWebhookToKagent wires tracing the way the binary does, with spans kept
+// in memory, and follows one event from the gateway through real Temporal to the kagent
+// call, which runs in its own trace linked to the run's. The Kubernetes side is faked.
+func TestTraceFromWebhookToKagent(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: temporalNS, Interceptors: []interceptor.ClientInterceptor{tracer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tc.Close)
+	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
+
+	name := fmt.Sprint("trace-", time.Now().UnixNano())
+	meta := metav1.ObjectMeta{Namespace: testNS, Name: name}
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(
+		&corev1.Secret{ObjectMeta: sharedWith(meta, name), Data: map[string][]byte{"current": []byte(webhookKey)}},
+		&v1alpha1.EventSource{ObjectMeta: meta, Spec: v1alpha1.EventSourceSpec{Webhook: &v1alpha1.WebhookSource{
+			Profile: "github", SecretRef: &v1alpha1.SecretRef{Name: name, Keys: []string{"current"}},
+		}}},
+		&v1alpha1.Workflow{ObjectMeta: meta, Spec: v1alpha1.WorkflowSpec{
+			Steps: []v1alpha1.Step{{Name: "analyze", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "agent"}, Message: "go"}}},
+		}},
+		&v1alpha1.WorkflowTrigger{ObjectMeta: meta, Spec: v1alpha1.WorkflowTriggerSpec{
+			WorkflowRef: v1alpha1.LocalRef{Name: name},
+			Sources:     []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: name}}},
+		}},
+	).Build()
+	mux := http.NewServeMux()
+	(&gateway.Gateway{Kube: kube, Temporal: tc, Logger: slog.Default()}).Routes(mux)
+
+	req := signedWebhook(t, "/hooks/"+testNS+"/"+name, name, `{"action":"opened","number":1,"pull_request":{}}`)
+	w := httptest.NewRecorder()
+	otelhttp.NewHandler(mux, "server").ServeHTTP(w, req)
+	var res gateway.Result
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Outcome != gateway.OutcomeAccepted {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+	}
+	want := []string{
+		"POST /hooks/{namespace}/{source}",
+		"StartWorkflow:EventDispatch_v2",
+		"RunWorkflow:EventDispatch_v2",
+		"RunActivity:StartRuns",
+		"RunWorkflow:WorkflowRun_v1",
+		"RunWorkflow:AgentStep_v1",
+		"RunActivity:SendOpening",
+		"RunActivity:AwaitTask",
+		"POST",
+	}
+	var missing []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("missing from the trace: %v", missing)
+		}
+	}()
+	var ended []sdktrace.ReadOnlySpan
+	var run trace.TraceID
+	waitFor(t, time.Minute, "every span in the run's trace", func() bool {
+		ended = rec.Ended()
+		i := slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == want[0] })
+		if i < 0 {
+			missing = want
+			return false
+		}
+		run = ended[i].SpanContext().TraceID()
+		missing = slices.DeleteFunc(slices.Clone(want), func(name string) bool {
+			return slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == name && s.SpanContext().TraceID() == run })
+		})
+		return len(missing) == 0
+	})
+
+	opening := ended[slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
+		return s.Name() == "RunActivity:SendOpening" && s.SpanContext().TraceID() == run
+	})]
+	var agent string
+	for _, a := range opening.Attributes() {
+		if a.Key == "kworkflow.agent.trace_id" {
+			agent = a.Value.AsString()
+		}
+	}
+	i := slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == "kagent.SendMessage" })
+	if i < 0 {
+		t.Fatal("no kagent.SendMessage span")
+	}
+	root := ended[i]
+	if root.SpanContext().TraceID() == run || root.SpanContext().TraceID().String() != agent {
+		t.Errorf("the opening went to kagent in trace %s, the run's trace is %s, and RunActivity:SendOpening names %q", root.SpanContext().TraceID(), run, agent)
+	}
+	if links := root.Links(); len(links) != 1 || links[0].SpanContext.SpanID() != opening.SpanContext().SpanID() {
+		t.Errorf("kagent.SendMessage links = %v, want one to RunActivity:SendOpening", links)
+	}
+	if !slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
+		return s.Name() == "POST" && s.Parent().SpanID() == root.SpanContext().SpanID()
+	}) {
+		t.Error("the opening's POST is not under kagent.SendMessage")
+	}
+}

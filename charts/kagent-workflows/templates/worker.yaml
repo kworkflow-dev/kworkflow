@@ -1,0 +1,215 @@
+{{- if .Values.worker.enabled }}
+# kagent binds session ownership to this account's UID. Recreating it, by renaming it or
+# reinstalling the release, orphans open sessions.
+{{ include "kagent-workflows.serviceAccount" (dict "root" $ "name" "worker") }}
+---
+{{- if not .Values.responseSigning.publicKeys }}
+{{- fail "responseSigning.publicKeys is required: the worker accepts only answers signed with one of them" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-response-keys
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+data:
+  {{- range $i, $key := .Values.responseSigning.publicKeys }}
+  key-{{ $i }}.pem: {{ $key | quote }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+rules:
+  # Read before each send, to refuse an agent that would forward the worker's kagent token
+  # to an MCP server or a model through tokenPassthrough, and to shape an opening for the
+  # agent's Harness kind.
+  - apiGroups: [api.kagent.dev]
+    resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-worker
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-worker
+    namespace: {{ .Release.Namespace }}
+---
+{{- if .Values.worker.versioning.enabled }}
+apiVersion: temporal.io/v1alpha1
+kind: Connection
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+spec:
+  hostPort: {{ include "kagent-workflows.temporalAddress" . | quote }}
+  # The controller dials Temporal with this, and gives the worker pods the client
+  # certificate or API key. It takes one or the other, and with a client certificate, the
+  # CA from that Secret's ca.crt. Without credentials it uses TLS only when serverName or
+  # the CA is set.
+  {{- $tls := .Values.temporal.tls }}
+  {{- $client := include "kagent-workflows.temporalClientSecret" (dict "root" $ "name" "worker") }}
+  {{- $proxy := .Values.temporal.proxy.enabled }}
+  {{- if and $tls.caSecret $client (ne $tls.caSecret $client) (not $proxy) }}
+  {{- fail (printf "With worker.versioning.enabled, the Worker Controller trusts only the ca.crt in the worker's client Secret, %s. Set temporal.tls.caSecret to that Secret. Its ca.crt must be the frontend's CA, which with temporal.tls.certManager means the issuer's CA." $client) }}
+  {{- end }}
+  {{- $ca := and $tls.caSecret (not $client) }}
+  {{- $serverName := ternary "" $tls.serverName $proxy }}
+  {{- if and $tls.enabled (not $serverName) (not $proxy) }}
+  {{- $serverName = regexReplaceAll ":[0-9]+$" .Values.temporal.address "" | trimPrefix "[" | trimSuffix "]" }}
+  {{- end }}
+  {{- if or $serverName $ca }}
+  tls:
+    {{- with $serverName }}
+    serverName: {{ . | quote }}
+    {{- end }}
+    {{- if $ca }}
+    caCertSecretRef:
+      name: {{ $tls.caSecret }}
+    {{- end }}
+  {{- end }}
+  {{- with $client }}
+  mutualTLSSecretRef:
+    name: {{ . }}
+  {{- else }}
+  {{- with .Values.temporal.apiKey.secret }}
+  apiKeySecretRef:
+    name: {{ . }}
+    key: {{ $.Values.temporal.apiKey.key }}
+  {{- end }}
+  {{- end }}
+---
+# The Temporal Worker Controller runs a Deployment of this pod template per version, and adds
+# TEMPORAL_DEPLOYMENT_NAME and TEMPORAL_WORKER_BUILD_ID, which make the worker versioned.
+apiVersion: temporal.io/v1alpha1
+kind: WorkerDeployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  deployment:
+    replicas: {{ .Values.worker.replicas }}
+    template:
+      {{- include "kagent-workflows.worker.pod" . | nindent 6 }}
+  workerOptions:
+    connectionRef:
+      name: {{ .Release.Name }}-worker
+    # The processes' default; the chart sets no other.
+    temporalNamespace: kagent-workflows
+  rollout:
+    {{- toYaml .Values.worker.versioning.rollout | nindent 4 }}
+  sunset:
+    {{- toYaml .Values.worker.versioning.sunset | nindent 4 }}
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kagent-workflows.selectorLabels" "worker" | nindent 6 }}
+  template:
+    {{- include "kagent-workflows.worker.pod" . | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "kagent-workflows.worker.pod" -}}
+metadata:
+  labels:
+    {{- include "kagent-workflows.selectorLabels" "worker" | nindent 4 }}
+  annotations:
+    # The worker reads the keys at start, so a change restarts it.
+    checksum/response-keys: {{ toJson .Values.responseSigning.publicKeys | sha256sum }}
+spec:
+  serviceAccountName: {{ .Release.Name }}-worker
+  automountServiceAccountToken: true
+  {{- include "kagent-workflows.podFields" . | nindent 2 }}
+  containers:
+    - name: worker
+      {{- include "kagent-workflows.container" (dict "root" $ "name" "worker") | nindent 6 }}
+      env:
+        {{- include "kagent-workflows.env" (dict "root" $ "name" "worker") | nindent 8 }}
+        - name: KAGENT_URL
+          value: {{ .Values.kagent.url | quote }}
+        - name: KAGENT_TOKEN_FILE
+          value: /var/run/kagent/token
+        - name: RESPONSE_KEYS_DIR
+          value: /etc/response-keys
+        {{- with .Values.tenancy.invokerServiceAccount }}
+        - name: INVOKER_SERVICE_ACCOUNT
+          value: {{ . | quote }}
+        - name: KAGENT_TOKEN_AUDIENCE
+          value: {{ $.Values.kagent.tokenAudience | quote }}
+        {{- end }}
+        {{- with .Values.worker.maxConcurrentActivities }}
+        - name: MAX_CONCURRENT_ACTIVITIES
+          value: {{ int . | quote }}
+        {{- end }}
+        {{- with .Values.worker.stickyCacheSize }}
+        - name: STICKY_CACHE_SIZE
+          value: {{ int . | quote }}
+        {{- end }}
+        {{- with .Values.worker.notifySecret }}
+        - name: NOTIFY_WEBHOOK_URL
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: url
+        {{- end }}
+        {{- with .Values.worker.inboxURL }}
+        - name: INBOX_URL
+          value: {{ . | quote }}
+        {{- end }}
+        {{- if .Values.authoring.enabled }}
+        - name: AUTHORING_NAMESPACE
+          value: {{ .Values.authoring.namespace | default .Release.Namespace | quote }}
+        {{- end }}
+      ports:
+        - name: metrics
+          containerPort: 9090
+      volumeMounts:
+        - name: kagent-token
+          mountPath: /var/run/kagent
+          readOnly: true
+        - name: response-keys
+          mountPath: /etc/response-keys
+          readOnly: true
+        {{- if .Values.payloadEncryption.keysSecret }}
+        {{- include "kagent-workflows.payloadKeysMount" . | nindent 8 }}
+        {{- end }}
+        {{- with include "kagent-workflows.temporalMounts" (dict "root" $ "name" "worker") | trim }}{{ . | nindent 8 }}{{ end }}
+  volumes:
+    - name: kagent-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: {{ .Values.kagent.tokenAudience | quote }}
+              expirationSeconds: 3600
+              path: token
+    - name: response-keys
+      configMap:
+        name: {{ .Release.Name }}-response-keys
+    {{- if .Values.payloadEncryption.keysSecret }}
+    {{- include "kagent-workflows.payloadKeysVolume" . | nindent 4 }}
+    {{- end }}
+    {{- with include "kagent-workflows.temporalVolumes" (dict "root" $ "name" "worker") | trim }}{{ . | nindent 4 }}{{ end }}
+{{- end }}

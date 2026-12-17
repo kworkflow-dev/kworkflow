@@ -1,0 +1,177 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/jayaras/kagent-workflows/internal/metrics"
+)
+
+var errNoAgent = errors.New("no authenticated agent")
+
+var calls, _ = metrics.Provider().Meter("kagent-workflows").Int64Counter("kw_authoring_calls_total", metric.WithDescription("Authoring tool calls by outcome."))
+
+// Server serves the authoring tools to agents in one mode. land and landTool are that mode's
+// only landing tools, applyWorkflow and applyTool or proposeWorkflow and proposeTool, as
+// TestEachModeOffersOnlyItsLandingTool shows.
+type Server struct {
+	namespace  string
+	idleBudget time.Duration
+	// toolHosts are the hosts an authored tool may reach.
+	toolHosts []string
+	mode      mode
+	runs      RunReader
+	land      *mcp.Tool
+	landTool  *mcp.Tool
+	logger    *slog.Logger
+}
+
+// NewDirect returns a server that applies bundles to the cluster and gates each tool behind
+// an approval by policy. It gates each trigger the same way, unless auto is set.
+func NewDirect(kube client.Client, temporal Approvals, namespace string, policy ir.Policy, auto *AutoApprove, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) *Server {
+	land := &mcp.Tool{Name: "applyWorkflow", Description: "Compile and apply a Workflow and its WorkflowTrigger under your name. The trigger starts suspended until a person approves it in the inbox."}
+	if auto != nil {
+		land.Description = "Compile and apply a Workflow and its WorkflowTrigger under your name. The trigger goes live at once, with no approval."
+	}
+	return &Server{
+		namespace:  namespace,
+		idleBudget: idleBudget,
+		toolHosts:  toolHosts,
+		mode:       &directApply{kube: kube, temporal: temporal, namespace: namespace, policy: policy, auto: auto, logger: logger},
+		runs:       temporal,
+		land:       land,
+		landTool:   &mcp.Tool{Name: "applyTool", Description: "Ask for a RemoteMCPServer under your name. It is created only once a person approves it in the inbox."},
+		logger:     logger,
+	}
+}
+
+type yamlInput struct {
+	YAML string `json:"yaml" jsonschema:"One Workflow and one WorkflowTrigger with the same name, as YAML documents"`
+}
+
+type nameInput struct {
+	Name string `json:"name" jsonschema:"The name the Workflow and WorkflowTrigger share"`
+}
+
+type toolInput struct {
+	YAML string `json:"yaml" jsonschema:"One RemoteMCPServer in api.kagent.dev/v1alpha3, as a YAML document"`
+}
+
+type toolNameInput struct {
+	Name string `json:"name" jsonschema:"The RemoteMCPServer's name"`
+}
+
+// Mine is what listMine returns.
+type Mine struct {
+	// Items are the watches.
+	Items []Receipt `json:"items"`
+	Tools []Receipt `json:"tools"`
+}
+
+// Handler serves the tools over streamable HTTP, behind bearer authentication.
+func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "kagent-workflows-authoring"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "compileWorkflow", Description: "Compile a Workflow and its WorkflowTrigger without applying them. Returns the digest, or the errors to fix."}, tool(s, "compileWorkflow", s.compile))
+	mcp.AddTool(srv, s.land, tool(s, s.land.Name, s.submit))
+	mcp.AddTool(srv, &mcp.Tool{Name: "listMine", Description: "List the workflows and tools you authored and where each one stands."}, tool(s, "listMine", s.listMine))
+	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored: when each started and ended, its status, and for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
+	mcp.AddTool(srv, &mcp.Tool{Name: "deleteWorkflow", Description: "Delete a Workflow and WorkflowTrigger you authored. The receipt says whether they are gone or a pull request deletes them."}, tool(s, "deleteWorkflow", s.remove))
+	mcp.AddTool(srv, s.landTool, tool(s, s.landTool.Name, s.submitTool))
+	mcp.AddTool(srv, &mcp.Tool{Name: "deleteTool", Description: "Delete a RemoteMCPServer you authored, or withdraw your request for one. The receipt says whether it is gone or a pull request deletes it."}, tool(s, "deleteTool", s.removeTool))
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
+	return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+}
+
+// tool adapts a handler that needs the caller's name. The name comes from the verified
+// token, and a call without one is refused, as TestACallThatNamesNoAgentIsRefused shows. A
+// returned error reaches the agent as a tool error.
+func tool[In, Out any](s *Server, name string, f func(context.Context, string, In) (Out, error)) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		if req.Extra == nil || req.Extra.TokenInfo == nil || req.Extra.TokenInfo.UserID == "" {
+			return nil, zero, errNoAgent
+		}
+		agent := req.Extra.TokenInfo.UserID
+		out, err := f(ctx, agent, in)
+		outcome := "ok"
+		if err != nil {
+			outcome = "error"
+			s.logger.WarnContext(ctx, "tool call failed", "tool", name, "agent", agent, "error", err)
+		}
+		calls.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", name), attribute.String("outcome", outcome)))
+		return nil, out, err
+	}
+}
+
+func (s *Server) compile(ctx context.Context, agent string, in yamlInput) (Receipt, error) {
+	b, err := Parse(in.YAML, agent, s.namespace, s.idleBudget)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := s.mode.Check(ctx, &b); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{Name: b.Name, Digest: b.Digest}, nil
+}
+
+func (s *Server) submit(ctx context.Context, agent string, in yamlInput) (Receipt, error) {
+	b, err := Parse(in.YAML, agent, s.namespace, s.idleBudget)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return s.mode.Submit(ctx, agent, b)
+}
+
+func (s *Server) remove(ctx context.Context, agent string, in nameInput) (Receipt, error) {
+	if err := checkName(in.Name); err != nil {
+		return Receipt{}, err
+	}
+	return s.mode.Delete(ctx, agent, in.Name)
+}
+
+func (s *Server) listMine(ctx context.Context, agent string, _ struct{}) (Mine, error) {
+	return s.mode.List(ctx, agent)
+}
+
+func (s *Server) submitTool(ctx context.Context, agent string, in toolInput) (Receipt, error) {
+	t, err := ParseTool(in.YAML, agent, s.namespace, s.toolHosts)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return s.mode.SubmitTool(ctx, agent, t)
+}
+
+func (s *Server) removeTool(ctx context.Context, agent string, in toolNameInput) (Receipt, error) {
+	if err := checkName(in.Name); err != nil {
+		return Receipt{}, err
+	}
+	return s.mode.DeleteTool(ctx, agent, in.Name)
+}
+
+// item returns the receipt for name, adding an empty one.
+func item(items map[string]*Receipt, name string) *Receipt {
+	if items[name] == nil {
+		items[name] = &Receipt{Name: name}
+	}
+	return items[name]
+}
+
+func sorted(items map[string]*Receipt) []Receipt {
+	list := []Receipt{}
+	for _, name := range slices.Sorted(maps.Keys(items)) {
+		list = append(list, *items[name])
+	}
+	return list
+}

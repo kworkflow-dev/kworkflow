@@ -1,0 +1,12 @@
+{{- if .Values.dashboards.enabled }}
+# The JSON is generated: edit dashboards/generate.py and run it from the chart directory.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboards
+  labels:
+    {{- include "kagent-workflows.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  {{- (.Files.Glob "dashboards/*.json").AsConfig | nindent 2 }}
+{{- end }}

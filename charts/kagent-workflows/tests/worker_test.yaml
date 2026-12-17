@@ -1,0 +1,136 @@
+suite: worker
+templates:
+  - templates/worker.yaml
+release:
+  name: kw
+  namespace: kagent-workflows
+set:
+  responseSigning.publicKeys: [old-key, new-key]
+tests:
+  - it: runs a plain Deployment that calls kagent as the worker by default
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: kw-worker
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INVOKER_SERVICE_ACCOUNT}
+          any: true
+
+  - it: may only read the kagent objects that say whether an agent forwards its token
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [api.kagent.dev]
+              resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
+              verbs: [get]
+
+  - it: trusts every listed public key and restarts when the list changes
+    asserts:
+      - equal:
+          path: data
+          value: {key-0.pem: old-key, key-1.pem: new-key}
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RESPONSE_KEYS_DIR, value: /etc/response-keys}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: response-keys, configMap: {name: kw-response-keys}}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.metadata.annotations["checksum/response-keys"]
+          value: aac95ee92334105cb76612d5b68374f8299c91277fe9bcf02e6e4d2acf77e908
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: settles approvals in the authoring namespace when direct-mode authoring is on
+    set:
+      authoring.enabled: true
+      authoring.namespace: agents
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: AUTHORING_NAMESPACE, value: agents}
+
+  - it: settles no approvals without direct-mode authoring
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: AUTHORING_NAMESPACE}
+          any: true
+
+  - it: refuses to render without a public key
+    set:
+      responseSigning.publicKeys: []
+    asserts:
+      - failedTemplate:
+          errorMessage: "responseSigning.publicKeys is required: the worker accepts only answers signed with one of them"
+
+  - it: renders nothing when disabled
+    set:
+      worker.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: hands the pod template to the Temporal Worker Controller when versioned
+    set:
+      worker.versioning.enabled: true
+      temporal.address: temporal:7233
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: spec.hostPort
+          value: temporal:7233
+        documentSelector:
+          path: kind
+          value: Connection
+      - equal:
+          path: spec.workerOptions.connectionRef.name
+          value: kw-worker
+        documentSelector:
+          path: kind
+          value: WorkerDeployment
+
+  - it: mints invoker tokens with tenancy on
+    set:
+      tenancy.invokerServiceAccount: kagent-invoker
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INVOKER_SERVICE_ACCOUNT, value: kagent-invoker}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: KAGENT_TOKEN_AUDIENCE, value: kagent-invocation}

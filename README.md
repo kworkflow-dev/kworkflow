@@ -1,0 +1,93 @@
+# kagent-workflows
+
+Multi-step workflows for [kagent](https://github.com/kagent-dev/kagent), declared as
+Kubernetes resources and run by Temporal. A workflow starts from an event or a schedule,
+runs agents, asks people, and can wait for days.
+
+This is a proof of concept. It targets kagent `v1.0.1`, and its APIs will change. Before
+you run it anywhere real, read [Limits and security](docs/design.md#limits-and-security).
+
+```
+signed webhook, CloudEvent, JetStream or Kafka message
+        │  gateway acks after one durable start, so retries can't duplicate runs
+        ▼
+   EventDispatch ──► WorkflowRun ──► AgentStep ──► kagent agent (real A2A task)
+     (Temporal)          │               │  agent asks a question
+                         │               ▼
+                         └──────────► HumanTask ◄── inbox (authenticated responder)
+                         approval step   │
+                                         └── answer relayed, agent resumes
+```
+
+| Resource | Declares |
+|---|---|
+| `Workflow` | Steps (`agent`, `approval`, `waitEvent`, `parallel`, `forEach`), each with optional `if`, `timeout` and `retry`. Conditions are bare CEL. Templates use `${{ }}`. |
+| `EventSource` | A shared ingress: a `webhook` (signed `github` or `genericHMAC`, or Prometheus `alertmanager`), a `direct` CloudEvents endpoint, a JetStream stream (`nats`) or a Kafka topic (`kafka`). A `direct` or `alertmanager` source takes a shared bearer token or a Kubernetes identity allowed to send. `correlation` keys route events to runs in a `waitEvent` step. |
+| `WorkflowTrigger` | Which sources start a workflow, with a filter, an input mapping, and a `concurrency` key that queues, skips or replaces runs about the same thing. A source is an `EventSource` or a `schedule`, a cron or one time. |
+
+[`examples/`](examples/) has one directory per scenario. Each README says what to fill in.
+
+## Install
+
+The chart needs Temporal, kagent, a Secret with the inbox tokens, and the key the inbox
+signs answers with:
+
+```sh
+kubectl create namespace kagent-workflows
+kubectl -n kagent-workflows create secret generic inbox-tokens \
+  --from-literal=tokens.json='{"<token>": {"user": "alice", "groups": ["reviewers"]}}'
+openssl genpkey -algorithm ed25519 -out key.pem
+openssl pkey -in key.pem -pubout -out public.pem
+kubectl -n kagent-workflows create secret generic response-signing --from-file=key.pem
+helm install kagent-workflows oci://ghcr.io/jayaras/charts/kagent-workflows \
+  --version <version> -n kagent-workflows --set-file 'responseSigning.publicKeys[0]=public.pem'
+```
+
+Read [Deploying](docs/operations.md#deploying) first. kagent needs ServiceAccount auth, the
+release name must not change, and Helm never upgrades the CRDs.
+
+## Docs
+
+| Doc | Covers |
+|---|---|
+| [`docs/design.md`](docs/design.md) | The design, its components, the tests behind it, limits, and what kagent could provide. Start here |
+| [`docs/demo.md`](docs/demo.md) | The end-to-end demo, step by step |
+| [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
+| [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |
+| [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
+| [`docs/pr-driver.md`](docs/pr-driver.md) | The proposed design for a workflow that drives a pull request through review rounds until it is ready to merge or ready for a person, handing each round to its author's session or a fixer agent |
+| [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, the inbox list |
+| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
+| [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
+| [`charts/kagent-workflows/README.md`](charts/kagent-workflows/README.md) | Every chart value, generated from `values.yaml` |
+| [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps |
+| [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kagent-workflows compares with Argo Workflows, when to pick each, and how to use both |
+| [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
+| [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
+| [`skills/kagent-workflows`](skills/kagent-workflows/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |
+| [`skills/review-rules`](skills/review-rules/SKILL.md) | The checklist a pull request reviewer agent judges a diff against, adapted from pstack's unslop and deslop rules |
+| [`test/e2e/README.md`](test/e2e/README.md) | The end-to-end suites and how to run them |
+| [`docs/`](docs/) | Designs for `waitEvent`, fan-out and Slack identity, and the guide to GitHub access |
+
+## Development
+
+```sh
+go test ./... -race
+```
+
+Tests that need a Temporal dev server or a real API server skip unless `TEMPORAL_ADDRESS` or
+`KUBEBUILDER_ASSETS` (from setup-envtest) is set. CI sets both, and also installs the chart
+in a throwaway kind cluster, or a vcluster as [Project CI](CONTRIBUTING.md#project-ci) shows.
+
+After changing `api/`, regenerate the CRDs and deepcopy code:
+
+```sh
+go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 object paths=./api/...
+go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd paths=./api/... output:crd:artifacts:config=deploy/crds
+```
+
+Before changing workflow code, read the replay notes in
+[`test/e2e/README.md`](test/e2e/README.md). A change that fails `TestReplayRecordedHistories`
+breaks open runs, so it needs a new workflow type or a `workflow.GetVersion` patch.
+`TestUpgradeWithInFlightRuns` checks runs the last release left open. See
+[Upgrading](docs/operations.md#upgrading).

@@ -1,0 +1,256 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+)
+
+// reconcileWorkflow reconciles wf once beside objects and returns it as stored.
+func reconcileWorkflow(t *testing.T, wf *v1alpha1.Workflow, objects ...client.Object) v1alpha1.Workflow {
+	t.Helper()
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(append(objects, wf)...).WithStatusSubresource(wf).Build()
+	key := client.ObjectKeyFromObject(wf)
+	if _, err := (&WorkflowReconciler{Client: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	var got v1alpha1.Workflow
+	if err := kube.Get(t.Context(), key, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func workflow(policy string) *v1alpha1.Workflow {
+	return &v1alpha1.Workflow{
+		Namespace: "ns", Name: "wf", Generation: 3,
+		Spec: v1alpha1.WorkflowSpec{
+			HumanPolicies: map[string]v1alpha1.HumanPolicy{"p": {Users: []string{"a"}}},
+			Steps:         []v1alpha1.Step{{Name: "s", Approval: &v1alpha1.ApprovalStep{Policy: policy, Title: "T"}}},
+		},
+	}
+}
+
+func trigger(filter string) *v1alpha1.WorkflowTrigger {
+	return &v1alpha1.WorkflowTrigger{
+		Namespace: "ns", Name: "t", Generation: 2,
+		Spec: v1alpha1.WorkflowTriggerSpec{
+			WorkflowRef: v1alpha1.LocalRef{Name: "wf"},
+			Sources:     []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "src"}}},
+			Filter:      filter,
+		},
+	}
+}
+
+func TestValidWorkflowPublishesItsRevision(t *testing.T) {
+	got := reconcileWorkflow(t, workflow("p"))
+	if !strings.HasPrefix(got.Status.LatestRevision, "sha256:") {
+		t.Errorf("revision = %q", got.Status.LatestRevision)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Compiled")
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.ObservedGeneration != 3 {
+		t.Errorf("condition = %+v", cond)
+	}
+}
+
+func TestInvalidWorkflowReportsWhy(t *testing.T) {
+	bad := workflow("missing")
+	bad.Status.LatestRevision = "sha256:stale"
+	got := reconcileWorkflow(t, bad)
+	if got.Status.LatestRevision != "" {
+		t.Errorf("a broken workflow must not keep a revision: %q", got.Status.LatestRevision)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, "Compiled")
+	if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "unknown policy") {
+		t.Errorf("condition = %+v", cond)
+	}
+}
+
+func waitingWorkflow() *v1alpha1.Workflow {
+	wf := workflow("p")
+	wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "ci", WaitEvent: &v1alpha1.WaitEventStep{
+		SourceRef:   v1alpha1.LocalRef{Name: "github"},
+		Correlation: v1alpha1.WaitCorrelation{Key: "commit", Value: "${{ input.sha }}"},
+	}})
+	return wf
+}
+
+// waitingInForEach waits in a forEach body, once per commit.
+func waitingInForEach() *v1alpha1.Workflow {
+	wf := waitingWorkflow()
+	ci := wf.Spec.Steps[1].LeafStep
+	ci.WaitEvent.Correlation.Value = "${{ item }}"
+	wf.Spec.Steps[1] = v1alpha1.Step{Name: "each", ForEach: &v1alpha1.ForEachStep{Items: "${{ input.shas }}", Steps: []v1alpha1.LeafStep{ci}}}
+	return wf
+}
+
+func source(keys map[string]string) *v1alpha1.EventSource {
+	src := &v1alpha1.EventSource{Namespace: "ns", Name: "github", Spec: v1alpha1.EventSourceSpec{
+		Webhook: &v1alpha1.WebhookSource{Profile: "github", SecretRef: &v1alpha1.SecretRef{Name: "s", Keys: []string{"k"}}},
+	}}
+	if keys != nil {
+		src.Spec.Correlation = &v1alpha1.Correlation{Keys: keys}
+	}
+	return src
+}
+
+func TestAWaitNeedsItsSourceAndKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		objects []client.Object
+		want    string
+	}{
+		{"source and key exist", []client.Object{source(map[string]string{"commit": "${{ event.subject }}"})}, ""},
+		{"no source", nil, `step "ci": EventSource "github" does not exist`},
+		{"source without correlation", []client.Object{source(nil)}, `EventSource "github" has no correlation key "commit"`},
+		{"source without the key", []client.Object{source(map[string]string{"pr": "${{ event.subject }}"})}, `has no correlation key "commit"`},
+		{"key does not compile", []client.Object{source(map[string]string{"commit": "${{ input.sha }}"})}, `step "ci": EventSource "github": keys.commit: `},
+		{"only a sibling key fails", []client.Object{source(map[string]string{"commit": "${{ event.subject }}", "pr": "${{ input.pr }}"})}, ""},
+	}
+	for _, tt := range tests {
+		for _, wf := range []*v1alpha1.Workflow{waitingWorkflow(), waitingInForEach()} {
+			t.Run(tt.name+" "+wf.Spec.Steps[1].Name, func(t *testing.T) {
+				got := reconcileWorkflow(t, wf, tt.objects...)
+				cond := meta.FindStatusCondition(got.Status.Conditions, "Compiled")
+				switch {
+				case tt.want == "" && (cond.Status != metav1.ConditionTrue || got.Status.LatestRevision == ""):
+					t.Errorf("condition = %+v, revision %q", cond, got.Status.LatestRevision)
+				case tt.want != "" && (cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, tt.want) || got.Status.LatestRevision != ""):
+					t.Errorf("condition = %+v, revision %q, want a message containing %q", cond, got.Status.LatestRevision, tt.want)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEventSourceEditRecompilesTheWorkflowsThatWaitOnIt(t *testing.T) {
+	other := workflow("p")
+	other.Name = "no-wait"
+	each := waitingInForEach()
+	each.Name = "each"
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(waitingWorkflow(), other, each).Build()
+	r := &WorkflowReconciler{Client: kube}
+	reqs := r.waitersOf(t.Context(), source(nil))
+	if len(reqs) != 2 || reqs[0].Name != "each" || reqs[1].Name != "wf" {
+		t.Errorf("requests = %v", reqs)
+	}
+	unrelated := source(nil)
+	unrelated.Name = "jira"
+	if reqs := r.waitersOf(t.Context(), unrelated); len(reqs) != 0 {
+		t.Errorf("requests = %v", reqs)
+	}
+}
+
+func TestTriggerCompiledCondition(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), trigger("event.type == 'x'"))
+	ok := h.reconcile(t)
+	cond := meta.FindStatusCondition(ok.Status.Conditions, "Compiled")
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.ObservedGeneration != 2 {
+		t.Errorf("condition = %+v", cond)
+	}
+	if meta.FindStatusCondition(ok.Status.Conditions, "Scheduled") != nil {
+		t.Error("an event-only trigger has no Scheduled condition")
+	}
+	if len(h.schedules.calls) != 0 {
+		t.Errorf("an event-only trigger must not touch Temporal: %v", h.schedules.calls)
+	}
+
+	h = newTriggerHarness(t, workflow("p"), trigger("event.tpye == 'x' &&"))
+	bad := h.reconcile(t)
+	cond = meta.FindStatusCondition(bad.Status.Conditions, "Compiled")
+	if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "filter:") {
+		t.Errorf("condition = %+v", cond)
+	}
+
+	h = newTriggerHarness(t, workflow("missing"), trigger(""))
+	brokenWorkflow := h.reconcile(t)
+	cond = meta.FindStatusCondition(brokenWorkflow.Status.Conditions, "Compiled")
+	if cond == nil || cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, `workflow "wf": `) {
+		t.Errorf("condition = %+v", cond)
+	}
+}
+
+func TestAStaleWorkflowReadWritesNoStatus(t *testing.T) {
+	wf := workflow("p")
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).WithStatusSubresource(wf).Build()
+	key := client.ObjectKeyFromObject(wf)
+	var stale v1alpha1.Workflow
+	if err := kube.Get(t.Context(), key, &stale); err != nil {
+		t.Fatal(err)
+	}
+	r := &WorkflowReconciler{Client: kube}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	// Compiled moves to True within the second, so backdate it to see a rewrite.
+	var want v1alpha1.Workflow
+	if err := kube.Get(t.Context(), key, &want); err != nil {
+		t.Fatal(err)
+	}
+	meta.FindStatusCondition(want.Status.Conditions, "Compiled").LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	if err := kube.Status().Update(t.Context(), &want); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = servingStale(kube, &stale)
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	var got v1alpha1.Workflow
+	if err := kube.Get(t.Context(), key, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Status, want.Status) {
+		t.Errorf("a stale read rewrote status\n got %+v\nwant %+v", got.Status, want.Status)
+	}
+}
+
+func TestAFailedSourceReadIsRetriedNotReported(t *testing.T) {
+	wf := waitingWorkflow()
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, source(map[string]string{"commit": "${{ event.subject }}"})).WithStatusSubresource(wf).
+		WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1alpha1.EventSource); ok {
+				return errors.New("api server down")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}}).Build()
+	if _, err := (&WorkflowReconciler{Client: kube}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wf)}); err == nil {
+		t.Error("a failed read must be retried")
+	}
+	var got v1alpha1.Workflow
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(wf), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Conditions != nil {
+		t.Errorf("a failed read is not a compile error: %+v", got.Status.Conditions)
+	}
+}
+
+// A Workflow deleted while it reconciles is gone when the status is written.
+func TestAStaleReadOfADeletedWorkflowWritesNoStatus(t *testing.T) {
+	wf := workflow("p")
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).WithStatusSubresource(wf).Build()
+	key := client.ObjectKeyFromObject(wf)
+	var stale v1alpha1.Workflow
+	if err := kube.Get(t.Context(), key, &stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Delete(t.Context(), stale.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	r := &WorkflowReconciler{Client: servingStale(kube, &stale)}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("a stale read of a deleted Workflow must not fail the reconcile: %v", err)
+	}
+}

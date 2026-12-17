@@ -1,0 +1,860 @@
+package inbox
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	commonpb "go.temporal.io/api/common/v1"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/jayaras/kagent-workflows/internal/encryption"
+	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/jayaras/kagent-workflows/internal/metrics/metricstest"
+	"github.com/jayaras/kagent-workflows/test/inboxkey"
+)
+
+// responded returns how many responses kw_inbox_responses_total has recorded with this
+// outcome since the call.
+func responded(t *testing.T, outcome string) func() float64 {
+	t.Helper()
+	labels := map[string]string{"outcome": outcome}
+	before := metricstest.Value(t, "kw_inbox_responses_total", labels)
+	return func() float64 { return metricstest.Value(t, "kw_inbox_responses_total", labels) - before }
+}
+
+func TestIdentify(t *testing.T) {
+	tokens := Tokens{"secret": {User: "alice", Groups: []string{"g"}}}
+	req := func(header string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if header != "" {
+			r.Header.Set("Authorization", header)
+		}
+		return r
+	}
+	if id, ok := tokens.identify(req("Bearer secret")); !ok || id.User != "alice" {
+		t.Errorf("valid token: %v %v", id, ok)
+	}
+	for _, h := range []string{"", "Bearer ", "Bearer wrong", "secret-but-longer"} {
+		if _, ok := tokens.identify(req(h)); ok {
+			t.Errorf("%q was accepted", h)
+		}
+	}
+	// An empty token must not match, even if a misconfigured file maps one.
+	empty := Tokens{"": {User: "ghost"}}
+	if _, ok := empty.identify(req("")); ok {
+		t.Error("an empty token authenticated")
+	}
+}
+
+func TestLoadTokens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	if err := os.WriteFile(path, []byte(`{"t":{"user":"a","groups":["g"],"accounts":{"github":" octocat\n","kubernetes":" "}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := LoadTokens(path)
+	if err != nil || tokens["t"].User != "a" || tokens["t"].Accounts["github"] != "octocat" {
+		t.Fatalf("%v %v", tokens, err)
+	}
+	if ib := (&Inbox{Tokens: tokens}); !ib.Maps("github") || ib.Maps("kubernetes") {
+		t.Error("the inbox maps a system exactly when a token names an account in it")
+	}
+	if err := os.WriteFile(path, []byte(`nope`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadTokens(path); err == nil {
+		t.Error("expected a parse error")
+	}
+}
+
+// publish updates the mounted Secret the way the kubelet does: it writes a new timestamped
+// directory, renames a symlink over ..data, then removes the old directory. The file itself
+// is never written in place.
+func publish(t *testing.T, dir, version, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, version), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, version, "tokens.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := os.Readlink(filepath.Join(dir, "..data"))
+	if err := os.Symlink(version, filepath.Join(dir, "..data_tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "..data_tmp"), filepath.Join(dir, "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if old != "" {
+		if err := os.RemoveAll(filepath.Join(dir, old)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(dir, "tokens.json")
+	if _, err := os.Lstat(link); err != nil {
+		if err := os.Symlink(filepath.Join("..data", "tokens.json"), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func watchTokens(t *testing.T, dir string) *TokensFile {
+	t.Helper()
+	tokens, err := WatchTokens(t.Context(), filepath.Join(dir, "tokens.json"), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens
+}
+
+// A token added to the mounted file works without a restart, and a removed token stops
+// working once the watcher sees the change. A file that can't be parsed accepts no token,
+// so revoking can't be undone by breaking the file.
+func TestTokensFileChangesTakeEffectWithoutARestart(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "v1", `{"alice-token":{"user":"alice"}}`)
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: watchTokens(t, dir), Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	status := func(token string) int { return call(mux, http.MethodGet, "/v1/tasks", token, "").Code }
+	await := func(what, token string, want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for status(token) != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: status = %d, want %d", what, status(token), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	if got := status("alice-token"); got != http.StatusOK {
+		t.Fatalf("alice at startup: status = %d", got)
+	}
+	if got := status("bob-token"); got != http.StatusUnauthorized {
+		t.Fatalf("bob before he is added: status = %d", got)
+	}
+
+	publish(t, dir, "v2", `{"alice-token":{"user":"alice"},"bob-token":{"user":"bob"}}`)
+	await("added token", "bob-token", http.StatusOK)
+
+	publish(t, dir, "v3", `{"bob-token":{"user":"bob"}}`)
+	await("removed token", "alice-token", http.StatusUnauthorized)
+	if got := status("bob-token"); got != http.StatusOK {
+		t.Errorf("kept token: status = %d", got)
+	}
+
+	publish(t, dir, "v4", `nope`)
+	await("token with a broken file", "bob-token", http.StatusUnauthorized)
+	publish(t, dir, "v5", `{"bob-token":{"user":"bob"}}`)
+	await("token after the file is fixed", "bob-token", http.StatusOK)
+}
+
+// followTokens follows the tokens file in dir through channels the test drives, in place
+// of a watcher.
+func followTokens(t *testing.T, dir string, retry time.Duration) (*TokensFile, chan<- fsnotify.Event, chan<- error) {
+	t.Helper()
+	path := filepath.Join(dir, "tokens.json")
+	tokens, err := LoadTokens(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &TokensFile{path: path, logger: slog.New(slog.DiscardHandler), retry: retry}
+	f.tokens.Store(&tokens)
+	events, errs := make(chan fsnotify.Event), make(chan error)
+	go f.watch(t.Context(), events, errs)
+	return f, events, errs
+}
+
+// awaitToken waits until token is accepted, or not, as want says.
+func awaitToken(t *testing.T, f *TokensFile, what, token string, want bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, ok := f.current()[token]; ok != want; _, ok = f.current()[token] {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %s accepted = %v, want %v", what, token, ok, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A load that fails is retried until it succeeds, so a read error that clears with no
+// further change to the directory doesn't keep static tokens locked out.
+func TestTokensFileRetriesAFailedLoad(t *testing.T) {
+	const retry = 50 * time.Millisecond
+	dir := t.TempDir()
+	publish(t, dir, "v1", `{"alice-token":{"user":"alice"}}`)
+	f, events, _ := followTokens(t, dir, retry)
+
+	file := filepath.Join(dir, "v1", "tokens.json")
+	if err := os.WriteFile(file, []byte(`nope`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events <- fsnotify.Event{}
+	awaitToken(t, f, "after a failed load", "alice-token", false)
+	time.Sleep(3 * retry) // let retries fail too, so the next one has to keep going
+
+	if err := os.WriteFile(file, []byte(`{"alice-token":{"user":"alice"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awaitToken(t, f, "after the file is readable again", "alice-token", true)
+}
+
+// A watcher error, such as an inotify overflow, may mean dropped events, so it reloads.
+func TestTokensFileReloadsAfterAWatcherError(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "v1", `{"alice-token":{"user":"alice"}}`)
+	f, _, errs := followTokens(t, dir, tokensRetry)
+
+	if err := os.WriteFile(filepath.Join(dir, "v1", "tokens.json"), []byte(`{"bob-token":{"user":"bob"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errs <- fsnotify.ErrEventOverflow
+	awaitToken(t, f, "after a watcher error", "bob-token", true)
+}
+
+func TestWatchTokensFailsOnABadFile(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "v1", `nope`)
+	if _, err := WatchTokens(t.Context(), filepath.Join(dir, "tokens.json"), slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("expected a parse error")
+	}
+}
+
+// A token in every version stays accepted while updates land back to back, and the last
+// version is loaded once they stop. Reloading mid-update can find the old version's
+// directory already removed, which would reject every static token.
+func TestTokensFileUpdateIsSafeUnderConcurrentRequests(t *testing.T) {
+	dir := t.TempDir()
+	publish(t, dir, "v0", `{"alice-token":{"user":"alice"}}`)
+	ib := &Inbox{Tokens: watchTokens(t, dir), Logger: slog.New(slog.DiscardHandler)}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				r := httptest.NewRequest(http.MethodGet, "/", nil)
+				r.Header.Set("Authorization", "Bearer alice-token")
+				if _, err := ib.identify(r); err != nil {
+					t.Errorf("alice during updates: %v", err)
+					return
+				}
+			}
+		})
+	}
+	const updates = 50
+	for i := range updates {
+		publish(t, dir, "v"+strconv.Itoa(i+1), `{"alice-token":{"user":"alice"},"n":{"user":"`+strconv.Itoa(i)+`"}}`)
+	}
+	want := strconv.Itoa(updates - 1)
+	deadline := time.Now().Add(5 * time.Second)
+	for ib.Tokens.current()["n"].User != want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(done)
+	wg.Wait()
+	if got := ib.Tokens.current()["n"].User; got != want {
+		t.Errorf("after the last update the tokens are version %q, want %s", got, want)
+	}
+}
+
+func TestRoutesRequireAuthExceptThePage(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Inbox{Tokens: Tokens{"secret": {User: "alice"}}}).Routes(mux)
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusOK {
+		t.Errorf("page: status = %d", w.Code)
+	}
+	for _, target := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/tasks"},
+		{http.MethodGet, "/v1/runs"},
+		{http.MethodPost, "/v1/tasks/respond"},
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(target.method, target.path, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s: status = %d", target.method, target.path, w.Code)
+		}
+	}
+}
+
+type fakeTemporal struct {
+	executions  []*workflowpb.WorkflowExecutionInfo
+	pageSize    int
+	listErr     error
+	describeErr error
+	updateErr   error
+	getErr      error
+	decision    engine.Decision
+	open        int64
+
+	calls     int
+	queries   []string
+	pageSizes []int32
+	updates   []client.UpdateWorkflowOptions
+}
+
+func (f *fakeTemporal) CountWorkflow(_ context.Context, req *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error) {
+	f.calls++
+	f.queries = append(f.queries, req.Query)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &workflowservice.CountWorkflowExecutionsResponse{Count: f.open}, nil
+}
+
+func (f *fakeTemporal) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	f.calls++
+	f.queries = append(f.queries, req.Query)
+	f.pageSizes = append(f.pageSizes, req.PageSize)
+	// Standard SQL visibility, such as Postgres, rejects ORDER BY.
+	if strings.Contains(req.Query, "ORDER BY") {
+		return nil, errors.New("invalid query: operation is not supported: 'ORDER BY' clause")
+	}
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	execs := f.executions
+	if strings.Contains(req.Query, "CloseTime > ") {
+		execs = slices.DeleteFunc(slices.Clone(execs), func(e *workflowpb.WorkflowExecutionInfo) bool { return e.CloseTime == nil })
+	}
+	if _, terms, ok := strings.Cut(req.Query, "WorkflowId STARTS_WITH '"); ok {
+		var prefixes []string
+		for term := range strings.SplitSeq(terms, "WorkflowId STARTS_WITH '") {
+			prefix, _, _ := strings.Cut(term, "'")
+			prefixes = append(prefixes, prefix)
+		}
+		execs = slices.DeleteFunc(slices.Clone(execs), func(e *workflowpb.WorkflowExecutionInfo) bool {
+			return !slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(e.Execution.WorkflowId, p) })
+		})
+	}
+	start, _ := strconv.Atoi(string(req.NextPageToken))
+	end := len(execs)
+	if size := cmp.Or(f.pageSize, int(req.PageSize)); size > 0 {
+		end = min(start+size, end)
+	}
+	resp := &workflowservice.ListWorkflowExecutionsResponse{Executions: execs[start:end]}
+	if end < len(execs) {
+		resp.NextPageToken = []byte(strconv.Itoa(end))
+	}
+	return resp, nil
+}
+
+// DescribeWorkflow names a task's current run, as "r-" and its ID, and holds no memo. Only
+// a real server with external storage lists a memo that DescribeWorkflow then resolves.
+func (f *fakeTemporal) DescribeWorkflow(_ context.Context, id, _ string) (*client.WorkflowExecutionDescription, error) {
+	f.calls++
+	if f.describeErr != nil {
+		return nil, f.describeErr
+	}
+	return &client.WorkflowExecutionDescription{
+		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}}, nil
+}
+
+type fakeHandle struct {
+	client.WorkflowUpdateHandle
+	f *fakeTemporal
+}
+
+func (h fakeHandle) Get(_ context.Context, ptr any) error {
+	if h.f.getErr != nil {
+		return h.f.getErr
+	}
+	*ptr.(*engine.Decision) = h.f.decision
+	return nil
+}
+
+func (f *fakeTemporal) UpdateWorkflow(_ context.Context, o client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error) {
+	f.calls++
+	f.updates = append(f.updates, o)
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	return fakeHandle{f: f}, nil
+}
+
+func execution(id string) *workflowpb.WorkflowExecutionInfo {
+	return &workflowpb.WorkflowExecutionInfo{
+		Execution: &commonpb.WorkflowExecution{WorkflowId: id, RunId: "r-" + id},
+		Status:    enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING,
+		StartTime: timestamppb.New(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+}
+
+var (
+	created  = time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	deadline = created.Add(time.Hour)
+)
+
+// task is a listed HumanTask whose memo the engine wrote.
+func task(t *testing.T, id string, m engine.TaskMemo) *workflowpb.WorkflowExecutionInfo {
+	t.Helper()
+	payload, err := converter.GetDefaultDataConverter().ToPayload(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := execution(id)
+	e.Memo = &commonpb.Memo{Fields: map[string]*commonpb.Payload{engine.TaskMemoField: payload}}
+	return e
+}
+
+func approval() engine.TaskMemo {
+	return engine.TaskMemo{
+		Namespace: "team-a", Workflow: "review", Step: "ship", Kind: engine.KindApproval, Title: "Ship?",
+		CreatedAt: created, DeadlineAt: &deadline,
+		Initiator: "bob", ExcludeInitiator: true,
+	}
+}
+
+func newMux(f *fakeTemporal) http.Handler {
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal: f,
+		Tokens: Tokens{
+			"alice-token": {User: "alice", Groups: []string{"eng"}, Accounts: map[string]string{"github": "alice-gh"}},
+			"bob-token":   {User: "bob", Accounts: map[string]string{"github": "octocat"}},
+			"odd-token":   {User: `o'brien\`, Groups: []string{"a') OR ('1' = '1"}},
+		},
+		SigningKey: inboxkey.Key,
+		Logger:     slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	return mux
+}
+
+func call(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func listedIDs(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+	}
+	var got struct {
+		Tasks []struct {
+			ID string `json:"id"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{}
+	for _, task := range got.Tasks {
+		ids = append(ids, task.ID)
+	}
+	return ids
+}
+
+func TestListTasksAsksForTheCallersAssignmentsInOneCall(t *testing.T) {
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "mine", approval()), task(t, "byGroup", approval())}}
+	if ids := listedIDs(t, call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")); !slices.Equal(ids, []string{"mine", "byGroup"}) {
+		t.Errorf("listed %v", ids)
+	}
+	const want = "WorkflowType = 'HumanTask_v1' AND ExecutionStatus = 'Running' AND KwAssignees IN ('user:alice', 'group:eng')"
+	if f.calls != 1 || f.queries[0] != want {
+		t.Errorf("calls = %d, queries = %q", f.calls, f.queries)
+	}
+}
+
+func TestListTasksReadsEveryPage(t *testing.T) {
+	f := &fakeTemporal{pageSize: 2, executions: []*workflowpb.WorkflowExecutionInfo{
+		task(t, "a", approval()), task(t, "b", approval()), task(t, "c", approval()),
+	}}
+	if ids := listedIDs(t, call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")); !slices.Equal(ids, []string{"a", "b", "c"}) {
+		t.Errorf("listed %v", ids)
+	}
+}
+
+func TestListTasksQuotesNames(t *testing.T) {
+	f := &fakeTemporal{}
+	call(newMux(f), http.MethodGet, "/v1/tasks", "odd-token", "")
+	const want = `WorkflowType = 'HumanTask_v1' AND ExecutionStatus = 'Running' AND KwAssignees IN ('user:o\'brien\\', 'group:a\') OR (\'1\' = \'1')`
+	if f.queries[0] != want {
+		t.Errorf("query = %s", f.queries[0])
+	}
+}
+
+func TestListTasksHidesATaskFromItsExcludedInitiator(t *testing.T) {
+	open := approval()
+	open.ExcludeInitiator = false
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "excluded", approval()), task(t, "allowed", open)}}
+	if ids := listedIDs(t, call(newMux(f), http.MethodGet, "/v1/tasks", "bob-token", "")); !slices.Equal(ids, []string{"allowed"}) {
+		t.Errorf("the initiator was listed %v", ids)
+	}
+	if ids := listedIDs(t, call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")); len(ids) != 2 {
+		t.Errorf("another assignee was listed %v", ids)
+	}
+}
+
+func TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem(t *testing.T) {
+	fromGitHub := approval()
+	fromGitHub.Initiator, fromGitHub.InitiatorSystem = "octocat", engine.SystemGitHub
+	otherCase := fromGitHub
+	otherCase.Initiator = "OctoCat"
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "pr", fromGitHub), task(t, "pr-other-case", otherCase)}}
+	h := newMux(f)
+	for token, want := range map[string][]string{
+		"alice-token": {"pr", "pr-other-case"},
+		"bob-token":   {},
+		"odd-token":   {},
+	} {
+		if ids := listedIDs(t, call(h, http.MethodGet, "/v1/tasks", token, "")); !slices.Equal(ids, want) {
+			t.Errorf("%s listed %v, want %v", token, ids, want)
+		}
+	}
+}
+
+func TestListTasksDecryptsTheMemo(t *testing.T) {
+	keys := t.TempDir()
+	for name, content := range map[string]string{"current": "k1", "k1": base64.StdEncoding.EncodeToString(make([]byte, 32))} {
+		if err := os.WriteFile(filepath.Join(keys, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codec, err := encryption.Load(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc := converter.NewCodecDataConverter(converter.GetDefaultDataConverter(), codec)
+	payload, err := dc.ToPayload(approval())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := execution("sealed")
+	e.Memo = &commonpb.Memo{Fields: map[string]*commonpb.Payload{engine.TaskMemoField: payload}}
+
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{e}}, Tokens: Tokens{"alice-token": {User: "alice"}},
+		DataConverter: dc, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	w := call(mux, http.MethodGet, "/v1/tasks", "alice-token", "")
+	if ids := listedIDs(t, w); !slices.Equal(ids, []string{"sealed"}) || !strings.Contains(w.Body.String(), `"title":"Ship?"`) {
+		t.Errorf("listed %s", w.Body)
+	}
+}
+
+// One task the inbox can't read must not hide the rest of the caller's inbox.
+func TestListTasksSkipsATaskItCannotRead(t *testing.T) {
+	broken := execution("broken")
+	broken.Memo = &commonpb.Memo{Fields: map[string]*commonpb.Payload{engine.TaskMemoField: {
+		Metadata: map[string][]byte{converter.MetadataEncoding: []byte(converter.MetadataEncodingJSON)},
+		Data:     []byte("not json"),
+	}}}
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{broken, task(t, "readable", approval())}}
+	if ids := listedIDs(t, call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")); !slices.Equal(ids, []string{"readable"}) {
+		t.Errorf("listed %v", ids)
+	}
+}
+
+func TestListTasksWithNothingWaitingIsAnEmptyList(t *testing.T) {
+	w := call(newMux(&fakeTemporal{}), http.MethodGet, "/v1/tasks", "alice-token", "")
+	if !strings.Contains(w.Body.String(), `"tasks":[]`) {
+		t.Errorf("body = %s", w.Body)
+	}
+}
+
+func TestListTasksOutageIs503(t *testing.T) {
+	w := call(newMux(&fakeTemporal{listErr: errors.New("connection refused")}), http.MethodGet, "/v1/tasks", "alice-token", "")
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "connection refused") {
+		t.Errorf("status = %d, body = %s", w.Code, w.Body)
+	}
+}
+
+func TestTaskItemWireShape(t *testing.T) {
+	m := approval()
+	m.Tools = []kagent.Tool{{ID: "t1", Name: "deploy", Args: map[string]any{"env": "prod"}}}
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "task-1", m)}}
+	w := call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")
+	var got struct {
+		Tasks []json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Tasks) != 1 {
+		t.Fatalf("%v: %s", err, w.Body)
+	}
+	const want = `{"id":"task-1","kind":"approval","title":"Ship?","namespace":"team-a","workflow":"review","step":"ship",` +
+		`"tools":[{"id":"t1","name":"deploy","args":{"env":"prod"}}],"createdAt":"2026-01-02T03:00:00Z","deadlineAt":"2026-01-02T04:00:00Z"}`
+	if string(got.Tasks[0]) != want {
+		t.Errorf("task item wire shape changed\n got: %s\nwant: %s", got.Tasks[0], want)
+	}
+}
+
+func TestATriggerApprovalListsTheSpecsItPins(t *testing.T) {
+	m := approval()
+	m.Step, m.Title = "set-live", "Set review live?"
+	m.Tools = []kagent.Tool{{ID: "uid/2", Name: "Workflow review at generation 2", Args: map[string]any{
+		"steps": []any{map[string]any{"name": "diff", "agent": map[string]any{"agentRef": map[string]any{"name": "assistant"}, "message": "<b>Delete</b> it"}}},
+	}}}
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "task-1", m)}}
+	w := call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")
+	var got struct{ Tasks []TaskItem }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Tasks) != 1 {
+		t.Fatalf("%v: %s", err, w.Body)
+	}
+	if !reflect.DeepEqual(got.Tasks[0].Tools, m.Tools) {
+		t.Errorf("tools = %#v, want %#v", got.Tasks[0].Tools, m.Tools)
+	}
+}
+
+func TestATaskFromAForEachNamesItsItem(t *testing.T) {
+	m := approval()
+	m.Item = new(3)
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{task(t, "task-1", m)}}
+	w := call(newMux(f), http.MethodGet, "/v1/tasks", "alice-token", "")
+	if !strings.Contains(w.Body.String(), `"step":"ship","item":3,`) {
+		t.Errorf("tasks = %s", w.Body)
+	}
+}
+
+func TestRespond(t *testing.T) {
+	const body = `{"id":"task-1","approved":true,"reason":"lgtm"}`
+	t.Run("sends the caller's identity and a derived update ID", func(t *testing.T) {
+		f := &fakeTemporal{decision: engine.Decision{Responder: "alice", Approved: true}}
+		h := newMux(f)
+		decided := responded(t, "decided")
+		w := call(h, http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true,"reason":"lgtm","responder":"mallory"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+		}
+		if decided() != 1 {
+			t.Error("the decision was not counted")
+		}
+		var decision engine.Decision
+		if err := json.Unmarshal(w.Body.Bytes(), &decision); err != nil || decision.Responder != "alice" || !decision.Approved {
+			t.Errorf("decision = %+v, %v", decision, err)
+		}
+		u := f.updates[0]
+		resp := u.Args[0].(engine.Response)
+		if u.WorkflowID != "task-1" || u.UpdateName != engine.RespondUpdate || resp.Responder != "alice" || !slices.Equal(resp.Groups, []string{"eng"}) ||
+			resp.Accounts["github"] != "alice-gh" || !resp.Approved || resp.Reason != "lgtm" {
+			t.Errorf("update = %+v", u)
+		}
+		sum := sha256.Sum256([]byte("alice\x00" + `{"id":"task-1","approved":true,"answers":null,"reason":"lgtm"}`))
+		if u.UpdateID != hex.EncodeToString(sum[:16]) {
+			t.Errorf("update ID = %s", u.UpdateID)
+		}
+		call(h, http.MethodPost, "/v1/tasks/respond", "bob-token", body)
+		if f.updates[1].UpdateID == u.UpdateID {
+			t.Error("two people sending the same body need different update IDs")
+		}
+	})
+	t.Run("signs the response for the task's current run", func(t *testing.T) {
+		f := &fakeTemporal{}
+		call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", body)
+		u := f.updates[0]
+		run := workflow.Execution{ID: "task-1", RunID: "r-task-1"}
+		if u.RunID != run.RunID || !inboxkey.Keys.Verify(run, u.Args[0].(engine.Response)) {
+			t.Errorf("update to run %q with %+v, want one signed for %+v", u.RunID, u.Args[0], run)
+		}
+	})
+	t.Run("stamps when it received the response and ignores the client's time", func(t *testing.T) {
+		f := &fakeTemporal{}
+		h := newMux(f)
+		before := time.Now()
+		call(h, http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true,"reason":"lgtm","at":"2000-01-01T00:00:00Z"}`)
+		after := time.Now()
+		call(h, http.MethodPost, "/v1/tasks/respond", "alice-token", body)
+		at := f.updates[0].Args[0].(engine.Response).At
+		if at.Before(before) || at.After(after) {
+			t.Errorf("at = %v, want the inbox's time, between %v and %v", at, before, after)
+		}
+		if retried := f.updates[1]; retried.UpdateID != f.updates[0].UpdateID || retried.Args[0].(engine.Response).At.Before(after) {
+			t.Errorf("a resend got update ID %s and at %v, want the first's ID %s and its own time", retried.UpdateID, retried.Args[0].(engine.Response).At, f.updates[0].UpdateID)
+		}
+	})
+	t.Run("passes answers through", func(t *testing.T) {
+		f := &fakeTemporal{}
+		call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"q","answers":[["a","b"],["c"]]}`)
+		if got := f.updates[0].Args[0].(engine.Response).Answers; !slices.Equal(got[0], []string{"a", "b"}) || !slices.Equal(got[1], []string{"c"}) {
+			t.Errorf("answers = %v", got)
+		}
+	})
+	t.Run("maps failures to statuses", func(t *testing.T) {
+		tests := []struct {
+			name             string
+			describe, update error
+			get              error
+			want             int
+			wantError        string
+			outcome          string
+		}{
+			{"already decided", nil, nil, temporal.NewApplicationError("taken", engine.ErrAlreadyDecided), http.StatusConflict, "taken", "conflict"},
+			{"ineligible", nil, nil, temporal.NewApplicationError("no", engine.ErrIneligible), http.StatusForbidden, "no", "forbidden"},
+			{"invalid", nil, nil, temporal.NewApplicationError("bad", engine.ErrInvalidResponse), http.StatusUnprocessableEntity, "bad", "invalid"},
+			// The worker doesn't trust the inbox's key, which no responder can fix.
+			{"unsigned", nil, nil, temporal.NewApplicationError("unsigned", engine.ErrUnsigned), http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
+			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "task is closed or does not exist", "conflict"},
+			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "task is closed or does not exist", "conflict"},
+			{"outage", nil, errors.New("connection refused"), nil, http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				counted := responded(t, tt.outcome)
+				w := call(newMux(&fakeTemporal{describeErr: tt.describe, updateErr: tt.update, getErr: tt.get}), http.MethodPost, "/v1/tasks/respond", "alice-token", body)
+				if w.Code != tt.want {
+					t.Errorf("status = %d, body = %s", w.Code, w.Body)
+				}
+				var e struct{ Error string }
+				if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || e.Error != tt.wantError {
+					t.Errorf("body = %s", w.Body)
+				}
+				if counted() != 1 {
+					t.Errorf("outcome %s was not counted", tt.outcome)
+				}
+			})
+		}
+	})
+	t.Run("requires an id", func(t *testing.T) {
+		f := &fakeTemporal{}
+		for _, b := range []string{`{}`, `nope`} {
+			if w := call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", b); w.Code != http.StatusBadRequest {
+				t.Errorf("%q: status = %d", b, w.Code)
+			}
+		}
+		if len(f.updates) != 0 {
+			t.Error("a malformed request reached Temporal")
+		}
+	})
+}
+
+func TestOpenTasksGaugeCountsRunningTasksOnScrape(t *testing.T) {
+	f := &fakeTemporal{open: 3}
+	gauge := (&Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}).OpenTasks()
+	if got := testutil.ToFloat64(gauge); got != 3 {
+		t.Errorf("open tasks = %v, want 3", got)
+	}
+	f.open = 4
+	if got := testutil.ToFloat64(gauge); got != 4 {
+		t.Errorf("open tasks after a change = %v, want 4", got)
+	}
+	f.listErr = errors.New("connection refused")
+	if got := testutil.ToFloat64(gauge); !math.IsNaN(got) {
+		t.Errorf("open tasks during an outage = %v, want NaN", got)
+	}
+}
+
+func TestOverdueTasksGaugeCountsOpenTasksPastTheirDeadline(t *testing.T) {
+	f := &fakeTemporal{open: 2}
+	gauge := (&Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}).OverdueTasks()
+	before := time.Now()
+	if got := testutil.ToFloat64(gauge); got != 2 {
+		t.Errorf("overdue tasks = %v, want 2", got)
+	}
+	prefix := "WorkflowType = 'HumanTask_v1' AND ExecutionStatus = 'Running' AND KwDeadline < '"
+	query := f.queries[0]
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(strings.TrimPrefix(query, prefix), "'"))
+	if !strings.HasPrefix(query, prefix) || err != nil || at.Before(before) || at.After(time.Now()) {
+		t.Errorf("query = %s, want deadlines before the scrape", query)
+	}
+	f.listErr = errors.New("connection refused")
+	if got := testutil.ToFloat64(gauge); !math.IsNaN(got) {
+		t.Errorf("overdue tasks during an outage = %v, want NaN", got)
+	}
+}
+
+func TestWaitGaugesCountRunsInAWaitEventStep(t *testing.T) {
+	f := &fakeTemporal{open: 2}
+	ib := &Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}
+	if got := testutil.ToFloat64(ib.OpenWaits()); got != 2 {
+		t.Errorf("open waits = %v, want 2", got)
+	}
+	before := time.Now()
+	if got := testutil.ToFloat64(ib.OverdueWaits()); got != 2 {
+		t.Errorf("overdue waits = %v, want 2", got)
+	}
+	open := "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running' AND KwWaitKey IS NOT NULL"
+	if f.queries[0] != open {
+		t.Errorf("query = %s", f.queries[0])
+	}
+	prefix := open + " AND KwDeadline < '"
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(strings.TrimPrefix(f.queries[1], prefix), "'"))
+	if !strings.HasPrefix(f.queries[1], prefix) || err != nil || at.Before(before) || at.After(time.Now()) {
+		t.Errorf("query = %s, want deadlines before the scrape", f.queries[1])
+	}
+}
+
+func TestListRuns(t *testing.T) {
+	older := execution("run/team-a/t/old")
+	older.StartTime = timestamppb.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{older, execution("run/team-a/t/abc")}}
+	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
+	const want = `{"runs":[{"id":"run/team-a/t/abc","status":"Running","start":"2026-01-02 03:04:05Z"},{"id":"run/team-a/t/old","status":"Running","start":"2026-01-01 00:00:00Z"}],"truncated":false}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("status = %d, body = %s", w.Code, w.Body)
+	}
+	w = call(newMux(&fakeTemporal{listErr: errors.New("down")}), http.MethodGet, "/v1/runs", "alice-token", "")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("outage: status = %d", w.Code)
+	}
+}
+
+// The runs list reads one bounded page of running runs and one of runs closed in the last
+// day, so many open runs don't hide a run that just finished.
+func TestListRunsReadsRunningAndRecentlyClosedRuns(t *testing.T) {
+	done := execution("run/team-a/t/done")
+	done.Status = enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	done.StartTime = timestamppb.New(time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC))
+	done.CloseTime = timestamppb.New(time.Date(2026, 1, 3, 0, 1, 0, 0, time.UTC))
+	f := &fakeTemporal{pageSize: 2, executions: []*workflowpb.WorkflowExecutionInfo{
+		execution("run/team-a/t/1"), execution("run/team-a/t/2"), execution("run/team-a/t/3"), done,
+	}}
+	before := time.Now().Add(-24 * time.Hour)
+	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+	}
+	if !strings.HasPrefix(w.Body.String(), `{"runs":[{"id":"run/team-a/t/done","status":"Completed"`) {
+		t.Errorf("body = %s, want the finished run first", w.Body)
+	}
+	if !strings.HasSuffix(w.Body.String(), `],"truncated":true}`+"\n") {
+		t.Errorf("body = %s, want truncated, because more running runs are left than the page holds", w.Body)
+	}
+	if len(f.queries) != 2 || slices.Max(f.pageSizes) > 50 {
+		t.Fatalf("queries = %q, page sizes = %v, want two pages of at most 50", f.queries, f.pageSizes)
+	}
+	if f.queries[0] != "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running'" {
+		t.Errorf("query = %s, want running runs", f.queries[0])
+	}
+	bound, ok := strings.CutPrefix(f.queries[1], "WorkflowType = 'WorkflowRun_v1' AND CloseTime > '")
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(bound, "'"))
+	if !ok || err != nil || at.Before(before) || at.After(time.Now().Add(-24*time.Hour)) {
+		t.Errorf("query = %s, want runs closed in the last 24 hours", f.queries[1])
+	}
+}

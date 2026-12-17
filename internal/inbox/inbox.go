@@ -1,0 +1,541 @@
+// Package inbox is the human side of human tasks: list what's waiting, and respond.
+package inbox
+
+import (
+	"cmp"
+	"context"
+	"crypto/ed25519"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
+
+	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/jayaras/kagent-workflows/internal/metrics"
+)
+
+var responses, _ = metrics.Provider().Meter("kagent-workflows").Int64Counter("kw_inbox_responses_total", metric.WithDescription("Responses by outcome."))
+
+var (
+	openTasks = fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running'", engine.HumanTaskWorkflowName)
+	openWaits = fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND %s IS NOT NULL", engine.RunWorkflowName, engine.WaitKey.GetName())
+)
+
+//go:embed ui.html
+var page []byte
+
+// Identity is an authenticated person.
+type Identity struct {
+	User   string   `json:"user"`
+	Groups []string `json:"groups"`
+	// Accounts names the person in other systems, by system, such as {"github": "octocat"}.
+	Accounts map[string]string `json:"accounts,omitempty"`
+}
+
+// Tokens maps static bearer tokens to people, for development and machines.
+type Tokens map[string]Identity
+
+// LoadTokens reads a JSON tokens file.
+func LoadTokens(path string) (Tokens, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var tokens Tokens
+	if err := json.Unmarshal(data, &tokens); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	for _, id := range tokens {
+		for system, account := range id.Accounts {
+			id.Accounts[system] = strings.TrimSpace(account)
+		}
+	}
+	return tokens, nil
+}
+
+// tokenSource gives the static tokens the inbox accepts now.
+type tokenSource interface{ current() Tokens }
+
+func (t Tokens) current() Tokens { return t }
+
+// TokensFile follows a tokens file. It reloads the file once its directory has been quiet
+// for tokensSettle after a change, which catches the kubelet swapping a mounted Secret's
+// ..data symlink after the swap has finished. The directory must stay in place, as a volume
+// mount does: a directory that is removed and recreated is not watched again. While the
+// file can't be read or parsed it holds no tokens, as
+// TestTokensFileChangesTakeEffectWithoutARestart shows, and it retries the load every
+// tokensRetry until it succeeds.
+type TokensFile struct {
+	path   string
+	logger *slog.Logger
+	retry  time.Duration
+	tokens atomic.Pointer[Tokens]
+}
+
+// WatchTokens loads path and follows it until ctx ends. It fails if the first load fails.
+func WatchTokens(ctx context.Context, path string, logger *slog.Logger) (*TokensFile, error) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, fmt.Errorf("watch %s (inotify instances may be exhausted, see fs.inotify.max_user_instances): %w", path, err)
+	}
+	// Watch before loading, so a change between the two isn't missed.
+	if err := watcher.Add(filepath.Dir(path)); err != nil {
+		_ = watcher.Close()
+		return nil, fmt.Errorf("watch %s: %w", path, err)
+	}
+	tokens, err := LoadTokens(path)
+	if err != nil {
+		_ = watcher.Close()
+		return nil, err
+	}
+	f := &TokensFile{path: path, logger: logger, retry: tokensRetry}
+	f.tokens.Store(&tokens)
+	go func() {
+		defer func() { _ = watcher.Close() }()
+		f.watch(ctx, watcher.Events, watcher.Errors)
+	}()
+	return f, nil
+}
+
+// tokensSettle is how long the directory must be quiet before a reload. A reload in the
+// middle of a kubelet update can find the old directory already removed. tokensRetry is
+// how often a failed load is retried, since a read error may clear with no file change.
+const (
+	tokensSettle = 100 * time.Millisecond
+	tokensRetry  = 10 * time.Second
+)
+
+func (f *TokensFile) watch(ctx context.Context, events <-chan fsnotify.Event, errs <-chan error) {
+	var settled <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case err := <-errs:
+			// Events may have been dropped, so reload anyway.
+			f.logger.ErrorContext(ctx, "watch inbox tokens", "error", err)
+			settled = time.After(tokensSettle)
+		case <-events:
+			settled = time.After(tokensSettle)
+		case <-settled:
+			settled = nil
+			tokens, err := LoadTokens(f.path)
+			if err != nil {
+				f.logger.ErrorContext(ctx, "load inbox tokens", "error", err)
+				settled = time.After(f.retry)
+			}
+			f.tokens.Store(&tokens)
+		}
+	}
+}
+
+func (f *TokensFile) current() Tokens { return *f.tokens.Load() }
+
+func (t Tokens) identify(r *http.Request) (Identity, bool) {
+	var secrets [][]byte
+	var people []Identity
+	for token, id := range t {
+		secrets, people = append(secrets, []byte(token)), append(people, id)
+	}
+	i := httpx.Match([]byte(httpx.BearerToken(r.Header)), secrets)
+	if i < 0 {
+		return Identity{}, false
+	}
+	return people[i], true
+}
+
+// temporalAPI is the part of the Temporal client the inbox needs.
+type temporalAPI interface {
+	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
+	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
+	DescribeWorkflow(ctx context.Context, workflowID, runID string) (*client.WorkflowExecutionDescription, error)
+	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
+}
+
+// Inbox serves the task API and UI.
+type Inbox struct {
+	Temporal temporalAPI
+	// Tokens, when set, are static bearer tokens: a Tokens map, or a *TokensFile.
+	Tokens tokenSource
+	// OIDC, when set, also accepts ID tokens from an OIDC issuer.
+	OIDC *OIDC
+	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
+	// listed by assignment either way.
+	Access namespaceAccess
+	// DataConverter decodes task memos from the list. It should be the Temporal client's:
+	// with any other, an encrypted memo fails to decode here and each such task costs a
+	// DescribeWorkflow call instead. Nil means Temporal's default.
+	DataConverter converter.DataConverter
+	// SigningKey signs each response. A task refuses a response without the signature.
+	SigningKey ed25519.PrivateKey
+	Logger     *slog.Logger
+}
+
+// namespaceAccess says which namespaces a person may read.
+type namespaceAccess interface {
+	readable(ctx context.Context, id Identity) (map[string]bool, error)
+}
+
+// Routes registers the inbox handlers.
+func (b *Inbox) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(page)
+	})
+	mux.HandleFunc("GET /v1/tasks", b.authed(b.listTasks))
+	mux.HandleFunc("POST /v1/tasks/respond", b.authed(b.respond))
+	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
+}
+
+// OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
+func (b *Inbox) OpenTasks() prometheus.Collector {
+	return b.countGauge("kw_human_tasks_open", "Human tasks waiting for a decision.", func() string { return openTasks })
+}
+
+// OverdueTasks is a gauge of open human tasks past their deadline. A task's deadline
+// timer closes it, so one that stays overdue means the worker is stuck or down.
+func (b *Inbox) OverdueTasks() prometheus.Collector {
+	return b.countGauge("kw_human_tasks_overdue", "Open human tasks past their deadline.", func() string {
+		return fmt.Sprintf("%s AND %s < '%s'", openTasks, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
+	})
+}
+
+// OpenWaits is a gauge of runs waiting in a waitEvent step, counted on each scrape.
+func (b *Inbox) OpenWaits() prometheus.Collector {
+	return b.countGauge("kw_event_waits_open", "Runs waiting in a waitEvent step.", func() string { return openWaits })
+}
+
+// OverdueWaits is a gauge of open waits past their timeout. A wait's timer ends it, so one
+// that stays overdue means the worker is stuck or down.
+func (b *Inbox) OverdueWaits() prometheus.Collector {
+	return b.countGauge("kw_event_waits_overdue", "Open waitEvent steps past their timeout.", func() string {
+		return fmt.Sprintf("%s AND %s < '%s'", openWaits, engine.DeadlineKey.GetName(), time.Now().UTC().Format(time.RFC3339Nano))
+	})
+}
+
+func (b *Inbox) countGauge(name, help string, query func() string) prometheus.Collector {
+	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, func() float64 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := b.Temporal.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{Query: query()})
+		if err != nil {
+			b.Logger.Warn("count tasks", "metric", name, "error", err)
+			return math.NaN()
+		}
+		return float64(resp.Count)
+	})
+}
+
+func responseOutcome(err error) string {
+	status := http.StatusOK
+	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
+		status = se.Status
+	}
+	switch status {
+	case http.StatusOK:
+		return "decided"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return "invalid"
+	}
+	return "unavailable"
+}
+
+var errUnavailable = httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
+
+func (b *Inbox) authed(next func(http.ResponseWriter, *http.Request, Identity) error) http.HandlerFunc {
+	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
+		id, err := b.identify(r)
+		if err != nil {
+			return err
+		}
+		return next(w, r, id)
+	})
+}
+
+func (b *Inbox) identify(r *http.Request) (Identity, error) {
+	var id Identity
+	var ok bool
+	if b.Tokens != nil {
+		id, ok = b.Tokens.current().identify(r)
+	}
+	if !ok && b.OIDC != nil {
+		id, ok = b.OIDC.identify(r)
+	}
+	if !ok {
+		return id, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+	}
+	return id, nil
+}
+
+// Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them,
+// or a static token names one.
+func (b *Inbox) Maps(system string) bool {
+	if b.OIDC != nil && b.OIDC.AccountClaims[system] != "" {
+		return true
+	}
+	if b.Tokens != nil {
+		for _, id := range b.Tokens.current() {
+			if id.Accounts[system] != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Authorize returns the user calling r when the inbox accepts them and allow names them or
+// one of their groups. For anyone else it returns the error to send.
+func (b *Inbox) Authorize(r *http.Request, allow ir.Policy) (string, error) {
+	id, err := b.identify(r)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(allow.Users, id.User) || slices.ContainsFunc(id.Groups, func(g string) bool { return slices.Contains(allow.Groups, g) }) {
+		return id.User, nil
+	}
+	return "", httpx.Error(http.StatusForbidden, "forbidden")
+}
+
+// executions lists every execution query matches, a page at a time.
+func (b *Inbox) executions(ctx context.Context, query string) ([]*workflowpb.WorkflowExecutionInfo, error) {
+	req := &workflowservice.ListWorkflowExecutionsRequest{PageSize: 100, Query: query}
+	var all []*workflowpb.WorkflowExecutionInfo
+	for {
+		resp, err := b.Temporal.ListWorkflow(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, resp.Executions...)
+		if req.NextPageToken = resp.NextPageToken; len(req.NextPageToken) == 0 {
+			return all, nil
+		}
+	}
+}
+
+// TaskItem is one row in the inbox.
+type TaskItem struct {
+	ID string `json:"id"`
+	engine.TaskSummary
+}
+
+// tasksQuery finds the open tasks assigned to id. Values are quoted as in the visibility
+// store's SQL dialect, as TestListTasksQuotesNames shows.
+func tasksQuery(id Identity) string {
+	terms := engine.Assignees([]string{id.User}, id.Groups)
+	for i, term := range terms {
+		terms[i] = "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(term) + "'"
+	}
+	return fmt.Sprintf("%s AND %s IN (%s)", openTasks, engine.AssigneesKey.GetName(), strings.Join(terms, ", "))
+}
+
+// listTasks answers from one list call. It is a view: respond's validator decides who may
+// answer, and a task decided a moment ago stays listed until its workflow closes.
+func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity) error {
+	running, err := b.executions(r.Context(), tasksQuery(id))
+	if err != nil {
+		b.Logger.ErrorContext(r.Context(), "list tasks", "error", err)
+		return errUnavailable
+	}
+	items := []TaskItem{}
+	for _, exec := range running {
+		m, err := b.memo(r.Context(), exec)
+		if err != nil {
+			b.Logger.WarnContext(r.Context(), "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
+			continue
+		}
+		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorSystem, id.User, id.Accounts) != "" {
+			continue
+		}
+		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": id, "tasks": items})
+	return nil
+}
+
+// memo decodes a task's memo. A memo over the external storage threshold is listed as a
+// reference to the bucket, and only DescribeWorkflow resolves it.
+func (b *Inbox) memo(ctx context.Context, exec *workflowpb.WorkflowExecutionInfo) (engine.TaskMemo, error) {
+	var m engine.TaskMemo
+	dc := cmp.Or(b.DataConverter, converter.GetDefaultDataConverter())
+	if dc.FromPayload(exec.GetMemo().GetFields()[engine.TaskMemoField], &m) == nil {
+		return m, nil
+	}
+	d, err := b.Temporal.DescribeWorkflow(ctx, exec.Execution.WorkflowId, exec.Execution.RunId)
+	if err != nil {
+		return m, err
+	}
+	return m, d.GetMemoValue(engine.TaskMemoField, &m)
+}
+
+type respondRequest struct {
+	ID       string     `json:"id"`
+	Approved bool       `json:"approved"`
+	Answers  [][]string `json:"answers"`
+	Reason   string     `json:"reason"`
+}
+
+func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (err error) {
+	defer func() {
+		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", responseOutcome(err))))
+	}()
+	var req respondRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ID == "" {
+		return httpx.Error(http.StatusBadRequest, "id is required")
+	}
+	// Identity comes from authentication, not the request body, as TestRespond shows. An
+	// identical retry reuses the update ID and gets the same result. A different response
+	// gets a new ID, so on a decided task it is refused rather than told the first decision
+	// succeeded.
+	content, _ := json.Marshal(req)
+	// The signature names the run, so a later task with the same ID refuses it, as
+	// engine's TestASignatureForAnotherTaskIsRefused shows.
+	task, err := b.Temporal.DescribeWorkflow(r.Context(), req.ID, "")
+	var handle client.WorkflowUpdateHandle
+	if err == nil {
+		handle, err = b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
+			WorkflowID:   req.ID,
+			RunID:        task.WorkflowExecution.RunID,
+			UpdateID:     ids.Short(id.User + "\x00" + string(content)),
+			UpdateName:   engine.RespondUpdate,
+			WaitForStage: client.WorkflowUpdateStageCompleted,
+			Args: []any{engine.SignResponse(b.SigningKey, task.WorkflowExecution, engine.Response{
+				Responder: id.User,
+				Groups:    id.Groups,
+				Accounts:  id.Accounts,
+				Approved:  req.Approved,
+				Answers:   req.Answers,
+				Reason:    req.Reason,
+				At:        time.Now(),
+			})},
+		})
+	}
+	var decision engine.Decision
+	if err == nil {
+		err = handle.Get(r.Context(), &decision)
+	}
+	if err != nil {
+		se := classify(err)
+		if se.Status >= 500 {
+			b.Logger.ErrorContext(r.Context(), "respond", "task", req.ID, "responder", id.User, "error", err)
+		}
+		return se
+	}
+	httpx.WriteJSON(w, http.StatusOK, decision)
+	return nil
+}
+
+// classify maps a Temporal failure to what the responder is told.
+func classify(err error) *httpx.StatusError {
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+		switch app.Type() {
+		case engine.ErrAlreadyDecided:
+			return httpx.Error(http.StatusConflict, app.Message())
+		case engine.ErrIneligible:
+			return httpx.Error(http.StatusForbidden, app.Message())
+		case engine.ErrInvalidResponse:
+			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
+		}
+	}
+	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
+		return httpx.Error(http.StatusConflict, "task is closed or does not exist")
+	}
+	return errUnavailable
+}
+
+// RunItem is one row in the runs list.
+type RunItem struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Start  string `json:"start"`
+}
+
+const maxPrefixes = 50
+
+// listRuns reads one page of running runs and one page of runs closed in the last day for each
+// group of up to maxPrefixes readable namespaces, however many runs Temporal retains, as
+// TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show.
+func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity) error {
+	filters := []string{""}
+	var readable map[string]bool
+	if b.Access != nil {
+		var err error
+		if readable, err = b.Access.readable(r.Context(), id); err != nil {
+			b.Logger.ErrorContext(r.Context(), "check namespace access", "user", id.User, "error", err)
+			return errUnavailable
+		}
+		var prefixes []string
+		for _, ns := range slices.Sorted(maps.Keys(readable)) {
+			if readable[ns] {
+				prefixes = append(prefixes, fmt.Sprintf("WorkflowId STARTS_WITH 'run/%s/'", ns))
+			}
+		}
+		filters = nil
+		for group := range slices.Chunk(prefixes, maxPrefixes) {
+			filters = append(filters, " AND ("+strings.Join(group, " OR ")+")")
+		}
+	}
+	all := fmt.Sprintf("WorkflowType = '%s'", engine.RunWorkflowName)
+	closed := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	// A run that closes between the two calls is in both pages, so key them by run ID.
+	byRun := map[string]*workflowpb.WorkflowExecutionInfo{}
+	truncated := false
+	for _, filter := range filters {
+		for _, query := range []string{all + " AND ExecutionStatus = 'Running'" + filter, all + " AND CloseTime > '" + closed + "'" + filter} {
+			resp, err := b.Temporal.ListWorkflow(r.Context(), &workflowservice.ListWorkflowExecutionsRequest{PageSize: 50, Query: query})
+			if err != nil {
+				b.Logger.ErrorContext(r.Context(), "list runs", "error", err)
+				return errUnavailable
+			}
+			truncated = truncated || len(resp.NextPageToken) > 0
+			for _, e := range resp.Executions {
+				// A run's workflow ID is run/<namespace>/<trigger>/<event>.
+				ns, _, _ := strings.Cut(strings.TrimPrefix(e.Execution.WorkflowId, "run/"), "/")
+				if readable == nil || readable[ns] {
+					byRun[e.Execution.RunId] = e
+				}
+			}
+		}
+	}
+	// Sort here because standard SQL visibility rejects ORDER BY.
+	execs := slices.SortedFunc(maps.Values(byRun), func(a, b *workflowpb.WorkflowExecutionInfo) int {
+		return cmp.Or(b.StartTime.AsTime().Compare(a.StartTime.AsTime()), strings.Compare(a.Execution.RunId, b.Execution.RunId))
+	})
+	runs := []RunItem{}
+	for _, e := range execs {
+		runs = append(runs, RunItem{
+			ID:     e.Execution.WorkflowId,
+			Status: strings.TrimPrefix(e.Status.String(), "WORKFLOW_EXECUTION_STATUS_"),
+			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})
+	return nil
+}

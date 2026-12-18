@@ -176,13 +176,13 @@ under **Settings > Actions > General**. Five repository variables, under **Setti
 Secrets and variables > Actions > Variables**, switch parts of CI to a project's own
 infrastructure:
 
-| Variable | Unset | Set | This repository |
-| --- | --- | --- | --- |
-| `RUNNER` | Every job that `RUNNER_LIGHT` doesn't move runs on `ubuntu-latest`, and `setup-go` caches Go builds in GitHub's cache. | Every job that `RUNNER_LIGHT` doesn't move runs on the runner with this label, and `setup-go` caches nothing. Point the runner's `GOCACHE` and `GOMODCACHE` at storage that outlives a job, or every job builds from scratch. | `k3s`, a self-hosted runner pod with no Docker daemon, whose `GOCACHE` and `GOMODCACHE` are on its node's local disk |
-| `RUNNER_LIGHT` | The jobs listed under Set use `RUNNER`. | `scope`, `chart`, `helm-unit-tests`, `docs` and `scorer-image` in `ci.yaml` run on the runner with this label, as does every job in `docs-required.yaml`, `links.yaml`, `pr-checklist.yaml`, `pr-report.yaml`, `reviewer-review.yaml`, `risk-labels.yaml` and `skills.yaml`. | `k3s-light`, a small runner pod |
-| `BUILDKIT_HOST` | Images build with `docker/setup-buildx-action`. | Images build on the BuildKit at this address. | The runner cluster's BuildKit |
-| `CLUSTER` | `chart-install` runs the chart and the end-to-end tests in a kind cluster, as it does for any value other than `vcluster`. | With `vcluster`, it runs them in a vcluster in the host cluster's `kw-ci` namespace. Jobs take turns through a Lease there. | `vcluster` |
-| `REVIEWER_LOGIN` | Only a pull request whose merge class is `auto` gets `would-merge`. | `risk-labels.yaml` also sets `would-merge` on an `after-review` pull request when this account approves its diff with low risk. | `jayaras-kagent-reviewer[bot]` |
+| Variable | Unset | Set |
+| --- | --- | --- |
+| `RUNNER` | Every job that `RUNNER_LIGHT` doesn't move runs on `ubuntu-latest`, and `setup-go` caches Go builds in GitHub's cache. | Every job that `RUNNER_LIGHT` doesn't move runs on the runner with this label, and `setup-go` caches nothing. Point the runner's `GOCACHE` and `GOMODCACHE` at storage that outlives a job, or every job builds from scratch. |
+| `RUNNER_LIGHT` | The jobs listed under Set use `RUNNER`. | `scope`, `chart`, `helm-unit-tests`, `docs` and `scorer-image` in `ci.yaml` run on the runner with this label, as does every job in `docs-required.yaml`, `links.yaml`, `pr-checklist.yaml`, `pr-report.yaml`, `reviewer-review.yaml`, `risk-labels.yaml` and `skills.yaml`. |
+| `BUILDKIT_HOST` | Images build with `docker/setup-buildx-action`. | Images build on the BuildKit at this address. |
+| `CLUSTER` | `chart-install` runs the chart and the end-to-end tests in a kind cluster, as it does for any value other than `vcluster`. | With `vcluster`, it runs them in a vcluster in the host cluster's `kw-ci` namespace. Jobs take turns through a Lease there. |
+| `REVIEWER_LOGIN` | Only a pull request whose merge class is `auto` gets `would-merge`. | `risk-labels.yaml` also sets `would-merge` on an `after-review` pull request when this account approves its diff with low risk. |
 
 A runner with no Docker daemon needs `BUILDKIT_HOST` and `CLUSTER=vcluster` as well,
 because kind and `docker/setup-buildx-action` both need Docker.

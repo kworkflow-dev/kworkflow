@@ -7,6 +7,11 @@ runs agents, asks people, and can wait for days.
 This is a proof of concept. It targets kagent `v1.0.1`, and its APIs will change. Before
 you run it anywhere real, read [Limits and security](docs/design.md#limits-and-security).
 
+CI tests the Kafka source only against `kfake`, the in-memory broker from franz-go, and
+never against a real Kafka cluster. Those tests cover all three SASL mechanisms, over
+plaintext only, and never the source's `tls` option. The tests run the JetStream source
+against a real NATS server that they start in-process.
+
 ```
 signed webhook, CloudEvent, JetStream or Kafka message
         │  gateway acks after one durable start, so retries can't duplicate runs

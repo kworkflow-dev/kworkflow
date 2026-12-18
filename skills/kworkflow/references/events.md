@@ -179,11 +179,12 @@ A caller posts a structured CloudEvent to `POST /v1/events/<namespace>/<source>`
 `Authorization: Bearer <token>`. The token is one of these:
 
 - The value of one of the keys in the source's `secretRef`, when it has one.
-- A Kubernetes token for the server's event audience (`kworkflow` by default), from
-  an identity allowed to `create` `eventsources/events` on the source by name. A workload
-  gets one from a projected ServiceAccount token volume with that audience. Grant access
-  with a Role in the source's namespace whose rule has `apiGroups: [kworkflow.dev]`,
-  `resources: [eventsources/events]`, `resourceNames: [<source>]` and `verbs: [create]`.
+- A Kubernetes token for the server's event audience (the chart's `server.eventTokenAudience`,
+  `kworkflow` by default), from an identity allowed to `create` `eventsources/events` on
+  the source by name. A workload gets one from a projected ServiceAccount token volume with
+  that audience. Grant access with a Role in the source's namespace whose rule has
+  `apiGroups: [kworkflow.dev]`, `resources: [eventsources/events]`,
+  `resourceNames: [<source>]` and `verbs: [create]`.
 
 ```json
 {

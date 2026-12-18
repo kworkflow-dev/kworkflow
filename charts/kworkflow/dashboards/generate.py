@@ -13,8 +13,8 @@ PROM = {"type": "prometheus", "uid": "${datasource}"}
 LOKI = {"type": "loki", "uid": "${loki}"}
 JOB = 'job="kworkflow"'
 QUEUE = 'exported_namespace="kworkflow", taskqueue="kagent_workflows"'
-# The Temporal namespace, which the chart leaves at the flag's default. honorLabels keeps it
-# in place of the pod's namespace on temporal_ series.
+# The Temporal namespace. templates/dashboards.yaml swaps in temporal.namespace. honorLabels
+# keeps it in place of the pod's namespace on temporal_ series.
 TEMPORAL = 'namespace="kworkflow"'
 
 

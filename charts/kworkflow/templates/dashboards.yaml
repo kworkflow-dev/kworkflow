@@ -7,6 +7,10 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
     grafana_dashboard: "1"
+{{- $ns := include "kworkflow.temporalNamespace" . }}
 data:
-  {{- (.Files.Glob "dashboards/*.json").AsConfig | nindent 2 }}
+  {{- (.Files.Glob "dashboards/*.json").AsConfig
+    | replace `exported_namespace=\"kworkflow\"` (printf `exported_namespace=\"%s\"` (regexReplaceAll "[^A-Za-z0-9_]" $ns "_"))
+    | replace `namespace=\"kworkflow\"` (printf `namespace=\"%s\"` $ns)
+    | nindent 2 }}
 {{- end }}

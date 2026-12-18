@@ -107,10 +107,24 @@ spiffe://{{ .root.Values.temporal.tls.trustDomain }}/ns/{{ .root.Release.Namespa
 {{- end }}
 {{- end }}
 
+{{- define "kworkflow.eventTokenAudience" -}}
+{{- $aud := .Values.server.eventTokenAudience | default "" | toString | trim }}
+{{- if not $aud }}{{ fail "server.eventTokenAudience is required: a sender token must carry it" }}{{ end }}
+{{- $aud }}
+{{- end }}
+
+{{- define "kworkflow.temporalNamespace" -}}
+{{- $ns := .Values.temporal.namespace | default "" | toString | trim }}
+{{- if not $ns }}{{ fail "temporal.namespace is required: it names the Temporal namespace that holds the runs" }}{{ end }}
+{{- $ns }}
+{{- end }}
+
 {{/* How a process reaches Temporal, in the variables Temporal's SDKs and its Worker Controller read. Takes (dict "root" $ "name" <process>). */}}
 {{- define "kworkflow.temporalEnv" -}}
 - name: TEMPORAL_ADDRESS
   value: {{ include "kworkflow.temporalAddress" .root | quote }}
+- name: TEMPORAL_NAMESPACE
+  value: {{ include "kworkflow.temporalNamespace" .root | quote }}
 {{- $tls := .root.Values.temporal.tls }}
 {{- if .root.Values.temporal.proxy.enabled }}
 - name: TEMPORAL_TLS_SERVER_CA_CERT_PATH

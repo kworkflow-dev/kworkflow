@@ -6,5 +6,6 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 spec:
-  {{- .Files.Get "files/alerts.yaml" | nindent 2 }}
+  {{- $exported := regexReplaceAll "[^A-Za-z0-9_]" (include "kworkflow.temporalNamespace" .) "_" }}
+  {{- .Files.Get "files/alerts.yaml" | replace `exported_namespace="kworkflow"` (printf `exported_namespace="%s"` $exported) | nindent 2 }}
 {{- end }}

@@ -1,5 +1,5 @@
-# The PrometheusRule's spec, used verbatim by templates/prometheusrule.yaml. Metric names
-# and labels are the contract in docs/operations.md ("Metrics").
+# The PrometheusRule's spec. templates/prometheusrule.yaml swaps in temporal.namespace.
+# Metric names and labels are the contract in docs/operations.md ("Metrics").
 groups:
   - name: kworkflow
     rules:

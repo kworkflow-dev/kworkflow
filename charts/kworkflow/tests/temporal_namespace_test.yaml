@@ -1,0 +1,168 @@
+suite: temporal namespace
+templates:
+  - templates/controller.yaml
+  - templates/worker.yaml
+  - templates/server.yaml
+  - templates/authoring.yaml
+  - templates/authoring-gitops.yaml
+  - templates/prometheusrule.yaml
+  - templates/dashboards.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.publicKeys: [old-key, new-key]
+  authoring.identity.agentTokensSecret: agent-tokens
+tests:
+  - it: connects every process to the kworkflow namespace by default
+    set:
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kworkflow}
+
+  - it: connects every process to the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: connects the GitOps authoring server to the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      authoring.gitops.enabled: true
+      authoring.gitops.repository: example/gitops
+      authoring.gitops.tokenSecret: github-authoring
+    template: templates/authoring-gitops.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: gives the versioned worker the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      worker.versioning.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: WorkerDeployment
+    asserts:
+      - equal:
+          path: spec.workerOptions.temporalNamespace
+          value: kagent-workflows
+      - contains:
+          path: spec.deployment.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: gives the versioned worker the kworkflow namespace by default
+    set:
+      worker.versioning.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: WorkerDeployment
+    asserts:
+      - equal:
+          path: spec.workerOptions.temporalNamespace
+          value: kworkflow
+
+  - it: points the backlog alert at the namespace set, with Temporal's underscores
+    set:
+      temporal.namespace: kagent-workflows
+      prometheusRule.enabled: true
+    template: templates/prometheusrule.yaml
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[7].alert
+          value: KworkflowTaskQueueBacklog
+      - matchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: exported_namespace="kagent_workflows"
+
+  - it: replaces a dot as well as a hyphen in the alert's server-metric namespace
+    set:
+      temporal.namespace: team.prod-a
+      prometheusRule.enabled: true
+    template: templates/prometheusrule.yaml
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: exported_namespace="team_prod_a"
+
+  - it: keeps the namespace as set in SDK selectors and replaces dots in server-metric ones
+    set:
+      temporal.namespace: team.prod-a
+      dashboards.enabled: true
+    template: templates/dashboards.yaml
+    asserts:
+      - matchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: exported_namespace=\\"team_prod_a\\"
+      - matchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"team\.prod-a\\"
+
+  - it: points every dashboard selector at the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      dashboards.enabled: true
+    template: templates/dashboards.yaml
+    asserts:
+      - matchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: exported_namespace=\\"kagent_workflows\\"
+      - matchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"kagent-workflows\\"
+      - notMatchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: namespace=\\"kworkflow\\"
+      - notMatchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"kworkflow\\"
+
+  - it: refuses an empty namespace
+    set:
+      temporal.namespace: ""
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required
+
+  - it: refuses a null namespace
+    set:
+      temporal.namespace: null
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required
+
+  - it: refuses a namespace of spaces
+    set:
+      temporal.namespace: " "
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required

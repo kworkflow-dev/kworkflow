@@ -192,7 +192,7 @@ namespace.
 | Webhook, `genericHMAC` | Standard Webhooks: a signature over the ID, the timestamp and the body, within five minutes (`profiles.go:standardWebhook`). Test: `TestGenericHMACRejections` | The signed `webhook-id` |
 | Webhook, `alertmanager` | A shared bearer token, or a Kubernetes token through the same reviews as a direct source (`profiles.go:bearer`, `callers.go:Callers.authorize`). Test: `TestAlertmanagerAuth` | A hash of the group key, the status and the alerts in that status (`profiles.go:alertmanagerEvent`) |
 | Direct, shared token | The bearer token equals the value under one of the keys that `secretRef.keys` names, compared in constant time (`profiles.go:bearer`, `gateway.go:Gateway.secrets`) | The CloudEvent's `source` and `id` |
-| Direct, Kubernetes token | A TokenReview that must name the audience `kworkflow`, then a SubjectAccessReview for `create` on `eventsources/events` for this source by name (`callers.go:Callers.authorize`). Tests: `TestCallersRefuseAReviewWithoutOurAudience`, `TestCallersAskTheAPIServer` (envtest) | The CloudEvent's `source` and `id` |
+| Direct, Kubernetes token | A TokenReview that must name the audience in the chart's `server.eventTokenAudience`, `kworkflow` by default, then a SubjectAccessReview for `create` on `eventsources/events` for this source by name (`callers.go:Callers.authorize`). Tests: `TestCallersRefuseAReviewWithoutOurAudience`, `TestCallersAskTheAPIServer` (envtest) | The CloudEvent's `source` and `id` |
 | NATS JetStream, Kafka | Nothing per message. The server logs in to the broker with the source's `credentialsRef` (`jetstream.go:Gateway.newNATSConsumer`, `kafka.go:Gateway.newKafkaConsumer`) | The CloudEvent's `source` and `id` |
 
 The gateway reads the source and its Secret before it knows who sent a request. A sender
@@ -489,8 +489,8 @@ Tests: `TestDirectModeAutoApprove`,
 ## Temporal and the payload codec
 
 Every process connects to one Temporal namespace, `kworkflow` by default
-(`cmd/kworkflow/main.go:commonFlags.temporal`). By default the connection is plaintext
-with no client credentials. The chart's `temporal.tls` and `temporal.apiKey` values turn on
+(`cmd/kworkflow/main.go:commonFlags.temporal`), which the chart sets from
+`temporal.namespace`. By default the connection is plaintext with no client credentials. The chart's `temporal.tls` and `temporal.apiKey` values turn on
 TLS, a client certificate, or an API key, as [Temporal TLS](operations.md#temporal-tls)
 describes. Test: `TestTemporalMutualTLS`.
 

@@ -17,6 +17,9 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: EVENT_NAMESPACES, value: kagent}
       - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_TOKEN_AUDIENCE, value: kworkflow}
+      - contains:
           path: spec.template.spec.volumes
           content: {name: inbox-tokens, secret: {secretName: inbox-tokens}}
       - notContains:
@@ -27,6 +30,17 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: TENANCY}
           any: true
+
+  - it: accepts sender tokens for the audience set
+    set:
+      server.eventTokenAudience: kagent-workflows
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_TOKEN_AUDIENCE, value: kagent-workflows}
 
   - it: mounts only the private key from the signing Secret
     set:

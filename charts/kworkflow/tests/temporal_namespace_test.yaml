@@ -1,0 +1,87 @@
+suite: temporal namespace
+templates:
+  - templates/controller.yaml
+  - templates/worker.yaml
+  - templates/server.yaml
+  - templates/authoring.yaml
+  - templates/authoring-gitops.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  responseSigning.publicKeys: [old-key, new-key]
+  authoring.identity.agentTokensSecret: agent-tokens
+tests:
+  - it: connects every process to the kworkflow namespace by default
+    set:
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kworkflow}
+
+  - it: connects every process to the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      authoring.enabled: true
+      authoring.policy.enabled: true
+      authoring.approvers.users: [alice]
+    documentSelector:
+      path: kind
+      value: Deployment
+      skipEmptyTemplates: true
+      matchMany: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: connects the GitOps authoring server to the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      authoring.gitops.enabled: true
+      authoring.gitops.repository: example/gitops
+      authoring.gitops.tokenSecret: github-authoring
+    template: templates/authoring-gitops.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: gives the versioned worker the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      worker.versioning.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: WorkerDeployment
+    asserts:
+      - equal:
+          path: spec.workerOptions.temporalNamespace
+          value: kagent-workflows
+      - contains:
+          path: spec.deployment.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
+  - it: gives the versioned worker the kworkflow namespace by default
+    set:
+      worker.versioning.enabled: true
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: WorkerDeployment
+    asserts:
+      - equal:
+          path: spec.workerOptions.temporalNamespace
+          value: kworkflow

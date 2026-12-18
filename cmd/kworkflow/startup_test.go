@@ -227,7 +227,7 @@ func TestChartEnvironmentReachesTheFlags(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("needs helm on PATH to render the chart")
 	}
-	const temporalTLS = "temporal.tls.enabled=true,temporal.tls.serverName=temporal.example,temporal.tls.caSecret=ca,temporal.tls.clientSecret=client,temporal.apiKey.secret=api-key"
+	const temporalValues = "temporal.namespace=kw-test,temporal.tls.enabled=true,temporal.tls.serverName=temporal.example,temporal.tls.caSecret=ca,temporal.tls.clientSecret=client,temporal.apiKey.secret=api-key"
 	engineAndDirect := []string{
 		"kagent.sessionIdleBudget=2h",
 		"kagent.url=http://kagent.example:8083,kagent.tokenAudience=kagent-test,kagent.grpcAddress=kagent.example:9000",
@@ -237,14 +237,14 @@ func TestChartEnvironmentReachesTheFlags(t *testing.T) {
 		"tenancy.invokerServiceAccount=invoker,server.namespaces={team-a,team-b}",
 		"worker.notifySecret=notify,worker.inboxURL=https://inbox.example",
 		"server.oidc.issuer=https://idp.example,server.oidc.clientID=inbox,server.oidc.usernameClaim=sub,server.oidc.usernamePrefix=-,server.oidc.groupsClaim=roles,server.oidc.groupsPrefix=oidc:,server.oidc.accountClaims.github=github_login",
-		"server.codecCORSOrigin=https://temporal.example,server.codecAccess.users={alice}",
+		"server.codecCORSOrigin=https://temporal.example,server.codecAccess.users={alice},server.eventTokenAudience=senders",
 		"authoring.enabled=true,authoring.approvers.groups={sre},authoring.approvalDeadline=24h,authoring.policy.toolHosts={mcp.example.com}",
 		"authoring.autoApprove=true,authoring.policy.enabled=true,authoring.maxTriggersPerAgent=7,authoring.minScheduleInterval=10m",
 		"authoring.identity.actorJwt.issuer=https://idp.example",
-		temporalTLS,
+		temporalValues,
 	}
 	gitopsAlone := []string{
-		temporalTLS,
+		temporalValues,
 		"controller.enabled=false,worker.enabled=false,server.enabled=false",
 		"kagent.sessionIdleBudget=2h,authoring.policy.toolHosts={mcp.example.com},authoring.identity.agentTokensSecret=agent-tokens",
 		"authoring.gitops.enabled=true,authoring.gitops.repository=o/r,authoring.gitops.tokenSecret=gh",

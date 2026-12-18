@@ -111,6 +111,8 @@ spiffe://{{ .root.Values.temporal.tls.trustDomain }}/ns/{{ .root.Release.Namespa
 {{- define "kworkflow.temporalEnv" -}}
 - name: TEMPORAL_ADDRESS
   value: {{ include "kworkflow.temporalAddress" .root | quote }}
+- name: TEMPORAL_NAMESPACE
+  value: {{ .root.Values.temporal.namespace | quote }}
 {{- $tls := .root.Values.temporal.tls }}
 {{- if .root.Values.temporal.proxy.enabled }}
 - name: TEMPORAL_TLS_SERVER_CA_CERT_PATH

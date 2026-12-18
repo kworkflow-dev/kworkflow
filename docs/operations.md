@@ -7,10 +7,10 @@ run, large payloads, payload encryption and locked sessions.
 ## Deploying
 
 The chart `oci://ghcr.io/kworkflow-dev/charts/kworkflow` lists every setting in
-[`values.yaml`](../charts/kworkflow/values.yaml): the Temporal address, the kagent URL
-and token audience, an OTLP endpoint, image pull secrets, a node selector, resources, and
-the namespaces where the server may read Secrets. `podMonitor`, `prometheusRule`,
-`dashboards` and `externalStorage` are off by default. The PodMonitor sets the job label from
+[`values.yaml`](../charts/kworkflow/values.yaml): the Temporal address and namespace, the
+kagent URL and token audience, the audience of senders' tokens, an OTLP endpoint, image
+pull secrets, a node selector, resources, and the namespaces where the server may read
+Secrets. `podMonitor`, `prometheusRule`, `dashboards` and `externalStorage` are off by default. The PodMonitor sets the job label from
 the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
 `job="kworkflow"` whatever the release or namespace is named.
 
@@ -902,6 +902,25 @@ its history has no command for it. A current worker that later replays that clos
 a query makes it do, fails the task as nondeterministic. The run's result is unchanged, and
 the lane finds the close at its next check.
 
+**Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
+kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
+install:
+
+- The `--temporal-namespace` and `--event-token-audience` defaults are now `kworkflow`. To
+  keep the runs and schedules in Temporal namespace `kagent-workflows` and accept sender
+  tokens minted for audience `kagent-workflows`, set `temporal.namespace` and
+  `server.eventTokenAudience` to `kagent-workflows`. The dashboards' Temporal panels and
+  the `KworkflowTaskQueueBacklog` alert still select namespace `kworkflow`.
+- The pods' `app.kubernetes.io/name` label is now `kworkflow`, and a Deployment's selector
+  can't change, so `helm upgrade` from the old chart fails. Delete the release's
+  Deployments first, or install a new release. Update NetworkPolicies that select the old
+  label, and queries on `job="kagent-workflows"`.
+- The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
+  each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
+  `kagent-workflows-authoring` in `actorJwt.audiences`.
+- Alerts are named `Kworkflow*` in place of `KagentWorkflows*`. Update routes and silences
+  that match on `alertname`.
+
 **Upgrading to the `kworkflow.dev` API group.** This release moves the API group from
 `kworkflows.dev` to `kworkflow.dev`, so reapply every object under
 `apiVersion: kworkflow.dev/v1alpha1`, and rename each `kworkflows.dev/` label and annotation
@@ -936,8 +955,9 @@ both pods take tasks, so only the patch rule protects open runs.
 The chart then renders a `WorkerDeployment` and a `Connection` (`temporal.io/v1alpha1`) for
 the worker in place of its Deployment. The server, controller and authoring server don't
 change, because they only start, signal and query workflows. Run the `temporal` commands
-below with `--address` set to `temporal.address` and `--namespace kworkflow`, and
-with [Temporal TLS](#temporal-tls) on, with the CLI's `--tls-*` options.
+below with `--address` set to `temporal.address` and `--namespace` set to
+`temporal.namespace`, and with [Temporal TLS](#temporal-tls) on, with the CLI's `--tls-*`
+options.
 
 - **Prerequisites.** Install the controller's two charts,
   `oci://docker.io/temporalio/temporal-worker-controller-crds` and
@@ -1367,9 +1387,10 @@ EventSource variable filters the panels that carry a source. It shows:
   and the gateway's warnings and errors.
 
 The Temporal panels use the Temporal SDK's series, which an SDK upgrade can rename. Like
-the Operations dashboard, they select Temporal namespace `kworkflow`, the
-`--temporal-namespace` default that the chart keeps. The consumer panel needs Loki, because
-the consumers have no metrics of their own.
+the Operations dashboard and the `KworkflowTaskQueueBacklog` alert, they select Temporal
+namespace `kworkflow`, the default of `temporal.namespace`. They don't follow that value, so
+with another namespace they show nothing. The consumer panel needs Loki, because the
+consumers have no metrics of their own.
 
 ### Route alerts and task notices
 

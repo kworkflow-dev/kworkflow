@@ -16,6 +16,7 @@ from the repository root.
 | `imagePullSecrets` | list | `[]` | Set on each ServiceAccount, as [{name: &lt;secret>}]. |
 | `nodeSelector` | object | `{}` |  |
 | `temporal.address` | string | `"temporal-frontend.temporal.svc:7233"` |  |
+| `temporal.namespace` | string | `"kworkflow"` | The Temporal namespace every process and the versioned worker use. Changing it on an existing install leaves its runs and schedules in the old namespace. The dashboards and the task queue backlog alert select namespace `kworkflow` whatever this is. |
 | `temporal.tls` | object | `{"caSecret":"","certManager":{"duration":"24h","issuerRef":{"group":"cert-manager.io","kind":"Issuer","name":""},"renewBefore":"8h"},"clientSecret":"","clientSecrets":{"authoring":"","authoringGitops":"","controller":"","server":"","worker":""},"enabled":false,"serverName":"","trustDomain":"cluster.local"}` | TLS to the frontend, off by default. Whoever holds a credential Temporal accepts can read every run and decide any task. See "Temporal TLS" and "Who can decide tasks through Temporal" in docs/operations.md. |
 | `temporal.tls.enabled` | bool | `false` | TLS that trusts the system roots. caSecret, clientSecret, clientSecrets, certManager and apiKey turn TLS on too. |
 | `temporal.tls.serverName` | string | `""` | The name the frontend's certificate must carry. Empty means the host in address. |
@@ -79,6 +80,7 @@ from the repository root.
 | `worker.versioning.sunset` | object | `{"deleteDelay":"24h","scaledownDelay":"1h"}` | How long after an old version drains the controller scales it to zero and deletes it. |
 | `server.enabled` | bool | `true` | Runs the server. |
 | `server.inboxTokensSecret` | string | `"inbox-tokens"` | A Secret in the release namespace with key tokens.json: {"&lt;token>": {"user": "...", "groups": ["..."], "accounts": {"github": "..."}}} The server watches the mounted file and reloads it, so editing the Secret needs no restart. |
+| `server.eventTokenAudience` | string | `"kworkflow"` | The audience a Kubernetes token must carry to send to a direct or alertmanager source. |
 | `server.oidc` | object | `{"accountClaims":{},"clientID":"","groupsClaim":"groups","groupsPrefix":"","issuer":"","usernameClaim":"email","usernamePrefix":""}` | OIDC for the inbox. A browser reaches the inbox through a proxy such as oauth2-proxy, which logs the person in and forwards their ID token as a bearer token; the inbox verifies it against this issuer. Claims work as the Kubernetes API server's flags: the inbox refuses an email username whose token sets email_verified to anything but true. The inbox refuses a token whose prefixed username or any prefixed group starts with system:, so the issuer can't name system:masters. Approval policies, codecAccess and RBAC name people and groups with the prefix. |
 | `server.oidc.issuer` | string | `""` | The issuer whose ID tokens the inbox accepts. Empty accepts only inboxTokensSecret, which may then be empty for an OIDC-only inbox. |
 | `server.oidc.clientID` | string | `""` | The audience the ID tokens must carry. Required with an issuer. |

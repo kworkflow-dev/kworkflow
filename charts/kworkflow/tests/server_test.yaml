@@ -56,6 +56,13 @@ tests:
       - failedTemplate:
           errorPattern: server.eventTokenAudience is required
 
+  - it: refuses an audience of spaces
+    set:
+      server.eventTokenAudience: " "
+    asserts:
+      - failedTemplate:
+          errorPattern: server.eventTokenAudience is required
+
   - it: mounts only the private key from the signing Secret
     set:
       responseSigning.secret: inbox-key

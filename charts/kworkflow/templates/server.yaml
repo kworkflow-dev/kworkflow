@@ -121,7 +121,7 @@ spec:
               value: /etc/inbox/tokens.json
             {{- end }}
             - name: EVENT_TOKEN_AUDIENCE
-              value: {{ required "server.eventTokenAudience is required: a sender token must carry it" .Values.server.eventTokenAudience | quote }}
+              value: {{ include "kworkflow.eventTokenAudience" . | quote }}
             - name: EVENT_NAMESPACES
               value: {{ join "," .Values.server.namespaces | quote }}
             {{- with .Values.server.oidc }}

@@ -101,6 +101,29 @@ tests:
           path: spec.groups[0].rules[7].expr
           pattern: exported_namespace="kagent_workflows"
 
+  - it: replaces a dot as well as a hyphen in the alert's server-metric namespace
+    set:
+      temporal.namespace: team.prod-a
+      prometheusRule.enabled: true
+    template: templates/prometheusrule.yaml
+    asserts:
+      - matchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: exported_namespace="team_prod_a"
+
+  - it: keeps the namespace as set in SDK selectors and replaces dots in server-metric ones
+    set:
+      temporal.namespace: team.prod-a
+      dashboards.enabled: true
+    template: templates/dashboards.yaml
+    asserts:
+      - matchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: exported_namespace=\\"team_prod_a\\"
+      - matchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"team\.prod-a\\"
+
   - it: points every dashboard selector at the namespace set
     set:
       temporal.namespace: kagent-workflows
@@ -131,6 +154,14 @@ tests:
   - it: refuses a null namespace
     set:
       temporal.namespace: null
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required
+
+  - it: refuses a namespace of spaces
+    set:
+      temporal.namespace: " "
     template: templates/worker.yaml
     asserts:
       - failedTemplate:

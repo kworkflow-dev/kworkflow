@@ -10,7 +10,7 @@ metadata:
 {{- $ns := include "kworkflow.temporalNamespace" . }}
 data:
   {{- (.Files.Glob "dashboards/*.json").AsConfig
-    | replace `exported_namespace=\"kworkflow\"` (printf `exported_namespace=\"%s\"` ($ns | replace "-" "_"))
+    | replace `exported_namespace=\"kworkflow\"` (printf `exported_namespace=\"%s\"` (regexReplaceAll "[^A-Za-z0-9_]" $ns "_"))
     | replace `namespace=\"kworkflow\"` (printf `namespace=\"%s\"` $ns)
     | nindent 2 }}
 {{- end }}

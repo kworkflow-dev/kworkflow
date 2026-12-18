@@ -916,10 +916,12 @@ install:
   Deployments first, or `helm uninstall` the old release and then install a new one. Don't
   run both releases at once, because their workers and servers would share the same Temporal
   task queues. Uninstalling keeps the CRDs, the Workflows and triggers under them, and the
-  runs and schedules in Temporal. With `worker.versioning.enabled`, install the new release
-  only once the old release's WorkerDeployment is gone, as **Turning it off** below
-  describes. Update NetworkPolicies that select the old label, and
-  queries on `job="kagent-workflows"`.
+  runs and schedules in Temporal. With `worker.versioning.enabled`, first run `helm upgrade`
+  on the old release with `worker.versioning.enabled=false`. Wait for its WorkerDeployment
+  to go, as **Turning it off** below describes, then uninstall the release. Uninstalling
+  first also removes the Temporal proxy that the WorkerDeployment's finalizer needs, so
+  with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
+  NetworkPolicies that select the old label, and queries on `job="kagent-workflows"`.
 - The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
   each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
   `kagent-workflows-authoring` in `actorJwt.audiences`.

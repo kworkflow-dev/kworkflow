@@ -55,7 +55,6 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
-| [`docs/pr-driver.md`](docs/pr-driver.md) | The proposed design for a workflow that drives a pull request through review rounds until it is ready to merge or ready for a person, handing each round to its author's session or a fixer agent |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, the inbox list |
 | [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
@@ -65,7 +64,6 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
 | [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |
-| [`skills/review-rules`](skills/review-rules/SKILL.md) | The checklist a pull request reviewer agent judges a diff against, adapted from pstack's unslop and deslop rules |
 | [`test/e2e/README.md`](test/e2e/README.md) | The end-to-end suites and how to run them |
 | [`ROADMAP.md`](ROADMAP.md) | Ideas nobody has scheduled yet |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |

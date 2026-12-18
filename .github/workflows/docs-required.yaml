@@ -3,8 +3,7 @@
 #
 # pull_request, not pull_request_target: the job gets a read-only token and no secrets, and
 # it runs no code from the pull request. A pull request can edit docs-paths.yml or this file
-# to pass its own check. pr-classes.toml puts .github/** in depth deep and merge human, so a
-# reviewer sees that edit.
+# to pass its own check.
 name: Docs required
 
 # labeled and unlabeled apply the override as soon as someone adds or removes the label.

@@ -49,8 +49,6 @@ var external = map[string][]string{
 	},
 	"hack/coverage.sh and the CI workflow": {"COVERAGE_FLOOR"},
 	"hack/check.sh":                        {"--allow-missing"},
-	"the CI workflows' variables":          {"REVIEWER_LOGIN"},
-	"GitHub CLI":                           {"--match-head-commit"},
 	"Helm":                                 {"--set-file"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},

@@ -9,9 +9,9 @@ reach an image, and it refuses any symlink under skills/. kagent mounts the imag
 the skill root, so the image is one uncompressed layer of the skill's files. Each skill must
 hold a copy of the repository's LICENSE. That file must start with the Apache License 2.0
 header, because every image's licenses label holds the LICENSE constant. Fixed modes, owners
-and timestamps make the digest depend only on file paths and contents. The layer is not gzipped, because gzip output can
-differ between zlib builds. Python 3.8's tarfile writes different headers, so the builder
-needs Python 3.9 or newer.
+and timestamps make the digest depend only on file paths and contents. The layer is not
+gzipped, because gzip output can differ between zlib builds. Python 3.8's tarfile writes
+different headers, so the builder needs Python 3.9 or newer.
 """
 
 import hashlib

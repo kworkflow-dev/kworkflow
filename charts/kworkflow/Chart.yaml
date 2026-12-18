@@ -3,6 +3,8 @@ name: kworkflow
 description: Declarative workflows across kagent agents and humans, run on Temporal.
 type: application
 home: https://github.com/kworkflow-dev/kworkflow
+annotations:
+  artifacthub.io/license: Apache-2.0
 sources:
   - https://github.com/kworkflow-dev/kworkflow
 # chart-testing checks that each maintainer name is a GitHub account.

@@ -108,6 +108,12 @@ kagent agents load a skill from an OCI image pinned by digest. The
 `sha-<commit>`. The `skills/` prefix keeps the skill's package apart from the
 `ghcr.io/kworkflow-dev/kworkflow` server image.
 
+Each skill holds a copy of the repository's `LICENSE`, and each image carries the label
+`org.opencontainers.image.licenses: Apache-2.0`. The builder refuses a skill whose `LICENSE`
+is missing or differs from the repository's, and `hack/test_license_copies.py` fails when a
+skill's or the chart's copy drifts. To add a skill under another license, change the
+builder first.
+
 The workflow runs on pushes to `main` that change `skills/`, and on manual dispatch. A
 dispatch can name a ref to publish, but the workflow publishes only commits on `main`. Tags don't
 start the workflow. Release-please's commits don't change `skills/`, so no image is tagged

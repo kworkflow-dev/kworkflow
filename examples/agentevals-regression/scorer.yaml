@@ -80,7 +80,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: scorer
-          image: ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:0.21.0  # x-release-please-version
+          image: ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:0.22.0  # x-release-please-version
           args:
             - -agentevals-url=http://agentevals.agentevals.svc.cluster.local:8001
             - -events-url=http://kworkflow-server.kworkflow.svc.cluster.local:8080/v1/events/kagent/agentevals-verdicts

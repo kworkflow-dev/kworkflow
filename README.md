@@ -91,3 +91,7 @@ Before changing workflow code, read the replay notes in
 breaks open runs, so it needs a new workflow type or a `workflow.GetVersion` patch.
 `TestUpgradeWithInFlightRuns` checks runs the last release left open. See
 [Upgrading](docs/operations.md#upgrading).
+
+## License
+
+kworkflow is licensed under the [Apache License 2.0](LICENSE).

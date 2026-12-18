@@ -1,24 +1,54 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "enabledManagers": ["gomod", "github-actions", "helmv3", "dockerfile", "kubernetes"],
+  "extends": [
+    "config:recommended"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/.mise/locks/**",
+    "**/.config/mise/locks/**"
+  ],
+  "enabledManagers": [
+    "gomod",
+    "github-actions",
+    "helmv3",
+    "dockerfile",
+    "kubernetes"
+  ],
   "kubernetes": {
-    "managerFilePatterns": ["/^examples/.+\\.yaml$/"]
+    "managerFilePatterns": [
+      "/^examples/agentevals-regression/.+\\.yaml$/"
+    ]
   },
-  "postUpdateOptions": ["gomodTidy"],
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
   "automerge": false,
   "packageRules": [
     {
       "groupName": "OpenTelemetry",
-      "matchPackageNames": ["go.opentelemetry.io/**"]
+      "matchPackageNames": [
+        "go.opentelemetry.io/**"
+      ]
     },
     {
       "groupName": "Kubernetes",
-      "matchPackageNames": ["k8s.io/**", "sigs.k8s.io/controller-runtime"]
+      "matchPackageNames": [
+        "k8s.io/**",
+        "sigs.k8s.io/controller-runtime"
+      ]
     },
     {
       "groupName": "Temporal",
-      "matchPackageNames": ["go.temporal.io/**"]
+      "matchPackageNames": [
+        "go.temporal.io/**"
+      ]
     }
   ]
 }

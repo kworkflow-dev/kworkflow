@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   scan:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     name: scan (${{ matrix.name }})
     strategy:
       fail-fast: false

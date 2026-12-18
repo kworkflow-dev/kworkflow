@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   release-please:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
@@ -31,19 +31,11 @@ jobs:
         uses: googleapis/release-please-action@v5
 
   image:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # With vars.BUILDKIT_HOST set, the build runs on that BuildKit, for runners with no Docker
-      # daemon. The Dockerfile cross-compiles on the build platform, so arm64 needs no
-      # emulation.
-      - name: Use the cluster's BuildKit
-        if: vars.BUILDKIT_HOST != ''
-        env:
-          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
-        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
-      - if: vars.BUILDKIT_HOST == ''
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The Dockerfile cross-compiles on the build platform, so arm64 needs no emulation.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -78,19 +70,11 @@ jobs:
           helm push "kworkflow-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
 
   scorer-image:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # With vars.BUILDKIT_HOST set, the build runs on that BuildKit, for runners with no Docker
-      # daemon. The Dockerfile cross-compiles on the build platform, so arm64 needs no
-      # emulation.
-      - name: Use the cluster's BuildKit
-        if: vars.BUILDKIT_HOST != ''
-        env:
-          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
-        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
-      - if: vars.BUILDKIT_HOST == ''
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The Dockerfile cross-compiles on the build platform, so arm64 needs no emulation.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -115,7 +99,7 @@ jobs:
   release:
     needs: [release-please, image]
     if: needs.release-please.outputs.released_version != ''
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.release-please.outputs.released_version }}
     steps:
@@ -145,7 +129,7 @@ jobs:
   scorer-release:
     needs: [release-please, scorer-image]
     if: needs.release-please.outputs.released_version != ''
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: docker/login-action@v4
         with:

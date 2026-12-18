@@ -14,7 +14,7 @@ permissions:
 jobs:
   # CONTRIBUTING.md#how-much-of-the-end-to-end-suite-runs describes the outputs.
   scope:
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     outputs:
       e2e: ${{ steps.scope.outputs.e2e }}
       chart: ${{ steps.scope.outputs.chart }}
@@ -42,14 +42,12 @@ jobs:
           printf 'e2e=%s\nchart=%s\nshort=%s\n' "$e2e" "$chart" "$short" | tee -a "$GITHUB_OUTPUT"
 
   static:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          # With RUNNER set, the runner keeps its own Go cache (CONTRIBUTING.md#project-ci).
-          cache: ${{ vars.RUNNER == '' }}
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       # The skill image builder needs Python 3.9 or newer.
@@ -88,7 +86,7 @@ jobs:
 
   test:
     needs: scope
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # The external storage tests run a worker against a real Temporal server, with S3
@@ -97,7 +95,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: ${{ vars.RUNNER == '' }}
       # A test renders the chart with helm template.
       - uses: azure/setup-helm@v5
       # setup-envtest checks each download against the hashes in its release index.
@@ -147,16 +144,15 @@ jobs:
   e2e-temporal:
     needs: scope
     if: needs.scope.outputs.e2e != 'none'
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       # The upgrade test builds the last release, so it needs the tags and the history to them.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/temporal-dev-server
-      # The end to end external storage test stores payloads in it. Self-hosted runners may have
-      # no Docker daemon, so it is MinIO's release binary of the version the Bitnami image used
-      # to hold.
+      # The end to end external storage test stores payloads in it. It is MinIO's release
+      # binary of the version the Bitnami image used to hold.
       - name: Start MinIO
         if: needs.scope.outputs.e2e == 'full'
         working-directory: ${{ runner.temp }}
@@ -168,7 +164,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          cache: ${{ vars.RUNNER == '' }}
       # Some tests render the chart with helm template.
       - uses: azure/setup-helm@v5
       # setup-envtest checks each download against the hashes in its release index.
@@ -197,9 +192,8 @@ jobs:
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 10m
           -run 'TestGitHubWebhookStartsARunThroughTheBinaries|TestAgentStepOutcomesThroughTheBinaries|TestRealTemporalSemantics|TestScheduleFiresThroughTheController'
-      # Runs Envoy's release binary at the version the chart's image pins, because self-hosted
-      # runners may have no Docker daemon. The test skips without Envoy, so the step checks that
-      # it passed.
+      # Runs Envoy's release binary at the version the chart's image pins. The test skips
+      # without Envoy, so the step checks that it passed.
       - name: Test that only the worker polls through the proxy
         if: needs.scope.outputs.e2e != 'none'
         env:
@@ -221,7 +215,7 @@ jobs:
           go test -tags e2e ./test/e2e -run TestLargePayloadsStayOutOfHistory -count=1
 
   chart:
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
@@ -271,7 +265,7 @@ jobs:
           bash hack/validate-examples.sh
 
   helm-unit-tests:
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
@@ -285,14 +279,14 @@ jobs:
         run: helm unittest charts/kworkflow
 
   docs:
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      # The libraries Puppeteer's chrome-headless-shell links against, which a self-hosted
-      # runner image may lack. The names are Ubuntu 24.04's.
+      # The libraries Puppeteer's chrome-headless-shell links against. The names are Ubuntu
+      # 24.04's.
       - name: Install Chrome's libraries
         run: |
           sudo apt-get update
@@ -304,20 +298,15 @@ jobs:
 
   # Installs the chart the way a user does, so its crds/ directory installs the CRDs and
   # every pod must become ready under the chart's security context and RBAC, then runs the
-  # end-to-end tests that need a cluster. Only the cluster's creation depends on vars.CLUSTER
-  # (CONTRIBUTING.md#project-ci). A vcluster lives in the host cluster's kw-ci namespace, the
-  # one namespace the runner may write to, reached through its Service. vcluster allows one
-  # virtual cluster per namespace, so these jobs take turns through a Lease in kw-ci. A
-  # concurrency group would cancel all but the newest waiting job.
+  # end-to-end tests that need a cluster.
   chart-install:
     needs: scope
     if: needs.scope.outputs.chart == 'true'
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     env:
-      VCLUSTER: kw-ci-${{ github.run_id }}-${{ github.run_attempt }}
       # A package of its own, so a CI build can never be pulled as a release.
       IMAGE: ghcr.io/${{ github.repository }}-ci
       TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
@@ -326,38 +315,28 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-          cache: ${{ vars.RUNNER == '' }}
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
       - uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
       # The worker is ready only once it reaches Temporal, so the chart's pods dial this dev
       # server at the runner's IP, TEMPORAL_HOST.
       - uses: ./.github/actions/temporal-dev-server
-      - name: Install kubectl, kind and vcluster
+      - name: Install kubectl and kind
         working-directory: ${{ runner.temp }}
         run: |
           curl -sSfLO https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl
           echo "65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8  kubectl" | sha256sum -c
           curl -sSfL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c
-          curl -sSfL -o vcluster https://github.com/loft-sh/vcluster/releases/download/v0.37.6/vcluster-linux-amd64
-          echo "294253657c0137fc62d0aa8e28f1f58e603fd0df7600f04e850978cd92bf1009  vcluster" | sha256sum -c
-          sudo install kubectl kind vcluster /usr/local/bin/
+          sudo install kubectl kind /usr/local/bin/
       # A pull request's image is never published as a release, so it goes to its own package
       # for the cluster to pull, and is deleted at the end of the run. One platform and no
-      # attestations make it one package version to delete. A cluster may have arm64 nodes, so
-      # the chart's pods are pinned to amd64 nodes.
+      # attestations make it one package version to delete.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Use the cluster's BuildKit
-        if: vars.BUILDKIT_HOST != ''
-        env:
-          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
-        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
-      - if: vars.BUILDKIT_HOST == ''
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: push
         with:
@@ -373,7 +352,6 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             dev.kworkflow.ci-run=${{ env.TAG }}
       - name: Create a kind cluster
-        if: vars.CLUSTER != 'vcluster'
         id: kind
         timeout-minutes: 10
         run: |
@@ -381,76 +359,6 @@ jobs:
             --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
           echo "KUBECONFIG=$RUNNER_TEMP/kind.kubeconfig" >> "$GITHUB_ENV"
           echo "TEMPORAL_HOST=$(hostname -I | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      # vcluster runs helm with the kubeconfig it loaded, so the runner's in-cluster credentials
-      # are written out as one.
-      - name: Write the host kubeconfig
-        if: vars.CLUSTER == 'vcluster'
-        run: |
-          sa=/var/run/secrets/kubernetes.io/serviceaccount
-          cat > "$RUNNER_TEMP/host.kubeconfig" <<EOF
-          apiVersion: v1
-          kind: Config
-          clusters: [{name: host, cluster: {server: "https://kubernetes.default.svc", certificate-authority: $sa/ca.crt}}]
-          users: [{name: runner, user: {tokenFile: $sa/token}}]
-          contexts: [{name: host, context: {cluster: host, user: runner, namespace: kw-ci}}]
-          current-context: host
-          EOF
-      # Creating the Lease is the lock, because a create fails while it exists. The steps after
-      # this one have time limits that add up to 50 minutes, so a holder older than 60 died
-      # without releasing it. Keep that sum under 60 when adding a step or raising a limit.
-      # The dead holder's vcluster is deleted and the Lease is replaced at the resourceVersion
-      # read, which fails if another job took it first. A Lease without a readable
-      # acquireTime is never taken over.
-      - name: Acquire the kw-ci lease
-        if: vars.CLUSTER == 'vcluster'
-        id: lease
-        timeout-minutes: 90
-        env:
-          KUBECONFIG: ${{ runner.temp }}/host.kubeconfig
-        run: |
-          lease() {
-            cat <<EOF
-          apiVersion: coordination.k8s.io/v1
-          kind: Lease
-          metadata: {name: kw-ci-vcluster, namespace: kw-ci$1}
-          spec: {holderIdentity: $VCLUSTER, acquireTime: "$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"}
-          EOF
-          }
-          until out=$(lease "" | kubectl create -f - 2>&1); do
-            grep -q AlreadyExists <<<"$out" || { echo "$out"; exit 1; }
-            if held=$(kubectl get lease kw-ci-vcluster -o json); then
-              since=$(jq -r '.spec.acquireTime' <<<"$held")
-              if ! started=$(date -d "$since" +%s 2>/dev/null); then
-                echo "the lease has no readable acquireTime ($since), so it is never taken over"
-              elif [ $(( $(date +%s) - started )) -gt 3600 ]; then
-                holder=$(jq -r '.spec.holderIdentity' <<<"$held")
-                version=$(jq -r '.metadata.resourceVersion' <<<"$held")
-                if lease ", resourceVersion: \"$version\"" | kubectl replace -f -; then
-                  echo "took the lease from $holder, held since $since"
-                  vcluster delete "$holder" -n kw-ci --ignore-not-found --auto-delete-namespace=false
-                  break
-                fi
-              else
-                echo "waiting for $(jq -r '.spec.holderIdentity' <<<"$held"), holding since $since"
-              fi
-            fi
-            sleep 20
-          done
-      # No volume claim, so the vcluster goes with its pod, and no volume snapshot rules, which
-      # would need a ClusterRole the runner can't create.
-      - name: Create the vcluster
-        if: vars.CLUSTER == 'vcluster'
-        id: vcluster
-        timeout-minutes: 10
-        run: |
-          echo "TEMPORAL_HOST=${POD_IP:?}" >> "$GITHUB_ENV"
-          export KUBECONFIG="$RUNNER_TEMP/host.kubeconfig"
-          vcluster create "$VCLUSTER" -n kw-ci --driver helm --connect=false --create-namespace=false --add=false \
-            --set controlPlane.statefulSet.persistence.volumeClaim.enabled=false \
-            --set rbac.enableVolumeSnapshotRules.enabled=false
-          vcluster connect "$VCLUSTER" -n kw-ci --print --background-proxy=false \
-            --server "https://$VCLUSTER.kw-ci" > "$RUNNER_TEMP/vcluster.kubeconfig"
-          echo "KUBECONFIG=$RUNNER_TEMP/vcluster.kubeconfig" >> "$GITHUB_ENV"
       - name: Prepare the cluster
         timeout-minutes: 5
         env:
@@ -471,7 +379,7 @@ jobs:
         run: >-
           ct install --charts charts/kworkflow --namespace kworkflow
           --helm-extra-set-args "--set=image.repository=$IMAGE --set=image.tag=$TAG
-          --set=imagePullSecrets[0].name=ghcr --set=nodeSelector.kubernetes\.io/arch=amd64
+          --set=imagePullSecrets[0].name=ghcr
           --set=temporal.address=$TEMPORAL_HOST:7233
           --set-file=responseSigning.publicKeys[0]=$RUNNER_TEMP/public.pem"
       # The chart is uninstalled by now, so no in-cluster worker takes the tests' tasks. The
@@ -489,28 +397,10 @@ jobs:
             -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestTwoTenantsAreIsolated'
       # Each cleanup runs only if the step that made what it deletes ran, so an early failure
       # stays the job's only error.
-      - name: Delete the vcluster
-        id: delete
-        timeout-minutes: 5
-        if: always() && steps.vcluster.outcome != 'skipped'
-        run: |
-          KUBECONFIG="$RUNNER_TEMP/host.kubeconfig" vcluster delete "$VCLUSTER" -n kw-ci \
-            --ignore-not-found --auto-delete-namespace=false
       - name: Delete the kind cluster
         timeout-minutes: 5
         if: always() && steps.kind.outcome != 'skipped'
         run: kind delete cluster --name kw-e2e --kubeconfig "$RUNNER_TEMP/kind.kubeconfig"
-      # Only this job's Lease, in case a later job took it over as stale. The wait may have
-      # taken it before it failed or was cancelled. If the vcluster wasn't deleted, the Lease
-      # stays, so the next job's stale takeover deletes the vcluster.
-      - name: Release the kw-ci lease
-        if: always() && steps.lease.outcome != 'skipped' && steps.delete.outcome != 'failure'
-        run: |
-          export KUBECONFIG="$RUNNER_TEMP/host.kubeconfig"
-          holder=$(kubectl get lease kw-ci-vcluster --ignore-not-found -o jsonpath='{.spec.holderIdentity}')
-          if [ "$holder" = "$VCLUSTER" ]; then
-            kubectl delete lease kw-ci-vcluster
-          fi
       # GitHub refuses to delete a package's last version, with a misleading 400, so one old
       # version stays as the last.
       - name: Delete the image
@@ -528,13 +418,12 @@ jobs:
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-          cache: ${{ vars.RUNNER == '' }}
       - name: Check the generated references
         run: |
           go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
@@ -545,16 +434,10 @@ jobs:
   # Builds the image that release.yaml publishes for the agentevals example's scorer, without
   # pushing it.
   scorer-image:
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Use the cluster's BuildKit
-        if: vars.BUILDKIT_HOST != ''
-        env:
-          BUILDKIT_HOST: ${{ vars.BUILDKIT_HOST }}
-        run: docker buildx create --name buildkit --driver remote --use "$BUILDKIT_HOST"
-      - if: vars.BUILDKIT_HOST == ''
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -565,7 +448,7 @@ jobs:
   nightly-issue:
     if: always() && github.event_name == 'schedule'
     needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, generated-docs, scorer-image]
-    runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       issues: write
     env:

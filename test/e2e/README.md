@@ -49,7 +49,7 @@ envtest, with `-race` against a fresh dev server. It also runs
 `TestLargePayloadsStayOutOfHistory` against MinIO. `TestInboxListsFromSearchAttributes`
 counts overdue tasks across the whole namespace, so it fails locally on a Temporal where
 other runs left tasks open. The `chart-install` job uninstalls the chart and then runs the
-six tests that need the cluster in a throwaway vcluster. A pull request runs a smoke set
+six tests that need the cluster in a throwaway kind cluster. A pull request runs a smoke set
 instead, or none of these tests, depending on the files it changes. See
 [Project CI](../../CONTRIBUTING.md#how-much-of-the-end-to-end-suite-runs).
 

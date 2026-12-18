@@ -23,7 +23,7 @@ import (
 func TestDisposableClusterRefusesARealCluster(t *testing.T) {
 	for context, accepted := range map[string]bool{
 		"kind-kw-e2e":                   true,
-		"vcluster_kw-ci-1-1_kw-ci_host": true,
+		"vcluster_my-vcluster_dev_host": true,
 		"production":                    false,
 		"default":                       false,
 		"prod-kind-mirror":              false,

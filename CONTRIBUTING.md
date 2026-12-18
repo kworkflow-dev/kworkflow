@@ -167,25 +167,17 @@ Add `--fix` to apply the fixes that the linters can make, such as the import ord
 
 ## Project CI
 
-The workflows in [.github/workflows](.github/workflows) run on GitHub-hosted runners and
-need no repository variables. A fork has to turn on GitHub Actions, which GitHub turns
-off in a new fork, and then the scheduled workflows, `ci.yaml`, `image-scan.yaml` and
-`links.yaml`.
+The workflows in [.github/workflows](.github/workflows) run on GitHub-hosted runners. A
+fork has to turn on GitHub Actions, which GitHub turns off in a new fork, and then the
+scheduled workflows, `ci.yaml`, `image-scan.yaml` and `links.yaml`.
 Release-please also needs **Allow GitHub Actions to create and approve pull requests**
-under **Settings > Actions > General**. Five repository variables, under **Settings >
-Secrets and variables > Actions > Variables**, switch parts of CI to a project's own
-infrastructure:
+under **Settings > Actions > General**. One repository variable, under **Settings >
+Secrets and variables > Actions > Variables**, changes which pull requests get
+`would-merge`:
 
 | Variable | Unset | Set |
 | --- | --- | --- |
-| `RUNNER` | Every job that `RUNNER_LIGHT` doesn't move runs on `ubuntu-latest`, and `setup-go` caches Go builds in GitHub's cache. | Every job that `RUNNER_LIGHT` doesn't move runs on the runner with this label, and `setup-go` caches nothing. Point the runner's `GOCACHE` and `GOMODCACHE` at storage that outlives a job, or every job builds from scratch. |
-| `RUNNER_LIGHT` | The jobs listed under Set use `RUNNER`. | `scope`, `chart`, `helm-unit-tests`, `docs` and `scorer-image` in `ci.yaml` run on the runner with this label, as does every job in `docs-required.yaml`, `links.yaml`, `pr-checklist.yaml`, `pr-report.yaml`, `reviewer-review.yaml`, `risk-labels.yaml` and `skills.yaml`. |
-| `BUILDKIT_HOST` | Images build with `docker/setup-buildx-action`. | Images build on the BuildKit at this address. |
-| `CLUSTER` | `chart-install` runs the chart and the end-to-end tests in a kind cluster, as it does for any value other than `vcluster`. | With `vcluster`, it runs them in a vcluster in the host cluster's `kw-ci` namespace. Jobs take turns through a Lease there. |
 | `REVIEWER_LOGIN` | Only a pull request whose merge class is `auto` gets `would-merge`. | `risk-labels.yaml` also sets `would-merge` on an `after-review` pull request when this account approves its diff with low risk. |
-
-A runner with no Docker daemon needs `BUILDKIT_HOST` and `CLUSTER=vcluster` as well,
-because kind and `docker/setup-buildx-action` both need Docker.
 
 ### How much of the end-to-end suite runs
 
@@ -222,8 +214,7 @@ continue-as-new after 24 history events.
 request from the rules in [.github/pr-classes.toml](.github/pr-classes.toml): a `depth/*`
 label for how much review it needs, a `merge/*` label for who may merge it, and
 `would-merge` when it could merge without a person. It runs when a pull request changes and
-after each review from the reviewer bot, which `reviewer-review.yaml` relays. Both
-workflows run on `RUNNER_LIGHT`, or on `RUNNER` when it is unset.
+after each review from the reviewer bot, which `reviewer-review.yaml` relays.
 
 A newer run cancels an older run in the same concurrency group, queued or running. These
 runs share a group:

@@ -13,5 +13,6 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/kworkflow ./cmd/kworkflow
 
 FROM gcr.io/distroless/static-debian12:nonroot
+COPY LICENSE /LICENSE
 COPY --from=build /out/kworkflow /kworkflow
 ENTRYPOINT ["/kworkflow"]

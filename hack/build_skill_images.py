@@ -6,10 +6,12 @@
 For each directory skills/<name> that holds a SKILL.md, it writes the layout OUT_DIR/<name>
 and prints "<name> <digest>". It reads the files from git's index, so untracked files never
 reach an image, and it refuses any symlink under skills/. kagent mounts the image root as
-the skill root, so the image is one uncompressed layer of the skill's files. Fixed modes,
-owners and timestamps make the digest depend only on file paths and contents. The layer is
-not gzipped, because gzip output can differ between zlib builds. Python 3.8's tarfile
-writes different headers, so the builder needs Python 3.9 or newer.
+the skill root, so the image is one uncompressed layer of the skill's files. Each skill must
+hold a copy of the repository's LICENSE. That file must start with the Apache License 2.0
+header, because every image's licenses label holds the LICENSE constant. Fixed modes, owners
+and timestamps make the digest depend only on file paths and contents. The layer is not
+gzipped, because gzip output can differ between zlib builds. Python 3.8's tarfile writes
+different headers, so the builder needs Python 3.9 or newer.
 """
 
 import hashlib
@@ -19,6 +21,8 @@ import os
 import subprocess
 import sys
 import tarfile
+
+LICENSE = "Apache-2.0"
 
 
 def read_skills(repo):
@@ -38,6 +42,20 @@ def read_skills(repo):
     for parts, blob in entries:
         if len(parts) == 3 and parts[1] in skills:
             skills[parts[1]][parts[2]] = git("cat-file", "blob", blob)
+    if not skills:
+        return skills
+    try:
+        license = git("show", ":LICENSE")
+    except subprocess.CalledProcessError:
+        sys.exit("LICENSE isn't in git's index. git add the repository's license before building skill images.")
+    head = b" ".join(license.split()[:5])
+    if head != b"Apache License Version 2.0, January":
+        sys.exit(f"LICENSE doesn't start with the Apache License 2.0 header, but the builder labels every skill image {LICENSE}. Change the header check and the LICENSE constant in this builder to match.")
+    for name, files in skills.items():
+        if "LICENSE" not in files:
+            sys.exit(f"skills/{name} has no LICENSE in git's index. Copy LICENSE to skills/{name}/LICENSE and git add it.")
+        if files["LICENSE"] != license:
+            sys.exit(f"skills/{name}/LICENSE in git's index differs from LICENSE. Copy LICENSE over it and git add it.")
     return skills
 
 
@@ -79,10 +97,11 @@ def write_blob(out, data):
 def build(out, files, source):
     os.makedirs(os.path.join(out, "blobs", "sha256"), exist_ok=True)
     tar = layer(files)
+    labels = {"org.opencontainers.image.source": source, "org.opencontainers.image.licenses": LICENSE}
     config = canonical({
         "architecture": "amd64",
         "os": "linux",
-        "config": {"Labels": {"org.opencontainers.image.source": source}},
+        "config": {"Labels": labels},
         "rootfs": {"type": "layers", "diff_ids": [f"sha256:{hashlib.sha256(tar).hexdigest()}"]},
     })
     manifest = canonical({
@@ -90,7 +109,7 @@ def build(out, files, source):
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
         "config": {"mediaType": "application/vnd.oci.image.config.v1+json", **write_blob(out, config)},
         "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", **write_blob(out, tar)}],
-        "annotations": {"org.opencontainers.image.source": source},
+        "annotations": labels,
     })
     desc = {"mediaType": "application/vnd.oci.image.manifest.v1+json", **write_blob(out, manifest)}
     with open(os.path.join(out, "index.json"), "wb") as f:

@@ -1,6 +1,6 @@
 # The scorer: it scores each completed agentevals session of a gated agent and sends the
-# verdict to the agentevals-verdicts EventSource. Each release publishes its image, and
-# release-please sets the tag below to the release version.
+# verdict to the agentevals-verdicts EventSource. Its source and releases are in
+# https://github.com/kworkflow-dev/agentevals-scorer.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -80,7 +80,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: scorer
-          image: ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:0.22.0  # x-release-please-version
+          image: ghcr.io/kworkflow-dev/agentevals-scorer:0.1.0
           args:
             - -agentevals-url=http://agentevals.agentevals.svc.cluster.local:8001
             - -events-url=http://kworkflow-server.kworkflow.svc.cluster.local:8080/v1/events/kagent/agentevals-verdicts

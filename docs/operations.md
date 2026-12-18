@@ -837,12 +837,12 @@ Conventional Commits on `main`. It keeps a release PR open with the next version
 breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
 release PR tags `v<version>`, creates a GitHub Release, and publishes the image
 `ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart at `<version>`, which installs
-that image. It also publishes the
-[agentevals regression example](../examples/agentevals-regression/README.md)'s scorer image,
-`ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:<version>`. The release PR sets the
-image tag in the example's `scorer.yaml` to that version.
+that image. The
+[agentevals regression example](../examples/agentevals-regression/README.md)'s scorer has
+its own repository and releases,
+[kworkflow-dev/agentevals-scorer](https://github.com/kworkflow-dev/agentevals-scorer).
 
-Every push to `main` also publishes the tags `sha-<commit>` and `main` of both images, and
+Every push to `main` also publishes the image tags `sha-<commit>` and `main`, and
 the chart `0.1.0-sha-<commit>`. Pin a release version instead. Sha versions don't sort by
 time, so Renovate can't tell which is newer.
 

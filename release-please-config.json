@@ -10,10 +10,6 @@
         {
           "type": "generic",
           "path": "charts/kworkflow/Chart.yaml"
-        },
-        {
-          "type": "generic",
-          "path": "examples/agentevals-regression/scorer.yaml"
         }
       ]
     }

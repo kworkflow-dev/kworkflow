@@ -40,16 +40,16 @@ spec:
 
 ## The gap in kagent today
 
-| Need | kagent v1.0.1, the latest release as of 2026-11-19 |
+| Need | kagent v1.1.0, the latest release as of 2026-12-18 |
 |---|---|
 | Start an agent from an event | No event triggers. [#2185](https://github.com/kagent-dev/kagent/issues/2185) proposes webhooks, without code |
-| Run several agents as one durable process | One agent per session. [#3673](https://github.com/kagent-dev/kagent/pull/3673), open, is a graph inside one agent's actor. It replaces #3344, closed unmerged on 2026-11-13 |
+| Run several agents as one durable process | One agent per session. [#3344](https://github.com/kagent-dev/kagent/pull/3344) and [#3673](https://github.com/kagent-dev/kagent/pull/3673) proposed a graph inside one agent's actor. Both closed unmerged |
 | Ask a person and wait for days | HITL works inside one session, which idles out after `sessions.idleTtl` (7 days), and only the session's owner can answer |
 | Approvals with no agent, with audit of who decided | Not covered |
 | Survive a crash or an upgrade mid-run | Not covered across agents |
 
-kworkflow sits one layer above #3673, so a #3673 graph agent can be one step of a
-workflow. Its triggers cover everything #2185 proposes.
+kworkflow sits one layer above a single agent, so a graph agent, if kagent gains one, can
+be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 ## Design
 
@@ -192,8 +192,8 @@ before they land, and labels authored objects with the agent's name.
 
 ### Tenancy
 
-A tenant is a namespace. kagent v1.0.1 authenticates callers but authorizes nothing per
-caller, so kworkflow enforces the boundaries itself:
+A tenant is a namespace. kagent v1.0.1 and v1.1.0 authenticate callers but authorize
+nothing per caller, so kworkflow enforces the boundaries itself:
 
 - Workflows reference agents, sources and policies in their own namespace only.
 - The worker calls each namespace's agents as that namespace's invoker ServiceAccount,
@@ -283,7 +283,7 @@ A real deployment must replace these:
   If a session expires while a human task is open, the answer fails as `SessionLost`.
 - Each run pins its workflow definition, but each step uses the agent's latest revision.
 - A locked session (kagent #3312) needs an operator. No kagent release fixes it as of
-  2026-11-19. See [Locked sessions](operations.md#locked-sessions).
+  2026-12-18, when v1.1.0 is the latest. See [Locked sessions](operations.md#locked-sessions).
 - Dedupe lasts as long as Temporal's retention. A later redelivery starts a new run.
 - Senders that don't retry, such as GitHub, can lose events during a Temporal outage.
 - Temporal TLS and client authentication are opt-in. Without them, anything that reaches

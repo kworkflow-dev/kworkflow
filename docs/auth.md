@@ -12,7 +12,7 @@ Each claim cites the function or chart resource that enforces it, as `file:funct
 a test proves a claim, the page names the test. "Reading only" marks a claim that no test
 proves. Tests marked "envtest" need the API server that [AGENTS.md](../AGENTS.md#check-before-you-commit)
 describes, and skip without it. kagent's own behavior is not our code, so for kagent this page
-cites [tenancy](tenancy.md), which describes kagent v1.0.1.
+cites [tenancy](tenancy.md), which describes kagent v1.0.1 and v1.1.0.
 
 Out of scope, because the code doesn't exist:
 

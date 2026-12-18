@@ -1204,7 +1204,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
-| `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED` or `conflict`), or `unknown`. |
+| `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
 
@@ -1606,6 +1606,12 @@ the HTTP status. `retry.maxAttempts` retries the step in a new session, so crede
 that work again by then let a later attempt start. If every attempt fails, fix the
 credentials, then start the run again.
 
+kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
+with `message ID was already used with a different request`. The body changes only when
+the worker builds it differently between attempts, for example after the agent moves to or
+from a kagent Harness. The engine doesn't resend it, and `retry.maxAttempts` retries the
+step with a new message ID.
+
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, such a task stays running until its agent ends it.
@@ -1613,8 +1619,8 @@ Cancel it in kagent once the credentials work.
 
 ### Agent forwards token
 
-kagent v1.0.1 sends the bearer token of the call that runs an agent to each server or model
-of that agent that sets `tokenPassthrough: true`:
+kagent v1.0.1 and v1.1.0 send the bearer token of the call that runs an agent to each
+server or model of that agent that sets `tokenPassthrough: true`:
 
 - A `RemoteMCPServer` the agent binds.
 - A `ModelConfig` the agent's template names in `modelConfig`, which gets the token as its
@@ -1663,7 +1669,8 @@ delivers it to the revision the session opened on.
 
 A cancel still reaches kagent with the token, and kagent dials the agent's runtime with it
 to deliver the cancel (`cancelTask` in `go/core/internal/a2agateway/interactions.go` and
-`upstreamAuthInterceptor` in `go/core/internal/a2agateway/runtime.go` at kagent v1.0.1).
+`upstreamAuthInterceptor` in `go/core/internal/a2agateway/runtime.go` at kagent v1.0.1 and
+v1.1.0).
 The runtime stops the task and starts no turn, so no tool or model call happens. A read of
 a task carries the token to kagent too. The worker doesn't check the agent before either.
 
@@ -1888,8 +1895,8 @@ kagent `task` and `session` IDs, and counts in
 `KworkflowSessionLocked` alert fires on that counter. Cancelling a locked task hangs
 upstream, so the engine caps each cancel attempt at 30 seconds.
 
-As of 2026-11-19 no kagent release fixes the lock. The fix,
-[kagent #3654](https://github.com/kagent-dev/kagent/pull/3654), is open, and v1.0.1 is the
+As of 2026-12-18 no kagent release fixes the lock. The fix,
+[kagent #3654](https://github.com/kagent-dev/kagent/pull/3654), is open, and v1.1.0 is the
 latest release. One user on #3312
 [reports a way out](https://github.com/kagent-dev/kagent/issues/3312#issuecomment-6750655358)
 on kagent 1.0.0. Restart the agent's worker so the actor reads `CRASHED`, then call
@@ -1901,12 +1908,12 @@ its last snapshot and drops the failed turn. Before the restart the actor stays 
 delete ([#3530](https://github.com/kagent-dev/kagent/pull/3530)) does not clear the lock. We
 have not tested either.
 
-[kagent #3399](https://github.com/kagent-dev/kagent/pull/3399), merged to main on 2026-11-13
-and not yet released, does not claim to fix #3312, and #3654 is still the PR that does. It
-adds an opt-in `sessions.automaticRecovery` for a send blocked by a suspend whose worker was
-lost. It covers sends only, not cancel or delete. While kagent recovers, it refuses the
-send with `KAGENT_SEND_NOT_ACCEPTED` and state `RECOVERING`, which the engine already
-resends.
+kagent v1.1.0 adds an opt-in `sessions.automaticRecovery`
+([#3399](https://github.com/kagent-dev/kagent/pull/3399)) for a send blocked by a suspend
+whose worker was lost. It does not claim to fix #3312, and #3654 is still the PR that does.
+It covers sends only, not cancel or delete. While kagent recovers, it refuses the send with
+`KAGENT_SEND_NOT_ACCEPTED` and state `RECOVERING`, and the engine resends the answer
+(`TestRefusedAnswerIsRetried` in `internal/engine`).
 
 ## Flags and environment variables
 

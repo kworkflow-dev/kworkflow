@@ -381,6 +381,8 @@ authoring:
     agentTokensSecret: ""
     # -- Verifies the actor JWT that kagent adds to the call of a RemoteMCPServer with actorJwt,
     # then asks kagent which agent it belongs to. The issuer is Substrate's identity provider.
+    # It accepts ES256, ES384, RS256, RS384 and RS512 signatures. kagent 1.1 installs Substrate
+    # with ES384 and kagent 1.0 with ES256.
     actorJwt:
       issuer: ""
   resources:

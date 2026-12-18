@@ -6,10 +6,10 @@ reaching another's.
 
 ## What kagent does and does not do
 
-kagent v1.0.1 authenticates every caller but authorizes nothing per caller. Its authorizer
-is a Go field the shipped controller never sets, so any authenticated caller may invoke any
-agent. [kagent #3326](https://github.com/kagent-dev/kagent/issues/3326) asks for a
-webhook implementation of it. As of 2026-11-19 it is open with no fix PR. kagent does bind each session
+kagent v1.0.1 and v1.1.0 authenticate every caller but authorize nothing per caller. The
+authorizer is a Go field the shipped controller never sets, so any authenticated caller may
+invoke any agent. [kagent #3326](https://github.com/kagent-dev/kagent/issues/3326) asks for a
+webhook implementation of it. As of 2026-12-18 it is open. kagent does bind each session
 to the caller that opened it, and keys an agent's memory by agent and caller.
 kworkflow enforces the isolation below, and kagent only keeps sessions and memory
 apart by caller.

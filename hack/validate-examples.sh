@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Validates every document under examples/ against the kworkflow.dev CRDs in deploy/crds
-# and the kagent v1.0.0 CRDs, with kubeconform. Needs kubeconform, helm, and python3
+# and the kagent v1.1.0 CRDs, with kubeconform. Needs kubeconform, helm, and python3
 # with pyyaml on PATH. The schema files are generated into a temporary directory by
 # kubeconform's openapi2jsonschema script, pinned to the same kubeconform release.
 set -euo pipefail
@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 curl -sSfL -o "$work/openapi2jsonschema.py" \
   https://raw.githubusercontent.com/yannh/kubeconform/v0.8.0/scripts/openapi2jsonschema.py
-helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --version 1.0.0 \
+helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --version 1.1.0 \
   > "$work/kagent-crds.yaml"
 
 # The script writes one schema file per CRD version into the current directory.

@@ -62,8 +62,8 @@ func setup(t *testing.T, stages ...fakea2a.Stage) (*fakea2a.Server, *engine.Acti
 }
 
 func TestDeliverRefusesWhenThePendingRequestChanged(t *testing.T) {
-	// kagent v1.0.0-rc3 accepted a wrong request ID and then permanently failed the task,
-	// so a stale answer must never be sent at all.
+	// The claude and codex runtimes fail the task on an answer to the wrong request, so a
+	// stale answer must never be sent at all.
 	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("current", "Q?", "A")})
 	err := deliver(a, ref, "stale", "stale")
 	if engine.ErrorType(err) != engine.ErrRequestChanged {
@@ -366,10 +366,20 @@ func TestNotifyFailsWhenTheNotifierRefuses(t *testing.T) {
 func TestDeliverToATaskThatEndsDuringTheSendIsFinal(t *testing.T) {
 	// The task was paused when checked and had ended by the time the answer arrived.
 	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
-	fake.AnswerFault = []fakea2a.Fault{{Code: -32004, Message: "task is in a terminal state", Reason: string(kagent.ReasonTerminal)}}
+	fake.AnswerFault = []fakea2a.Fault{{Code: -32004, Message: "task is in a terminal state"}}
 	err := deliver(a, ref, "r1", "r1")
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrTaskEnded || !ok || !app.NonRetryable() {
 		t.Fatalf("error = %v, want non-retryable %s", err, engine.ErrTaskEnded)
+	}
+}
+
+func TestDeliverToACrashedRuntimeFailsTheAttempt(t *testing.T) {
+	// ErrRuntimeCrashed in go/core/internal/service/session/interactions.go at kagent v1.1.0.
+	fake, a, ref := setup(t, fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")})
+	fake.AnswerFault = []fakea2a.Fault{{Code: -32603, Message: "The runtime crashed before this turn completed.", Metadata: map[string]string{"reason": "KAGENT_RUNTIME_CRASHED"}}}
+	err := deliver(a, ref, "r1", "r1")
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrAgentFailed || !ok || !app.NonRetryable() {
+		t.Fatalf("error = %v, want non-retryable %s, which retries the step", err, engine.ErrAgentFailed)
 	}
 }
 
@@ -465,4 +475,12 @@ spec:
 	require.True(t, ok, "error = %v", err)
 	require.False(t, app.NonRetryable())
 	require.Empty(t, fake.Opens(), "the opening reached the gateway")
+}
+
+func TestAnOpeningThatReusesAMessageIDWithAnotherBodyIsNotRetried(t *testing.T) {
+	_, a, _ := setup(t, fakea2a.Stage{State: working})
+	_, err := activityEnv(a).ExecuteActivity(a.SendOpening, engine.SendOpeningInput{Namespace: "n", Agent: "a", MessageID: "open", Text: "something else"})
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrOpeningRefused || !ok || !app.NonRetryable() {
+		t.Fatalf("error = %v, want non-retryable %s", err, engine.ErrOpeningRefused)
+	}
 }

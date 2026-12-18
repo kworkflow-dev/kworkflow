@@ -1,4 +1,4 @@
-# kagent's Harness CRD, from the kagent-crds chart 1.0.1, for the tests that read the models an
+# kagent's Harness CRD, from the kagent-crds chart 1.1.0, for the tests that read the models an
 # agent's Harness adds. kworkflow does not install it.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -44,8 +44,14 @@ spec:
           metadata:
             type: object
           spec:
-            description: HarnessSpec defines a reusable runtime and its infrastructure
-              policy.
+            description: |-
+              HarnessSpec defines a reusable runtime and its infrastructure policy.
+
+              Workload fields that only some adapters support are enforced here, one rule
+              per adapter constraint, each written as "if adapter, then workload constraint".
+
+              The adapter is immutable. Each adapter keeps a conversation in its own format,
+              so a Session written under one cannot continue under another.
             properties:
               byo:
                 description: BYOHarness selects an image that implements kagent's
@@ -115,12 +121,28 @@ spec:
                               ModelConfigRef references the ModelConfig (defaulting to the Harness namespace) that
                               writes the summaries. Omitted uses the agent's own model.
                             properties:
+                              group:
+                                description: Group is the referenced API group. It
+                                  defaults to api.kagent.dev.
+                                maxLength: 253
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                              kind:
+                                description: Kind is the referenced kind. It defaults
+                                  to ModelConfig.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$
+                                type: string
                               name:
+                                description: Name is the referenced model's name.
                                 maxLength: 253
                                 minLength: 1
                                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                                 type: string
                               namespace:
+                                description: Namespace is the referenced model's namespace.
+                                  Empty means the owner's namespace.
                                 maxLength: 63
                                 pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                 type: string
@@ -128,8 +150,10 @@ spec:
                             - name
                             type: object
                             x-kubernetes-validations:
-                            - message: name must not be empty
-                              rule: has(self.name) && self.name != ''
+                            - message: a group other than api.kagent.dev requires
+                                its own kind
+                              rule: '!has(self.group) || self.group == ''api.kagent.dev''
+                                || (has(self.kind) && self.kind != ''ModelConfig'')'
                           promptTemplate:
                             description: |-
                               PromptTemplate replaces the runtime's default summarization prompt. It
@@ -165,18 +189,39 @@ spec:
                         description: ModelConfigRef references the embedding ModelConfig
                           (defaulting to the Harness namespace).
                         properties:
+                          group:
+                            description: Group is the referenced API group. It defaults
+                              to api.kagent.dev.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                          kind:
+                            description: Kind is the referenced kind. It defaults
+                              to ModelConfig.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$
+                            type: string
                           name:
+                            description: Name is the referenced model's name.
                             maxLength: 253
                             minLength: 1
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                             type: string
                           namespace:
+                            description: Namespace is the referenced model's namespace.
+                              Empty means the owner's namespace.
                             maxLength: 63
                             pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                             type: string
                         required:
                         - name
                         type: object
+                        x-kubernetes-validations:
+                        - message: a group other than api.kagent.dev requires its
+                            own kind
+                          rule: '!has(self.group) || self.group == ''api.kagent.dev''
+                            || (has(self.kind) && self.kind != ''ModelConfig'')'
                       ttlDays:
                         description: TTLDays controls how many days a stored memory
                           entry remains valid.
@@ -185,9 +230,88 @@ spec:
                     required:
                     - modelConfigRef
                     type: object
+                type: object
+              resources:
+                description: |-
+                  Resources overrides the controller's runtimeDefaults CPU and memory limits
+                  for runtimes started from this Harness.
+                properties:
+                  cpu:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: CPU limits the CPU of each runtime. Omitted uses
+                      runtimeDefaults.cpu.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                     x-kubernetes-validations:
-                    - message: modelConfigRef name must not be empty
-                      rule: self.modelConfigRef.name.size() > 0
+                    - message: cpu must be positive
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                  memory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      Memory limits the memory of each runtime. Omitted uses
+                      runtimeDefaults.memory.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: memory must be positive
+                      rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                type: object
+              securityContext:
+                description: SecurityContext sets the security options of actors started
+                  from this Harness.
+                properties:
+                  capabilities:
+                    description: |-
+                      Capabilities adds and drops Linux capabilities relative to the actor's
+                      default set. Drop applies first, so dropping ALL and adding names gives
+                      exactly those names.
+
+                      What the runtime's process holds depends on the user its image runs as.
+                      A process that runs as root, as a BYO image or a workload image
+                      override may, holds the resulting capabilities itself. The built-in
+                      runtimes do not run as root, so their process holds none of them: the
+                      capabilities bound what a setuid-root program it starts can gain, such
+                      as newuidmap for a rootless container engine. The non-root behaviour was
+                      verified on the gVisor sandbox class only.
+                    properties:
+                      add:
+                        description: |-
+                          Add lists capabilities granted on top of the actor's default set. Only
+                          the names Substrate lets a container add are accepted.
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          enum:
+                          - AUDIT_WRITE
+                          - CHOWN
+                          - DAC_OVERRIDE
+                          - FOWNER
+                          - FSETID
+                          - KILL
+                          - NET_BIND_SERVICE
+                          - SETFCAP
+                          - SETGID
+                          - SETPCAP
+                          - SETUID
+                          - SYS_CHROOT
+                          type: string
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: set
+                      drop:
+                        description: |-
+                          Drop lists capabilities removed from the actor's default set, named
+                          without the CAP_ prefix. ALL removes the whole set.
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          type: string
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
                 type: object
               substrate:
                 description: RuntimeSubstratePolicy contains the Substrate policy
@@ -205,47 +329,54 @@ spec:
                     - location
                     type: object
                   workerPoolRef:
-                    description: WorkerPoolRef references a WorkerPool in the resource's
-                      namespace.
+                    description: |-
+                      WorkerPoolRef references a WorkerPool. An omitted namespace means the
+                      resource's namespace.
                     properties:
                       name:
-                        default: ""
-                        description: |-
-                          Name of the referent.
-                          This field is effectively required, but due to backwards compatibility is
-                          allowed to be empty. Instances of this type with an empty value here are
-                          almost certainly wrong.
-                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        maxLength: 253
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                         type: string
+                      namespace:
+                        maxLength: 63
+                        pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - name
                     type: object
                     x-kubernetes-map-type: atomic
                 required:
                 - snapshotPolicy
                 - workerPoolRef
                 type: object
-                x-kubernetes-validations:
-                - message: workerPoolRef name must not be empty
-                  rule: self.workerPoolRef.name.size() > 0
               workload:
                 description: Workload overrides the built-in runtime image and its
                   command. BYO requires it.
                 properties:
                   args:
-                    description: Args overrides the image command arguments when set.
+                    description: |-
+                      Args overrides the image command arguments. Supported by kagent and byo
+                      harnesses; claude and codex harnesses reject it.
                     items:
                       type: string
                     maxItems: 64
+                    minItems: 1
                     type: array
                   command:
-                    description: Command overrides the image entrypoint when set.
+                    description: |-
+                      Command overrides the image entrypoint. Supported by kagent and byo
+                      harnesses and required by byo; claude and codex harnesses reject it.
                     items:
                       type: string
                     maxItems: 32
+                    minItems: 1
                     type: array
                   image:
                     description: |-
-                      Image overrides the release's built-in runtime image. BYO requires an image.
-                      When set, it must be an OCI image reference pinned by sha256 digest.
+                      Image overrides the release's built-in runtime image. Supported by all
+                      harnesses and required by byo. It must be an OCI image reference pinned
+                      by sha256 digest.
                     pattern: ^[^[:space:]@]+@sha256:[a-f0-9]{64}$
                     type: string
                 type: object
@@ -253,11 +384,20 @@ spec:
             - substrate
             type: object
             x-kubernetes-validations:
-            - message: BYO harnesses must specify workload.command
-              rule: '!has(self.byo) || (has(self.workload) && has(self.workload.command)
-                && size(self.workload.command) > 0)'
+            - message: the harness type (kagent, codex, claude, or byo) is immutable
+              rule: has(self.kagent) == has(oldSelf.kagent) && has(self.codex) ==
+                has(oldSelf.codex) && has(self.claude) == has(oldSelf.claude) && has(self.byo)
+                == has(oldSelf.byo)
             - message: BYO harnesses must specify workload.image
               rule: '!has(self.byo) || (has(self.workload) && has(self.workload.image))'
+            - message: BYO harnesses must specify workload.command
+              rule: '!has(self.byo) || (has(self.workload) && has(self.workload.command))'
+            - message: Claude harnesses do not support workload.command or workload.args
+              rule: '!has(self.claude) || !has(self.workload) || (!has(self.workload.command)
+                && !has(self.workload.args))'
+            - message: Codex harnesses do not support workload.command or workload.args
+              rule: '!has(self.codex) || !has(self.workload) || (!has(self.workload.command)
+                && !has(self.workload.args))'
             - message: exactly one of the fields in [kagent codex claude byo] must
                 be set
               rule: (has(self.kagent)?1:0)+(has(self.codex)?1:0)+(has(self.claude)?1:0)+(has(self.byo)?1:0)

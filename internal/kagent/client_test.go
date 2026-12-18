@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,20 +214,60 @@ func TestNestedIsPresenceOnly(t *testing.T) {
 	}
 }
 
-func TestErrorClassificationMatchesObservedResponses(t *testing.T) {
-	// The session-locked and conflict rows are errors kagent v1.0.0-rc3 returned. The
-	// not-found row has its code, message and reason, and the terminal row its reason. The
-	// rest, and the not-found "@type", are synthetic.
+// errorBody is a kagent gateway error as a2a-go's JSON-RPC transport writes it.
+// ToJSONRPCError (internal/jsonrpc/jsonrpc.go:145 in a2a-go v2.7.0, which kagent v1.0.1
+// pins, and :196 in v2.9.1-0.20261201104143-51ce24fbaeea, which kagent v1.1.0 pins) appends
+// one ErrorInfo detail (errordetails/errordetails.go:43-65 in both): the a2a reason for
+// the error's code, domain a2a-protocol.org, and metadata holding a timestamp plus what
+// kagent set with WithErrorInfoMeta. kagent's gateway serves JSON-RPC through
+// a2asrv.NewJSONRPCHandler (go/core/internal/a2agateway/http.go:33 at both versions).
+func errorBody(code int, message, reason string, metadata map[string]string) string {
+	meta := map[string]string{"timestamp": "2026-12-18T00:00:00Z"}
+	maps.Copy(meta, metadata)
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": message, "data": []any{
+		map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "a2a-protocol.org", "metadata": meta},
+	}}})
+	return string(body)
+}
+
+// The "captured" rows are bodies kagent v1.1.0 returned on 2026-12-18, from a kind cluster
+// installed with kagent install and agents on the kagent-default Harness. The rest are built
+// by errorBody from the errors in go/core/internal/service/session/interactions.go at
+// kagent v1.1.0, unless a row says otherwise.
+func TestErrorClassificationMatchesKagentsErrors(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 		want Reason
 	}{
-		{"not found", `{"error":{"code":-32001,"message":"task not found","data":[{"@type":"x","reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
-		{"terminal", `{"error":{"code":-32004,"message":"executor setup failed","data":[{"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonTerminal},
-		{"session locked", `{"error":{"code":-32004,"message":"input was not accepted; retry after the session becomes available","data":[{"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonSessionLocked},
-		{"conflict", `{"error":{"code":-32004,"message":"resource conflict"}}`, ReasonConflict},
-		{"not accepted", `{"error":{"code":-32000,"message":"x","data":[{"reason":"KAGENT_SEND_NOT_ACCEPTED"}]}}`, ReasonNotAccepted},
+		// Captured: GetTask of an unknown ID.
+		{"not found", `{"error":{"code":-32001,"message":"task not found","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:32:35Z"},"reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
+		// Captured: a message without the HITL payload to a task whose turn failed.
+		{"terminal", `{"error":{"code":-32004,"message":"executor setup failed: failed to load exec ctx: task in a terminal state \"TASK_STATE_FAILED\": this operation is not supported","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:30:46Z"},"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonTerminal},
+		// Captured: an answer to that task.
+		{"answer to an ended task", `{"error":{"code":-32602,"message":"HITL decision requires a task that waits for input","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:30:46Z"},"reason":"INVALID_PARAMS"}]}}`, ReasonUnknown},
+		// ErrSendNotAccepted, line 348, and line 247 at v1.0.1.
+		{"session locked", errorBody(-32004, "input was not accepted; retry after the session becomes available", "UNSUPPORTED_OPERATION",
+			map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "retryAfterMs": "100"}), ReasonSessionLocked},
+		// ErrRuntimeRecovering, line 343.
+		{"recovering", errorBody(-32004, "input was not accepted; the runtime is recovering from a crash", "UNSUPPORTED_OPERATION",
+			map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "state": "RECOVERING", "retryAfterMs": "1000"}), ReasonNotAccepted},
+		// Captured: a second message to a task whose turn waits on its model.
+		{"turn active", `{"error":{"code":-32004,"message":"resource conflict","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"reason":"KAGENT_TURN_ACTIVE","timestamp":"2026-12-18T23:29:27Z"},"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonConflict},
+		// interactionStoreError on database.ErrConflict, line 662, and line 457 at v1.0.1.
+		{"conflict", errorBody(-32004, "resource conflict", "UNSUPPORTED_OPERATION", nil), ReasonConflict},
+		// The conflict kagent v1.0.0-rc3 returned, which had no details.
+		{"conflict without details", `{"error":{"code":-32004,"message":"resource conflict"}}`, ReasonConflict},
+		// Captured: a message to a session during kagent agent session upgrade.
+		{"lifecycle operation", `{"error":{"code":-32004,"message":"Session cannot accept work during a lifecycle operation","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:32:10Z"},"reason":"UNSUPPORTED_OPERATION"}]}}`, ReasonNotAccepted},
+		// ErrRuntimeCrashed, line 365.
+		{"runtime crashed", errorBody(-32603, "The runtime crashed before this turn completed.", "INTERNAL_ERROR",
+			map[string]string{"reason": "KAGENT_RUNTIME_CRASHED"}), ReasonRuntimeCrashed},
+		// Captured: an opening that reused a message ID with different text.
+		{"message ID reused", `{"error":{"code":-32600,"message":"message ID was already used with a different request","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:29:22Z"},"reason":"INVALID_REQUEST"}]}}`, ReasonMessageIDReused},
+		{"another invalid request", errorBody(-32600, "message context does not match task", "INVALID_REQUEST", nil), ReasonUnknown},
+		// The gateway's ReasonRuntimeUnavailable: the turn may still finish.
+		{"runtime unavailable", errorBody(-32603, "failed", "INTERNAL_ERROR", map[string]string{"reason": "KAGENT_RUNTIME_UNAVAILABLE"}), ReasonUnknown},
 		{"reason after other details", `{"error":{"code":-32001,"message":"x","data":[{"@type":"y"},{"reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
 		{"unclassified", `{"error":{"code":-32000,"message":"internal"}}`, ReasonUnknown},
 	}

@@ -3,7 +3,7 @@
 # release. Needs protoc on PATH; protoc-gen-go is built from go.mod's protobuf version.
 set -euo pipefail
 
-tag=v1.0.0
+tag=v1.1.0
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

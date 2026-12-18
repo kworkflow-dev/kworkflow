@@ -100,7 +100,7 @@ func NewActorJWT(ctx context.Context, issuer, caFile, kagentAddr, namespace stri
 		return nil, fmt.Errorf("kagent gRPC: %w", err)
 	}
 	return &ActorJWT{
-		verifier:  provider.VerifierContext(ctx, &oidc.Config{ClientID: Audience, SupportedSigningAlgs: []string{oidc.ES256, oidc.RS256}}),
+		verifier:  provider.VerifierContext(ctx, &oidc.Config{ClientID: Audience, SupportedSigningAlgs: []string{oidc.ES256, oidc.ES384, oidc.RS256, oidc.RS384, oidc.RS512}}),
 		kagent:    conn,
 		namespace: namespace,
 	}, nil

@@ -358,19 +358,31 @@ func TestAnswerConflictChecksHistoryAndDoesNotDoubleDeliver(t *testing.T) {
 	}
 }
 
-func TestNotAcceptedAnswerIsRetried(t *testing.T) {
-	fake := fakea2a.New(always(
-		fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
-		fakea2a.Stage{State: completed, Text: "done"},
-	))
-	fake.AnswerFault = []fakea2a.Fault{{Code: -32000, Message: "busy", Reason: "KAGENT_SEND_NOT_ACCEPTED"}}
-	env := newEnv(t, fake)
-	decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
-	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(fake.Answers()); n != 1 {
-		t.Errorf("answers = %d", n)
+// A refused answer is resent rather than ending the step. The faults are the errors kagent
+// v1.1.0 returns, from go/core/internal/service/session/interactions.go: ErrRuntimeRecovering
+// (line 343), errTurnActive (337) and the lifecycle-operation refusal (646).
+func TestRefusedAnswerIsRetried(t *testing.T) {
+	for name, fault := range map[string]fakea2a.Fault{
+		"recovering": {Code: -32004, Message: "input was not accepted; the runtime is recovering from a crash",
+			Metadata: map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "state": "RECOVERING", "retryAfterMs": "1000"}},
+		"turn active":         {Code: -32004, Message: "resource conflict", Metadata: map[string]string{"reason": "KAGENT_TURN_ACTIVE"}},
+		"lifecycle operation": {Code: -32004, Message: "Session cannot accept work during a lifecycle operation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(always(
+				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
+				fakea2a.Stage{State: completed, Text: "done"},
+			))
+			fake.AnswerFault = []fakea2a.Fault{fault}
+			env := newEnv(t, fake)
+			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
+			if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(fake.Answers()); n != 1 {
+				t.Errorf("answers = %d", n)
+			}
+		})
 	}
 }
 
@@ -595,6 +607,11 @@ func TestPausesTheEngineCannotServeFailTheStep(t *testing.T) {
 	nested["nested"] = map[string]any{"subagent_name": "child", "tools": []any{}}
 	noPolicy := agentStep("a", "go")
 	noPolicy.Agent.Policy = nil
+	// The shape of HITLTool.URLElicitation in go/api/a2a/hitl.go at kagent v1.1.0.
+	signIn := fakea2a.ToolApproval("tool-1", "search")
+	signIn["tools"].([]map[string]any)[0]["url_elicitation"] = map[string]any{
+		"type": "url_elicitation_request", "id": "e1", "server": "github", "url": "https://example.com/sign-in",
+	}
 	tests := []struct {
 		name  string
 		stage fakea2a.Stage
@@ -610,6 +627,7 @@ func TestPausesTheEngineCannotServeFailTheStep(t *testing.T) {
 		{"prose pause", fakea2a.Stage{State: paused}, agentStep("a", "go"), engine.ErrUnanswerable, "without a structured request"},
 		{"malformed request", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_user_request", "id": "r1", "questions": "Which?"}}, agentStep("a", "go"), engine.ErrUnanswerable, "questions"},
 		{"unknown request type", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_oracle_request", "id": "r1"}}, agentStep("a", "go"), engine.ErrUnanswerable, ""},
+		{"tool approval that waits on a URL", fakea2a.Stage{State: paused, Request: signIn}, agentStep("a", "go"), engine.ErrUnanswerable, "URL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

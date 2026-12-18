@@ -16,7 +16,7 @@ from the repository root.
 | `imagePullSecrets` | list | `[]` | Set on each ServiceAccount, as [{name: &lt;secret>}]. |
 | `nodeSelector` | object | `{}` |  |
 | `temporal.address` | string | `"temporal-frontend.temporal.svc:7233"` |  |
-| `temporal.namespace` | string | `"kworkflow"` | The Temporal namespace every process and the versioned worker use. Changing it on an existing install leaves its runs and schedules in the old namespace. The dashboards and the task queue backlog alert select namespace `kworkflow` whatever this is. |
+| `temporal.namespace` | string | `"kworkflow"` | The Temporal namespace every process and the versioned worker use. Changing it on an existing install leaves its runs and schedules in the old namespace. The dashboards and the task queue backlog alert select this namespace. |
 | `temporal.tls` | object | `{"caSecret":"","certManager":{"duration":"24h","issuerRef":{"group":"cert-manager.io","kind":"Issuer","name":""},"renewBefore":"8h"},"clientSecret":"","clientSecrets":{"authoring":"","authoringGitops":"","controller":"","server":"","worker":""},"enabled":false,"serverName":"","trustDomain":"cluster.local"}` | TLS to the frontend, off by default. Whoever holds a credential Temporal accepts can read every run and decide any task. See "Temporal TLS" and "Who can decide tasks through Temporal" in docs/operations.md. |
 | `temporal.tls.enabled` | bool | `false` | TLS that trusts the system roots. caSecret, clientSecret, clientSecrets, certManager and apiKey turn TLS on too. |
 | `temporal.tls.serverName` | string | `""` | The name the frontend's certificate must carry. Empty means the host in address. |

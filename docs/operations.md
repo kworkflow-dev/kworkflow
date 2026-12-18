@@ -910,11 +910,16 @@ install:
   keep the runs and schedules in Temporal namespace `kagent-workflows` and accept sender
   tokens minted for audience `kagent-workflows`, set `temporal.namespace` and
   `server.eventTokenAudience` to `kagent-workflows`. The dashboards' Temporal panels and
-  the `KworkflowTaskQueueBacklog` alert still select namespace `kworkflow`.
+  the `KworkflowTaskQueueBacklog` alert select the namespace `temporal.namespace` sets.
 - The pods' `app.kubernetes.io/name` label is now `kworkflow`, and a Deployment's selector
   can't change, so `helm upgrade` from the old chart fails. Delete the release's
-  Deployments first, or install a new release. Update NetworkPolicies that select the old
-  label, and queries on `job="kagent-workflows"`.
+  Deployments first, or `helm uninstall` the old release and then install a new one. Don't
+  run both releases at once, because their workers and servers would share the same Temporal
+  task queues. Uninstalling keeps the CRDs, the Workflows and triggers under them, and the
+  runs and schedules in Temporal. With `worker.versioning.enabled`, install the new release
+  only once the old release's WorkerDeployment is gone, as **Turning it off** below
+  describes. Update NetworkPolicies that select the old label, and
+  queries on `job="kagent-workflows"`.
 - The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
   each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
   `kagent-workflows-authoring` in `actorJwt.audiences`.
@@ -1142,7 +1147,7 @@ logs that approvals may stay open, terminate them yourself, with the same reason
 `listMine` asks the agent to apply them again:
 
 ```sh
-temporal workflow terminate --namespace kworkflow \
+temporal workflow terminate --namespace <temporal.namespace> \
   --query "TaskQueue = 'kagent-workflows-authoring' AND ExecutionStatus = 'Running'" \
   --reason "approvals moved to the worker"
 ```
@@ -1155,7 +1160,7 @@ worker can't run them, and the old authoring server doesn't poll the worker's qu
 them, and have each agent apply again:
 
 ```sh
-temporal workflow terminate --namespace kworkflow \
+temporal workflow terminate --namespace <temporal.namespace> \
   --query "WorkflowType IN ('TriggerApproval_v1','ToolApproval_v1') AND ExecutionStatus = 'Running'" \
   --reason "rolled back"
 ```

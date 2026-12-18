@@ -5,6 +5,8 @@ templates:
   - templates/server.yaml
   - templates/authoring.yaml
   - templates/authoring-gitops.yaml
+  - templates/prometheusrule.yaml
+  - templates/dashboards.yaml
 release:
   name: kw
   namespace: kworkflow
@@ -85,3 +87,51 @@ tests:
       - equal:
           path: spec.workerOptions.temporalNamespace
           value: kworkflow
+
+  - it: points the backlog alert at the namespace set, with Temporal's underscores
+    set:
+      temporal.namespace: kagent-workflows
+      prometheusRule.enabled: true
+    template: templates/prometheusrule.yaml
+    asserts:
+      - equal:
+          path: spec.groups[0].rules[7].alert
+          value: KworkflowTaskQueueBacklog
+      - matchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: exported_namespace="kagent_workflows"
+
+  - it: points every dashboard selector at the namespace set
+    set:
+      temporal.namespace: kagent-workflows
+      dashboards.enabled: true
+    template: templates/dashboards.yaml
+    asserts:
+      - matchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: exported_namespace=\\"kagent_workflows\\"
+      - matchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"kagent-workflows\\"
+      - notMatchRegex:
+          path: data["kworkflow-operations.json"]
+          pattern: namespace=\\"kworkflow\\"
+      - notMatchRegex:
+          path: data["kworkflow-gateway.json"]
+          pattern: namespace=\\"kworkflow\\"
+
+  - it: refuses an empty namespace
+    set:
+      temporal.namespace: ""
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required
+
+  - it: refuses a null namespace
+    set:
+      temporal.namespace: null
+    template: templates/worker.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.namespace is required

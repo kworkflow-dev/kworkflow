@@ -108,7 +108,7 @@ spec:
   workerOptions:
     connectionRef:
       name: {{ .Release.Name }}-worker
-    temporalNamespace: {{ .Values.temporal.namespace | quote }}
+    temporalNamespace: {{ include "kworkflow.temporalNamespace" . | quote }}
   rollout:
     {{- toYaml .Values.worker.versioning.rollout | nindent 4 }}
   sunset:

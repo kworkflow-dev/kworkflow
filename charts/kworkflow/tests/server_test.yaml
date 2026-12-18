@@ -42,6 +42,20 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: EVENT_TOKEN_AUDIENCE, value: kagent-workflows}
 
+  - it: refuses an empty audience
+    set:
+      server.eventTokenAudience: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: server.eventTokenAudience is required
+
+  - it: refuses a null audience
+    set:
+      server.eventTokenAudience: null
+    asserts:
+      - failedTemplate:
+          errorPattern: server.eventTokenAudience is required
+
   - it: mounts only the private key from the signing Secret
     set:
       responseSigning.secret: inbox-key

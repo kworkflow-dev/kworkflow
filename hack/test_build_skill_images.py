@@ -99,6 +99,12 @@ class BuildTest(unittest.TestCase):
         self.git("add", "-A")
         self.assert_refused("skills/demo/LICENSE in git's index differs from LICENSE")
 
+    def test_a_repository_without_skills_needs_no_license(self):
+        self.git("rm", "-rqf", "skills", "LICENSE")
+        _, result = self.run_builder()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def test_a_repository_without_a_license_is_refused(self):
         self.git("rm", "-qf", "LICENSE")
         self.assert_refused("LICENSE isn't in git's index")
@@ -107,7 +113,7 @@ class BuildTest(unittest.TestCase):
         self.write("LICENSE", "MIT License\n")
         self.write("skills/demo/LICENSE", "MIT License\n")
         self.git("add", "-A")
-        self.assert_refused("LICENSE isn't the Apache License 2.0")
+        self.assert_refused("LICENSE doesn't start with the Apache License 2.0 header")
 
     def test_refuses_to_run_without_a_repository(self):
         _, result = self.run_builder(repository="")

@@ -111,7 +111,7 @@ kagent agents load a skill from an OCI image pinned by digest. The
 Each skill holds a copy of the repository's `LICENSE`, and each image carries the label
 `org.opencontainers.image.licenses: Apache-2.0`. The builder reads git's index. It refuses a
 skill whose staged `LICENSE` is missing or differs from the repository's, and it refuses a
-repository `LICENSE` that isn't the Apache License 2.0. `hack/test_license_copies.py` fails
+repository `LICENSE` that doesn't start with the Apache License 2.0 header. `hack/test_license_copies.py` fails
 when a skill's or the chart's copy drifts. To add a skill under another license, change the
 builder first.
 

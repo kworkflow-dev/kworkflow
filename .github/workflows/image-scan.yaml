@@ -33,7 +33,7 @@ jobs:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         with:
-          version: v0.76.1
+          version: v0.77.0
           image-ref: ${{ steps.release.outputs.image }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true

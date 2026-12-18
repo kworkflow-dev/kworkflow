@@ -7,5 +7,4 @@ inbox-tokens.json
 /test/load/out/
 coverage.out
 __pycache__/
-/scorer
 /.claude/worktrees/

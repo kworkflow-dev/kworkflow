@@ -17,38 +17,14 @@ agent. kagent sets each session's `contextId` as `gen_ai.conversation.id`, and a
 uses that as the session ID, so the `contextId` of the `run` step's agent names that step's
 session and nothing else.
 
-The scorer, in [`scorer/`](scorer/), reads a list of gates from a ConfigMap. Each gate names
-an agent, a golden EvalSet and a threshold for each agentevals metric. Every 5 seconds the
-scorer lists agentevals' sessions. It scores each session of a gated agent once, after
-agentevals marks it complete:
-
-1. It exports the session with `GET /api/streaming/sessions/<id>/otlp` and streams the
-   export, with the golden from its mounted directory, into `POST /api/evaluate/json`. Each
-   threshold becomes the `threshold` of one agentevals metric. An export over
-   `-max-export`, 32 MiB by default, fails the scoring.
-2. It sends the verdict to the `agentevals-verdicts` EventSource as a CloudEvent of type
-   `agentevals.verdict`, with the ID `<session>/<evalSet>` and the data below. `passed` is
-   true only when agentevals scored every metric in `thresholds` and each result for it
-   passed with a score at or above the threshold. A metric agentevals couldn't score or
-   left out, a metric with any failed result, a passed result without a score or below the
-   threshold, and an error that stopped every metric all fail the verdict. When scoring fails, the
-   scorer still sends a verdict, with `passed: false` and the reason in `error`.
-
-   ```json
-   {
-     "session_id": "7f3e2a9c-0d41-4c8e-9b6a-2f5d1e8c4a10",
-     "agent": "kagent/cluster-check",
-     "eval_set": "cluster-check",
-     "thresholds": {"tool_trajectory_avg_score": 1},
-     "passed": false,
-     "scores": {"tool_trajectory_avg_score": 0},
-     "details": {"tool_trajectory_avg_score": {"status": "FAILED", "threshold": 1}}
-   }
-   ```
-
-The scorer scores one session at a time. When the events endpoint refuses a verdict, the
-scorer keeps it and sends it again on the next poll. The gateway drops a second copy of an
-event ID it has already seen.
+The [scorer](https://github.com/kworkflow-dev/agentevals-scorer) reads a list of gates
+from a ConfigMap. Each gate names an agent, a golden EvalSet and a threshold for each
+agentevals metric. The scorer scores each completed session of a gated agent in agentevals
+once, and sends the verdict to the `agentevals-verdicts` EventSource as a CloudEvent of type
+`agentevals.verdict`, with the ID `<session>/<evalSet>`. The verdict's data holds the
+`session_id`, `agent`, `eval_set`, `thresholds`, `passed`, `scores` and `details`, and the
+reason in `error` when scoring failed. The scorer's README says how it scores and when a
+verdict passes. The gateway drops a second copy of an event ID it has already seen.
 
 The Workflow has four steps:
 
@@ -111,7 +87,6 @@ These don't protect the gate:
 | `agent.yaml` | The agent under test. Replace it with your own. |
 | `workflow.yaml` | The `Workflow`, the schedule `WorkflowTrigger`, the `agentevals-verdicts` `EventSource`, the `regression-explainer` `Agent` and the golden EvalSets `ConfigMap` |
 | `scorer.yaml` | The scorer's `ServiceAccount`, `Deployment` and gates `ConfigMap` in namespace `agentevals`, and the `Role` and `RoleBinding` in `kagent` that let it send verdicts |
-| `scorer/` | The scorer's Go source, tests and `Dockerfile` |
 | `collector-values.yaml` | Values for the OpenTelemetry Collector chart. It sends traces to Tempo and agentevals, agent logs to agentevals, and agentevals' scores to Loki |
 | `agentevals-values.yaml` | Values for the agentevals chart, with its gRPC API and MCP server off |
 | `network-policy.yaml` | Who may connect to agentevals, and no one to the scorer |
@@ -149,31 +124,19 @@ These don't protect the gate:
 
 ## Install
 
-Each release publishes the scorer image as
-`ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:<version>`, for `linux/amd64` and
-`linux/arm64`. Each release PR sets the tag in `scorer.yaml` to the release version. Every
-push to `main` also publishes the tags `sha-<commit>` and `main`. Until a release includes
-the scorer, the version tag in `scorer.yaml` doesn't exist yet, so set the image to
-`:main` or `:sha-<commit>`.
+`scorer.yaml` runs a release of `ghcr.io/kworkflow-dev/agentevals-scorer`, for
+`linux/amd64` or `linux/arm64`.
+[kworkflow-dev/agentevals-scorer](https://github.com/kworkflow-dev/agentevals-scorer)
+publishes it, and its README lists the scorer's flags and how to build your own image. To
+use your own build, set it as `image` in `scorer.yaml`.
 
-The image pulls without a secret once the package is public. A new package starts private,
-and an owner makes it public once, as
-[CONTRIBUTING.md](../../CONTRIBUTING.md#make-a-new-package-public) describes. If a pull
-fails with an authorization error, create a pull secret from a GitHub token with
+If a pull fails with an authorization error, create a pull secret from a GitHub token with
 `read:packages`, and uncomment `imagePullSecrets` in `scorer.yaml`:
 
 ```sh
 kubectl create namespace agentevals
 kubectl -n agentevals create secret docker-registry ghcr-pull --docker-server=ghcr.io \
   --docker-username=<github-user> --docker-password=<token>
-```
-
-To use your own build, build the image from the repository root, push it to your registry,
-and set it as `image` in `scorer.yaml`:
-
-```sh
-docker build -f examples/agentevals-regression/scorer/Dockerfile -t registry.example.com/agentevals-scorer:v1 .
-docker push registry.example.com/agentevals-scorer:v1
 ```
 
 If your kworkflow server isn't the release `kworkflow` in namespace

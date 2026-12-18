@@ -147,8 +147,8 @@ A package that a workflow creates in the organization starts private, even thoug
 repository is public. Clusters pull the images and the chart without credentials. So after
 the first publish of each package, an owner opens it under **Packages** on the
 organization's page, goes to **Package settings**, and changes the visibility to
-**Public**. Do this once for each of `kworkflow`, `charts/kworkflow`,
-`kworkflow/agentevals-scorer` and every `skills/<skill>`. The API can't change a package's
+**Public**. Do this once for each of `kworkflow`, `charts/kworkflow` and every
+`skills/<skill>`. The API can't change a package's
 visibility. Until then, a cluster can't pull the package.
 
 ## Lint

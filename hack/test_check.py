@@ -24,7 +24,7 @@ class PlanTest(unittest.TestCase):
         return out.splitlines()
 
     def test_every_change_runs_the_repository_wide_checks(self):
-        for files in (["README.md"], ["hack/pr_classify.py"], ["internal/ids/ids.go"]):
+        for files in (["README.md"], ["hack/check.sh"], ["internal/ids/ids.go"]):
             steps = self.plan(*files)
             for step in REPO_WIDE:
                 self.assertIn(step, steps, files)

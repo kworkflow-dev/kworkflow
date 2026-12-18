@@ -171,13 +171,7 @@ The workflows in [.github/workflows](.github/workflows) run on GitHub-hosted run
 fork has to turn on GitHub Actions, which GitHub turns off in a new fork, and then the
 scheduled workflows, `ci.yaml`, `image-scan.yaml` and `links.yaml`.
 Release-please also needs **Allow GitHub Actions to create and approve pull requests**
-under **Settings > Actions > General**. One repository variable, under **Settings >
-Secrets and variables > Actions > Variables**, changes which pull requests get
-`would-merge`:
-
-| Variable | Unset | Set |
-| --- | --- | --- |
-| `REVIEWER_LOGIN` | Only a pull request whose merge class is `auto` gets `would-merge`. | `risk-labels.yaml` also sets `would-merge` on an `after-review` pull request when this account approves its diff with low risk. |
+under **Settings > Actions > General**. CI needs no repository variables.
 
 ### How much of the end-to-end suite runs
 
@@ -207,62 +201,6 @@ changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tes
 cost-limit tests under `-race`, so `test` runs that package a second time without it. The
 nightly run also runs the lane tests against a second dev server that suggests
 continue-as-new after 24 history events.
-
-### Pull request labels and merging
-
-`risk-labels.yaml` runs [hack/pr_classify.py](hack/pr_classify.py), which labels each pull
-request from the rules in [.github/pr-classes.toml](.github/pr-classes.toml): a `depth/*`
-label for how much review it needs, a `merge/*` label for who may merge it, and
-`would-merge` when it could merge without a person. It runs when a pull request changes and
-after each review from the reviewer bot, which `reviewer-review.yaml` relays.
-
-A newer run cancels an older run in the same concurrency group, queued or running. These
-runs share a group:
-
-| Workflow | Runs that share a group |
-| --- | --- |
-| `risk-labels.yaml` | Runs for an open, push, reopen or ready-for-review on the same pull request. So a push drops the runs for the commits it replaced. |
-| `risk-labels.yaml` | Runs for a move to draft, a base-branch change, or a label change on the same pull request. |
-| `risk-labels.yaml` | Runs after a relay run that succeeded, for the same head repository and branch. |
-| `reviewer-review.yaml` | Runs for the reviewer bot's reviews on the same pull request. |
-| `reviewer-review.yaml` | Runs for other people's reviews on the same pull request. |
-
-A `risk-labels.yaml` run after a relay run that didn't succeed has a group of its own. A
-person's review skips the relay's job, so its run doesn't succeed, and the classifier run
-it starts can't cancel the run for the bot's review.
-
-Nothing merges on `would-merge` yet.
-It is a shadow label, compared with what people merge before anything acts on it. Each
-Monday `pr-report.yaml` runs [hack/pr_report.py](hack/pr_report.py), which writes that
-comparison for the past week to the issue titled "PR classification report": the classes
-of each closed pull request, whether `would-merge` agreed with how it ended, and how often
-each rule matched.
-
-This repository has no branch protection and no ruleset yet. So GitHub enforces nothing
-on `main`, and any token with Contents write can push to it. A merger that acts on
-`would-merge` is then the only gate. It must do all of these:
-
-- Recompute the classes and `would-merge` itself, rather than read the labels.
-- Require the `pr-classify/diff` status on the pull request's head commit, and check that
-  `github-actions[bot]` posted it. Anyone with write access can post a status with that
-  name.
-- Require every CI check to pass on that commit: `static`, `test`, `e2e-temporal`, `chart`,
-  `chart-install`, `helm-unit-tests`, `docs`, `generated-docs`, `links`, `checklist`,
-  `docs changed with code` and `review depth`.
-- Merge with `--match-head-commit` set to that commit, so a later push fails the merge.
-- Merge as its own GitHub App, and keep its code in paths that the rules put in
-  `merge/human`.
-- Merge only pull requests in merge class `auto`.
-
-The rules here put no pull request lower than `after-review`, so until they or the
-protection change, such a merger merges nothing in this repository.
-
-With branch protection, a ruleset on `main` requires a pull request, blocks force pushes
-and deletion, and requires the checks above. GitHub then enforces them even if the merger
-has a bug, and the merger may also merge `after-review` pull requests, where the
-reviewer's approval is what lets them through. To turn it on, add the ruleset with those
-required checks, keep the merger's own checks, and widen it to `after-review` in a
-separate change.
 
 ## Sign-off
 

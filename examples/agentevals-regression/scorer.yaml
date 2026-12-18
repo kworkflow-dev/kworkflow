@@ -7,9 +7,6 @@ metadata:
   name: agentevals-scorer
   namespace: agentevals
 automountServiceAccountToken: false
-# Uncomment this only while the image's package is private. See Install in README.md.
-# imagePullSecrets:
-#   - name: ghcr-pull
 ---
 # Only the scorer's ServiceAccount may send to agentevals-verdicts.
 apiVersion: rbac.authorization.k8s.io/v1

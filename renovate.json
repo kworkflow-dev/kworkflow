@@ -1,7 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["gomod", "github-actions", "helmv3", "dockerfile"],
+  "enabledManagers": ["gomod", "github-actions", "helmv3", "dockerfile", "kubernetes"],
+  "kubernetes": {
+    "managerFilePatterns": ["/^examples/.+\\.yaml$/"]
+  },
   "postUpdateOptions": ["gomodTidy"],
   "automerge": false,
   "packageRules": [

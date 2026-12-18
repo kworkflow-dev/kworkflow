@@ -130,19 +130,9 @@ These don't protect the gate:
 publishes it, and its README lists the scorer's flags and how to build your own image. To
 use your own build, set it as `image` in `scorer.yaml`.
 
-If a pull fails with an authorization error, create a pull secret from a GitHub token with
-`read:packages`, and uncomment `imagePullSecrets` in `scorer.yaml`:
-
-```sh
-kubectl create namespace agentevals
-kubectl -n agentevals create secret docker-registry ghcr-pull --docker-server=ghcr.io \
-  --docker-username=<github-user> --docker-password=<token>
-```
-
 If your kworkflow server isn't the release `kworkflow` in namespace
 `kworkflow`, change `-events-url` in `scorer.yaml`. Then install the Collector and
-agentevals, and apply the files. Skip `kubectl create namespace` if you created it for the
-pull secret:
+agentevals, and apply the files:
 
 ```sh
 kubectl create namespace agentevals

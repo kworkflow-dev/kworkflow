@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   checklist:
     if: github.event.pull_request.user.type != 'Bot'
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - name: Check the deslop and unslop lines are ticked
         env:
@@ -21,7 +21,7 @@ jobs:
         run: |
           missing=0
           for skill in deslop unslop; do
-            if ! printf '%s\n' "$BODY" | grep -Eq "^- \[[xX]\] .*/pstack:${skill}"; then
+            if ! grep -Eq "^- \[[xX]\] .*/pstack:${skill}" <<<"$BODY"; then
               echo "::error::The body has no ticked /pstack:${skill} line. Copy the checklist from .github/pull_request_template.md and fill it in. See Agent expectations in AGENTS.md."
               missing=1
             fi

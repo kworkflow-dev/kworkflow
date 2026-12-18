@@ -44,7 +44,7 @@ jobs:
     name: find the pull request
     # reviewer-review.yaml skips its job for reviews from anyone but the reviewer.
     if: github.event_name == 'pull_request_target' || github.event.workflow_run.conclusion == 'success'
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     outputs:
       number: ${{ steps.pr.outputs.number }}
       # Whether this run may re-add the depth label, as the header says.
@@ -82,7 +82,7 @@ jobs:
       contents: read
       pull-requests: write
       statuses: write
-    runs-on: ${{ vars.RUNNER_LIGHT || vars.RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     env:
       PR_NUMBER: ${{ needs.pr.outputs.number }}
     steps:

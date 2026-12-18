@@ -1,8 +1,8 @@
 name: Temporal dev server
 description: >-
   Starts the Temporal CLI's dev server in the background on port 7233, listening on every
-  address so pods can reach it at the runner's IP. Self-hosted runners may have no Docker daemon,
-  so it runs from the release binary, the same version as the temporalio/temporal:1.10.0 image.
+  address so pods can reach it at the runner's IP. It runs the release binary, the same version
+  as the temporalio/temporal:1.10.0 image.
   It keeps its database in a file, because in memory it grew past 3.9 GB over the test job.
   WAL and synchronous=off cut a large dispatch test from 61 s to 32 s locally, against 23 s in memory.
 runs:

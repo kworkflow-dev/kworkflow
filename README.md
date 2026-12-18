@@ -79,7 +79,7 @@ go test ./... -race
 
 Tests that need a Temporal dev server or a real API server skip unless `TEMPORAL_ADDRESS` or
 `KUBEBUILDER_ASSETS` (from setup-envtest) is set. CI sets both, and also installs the chart
-in a throwaway kind cluster, or a vcluster as [Project CI](CONTRIBUTING.md#project-ci) shows.
+in a throwaway kind cluster.
 
 After changing `api/`, regenerate the CRDs and deepcopy code:
 

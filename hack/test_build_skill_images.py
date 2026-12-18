@@ -19,8 +19,8 @@ class BuildTest(unittest.TestCase):
         shutil.copy(BUILDER, os.path.join(self.repo, "hack"))
         self.write("skills/demo/SKILL.md", "---\nname: demo\n---\nUse it.\n")
         self.write("skills/demo/references/schema.md", "# Schema\n")
-        self.write("LICENSE", "Apache License\n")
-        self.write("skills/demo/LICENSE", "Apache License\n")
+        self.write("LICENSE", "Apache License\nVersion 2.0, January 2004\n")
+        self.write("skills/demo/LICENSE", "Apache License\nVersion 2.0, January 2004\n")
         self.git("init", "-q")
         self.git("add", "-A")
 
@@ -92,12 +92,22 @@ class BuildTest(unittest.TestCase):
 
     def test_a_skill_without_the_license_is_refused(self):
         self.git("rm", "-qf", "skills/demo/LICENSE")
-        self.assert_refused("skills/demo/LICENSE isn't a copy of LICENSE")
+        self.assert_refused("skills/demo has no LICENSE in git's index")
 
     def test_a_skill_with_another_license_is_refused(self):
         self.write("skills/demo/LICENSE", "MIT License\n")
         self.git("add", "-A")
-        self.assert_refused("skills/demo/LICENSE isn't a copy of LICENSE")
+        self.assert_refused("skills/demo/LICENSE in git's index differs from LICENSE")
+
+    def test_a_repository_without_a_license_is_refused(self):
+        self.git("rm", "-qf", "LICENSE")
+        self.assert_refused("LICENSE isn't in git's index")
+
+    def test_a_license_other_than_apache_2_is_refused(self):
+        self.write("LICENSE", "MIT License\n")
+        self.write("skills/demo/LICENSE", "MIT License\n")
+        self.git("add", "-A")
+        self.assert_refused("LICENSE isn't the Apache License 2.0")
 
     def test_refuses_to_run_without_a_repository(self):
         _, result = self.run_builder(repository="")

@@ -7,8 +7,8 @@ For each directory skills/<name> that holds a SKILL.md, it writes the layout OUT
 and prints "<name> <digest>". It reads the files from git's index, so untracked files never
 reach an image, and it refuses any symlink under skills/. kagent mounts the image root as
 the skill root, so the image is one uncompressed layer of the skill's files. Each skill must
-hold a copy of the repository's LICENSE. The LICENSE constant is that file's SPDX id, and
-every image's licenses label holds it. Fixed modes, owners and timestamps make the digest
+hold a copy of the repository's LICENSE. That file must be the Apache License 2.0, because
+every image's licenses label holds the LICENSE constant. Fixed modes, owners and timestamps make the digest
 depend only on file paths and contents. The layer is not gzipped, because gzip output can
 differ between zlib builds. Python 3.8's tarfile writes different headers, so the builder
 needs Python 3.9 or newer.
@@ -42,10 +42,20 @@ def read_skills(repo):
     for parts, blob in entries:
         if len(parts) == 3 and parts[1] in skills:
             skills[parts[1]][parts[2]] = git("cat-file", "blob", blob)
-    license = git("show", ":LICENSE")
+    if not skills:
+        return skills
+    try:
+        license = git("show", ":LICENSE")
+    except subprocess.CalledProcessError:
+        sys.exit("LICENSE isn't in git's index. Commit the repository's license before building skill images.")
+    head = b" ".join(license.split()[:5])
+    if head != b"Apache License Version 2.0, January":
+        sys.exit(f"LICENSE isn't the Apache License 2.0, but the builder labels every skill image {LICENSE}. Change the LICENSE constant to match.")
     for name, files in skills.items():
-        if files.get("LICENSE") != license:
-            sys.exit(f"skills/{name}/LICENSE isn't a copy of LICENSE. The builder labels every skill image {LICENSE}, the license in LICENSE.")
+        if "LICENSE" not in files:
+            sys.exit(f"skills/{name} has no LICENSE in git's index. Copy LICENSE to skills/{name}/LICENSE and git add it.")
+        if files["LICENSE"] != license:
+            sys.exit(f"skills/{name}/LICENSE in git's index differs from LICENSE. Copy LICENSE over it and git add it.")
     return skills
 
 

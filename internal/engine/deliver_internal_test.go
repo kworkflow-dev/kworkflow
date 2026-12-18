@@ -19,8 +19,8 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 func deliverToLockedSession(t *testing.T, spent deliveryTime) *temporal.ApplicationError {
@@ -107,7 +107,7 @@ func hungKagent(t *testing.T, stc, budget time.Duration) (client.Client, client.
 	t.Cleanup(hung.Close)
 	t.Cleanup(func() { close(done) })
 
-	tc, err := client.Dial(client.Options{HostPort: addr, Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kagent-workflows")})
+	tc, err := client.Dial(client.Options{HostPort: addr, Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")})
 	if err != nil {
 		t.Fatal(err)
 	}

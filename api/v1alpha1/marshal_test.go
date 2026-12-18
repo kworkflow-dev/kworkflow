@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // An unset duration must not appear when an object is written back out, as GitOps

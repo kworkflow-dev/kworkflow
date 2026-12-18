@@ -25,8 +25,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/kagent/apiv1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent/apiv1"
 )
 
 // idp is a fake Substrate issuer: discovery, a JWKS and a signer.

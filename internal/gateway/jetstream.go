@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // A message can take a dispatch and a dead-letter publish of acceptTimeout each, and a
@@ -44,7 +44,7 @@ func (g *Gateway) newNATSConsumer(ctx context.Context, src *v1alpha1.EventSource
 	spec := src.Spec.NATS
 	logger := g.Logger.With("namespace", src.Namespace, "source", src.Name)
 	opts := []nats.Option{
-		nats.Name("kagent-workflows " + src.Namespace + "/" + src.Name),
+		nats.Name("kworkflow " + src.Namespace + "/" + src.Name),
 		nats.MaxReconnects(-1),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.ErrorContext(ctx, "nats connection", "error", err)
@@ -185,13 +185,13 @@ func parseNATSLogin(data map[string][]byte) (natsLogin, error) {
 // run pulls one message at a time, because the handler is serial and a message pulled
 // ahead would wait with its ack deadline running. After a reconnect, nats.go v1.56.0
 // Consume pulls again without counting the pull still waiting, so it would hold one more
-// message each time (#160). run starts a new Consume instead. Draining the old one ends
+// message each time. run starts a new Consume instead. Draining the old one ends
 // its pulls with its inbox, lets the message in hand settle, and handles any message the
 // server sent before it saw the inbox go. Since v1.56.0 a reconnect during the drain no
 // longer subscribes the inbox again, so the server is left nothing to deliver to.
 //
 // Consume also pulls again on the same inbox when it misses heartbeats, as in a stall with
-// no disconnect, and each pull that expired during the stall starts another (#178).
+// no disconnect, and each pull that expired during the stall starts another.
 // run starts a new Consume then too, but only once a round trip shows the stall is over.
 // A drain during the stall would give up on its 10s flush and drop a message the server
 // sent into the stall.

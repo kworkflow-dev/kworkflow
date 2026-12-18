@@ -1,0 +1,97 @@
+{{- if .Values.controller.enabled }}
+{{ include "kworkflow.serviceAccount" (dict "root" $ "name" "controller") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  # EventSources are read to check that each waitEvent step's source and key exist.
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows, workflowtriggers, eventsources]
+    verbs: [get, list, watch]
+  # The finalizer that ties a trigger's Temporal Schedules to its lifetime.
+  - apiGroups: [kworkflow.dev]
+    resources: [workflowtriggers]
+    verbs: [update, patch]
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows/status, workflowtriggers/status]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-controller
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  # One replica, because the controller has no leader election. Two controllers at once can
+  # recreate the schedule of a trigger being deleted, and two configs can keep overwriting
+  # each other's schedules and status. maxSurge 0 creates the new pod only once the old one is
+  # terminating. The old process stops taking work on SIGTERM and cancels the reconciles in
+  # flight, so they overlap for well under a second. Recreate would wait for it to exit, but a
+  # server-side apply can't switch a Deployment that 0.10.0 or earlier created to Recreate.
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "controller" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kworkflow.selectorLabels" "controller" | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-controller
+      {{- include "kworkflow.podFields" . | nindent 6 }}
+      containers:
+        - name: controller
+          {{- include "kworkflow.container" (dict "root" $ "name" "controller") | nindent 10 }}
+          env:
+            {{- include "kworkflow.env" (dict "root" $ "name" "controller") | nindent 12 }}
+            {{- with .Values.kagent.sessionIdleBudget }}
+            - name: SESSION_IDLE_BUDGET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if and .Values.server.oidc.issuer .Values.server.oidc.accountClaims }}
+            - name: MAPPED_SYSTEMS
+              value: {{ keys .Values.server.oidc.accountClaims | sortAlpha | join "," | quote }}
+            {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 9090
+          {{- $keys := .Values.payloadEncryption.keysSecret }}
+          {{- $temporal := include "kworkflow.temporalMounts" (dict "root" $ "name" "controller") | trim }}
+          {{- if or $keys $temporal }}
+          volumeMounts:
+            {{- if $keys }}
+            {{- include "kworkflow.payloadKeysMount" . | nindent 12 }}
+            {{- end }}
+            {{- with $temporal }}{{ . | nindent 12 }}{{ end }}
+      volumes:
+        {{- if $keys }}
+        {{- include "kworkflow.payloadKeysVolume" . | nindent 8 }}
+        {{- end }}
+        {{- with include "kworkflow.temporalVolumes" (dict "root" $ "name" "controller") | trim }}{{ . | nindent 8 }}{{ end }}
+      {{- end }}
+{{- end }}

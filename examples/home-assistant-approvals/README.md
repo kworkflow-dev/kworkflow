@@ -1,8 +1,8 @@
 # Approvals on the Home Assistant app
 
-This Home Assistant package sends each kagent-workflows human task to the companion app and
+This Home Assistant package sends each kworkflow human task to the companion app and
 answers approvals from its buttons. Only HA talks to the phone. The task still waits in
-kagent-workflows, and the inbox records the answer.
+kworkflow, and the inbox records the answer.
 
 ```
 worker ──POST──► HA webhook ──► actionable notification ──► phone
@@ -12,14 +12,14 @@ inbox /v1/tasks/respond ◄── rest_command ◄── notification action eve
 
 ## Set up
 
-1. In HA, save [`kagent_workflows.yaml`](kagent_workflows.yaml) as
-   `/config/packages/kagent_workflows.yaml`, enable packages, and add the two secrets the
+1. In HA, save [`kworkflow.yaml`](kworkflow.yaml) as
+   `/config/packages/kworkflow.yaml`, enable packages, and add the two secrets the
    file lists. Replace `mobile_app_phone` with your phone's notify service. Restart HA.
 2. Create the worker's notify Secret in the release namespace, pointing at HA's in-cluster
    Service. Only the webhook ID protects the trigger, so treat the URL as a password:
 
    ```sh
-   kubectl -n kagent-workflows create secret generic kw-notify \
+   kubectl -n kworkflow create secret generic kw-notify \
      --from-literal=url=http://<home-assistant-service>:8123/api/webhook/<kw_notify_webhook_id>
    ```
 

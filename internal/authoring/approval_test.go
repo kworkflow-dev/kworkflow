@@ -11,11 +11,11 @@ import (
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/expr"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
 // approvalEnv detects a deadlock after the same time the worker does. The SDK's 1-second

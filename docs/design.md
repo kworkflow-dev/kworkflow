@@ -1,4 +1,4 @@
-# kagent-workflows: durable workflows across kagent agents
+# kworkflow: durable workflows across kagent agents
 
 Status: proposal for the kagent maintainers. It describes a working system, built outside
 kagent on kagent's public APIs only, and asks where it should live.
@@ -8,7 +8,7 @@ kagent on kagent's public APIs only, and asks where it should live.
 kagent runs agents. Teams also need the work around an agent. They start it from a webhook
 or a schedule, chain it with other agents, ask a person before something risky, wait days
 for an answer or a CI result, and keep going through crashes and upgrades.
-kagent-workflows adds that as three Kubernetes resources in the style of a kagent `Agent`,
+kworkflow adds that as three Kubernetes resources in the style of a kagent `Agent`,
 run by Temporal.
 
 ```yaml
@@ -48,7 +48,7 @@ spec:
 | Approvals with no agent, with audit of who decided | Not covered |
 | Survive a crash or an upgrade mid-run | Not covered across agents |
 
-kagent-workflows sits one layer above #3673, so a #3673 graph agent can be one step of a
+kworkflow sits one layer above #3673, so a #3673 graph agent can be one step of a
 workflow. Its triggers cover everything #2185 proposes.
 
 ## Design
@@ -193,7 +193,7 @@ before they land, and labels authored objects with the agent's name.
 ### Tenancy
 
 A tenant is a namespace. kagent v1.0.1 authenticates callers but authorizes nothing per
-caller, so kagent-workflows enforces the boundaries itself:
+caller, so kworkflow enforces the boundaries itself:
 
 - Workflows reference agents, sources and policies in their own namespace only.
 - The worker calls each namespace's agents as that namespace's invoker ServiceAccount,
@@ -244,7 +244,7 @@ kagent v1.0.1 with Substrate.
 
 [`load.md`](load.md) has load results with the limiter of each number. With Temporal
 on a four-node cluster (Postgres on replicated network storage), the gateway accepted 50
-events/s at p99 166 ms. Temporal's persistence, not kagent-workflows, limited how fast runs
+events/s at p99 166 ms. Temporal's persistence, not kworkflow, limited how fast runs
 started. On a local dev server the gateway accepted 100 events/s.
 
 ## Limits and security
@@ -289,12 +289,11 @@ A real deployment must replace these:
 - Temporal TLS and client authentication are opt-in. Without them, anything that reaches
   the Temporal frontend can read every run. A task accepts only an answer the server signed
   ([Response signing](operations.md#response-signing)), but any client Temporal accepts can
-  poll the worker's task queue and decide a task that way
-  ([#295](https://github.com/jayaras/kagent-workflows/issues/295)), unless the chart's
+  poll the worker's task queue and decide a task that way, unless the chart's
   [Temporal proxy](operations.md#let-only-the-worker-poll) is on. See
   [Who can decide tasks through Temporal](operations.md#who-can-decide-tasks-through-temporal).
 - Failure messages stay plain text with payload encryption on
-  ([#279](https://github.com/jayaras/kagent-workflows/issues/279)).
+  ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)).
 - The real-kagent test used a trivial agent and short waits. No test covers a long
   conversation's suspend and resume, what open sessions do when the worker's
   ServiceAccount is recreated, or a repeated opening after its session was deleted.

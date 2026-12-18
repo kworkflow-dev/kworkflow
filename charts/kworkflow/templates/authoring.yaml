@@ -1,0 +1,191 @@
+{{- if .Values.authoring.enabled }}
+{{- include "kworkflow.authoring.identityCheck" . }}
+{{- $namespace := .Values.authoring.namespace | default .Release.Namespace }}
+{{- $approvers := include "kworkflow.people" .Values.authoring.approvers }}
+{{- if not $approvers }}
+{{- fail "set authoring.approvers.users or authoring.approvers.groups" }}
+{{- end }}
+{{- if not .Values.worker.enabled }}
+{{- fail "authoring.enabled needs worker.enabled: the worker runs the approvals" }}
+{{- end }}
+{{- if not .Values.authoring.policy.enabled }}
+{{- fail "authoring.enabled needs authoring.policy.enabled: the admission policy is what limits the authoring server and the worker to objects an agent authored, and its lists of agents and event sources are what autoApprove approves in advance" }}
+{{- end }}
+{{ include "kworkflow.serviceAccount" (dict "root" $ "name" "authoring") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-authoring
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  # Server-side apply is a patch, and one that creates an object also needs create.
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows, workflowtriggers]
+    verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [kworkflow.dev]
+    resources: [workflowtriggers/status]
+    verbs: [get, patch]
+  # Agent-authored tools, created only once a person approves them. No access to Secrets.
+  - apiGroups: [api.kagent.dev]
+    resources: [remotemcpservers]
+    verbs: [get, list, create, patch, delete]
+  # To read the agents a workflow names, which are in its namespace, as the worker does,
+  # and refuse one that would forward our kagent token or needs tool approvals with no
+  # policy to ask.
+  - apiGroups: [api.kagent.dev]
+    resources: [agents, agenttemplates, harnesses]
+    verbs: [get]
+---
+# An agent may bind a RemoteMCPServer or use a ModelConfig in another namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-authoring
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [api.kagent.dev]
+    resources: [modelconfigs, remotemcpservers]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-authoring
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-authoring
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-authoring
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-authoring
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-authoring
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-authoring
+    namespace: {{ .Release.Namespace }}
+---
+# The worker runs the approvals and carries out each decision.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-worker-approvals
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows]
+    verbs: [get]
+  - apiGroups: [kworkflow.dev]
+    resources: [workflowtriggers, workflowtriggers/status]
+    verbs: [get, patch]
+  # Server-side apply is a patch, and one that creates an object also needs create.
+  - apiGroups: [api.kagent.dev]
+    resources: [remotemcpservers]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-worker-approvals
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-worker-approvals
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-worker
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-authoring
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: authoring
+spec:
+  # maxSurge 0 creates the new pod only once the old one is terminating, so the two serve
+  # together only while the old one drains. The new one closes approvals on the retired task
+  # queue for a minute, longer than that drain. Recreate would wait for the old pod to exit,
+  # but a server-side apply can't switch an existing Deployment to Recreate.
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "authoring" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kworkflow.selectorLabels" "authoring" | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-authoring
+      {{- include "kworkflow.podFields" . | nindent 6 }}
+      containers:
+        - name: authoring
+          {{- include "kworkflow.container" (dict "root" $ "name" "authoring") | nindent 10 }}
+          env:
+            {{- include "kworkflow.env" (dict "root" $ "name" "authoring") | nindent 12 }}
+            {{- with .Values.kagent.sessionIdleBudget }}
+            - name: SESSION_IDLE_BUDGET
+              value: {{ . | quote }}
+            {{- end }}
+            - name: AUTHORING_NAMESPACE
+              value: {{ $namespace | quote }}
+            - name: APPROVERS
+              value: {{ $approvers | quote }}
+            - name: APPROVAL_DEADLINE
+              value: {{ .Values.authoring.approvalDeadline | quote }}
+            - name: AUTO_APPROVE
+              value: {{ .Values.authoring.autoApprove | quote }}
+            - name: MAX_TRIGGERS_PER_AGENT
+              value: {{ int .Values.authoring.maxTriggersPerAgent | quote }}
+            - name: MIN_SCHEDULE_INTERVAL
+              value: {{ .Values.authoring.minScheduleInterval | quote }}
+            - name: TOOL_HOSTS
+              value: {{ join "," .Values.authoring.policy.toolHosts | quote }}
+            {{- include "kworkflow.authoring.identityEnv" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          volumeMounts:
+            {{- include "kworkflow.authoring.identityMount" . | nindent 12 }}
+            {{- if .Values.payloadEncryption.keysSecret }}
+            {{- include "kworkflow.payloadKeysMount" . | nindent 12 }}
+            {{- end }}
+            {{- with include "kworkflow.temporalMounts" (dict "root" $ "name" "authoring") | trim }}{{ . | nindent 12 }}{{ end }}
+      volumes:
+        {{- include "kworkflow.authoring.identityVolume" . | nindent 8 }}
+        {{- if .Values.payloadEncryption.keysSecret }}
+        {{- include "kworkflow.payloadKeysVolume" . | nindent 8 }}
+        {{- end }}
+        {{- with include "kworkflow.temporalVolumes" (dict "root" $ "name" "authoring") | trim }}{{ . | nindent 8 }}{{ end }}
+---
+{{ include "kworkflow.service" (dict "root" $ "name" "authoring") }}
+{{- end }}

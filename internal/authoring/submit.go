@@ -30,13 +30,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
-// fieldOwner is the server-side apply manager of every field an agent authors.
+// fieldOwner is the server-side apply manager of every field an agent authors. It keeps the
+// name earlier releases used, or an edit couldn't remove the fields they applied
+// (TestAnEditRemovesWhatTheLastReleaseApplied).
 const fieldOwner = "kagent-workflows-authoring"
 
 // markOwner is a second manager of the Workflow's mark. A server-side apply removes a field

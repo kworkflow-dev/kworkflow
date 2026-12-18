@@ -23,11 +23,11 @@ import (
 	"go.temporal.io/sdk/converter"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/inbox"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // TestLargePayloadsStayOutOfHistory runs the worker and the server as built binaries, with

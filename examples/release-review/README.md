@@ -32,7 +32,7 @@ those first.
 
 ## Try it
 
-Post a CloudEvent to `POST /v1/events/kagent/release-train` on the kagent-workflows server
+Post a CloudEvent to `POST /v1/events/kagent/release-train` on the kworkflow server
 Service. `data.prs` lists each pull request's `number`, `title`, `repo` and `headSha`.
 `test/e2e/send-release-cut.sh` builds that list from real pull requests:
 

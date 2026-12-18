@@ -1,0 +1,676 @@
+{
+  "uid": "kw-gateway",
+  "title": "kworkflow / Gateway",
+  "tags": [
+    "kworkflow"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      },
+      {
+        "name": "loki",
+        "label": "Loki",
+        "type": "datasource",
+        "query": "loki",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      },
+      {
+        "name": "namespace",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(up{job=\"kworkflow\"}, namespace)",
+          "refId": "namespace"
+        },
+        "definition": "label_values(up{job=\"kworkflow\"}, namespace)",
+        "hide": 2,
+        "refresh": 1
+      },
+      {
+        "name": "source",
+        "label": "EventSource",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(kw_events_total, source)",
+          "refId": "source"
+        },
+        "definition": "label_values(kw_events_total, source)",
+        "regex": ".+",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "kworkflow",
+      "tags": [
+        "kworkflow"
+      ],
+      "asDropdown": true,
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "panels": [
+    {
+      "type": "row",
+      "title": "Traffic",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Events accepted (1h)",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"accepted\"}[1h])) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Events answered 503 (1h)",
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"unavailable\"}[1h])) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Senders that don't retry lost these events. KworkflowGatewayUnavailable fires on any.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Events rejected (1h)",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(kw_events_total{source=~\"$source\", outcome=\"rejected\"}[1h])) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Senders got a 4xx: a bad signature or token, a caller not allowed, a body too large or malformed, or an unknown source. With EventSource set to All, this includes posts to no known source.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Posts to no known source (1h)",
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(kw_events_total{source=\"\"}[1h])) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "HTTP posts that failed before the gateway found their EventSource, such as a 404 for an unknown path. These carry no source, so the EventSource variable doesn't filter them.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Events by source and outcome",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, source, outcome) (rate(kw_events_total{source=~\"$source\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
+        }
+      ],
+      "description": "noMatch means no trigger matched and no correlation key had a value.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Refused events by source",
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, source, outcome) (rate(kw_events_total{source=~\"$source\", outcome=~\"rejected|unavailable\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
+        }
+      ],
+      "description": "rejected is a 4xx, or a broker message dead-lettered or dropped. unavailable is a 503, or a broker message left for redelivery.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Latency",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Accept latency p95 by source",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, namespace, source) (rate(kw_event_accept_seconds_bucket{source=~\"$source\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}}"
+        }
+      ],
+      "description": "From the start of a delivery to the durable start, for accepted and duplicate events. An event that runs out of its 8 seconds is answered 503 and isn't timed here.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Durable start",
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "p50"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m])))",
+          "refId": "B",
+          "legendFormat": "p95"
+        }
+      ],
+      "description": "How long Temporal takes for the one start each event makes, across all sources. It is part of the accept latency.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Triggers and dispatch",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Trigger skips by reason",
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, source, reason) (rate(kw_trigger_skips_total{source=~\"$source\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}} {{reason}}"
+        }
+      ],
+      "description": "Triggers an event started no run for, other than because their filter said no. deadline means the trigger's expressions ran past their share of 4 seconds. The gateway logs each skip at ERROR with the trigger's name.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Durable start errors",
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (status_code) (rate(temporal_request_failure_total{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\", status_code!=\"ALREADY_EXISTS\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{status_code}}"
+        }
+      ],
+      "description": "Starts Temporal refused, across all sources. ALREADY_EXISTS is left out, as it is a duplicate event.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Average fan-out",
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(rate(temporal_request_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m])) - sum(rate(temporal_request_failure_total{namespace=\"kworkflow\", operation=\"StartWorkflowExecution\", workflow_type=\"WorkflowRun_v1\"}[15m]))) / sum(rate(kw_events_total{outcome=\"accepted\"}[15m]))",
+          "refId": "A",
+          "legendFormat": "runs started per event"
+        }
+      ],
+      "description": "Runs the worker started, over accepted events, across all sources. A keyed target counts when its lane starts the run. A start that Temporal refuses as ALREADY_EXISTS, such as a redelivered event's, doesn't count. A dispatch retries for up to a day, so its runs can start hours after the event, and short windows are noisy."
+    },
+    {
+      "type": "timeseries",
+      "title": "Dispatch retries and failures",
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{activity_type}} {{failure_reason}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(temporal_workflow_failed_total{namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m]))",
+          "refId": "B",
+          "legendFormat": "dispatch failed"
+        }
+      ],
+      "description": "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Correlation",
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Mailbox events by source and outcome",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (namespace, source, outcome) (rate(kw_correlated_events_total{source=~\"$source\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
+        }
+      ],
+      "description": "What mailboxes did with events. dropped means a full mailbox lost a buffered event.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Server",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Broker consumer problems",
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "sum by (event_source, msg) (count_over_time({namespace=\"$namespace\", container=\"server\"} | json | event_source=~\"$source\" | level=~\"WARN|ERROR\" | msg=~\"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|start consumer|list event sources|report source status).*\" [5m]))",
+          "refId": "A",
+          "legendFormat": "{{event_source}} {{msg}}"
+        }
+      ],
+      "description": "NATS JetStream and Kafka consumers have no metrics. This counts their warning and error lines, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."
+    },
+    {
+      "type": "timeseries",
+      "title": "Kubernetes API requests",
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (method, code) (rate(rest_client_requests_total{job=\"kworkflow\", namespace=\"$namespace\", container=\"server\"}[5m]))",
+          "refId": "A",
+          "legendFormat": "{{method}} {{code}}"
+        }
+      ],
+      "description": "Requests from the server process, the inbox's included. Each HTTP event reads its EventSource, a caller token makes a TokenReview and a SubjectAccessReview, and a source with a pinned trigger lists its triggers. A 403 means the server lacks RBAC in a namespace.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "logs",
+      "title": "Gateway warnings and errors",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "{namespace=\"$namespace\", container=\"server\"} | json | event_source=~\"$source\" | level=~\"WARN|ERROR\"",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

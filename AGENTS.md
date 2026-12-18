@@ -1,4 +1,4 @@
-# kagent-workflows development guide
+# kworkflow development guide
 
 This file holds the repository rules for agents. It follows kagent's
 [AGENTS.md](https://github.com/kagent-dev/kagent/blob/main/AGENTS.md). Read the code in
@@ -13,12 +13,12 @@ add a CEL function.
   the types, then regenerate `zz_generated.deepcopy.go` and `deploy/crds` with the commands
   under [Check before you commit](#check-before-you-commit).
 - Three references come from their sources, and CI fails when a committed copy is stale.
-  `charts/kagent-workflows/README.md` comes from the comments in `values.yaml`,
+  `charts/kworkflow/README.md` comes from the comments in `values.yaml`,
   `docs/api-reference.md` from `api/v1alpha1`, and the flag table in `docs/operations.md`
-  from the flags in `cmd/kagent-workflows`. Edit the source, then regenerate.
+  from the flags in `cmd/kworkflow`. Edit the source, then regenerate.
 - `skills/` holds the repository's skills. Claude Code finds each one through a relative
   symlink in `.claude/skills/`, one per skill.
-- `skills/kagent-workflows` teaches agents to write Workflows, so it is part of the API.
+- `skills/kworkflow` teaches agents to write Workflows, so it is part of the API.
   Update it in the same pull request as any change to what users write or how it behaves:
   a CRD field, a compiler rule or error, an expression variable or function, a default, a
   limit, or the shape of an event. `internal/compiler/skill_test.go` fails when an example
@@ -42,7 +42,7 @@ sections apply as written:
 These sections don't apply here:
 
 - Configuration. There is no config proto and no `core/pkg/env` registry. The binary reads
-  flags and environment variables in `cmd/kagent-workflows`.
+  flags and environment variables in `cmd/kworkflow`.
 - Translators. This repository has none. The nearest code is `internal/compiler`, which
   turns a `Workflow` into the IR in `internal/ir`.
 - Database. Temporal holds the run state. There is no PostgreSQL store.
@@ -57,7 +57,7 @@ code follows the rules.
 
 A comment is a claim that nothing checks. Several bugs here sat under comments that promised
 the opposite, and reviewers trusted the comment. For example, the approval gate's comment said
-a stale decision never sets a newer spec live, and it could (#222). So:
+a stale decision never sets a newer spec live, and it could. So:
 
 - Don't trust a comment. Check the behavior in the code or in a test.
 - Don't write a comment that repeats what the code says. Prefer none.
@@ -78,7 +78,7 @@ code you aren't changing.
 2. Change the narrowest source of truth that fixes the behavior for every caller.
 3. Add unit tests for new logic, and an end-to-end test in `test/e2e` for new CRD fields,
    endpoints, and run lifecycle behavior.
-4. Regenerate what the change affects, and update the `kagent-workflows` skill.
+4. Regenerate what the change affects, and update the `kworkflow` skill.
 5. Run the checks below.
 
 Keep each pull request to one change. In a dirty tree, leave unrelated changes as they are.
@@ -127,12 +127,12 @@ its own comment. Run:
 ```shell
 go run github.com/norwoodj/helm-docs/cmd/helm-docs@v1.15.1 --chart-search-root charts --sort-values-order file
 go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
-go test ./cmd/kagent-workflows -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
+go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
 ```
 
 Test. Some tests need the envtest API server, a Temporal dev server, and `helm` on `PATH`.
 Without them, those tests skip. To run them all, start the Temporal CLI's dev server
-(`temporal server start-dev --namespace kagent-workflows`) and run:
+(`temporal server start-dev --namespace kworkflow`) and run:
 
 ```shell
 export KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use 1.37.0 -p path)"
@@ -158,7 +158,7 @@ macOS), and the diagram check needs Chrome:
 
 ```shell
 go mod tidy && git diff --exit-code go.mod go.sum
-helm unittest charts/kagent-workflows
+helm unittest charts/kworkflow
 hack/check-mermaid.sh
 ```
 

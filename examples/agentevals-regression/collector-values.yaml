@@ -1,6 +1,6 @@
 # Values for the OpenTelemetry Collector chart (opentelemetry-collector from
 # https://open-telemetry.github.io/opentelemetry-helm-charts), installed as release
-# otel-collector in namespace agentevals. Point kagent's and kagent-workflows' OTLP exporters at
+# otel-collector in namespace agentevals. Point kagent's and kworkflow' OTLP exporters at
 # otel-collector-opentelemetry-collector.agentevals.svc.cluster.local:4317.
 #
 # Traces go to Tempo and to agentevals. Agent log records go to agentevals, and agentevals'
@@ -20,13 +20,13 @@ config:
       traces:
         span:
           - IsMatch(span.attributes["rpc.method"], "^kagent\\.runtime\\.v1\\.TaskStoreService/")
-    # kagent-workflows' own spans carry no GenAI attributes, so agentevals has no use for them,
+    # kworkflow' own spans carry no GenAI attributes, so agentevals has no use for them,
     # and each one counts toward its per-trace span limit.
-    filter/kagent_workflows:
+    filter/kworkflow:
       error_mode: ignore
       traces:
         span:
-          - IsMatch(resource.attributes["service.name"], "^kagent-workflows-")
+          - IsMatch(resource.attributes["service.name"], "^kworkflow-")
     filter/not_from_agentevals:
       error_mode: ignore
       logs:
@@ -55,7 +55,7 @@ config:
         exporters: [otlp/tempo]
       traces/agentevals:
         receivers: [otlp]
-        processors: [memory_limiter, filter/kagent_taskstore, filter/kagent_workflows, batch]
+        processors: [memory_limiter, filter/kagent_taskstore, filter/kworkflow, batch]
         exporters: [otlp_http/agentevals]
       logs:
         receivers: [otlp]

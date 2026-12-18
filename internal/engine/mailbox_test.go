@@ -14,7 +14,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // forwards records what a mailbox signals to runs. A run in closed answers like a run

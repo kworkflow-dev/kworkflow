@@ -32,7 +32,7 @@ non-test, non-generated Go:
 | Runs list | `internal/engine/visibility.go`, `internal/authoring/runs.go` | Temporal visibility queries |
 | Authoring | `internal/authoring/approval.go`, `submit.go` | A workflow per pending approval |
 | Payload encryption | `internal/encryption/encryption.go` | The payload codec interface |
-| Wiring | `cmd/kagent-workflows/main.go` | Client and worker setup |
+| Wiring | `cmd/kworkflow/main.go` | Client and worker setup |
 
 The platform has no database of its own. Temporal holds all run state.
 

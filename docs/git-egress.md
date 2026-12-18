@@ -102,7 +102,7 @@ env:
 
 ### The recorded run
 
-This is the output of `spikes/git-egress/run.sh` at commit b80f043, before the script
+This is the output of `spikes/git-egress/run.sh` before the script
 moved here. The indented lines are the git server's log.
 
 ```text

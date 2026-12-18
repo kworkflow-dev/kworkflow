@@ -22,7 +22,7 @@ import (
 
 var repo = os.DirFS("../..")
 
-const alertsFile = "charts/kagent-workflows/files/alerts.yaml"
+const alertsFile = "charts/kworkflow/files/alerts.yaml"
 
 // external lists, by owner, the names the docs give that neither the Go code nor the alert
 // rules define.
@@ -93,7 +93,7 @@ func TestDocNamesExistInCode(t *testing.T) {
 			}
 			return code[n]
 		}},
-		{"alert", all(`\b(KagentWorkflows[A-Z][A-Za-z]*)`), func(_, n string) bool { return alerts[n] }},
+		{"alert", all(`\b(Kworkflow[A-Z][A-Za-z]*)`), func(_, n string) bool { return alerts[n] }},
 		// Such as `Fired=False` and the `Ready` condition.
 		{"condition type", all("`([A-Z][A-Za-z]+)(?:=(?:True|False|Unknown)`|`\\s+conditions?\\b)"), func(_, n string) bool { return conditions[n] }},
 		// Error types, condition reasons, workflow types such as `HumanTask_v1`, tests, and
@@ -150,12 +150,12 @@ var (
 	fence = regexp.MustCompile("(?m)^[ \t]*```.*\n((?s:.*?))^[ \t]*```")
 	// command is one shell command, with the lines a trailing backslash continues.
 	command   = regexp.MustCompile(`(?m)^(?:.*\\\n)*.*`)
-	ourBinary = regexp.MustCompile(`^[ \t]*(?:\$[ \t]+)?(?:go run )?(?:\S*/)?kagent-workflows(?:\s|$)`)
+	ourBinary = regexp.MustCompile(`^[ \t]*(?:\$[ \t]+)?(?:go run )?(?:\S*/)?kworkflow(?:\s|$)`)
 	flagToken = regexp.MustCompile(`(?:^|\s)(--[a-z][a-z0-9-]*)`)
 )
 
 // fencedFlags finds the flags of each command in a fenced code block that runs the
-// kagent-workflows binary. Other commands' flags belong to other tools.
+// kworkflow binary. Other commands' flags belong to other tools.
 func fencedFlags(src []byte) [][]int {
 	var flags [][]int
 	for _, f := range fence.FindAllSubmatchIndex(src, -1) {

@@ -10,9 +10,9 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
 var idNamespace = uuid.MustParse("6f1ad1a1-8f3c-4d0a-9d55-6a4f2a1c7e10")
@@ -86,8 +86,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		// the task. When kagent never had the opening, the resend creates a task that the agent
 		// may start on before it is cancelled. When kagent refuses the resend for its whole
 		// window, a task from an earlier attempt stays running, as a case of
-		// TestAFailedOpeningCancelsTheTaskItCreated shows. #237 tracks finding the task
-		// without a resend.
+		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
+		// roadmap.
 		if opened.TaskID == "" {
 			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 				return

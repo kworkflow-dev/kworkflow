@@ -1,16 +1,15 @@
 # Hardening identity and auth for MCP calls
 
-Status: design, proposed 2026-11-25. The fixes it first asked for are built: #207, #208,
-#209, #210 and #275. The three modes are not built. Tool steps are not built either.
-[#190](https://github.com/jayaras/kagent-workflows/issues/190) proposes them, and this
-design assumes they land. Work items are at the end.
+Status: design, proposed 2026-11-25. The fixes it first asked for are built. The three
+modes are not built. Tool steps are not built either, and this design assumes they land.
+Work items are at the end.
 
 Every MCP call a workflow makes, from an agent step or from a tool step, should use one of
 three auth modes:
 
 - **App identity.** The workflow or its namespace acts as itself. The server's audit log
   names the app.
-- **On behalf of a person.** The person consents once, and kagent-workflows stores and
+- **On behalf of a person.** The person consents once, and kworkflow stores and
   refreshes their token. The server's audit log names the person.
 - **IdP-issued.** The person's identity provider decides by policy which servers the person
   may use. The client trades an identity assertion for an access token through ID-JAG,
@@ -23,18 +22,18 @@ an MCP client such as Claude Code.
 
 [Authentication and authorization](auth.md) describes the code as it is, and this page
 doesn't repeat it. Its [findings](auth.md#findings) are the starting point.
-[#205](https://github.com/jayaras/kagent-workflows/issues/205) audits the code against both
-pages.
+[#37](https://github.com/kworkflow-dev/kworkflow/issues/37) tracks a decision on each design
+risk in its [Decisions needed](auth.md#decisions-needed) list.
 
 Versions read: kagent v1.0.1 (`558e3d76`) and kagent main (`68b2d197`, 2026-11-24), the MCP
 specification 2025-11-25 and 2026-07-28, the Go MCP SDK v1.8.0, the version in `go.mod`
-at `a0d1e964`, and Coder v2.38. The claims about kagent-workflows describe `a0d1e964`,
+on 2026-12-07, and Coder v2.38. The claims about kworkflow describe the code on
 2026-12-07.
 
 ## Summary of the proposal
 
 - **A run records who its initiator is and which system verified the name.** `run.initiator`
-  and `run.initiatorSystem` already do this (#275). Modes that act for a person run only for
+  and `run.initiatorSystem` already do this. Modes that act for a person run only for
   a verified principal.
 - **Each `RemoteMCPServer` declares its mode,** and each step says which mode it expects.
   The compiler checks the two against each other. At run time no call falls back to another
@@ -43,7 +42,7 @@ at `a0d1e964`, and Coder v2.38. The claims about kagent-workflows describe `a0d1
   client credentials, a GitHub App installation token, and kagent's actor JWT. Token
   passthrough is refused, because in a workflow the token it forwards is the worker's or
   the invoker's.
-- **Acting for a person uses delegated OAuth now** (#204), with a "connect your account"
+- **Acting for a person uses delegated OAuth now**, with a "connect your account"
   inbox task for consent. A server's own "on behalf of" argument, such as Coder's `user`,
   is a weaker form of app identity, not of this mode.
 - **ID-JAG replaces per-server consent where both the IdP and the server support it.**
@@ -92,8 +91,8 @@ to act as the person would need a tool step for that call.
 
 ### A verified principal
 
-The gateway already records who the initiator is and which system verified the name
-([#275](https://github.com/jayaras/kagent-workflows/issues/275)). A workflow reads them as
+The gateway already records who the initiator is and which system verified the name.
+A workflow reads them as
 `run.initiator` and `run.initiatorSystem` (`internal/gateway/gateway.go:Gateway.target`,
 `internal/engine/run.go:interpret`). [`run.initiator`](auth.md#runinitiator) lists the
 value for each source. This design keeps that shape and adds one system, for runs that a
@@ -109,7 +108,7 @@ signed-in person starts.
 | Schedule | Empty | Empty | Yes |
 
 An empty system with a non-empty initiator means the name is unverified. The `genericHMAC`
-signature covers the initiator ([#207](https://github.com/jayaras/kagent-workflows/issues/207)),
+signature covers the initiator,
 but it proves only that the key holder wrote it. In Go, the person modes key a grant by a
 `Principal`, built from the two fields:
 
@@ -134,8 +133,8 @@ The inbox already maps one way, from a signed-in person to their accounts in oth
 Kubernetes username, and a static token can list `accounts` (`internal/inbox/oidc.go`,
 `internal/inbox/inbox.go:LoadTokens`). `excludeInitiator` compares the run's initiator with
 the responder's account in the initiator's system, and fails closed when the inbox can't
-tell them apart ([#208](https://github.com/jayaras/kagent-workflows/issues/208),
-`internal/engine/humantask.go:InitiatorRefusal`).
+tell them apart
+(`internal/engine/humantask.go:InitiatorRefusal`).
 
 The person modes need the other direction. A run caused by GitHub has a GitHub login, and
 the step has to find the IdP subject whose grants the vault holds, when that person is not
@@ -183,8 +182,7 @@ delegated OAuth to ID-JAG.
 
 An agent step's mode comes from its Agent's MCP bindings. Two checks already read the
 Agent and everything it binds, and refuse an Agent that would forward the worker's or the
-invoker's token through `tokenPassthrough`
-([#210](https://github.com/jayaras/kagent-workflows/issues/210)). The
+invoker's token through `tokenPassthrough`. The
 worker checks before each send that carries a token
 (`internal/kagent/client.go:Client.refuseForwarding`). In direct mode, the authoring server
 checks when an agent compiles or applies a Workflow (`internal/authoring/gated.go:checkAgents`).
@@ -221,14 +219,14 @@ The tools Deployment checks what the server actually does:
 | Rule | Today | Checked |
 |---|---|---|
 | A workflow references agents, sources and policies in its own namespace only | Built. A step names an agent or a source by name only (`api/v1alpha1/types.go:LocalRef`), and the compiler pairs the name with the Workflow's namespace (`internal/compiler/compiler.go:Compile`) | Compile |
-| A tool step references a `RemoteMCPServer` in its own namespace only, and refuses one whose `allowedNamespaces` reaches other namespaces | New, with #190 | Compile |
-| The tools Deployment reads a namespace's servers, Secrets and vault entries with that namespace's identity | New, as #190 proposes | Run |
-| An agent step whose Agent, or a subagent of it, binds a `tokenPassthrough` server or `ModelConfig` fails | Built (#210) | Run, at each send that carries a token. Also at compile and apply, for a Workflow an agent submits in direct mode |
+| A tool step references a `RemoteMCPServer` in its own namespace only, and refuses one whose `allowedNamespaces` reaches other namespaces | New, with tool steps | Compile |
+| The tools Deployment reads a namespace's servers, Secrets and vault entries with that namespace's identity | New, with tool steps | Run |
+| An agent step whose Agent, or a subagent of it, binds a `tokenPassthrough` server or `ModelConfig` fails | Built | Run, at each send that carries a token. Also at compile and apply, for a Workflow an agent submits in direct mode |
 | `credentials: person` refuses a run whose `run.initiatorSystem` is empty | New | Run |
 | A person's token is looked up by the run's principal and the server's authorization server, never by a name in the workflow's input | New | Run |
 | A `connect` task is assigned to the principal only, not to the step's policy | New | Run |
 | A step that used a person's credential marks its output as that person's. Such output may appear only in tasks assigned to that person, and may not go to an agent step, whose memory the whole namespace shares | New | Compile, for steps that read the output, and run, for tasks |
-| `excludeInitiator` compares the initiator with the responder's account in the initiator's system, not raw strings, and fails closed when it can't | Built (#208) | Run. The controller also marks a trigger whose sources can't name an inbox user with `SeparationOfDutiesUnenforced` |
+| `excludeInitiator` compares the initiator with the responder's account in the initiator's system, not raw strings, and fails closed when it can't | Built | Run. The controller also marks a trigger whose sources can't name an inbox user with `SeparationOfDutiesUnenforced` |
 | An agent-authored workflow may not use `credentials: person` until a person approves the trigger with that shown | New | Admission |
 | Tokens and secrets never enter a workflow payload or history | New. See [the token vault](#the-token-vault) | Code review, and a test that scans history |
 
@@ -252,7 +250,7 @@ because every reference is a CEL identifier it already parses.
 
 The workflow or its namespace acts as itself. Every run in the namespace, and every person
 who triggers a shared workflow, gets the same access. The server's audit log names the
-app. This is the default for both step kinds, as #190 proposes.
+app. This is the default for both step kinds.
 
 | Variant | Agent steps | Tool steps | Where the secret lives |
 |---|---|---|---|
@@ -260,7 +258,7 @@ app. This is the default for both step kinds, as #190 proposes.
 | OAuth client credentials | No. kagent has no OAuth client | Yes. The tools Deployment gets an access token from the authorization server and caches it in memory | The client secret, in a Secret or the vault |
 | GitHub App installation token | Only as a static header someone refreshes | Yes. The tools Deployment signs a JWT with the App's key and exchanges it for an installation token that lasts an hour | The App's private key. See open question 6 |
 | kagent actor JWT | Yes. Names the agent, not a person | No. A tool step has no actor | Nowhere. The egress gateway mints it |
-| Token passthrough | Refused. It forwards the invoker's or the worker's token (#210) | Refused. A tool step has no caller token | Not applicable |
+| Token passthrough | Refused. It forwards the invoker's or the worker's token | Refused. A tool step has no caller token | Not applicable |
 
 A server's own "on behalf of" argument belongs here. `coder_create_workspace` takes `user`,
 so one Coder token can create a workspace that `run.initiator` owns. The call is still the
@@ -271,9 +269,9 @@ can't check it, because the person is a tool argument like any other.
 
 ## Mode 2: on behalf of a person, through delegated OAuth
 
-The person consents once per authorization server. kagent-workflows stores their refresh
+The person consents once per authorization server. kworkflow stores their refresh
 token and calls the server as them. The server's audit log names the person, and the
-server applies the person's own permissions. This is #204.
+server applies the person's own permissions.
 
 The flow is the MCP authorization flow (MCP 2026-07-28, `basic/authorization`):
 
@@ -571,7 +569,7 @@ calls.
 
 ### Our MCP server: `connectAccount` and open tasks
 
-People add kagent-workflows' own MCP server to clients such as Claude Code. It should let a
+People add kworkflow' own MCP server to clients such as Claude Code. It should let a
 person connect an account and finish their `connect` tasks without leaving the client. It
 gets three tools:
 
@@ -681,7 +679,7 @@ The rules that keep a person to their own account:
   tokens", and in a workflow the token would be the worker's or the invoker's, not the
   person's.
 - **Trusting an identity header from the event.** The generic HMAC profile did this until
-  #207 moved the initiator under the Standard Webhooks signature. Every hop should verify a
+  a fix moved the initiator under the Standard Webhooks signature. Every hop should verify a
   signed token or a signed body instead, as [Slack identity](slack-identity.md) decided for
   the bridge.
 - **One invoker ServiceAccount per person** to split kagent memory. kagent would then see
@@ -705,7 +703,7 @@ The rules that keep a person to their own account:
    the claim that `server.oidc.accountClaims` names, or should a table in the chart hold it?
 3. The vault keys a grant by namespace. Should every workflow in that namespace be able to use
    it, or only workflows the person approved by name when they connected?
-4. Is the destructive-tool gate from #190 a compiler rule over tool annotations, or a
+4. Is the destructive-tool gate for tool steps a compiler rule over tool annotations, or a
    per-server annotation like `kworkflow.dev/auth`?
 5. Is one step value, `person`, enough for both person modes, or does a workflow ever need to
    insist on `delegated` or `idp`?
@@ -720,23 +718,22 @@ The rules that keep a person to their own account:
 
 ## Work items
 
-| Item | Issue |
+| Item | Part of |
 |---|---|
-| An OIDC issuer as `run.initiatorSystem` for runs a signed-in person starts | #204 |
-| Refuse agent steps whose Agent binds a `delegated` or `idp` server, in the worker and in direct-mode authoring | #204 |
-| `kworkflow.dev/auth` annotation, `credentials:` on tool steps, and the compile and run checks | #190 part 2 |
-| Same-namespace and `allowedNamespaces` checks for tool steps | #190 part 2 |
-| App identity variants in the tools Deployment: client credentials and GitHub App tokens | New, after #190 part 2 |
-| `TokenStore`, with an OpenBao backend and the Secret fallback | #204 |
-| Refresh with compare-and-swap, disconnect with revocation, offboarding sweep, key rotation | #204 |
-| `credentials: person` and the delegated OAuth flow | #204 |
-| `connect` task kind, the `/connect/<id>` page and the OAuth callback | #204 |
-| URL elicitation in the tool step | #204, after #190 part 2 |
-| The output rule for a person's data | #204 |
+| An OIDC issuer as `run.initiatorSystem` for runs a signed-in person starts | Delegated OAuth |
+| Refuse agent steps whose Agent binds a `delegated` or `idp` server, in the worker and in direct-mode authoring | Delegated OAuth |
+| `kworkflow.dev/auth` annotation, `credentials:` on tool steps, and the compile and run checks | Tool steps, part 2 |
+| Same-namespace and `allowedNamespaces` checks for tool steps | Tool steps, part 2 |
+| App identity variants in the tools Deployment: client credentials and GitHub App tokens | New, after tool steps part 2 |
+| `TokenStore`, with an OpenBao backend and the Secret fallback | Delegated OAuth |
+| Refresh with compare-and-swap, disconnect with revocation, offboarding sweep, key rotation | Delegated OAuth |
+| `credentials: person` and the delegated OAuth flow | Delegated OAuth |
+| `connect` task kind, the `/connect/<id>` page and the OAuth callback | Delegated OAuth |
+| URL elicitation in the tool step | Delegated OAuth, after tool steps part 2 |
+| The output rule for a person's data | Delegated OAuth |
 | `applyTool` and `proposeTool` accept the auth annotation. The tool approval binds an `app` Secret | New |
 | Admission rules for authored servers by mode | New |
 | OAuth protected resource mode for our MCP server, for people | New |
 | `connectAccount`, `listMyTasks` and `disconnectAccount` on our MCP server, with URL elicitation and the text fallback | New |
 | ID-JAG through `EnterpriseHandler` for `idp` servers | Later, once an IdP and a server support it |
-| A person's identity through the Slack bridge and the inbox issuers | #133, #134 |
-| End-to-end audit of the code against auth.md and this page | #205 |
+| A person's identity through the Slack bridge and the inbox issuers | The Slack bridge and more than one OIDC issuer, in the [roadmap](../ROADMAP.md) |

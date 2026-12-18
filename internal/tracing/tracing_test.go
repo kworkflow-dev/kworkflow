@@ -8,14 +8,14 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
-	"github.com/jayaras/kagent-workflows/internal/tracing"
+	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
 // This runs first: the global provider can't be put back once another test installs one.
 func TestStartInstallsNothingWithoutAnEndpoint(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-	shutdown, err := tracing.Start(t.Context(), "kagent-workflows-test")
+	shutdown, err := tracing.Start(t.Context(), "kworkflow-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,13 +29,13 @@ func TestStartInstallsNothingWithoutAnEndpoint(t *testing.T) {
 
 func TestStartExportsWhenAnEndpointIsSet(t *testing.T) {
 	for _, tt := range []struct{ serviceEnv, want string }{
-		{"", "kagent-workflows-test"},
+		{"", "kworkflow-test"},
 		{"from-env", "from-env"},
 	} {
 		t.Run(tt.want, func(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
 			t.Setenv("OTEL_SERVICE_NAME", tt.serviceEnv)
-			shutdown, err := tracing.Start(t.Context(), "kagent-workflows-test")
+			shutdown, err := tracing.Start(t.Context(), "kworkflow-test")
 			if err != nil {
 				t.Fatal(err)
 			}

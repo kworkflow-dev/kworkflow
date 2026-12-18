@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jayaras/kagent-workflows/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // inboxClient is the inbox API of the server at base, as the user token names.

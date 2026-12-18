@@ -221,13 +221,13 @@ kubectl apply -f browser.yaml -f playwright-mcp.yaml -f agentgateway.yaml \
 kubectl -n kagent get workflows,workflowtriggers
 ```
 
-Post a CloudEvent to `POST /v1/events/kagent/research` on the kagent-workflows server
+Post a CloudEvent to `POST /v1/events/kagent/research` on the kworkflow server
 Service. The gateway requires `id`, `source` and `type`, and dedupes on `source` plus `id`,
 so give each request a new `id`. `question` must be a non-empty string, and `urls`, when
 present, a list. The trigger ignores any other event.
 
 ```sh
-kubectl -n kagent-workflows port-forward svc/kagent-workflows-server 8080:8080 &
+kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080 &
 TOKEN="$(kubectl -n kagent get secret research-token -o jsonpath='{.data.current}' | base64 -d)"
 curl -sS -X POST "http://localhost:8080/v1/events/kagent/research" \
   -H "Authorization: Bearer $TOKEN" \
@@ -246,12 +246,12 @@ curl -sS -X POST "http://localhost:8080/v1/events/kagent/research" \
 
 The gateway answers 202 with `"outcome": "accepted"` and the run's ID in `targets`. The run
 starts when the lane is free and ends with the agent's reply. Read its output with the
-Temporal CLI. Port-forward Temporal's frontend, and use the namespace the kagent-workflows
-binary's `--temporal-namespace` flag names, `kagent-workflows` by default:
+Temporal CLI. Port-forward Temporal's frontend, and use the namespace the kworkflow
+binary's `--temporal-namespace` flag names, `kworkflow` by default:
 
 ```sh
 kubectl -n temporal port-forward svc/temporal-frontend 7233:7233 &
-temporal workflow result --address localhost:7233 --namespace kagent-workflows \
+temporal workflow result --address localhost:7233 --namespace kworkflow \
   --workflow-id "<ID from targets>"
 ```
 

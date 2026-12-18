@@ -51,7 +51,7 @@ merge in the inbox.
 
 ## Try it
 
-Point a repository webhook at `POST /hooks/kagent/github` on the kagent-workflows server
+Point a repository webhook at `POST /hooks/kagent/github` on the kworkflow server
 Service, with content type `application/json` and the secret above. If GitHub can't reach
 the server, `test/e2e/send-github-pr.sh` replays a real pull request as a signed delivery.
 

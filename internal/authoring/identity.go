@@ -18,13 +18,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/jayaras/kagent-workflows/internal/httpx"
-	"github.com/jayaras/kagent-workflows/internal/kagent/apiv1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent/apiv1"
 )
 
 // Audience is the actor JWT audience this server accepts. The RemoteMCPServer that points
 // agents here names it in actorJwt.audiences, beside kagent-agent-info.
-const Audience = "kagent-workflows-authoring"
+const Audience = "kworkflow-authoring"
 
 // runtimeAudience is kagent's internal audience. A token that carries it is not for us.
 const runtimeAudience = "kagent-runtime"

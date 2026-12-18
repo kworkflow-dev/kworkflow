@@ -34,10 +34,10 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: kagent-workflows
+              kubernetes.io/metadata.name: kworkflow
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: kagent-workflows
+              app.kubernetes.io/name: kworkflow
       ports:
         - port: rpc
     - ports:

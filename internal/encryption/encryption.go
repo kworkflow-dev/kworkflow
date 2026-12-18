@@ -23,7 +23,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 const (

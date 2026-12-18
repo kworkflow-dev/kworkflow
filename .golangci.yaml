@@ -141,7 +141,7 @@ formatters:
       sections:
         - standard
         - default
-        - prefix(github.com/jayaras/kagent-workflows)
+        - prefix(github.com/kworkflow-dev/kworkflow)
   exclusions:
     generated: strict
     paths:

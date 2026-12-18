@@ -35,11 +35,11 @@ import (
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/jayaras/kagent-workflows/internal/encryption"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/kagent"
-	"github.com/jayaras/kagent-workflows/internal/metrics/metricstest"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/internal/encryption"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // responded returns how many responses kw_inbox_responses_total has recorded with this

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jayaras/kagent-workflows/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 )
 
 const jiraTool = `apiVersion: api.kagent.dev/v1alpha3
@@ -62,7 +62,7 @@ func TestParseToolRefuses(t *testing.T) {
 // The skill's RemoteMCPServer example is one the server accepts. Its fence is "yaml tool",
 // which the skill's own test, for kworkflow.dev kinds only, skips.
 func TestSkillToolExample(t *testing.T) {
-	src, err := os.ReadFile("../../skills/kagent-workflows/SKILL.md")
+	src, err := os.ReadFile("../../skills/kworkflow/SKILL.md")
 	require.NoError(t, err)
 	blocks := regexp.MustCompile("(?ms)^```yaml tool\n(.*?)^```").FindAllSubmatch(src, -1)
 	require.Len(t, blocks, 1)

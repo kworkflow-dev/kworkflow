@@ -1,4 +1,4 @@
-module github.com/jayaras/kagent-workflows
+module github.com/kworkflow-dev/kworkflow
 
 go 1.27.5
 

@@ -13,9 +13,9 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/expr"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const success = "event.data.conclusion == 'success'"

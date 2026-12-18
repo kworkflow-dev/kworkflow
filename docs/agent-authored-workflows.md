@@ -37,7 +37,7 @@ prompt. kagent adds no header that names the calling agent, but its egress gatew
 inject a credential into a `RemoteMCPServer` call that the agent's runtime never sees:
 
 - An actor JWT (`spec.actorJwt`) that Substrate mints for the agent's session. The server
-  verifies it against Substrate's issuer for its own audience, `kagent-workflows-authoring`.
+  verifies it against Substrate's issuer for its own audience, `kworkflow-authoring`.
   It then sends the token to kagent's `AgentIdentityService/ResolveAgentIdentity` (audience
   `kagent-agent-info`), which answers with the Agent's namespace and name. One
   `RemoteMCPServer` serves every agent.
@@ -343,11 +343,11 @@ deputy. Four controls reduce that risk, and direct mode needs all four.
   calls, so an agent's mode is the `RemoteMCPServer` it is bound to, never its prompt.
 - The per-mode identity. A Deployment that can push to git never writes to the cluster, and
   the reverse. The chart runs one Deployment of one image per mode.
-  `kagent-workflows authoring` has a ServiceAccount that writes the kagent-workflows kinds and
+  `kworkflow authoring` has a ServiceAccount that writes the kworkflow kinds and
   `RemoteMCPServer`s in one namespace and reads no Secrets. The worker carries out each
   decision, and it already ran every approval's task. In that namespace it reads Workflows, patches
   WorkflowTriggers and `RemoteMCPServer`s, and creates `RemoteMCPServer`s. It can't create
-  or delete a Workflow or a trigger. `kagent-workflows
+  or delete a Workflow or a trigger. `kworkflow
   authoring-gitops` has no Role and no mounted API token, builds no Kubernetes client, and
   alone mounts the GitHub token. It uses its Temporal client only to read runs for
   `listRuns`. Temporal authenticates no caller unless its frontend requires mutual TLS
@@ -356,8 +356,8 @@ deputy. Four controls reduce that risk, and direct mode needs all four.
   ([A client certificate per process](operations.md#a-client-certificate-per-process)).
   Temporal configures no authorizer by default, so that client can do anything. Its
   `respond` update needs the server's signature, but it can poll the worker's task queue
-  and decide a task that way ([#295](https://github.com/jayaras/kagent-workflows/issues/295),
-  [auth.md](auth.md#temporal-and-the-payload-codec)), unless the chart's
+  and decide a task that way
+  ([auth.md](auth.md#temporal-and-the-payload-codec)), unless the chart's
   [Temporal proxy](operations.md#let-only-the-worker-poll) is on. So the real limit on any
   process is network access to the Temporal frontend, and without a NetworkPolicy every pod
   has that access. [Who can decide tasks through Temporal](operations.md#who-can-decide-tasks-through-temporal)
@@ -372,7 +372,7 @@ deputy. Four controls reduce that risk, and direct mode needs all four.
   the operator approves the admission policy's lists in advance instead of each trigger.
 
 The server never runs a workflow, calls Jira or Slack, or creates Temporal Schedules or
-sessions. The agent's authoring reference is the skill in `skills/kagent-workflows`, which
+sessions. The agent's authoring reference is the skill in `skills/kworkflow`, which
 an `Agent` mounts through `template.inline.skills`.
 
 ## Example

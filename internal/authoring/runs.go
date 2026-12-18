@@ -12,7 +12,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // RunReader is the part of the Temporal client listRuns uses. Neither call changes a run.

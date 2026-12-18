@@ -13,7 +13,7 @@ import (
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/deploy/crds"
+	"github.com/kworkflow-dev/kworkflow/deploy/crds"
 )
 
 // crdSchema checks an object against its CRD's schema and validation rules, as the API

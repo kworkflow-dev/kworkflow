@@ -31,14 +31,14 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/httpx"
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-var responses, _ = metrics.Provider().Meter("kagent-workflows").Int64Counter("kw_inbox_responses_total", metric.WithDescription("Responses by outcome."))
+var responses, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_responses_total", metric.WithDescription("Responses by outcome."))
 
 var (
 	openTasks = fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running'", engine.HumanTaskWorkflowName)

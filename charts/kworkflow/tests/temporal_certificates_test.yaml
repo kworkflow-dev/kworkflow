@@ -1,0 +1,109 @@
+suite: temporal client certificates
+templates:
+  - templates/temporal-certificates.yaml
+release:
+  name: kw
+  namespace: kworkflow
+tests:
+  - it: issues nothing by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: issues one certificate per process, each naming its ServiceAccount
+    set:
+      temporal.tls.certManager.issuerRef: {name: temporal-clients, kind: ClusterIssuer}
+      temporal.tls.trustDomain: example.org
+      authoring.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 4
+      - isKind:
+          of: Certificate
+      - equal:
+          path: spec.uris
+          value: [spiffe://example.org/ns/kworkflow/sa/kw-authoring]
+        documentSelector: {path: metadata.name, value: kw-authoring-temporal-client}
+      - equal:
+          path: spec.uris
+          value: [spiffe://example.org/ns/kworkflow/sa/kw-controller]
+        documentSelector: {path: metadata.name, value: kw-controller-temporal-client}
+      - equal:
+          path: spec.uris
+          value: [spiffe://example.org/ns/kworkflow/sa/kw-server]
+        documentSelector: {path: metadata.name, value: kw-server-temporal-client}
+      - equal:
+          path: spec
+          value:
+            secretName: kw-worker-temporal-client
+            uris: [spiffe://example.org/ns/kworkflow/sa/kw-worker]
+            usages: [digital signature, client auth]
+            duration: 24h
+            renewBefore: 8h
+            privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+            issuerRef: {name: temporal-clients, kind: ClusterIssuer, group: cert-manager.io}
+        documentSelector: {path: metadata.name, value: kw-worker-temporal-client}
+
+  - it: issues the GitOps authoring server its own certificate
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      authoring.gitops.enabled: true
+    asserts:
+      - equal:
+          path: spec.uris
+          value: [spiffe://cluster.local/ns/kworkflow/sa/kw-authoring-gitops]
+        documentSelector: {path: metadata.name, value: kw-authoring-gitops-temporal-client}
+
+  - it: issues none for a process that is off or brings its own Secret
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.clientSecrets.worker: worker-from-vault
+      controller.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: kw-server-temporal-client
+
+  - it: issues none for a process whose own Secret has the default name
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.clientSecrets.worker: kw-worker-temporal-client
+    asserts:
+      - hasDocuments:
+          count: 2
+      - notEqual:
+          path: metadata.name
+          value: kw-worker-temporal-client
+
+  - it: refuses an unknown key in clientSecrets
+    set:
+      temporal.tls.clientSecrets.authoring-gitops: gitops-tls
+    asserts:
+      - failedTemplate:
+          errorPattern: "temporal.tls.clientSecrets.authoring-gitops is not a process. Use one of worker, server, controller, authoring, authoringGitops"
+
+  - it: refuses an empty trust domain with cert-manager
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.trustDomain: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.tls.trustDomain names each process's certificate
+
+  - it: refuses an empty trust domain with a process's own Secret
+    set:
+      temporal.tls.clientSecrets.worker: worker-tls
+      temporal.tls.trustDomain: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.tls.trustDomain names each process's certificate
+
+  - it: refuses a shared client Secret it would ignore
+    set:
+      temporal.tls.certManager.issuerRef.name: temporal-clients
+      temporal.tls.clientSecret: temporal-client
+    asserts:
+      - failedTemplate:
+          errorPattern: temporal.tls.clientSecret would go unused

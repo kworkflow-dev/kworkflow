@@ -23,14 +23,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/compiler"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/expr"
-	"github.com/jayaras/kagent-workflows/internal/httpx"
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const (
@@ -43,7 +43,7 @@ const (
 )
 
 var (
-	meter            = metrics.Provider().Meter("kagent-workflows")
+	meter            = metrics.Provider().Meter("kworkflow")
 	events, _        = meter.Int64Counter("kw_events_total", metric.WithDescription("Events by outcome."))
 	acceptSeconds, _ = meter.Float64Histogram("kw_event_accept_seconds", metric.WithUnit("s"), metric.WithDescription("Time to the durable start of an accepted or duplicate event."))
 	skips, _         = meter.Int64Counter("kw_trigger_skips_total", metric.WithDescription("Triggers an event started no run for, other than by their filter, by reason."))

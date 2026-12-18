@@ -422,7 +422,7 @@ func (c *Client) send(ctx context.Context, namespace, agent string, msg Message)
 // messages sent in the run's trace would merge every agent step of a run into one session.
 func startAgentTrace(ctx context.Context, namespace, agent string) (context.Context, trace.Span) {
 	caller := trace.SpanFromContext(ctx)
-	ctx, span := caller.TracerProvider().Tracer("github.com/jayaras/kagent-workflows/internal/kagent").Start(ctx, "kagent.SendMessage",
+	ctx, span := caller.TracerProvider().Tracer("github.com/kworkflow-dev/kworkflow/internal/kagent").Start(ctx, "kagent.SendMessage",
 		trace.WithNewRoot(), trace.WithLinks(trace.Link{SpanContext: caller.SpanContext()}),
 		trace.WithAttributes(attribute.String("kworkflow.agent.namespace", namespace), attribute.String("kworkflow.agent.name", agent)))
 	caller.SetAttributes(attribute.String("kworkflow.agent.trace_id", span.SpanContext().TraceID().String()))

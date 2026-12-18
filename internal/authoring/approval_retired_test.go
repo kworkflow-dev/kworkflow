@@ -28,10 +28,10 @@ import (
 	"go.temporal.io/sdk/workflow"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const retiredQueue = "kagent-workflows-authoring"
@@ -41,7 +41,7 @@ func dialTemporal(t *testing.T) temporalclient.Client {
 	if os.Getenv("TEMPORAL_ADDRESS") == "" {
 		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
 	}
-	tc, err := temporalclient.Dial(temporalclient.Options{HostPort: os.Getenv("TEMPORAL_ADDRESS"), Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kagent-workflows")})
+	tc, err := temporalclient.Dial(temporalclient.Options{HostPort: os.Getenv("TEMPORAL_ADDRESS"), Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")})
 	require.NoError(t, err)
 	t.Cleanup(tc.Close)
 	return tc

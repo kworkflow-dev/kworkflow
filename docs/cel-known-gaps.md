@@ -1,7 +1,7 @@
 # CEL: known gaps in the cost bounds
 
-Status: recorded on 2026-11-25 for the 0.11 line, when the adversarial review of PR #192
-stopped. Nothing here is planned. Revisit it when one of the triggers at the end applies.
+Status: recorded on 2026-11-25 for the 0.11 line, when the adversarial review of the
+expression bounds stopped. Nothing here is planned. Revisit it when one of the triggers at the end applies.
 
 [CEL functions](cel-functions.md) describes how expressions are bounded: a closed
 allowlist, a charge for every function, one budget per evaluation and local activities on
@@ -11,7 +11,7 @@ sender to post an unusual payload. None of them corrupts a run's data.
 
 ## Open findings
 
-The numbers come from the last round's runs at commit 160570b on a laptop. "Admitted"
+The numbers come from the last round's runs on a laptop. "Admitted"
 means the compiler accepted the expression and it finished under the cost limit.
 
 ### A rendered result over Temporal's payload limit wedges the run
@@ -112,7 +112,7 @@ Options, if the gaps start to matter:
 - **Starlark.** `go.starlark.net` counts execution steps, but a built-in such as `sorted`
   is one step whatever its input, which is the same problem CEL has.
 
-The #86 spike compared CEL, Starlark, goja, gopher-lua, QuickJS on wazero, expr-lang and
+A spike compared CEL, Starlark, goja, gopher-lua, QuickJS on wazero, expr-lang and
 gojq, and chose CEL for its deterministic cost limit. That reason still holds for the
 expressions authors write today.
 

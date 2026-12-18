@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 // The API server enforces these rules whatever the controller does.

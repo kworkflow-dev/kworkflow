@@ -8,8 +8,7 @@ so its output records how the alert ended.
 
 This version only triages. The agent changes nothing and dispatches nothing. The result
 stays in the run's output.
-[#214](https://github.com/jayaras/kagent-workflows/issues/214) designs how a run
-hands the fix to the owning agent.
+Handing the fix to the owning agent is on the [roadmap](../../ROADMAP.md).
 
 ## Files
 
@@ -60,7 +59,7 @@ the run ends with `resolved: false`.
 
 - In `agent.yaml`, the Harness's `workerPoolRef` and `snapshotPolicy.location`.
 - Alertmanager's credential. The `EventSource` has no `secretRef`, so it takes only a
-  Kubernetes token for the server's event audience (`kagent-workflows` by default) from an
+  Kubernetes token for the server's event audience (`kworkflow` by default) from an
   identity allowed to send to it. If Alertmanager runs as ServiceAccount `alertmanager` in
   namespace `monitoring`, grant it:
 
@@ -92,7 +91,7 @@ the run ends with `resolved: false`.
       projected:
         sources:
           - serviceAccountToken:
-              audience: kagent-workflows
+              audience: kworkflow
               expirationSeconds: 3600
               path: token
   volumeMounts:
@@ -111,9 +110,9 @@ picks up a rotated ServiceAccount token without a restart.
 
 ```yaml
 receivers:
-  - name: kagent-workflows
+  - name: kworkflow
     webhook_configs:
-      - url: http://kagent-workflows-server.kagent-workflows.svc:8080/hooks/kagent/alertmanager
+      - url: http://kworkflow-server.kworkflow.svc:8080/hooks/kagent/alertmanager
         send_resolved: true
         max_alerts: 20
         http_config:
@@ -121,7 +120,7 @@ receivers:
             credentials_file: /etc/alertmanager/kw-token/token
 route:
   routes:
-    - receiver: kagent-workflows
+    - receiver: kworkflow
       matchers:
         - severity = "critical"
       continue: true
@@ -146,7 +145,7 @@ curl -sS -X POST "$server/hooks/kagent/alertmanager" \
   -d '{
     "version": "4",
     "status": "firing",
-    "receiver": "kagent-workflows",
+    "receiver": "kworkflow",
     "groupKey": "{}/{severity=\"critical\"}:{alertname=\"KubePodCrashLooping\"}",
     "externalURL": "http://alertmanager.monitoring:9093",
     "commonLabels": {"alertname": "KubePodCrashLooping", "severity": "critical", "namespace": "shop"},

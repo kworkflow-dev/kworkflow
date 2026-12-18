@@ -11,7 +11,7 @@ spec:
     url: nats://nats.nats.svc:4222
     stream: ORDERS
     # A durable consumer the server creates, or updates to match this spec.
-    consumer: kagent-workflows
+    consumer: kworkflow
     filterSubject: orders.created
     maxDeliver: 5
     deadLetterSubject: dead.orders

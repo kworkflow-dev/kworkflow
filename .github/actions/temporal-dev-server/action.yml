@@ -14,4 +14,4 @@ runs:
         curl -sSfLO https://github.com/temporalio/cli/releases/download/v1.10.0/temporal_cli_1.10.0_linux_amd64.tar.gz
         echo "521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890  temporal_cli_1.10.0_linux_amd64.tar.gz" | sha256sum -c
         sudo tar -xzf temporal_cli_1.10.0_linux_amd64.tar.gz -C /usr/local/bin temporal
-        nohup temporal server start-dev --ip 0.0.0.0 --namespace kagent-workflows --db-filename temporal.db --sqlite-pragma journal_mode=wal --sqlite-pragma synchronous=off > temporal.log 2>&1 &
+        nohup temporal server start-dev --ip 0.0.0.0 --namespace kworkflow --db-filename temporal.db --sqlite-pragma journal_mode=wal --sqlite-pragma synchronous=off > temporal.log 2>&1 &

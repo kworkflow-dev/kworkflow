@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/authoring"
-	"github.com/jayaras/kagent-workflows/internal/fakegithub"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/fakegithub"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const (
@@ -104,7 +104,7 @@ func TestGitOpsMode(t *testing.T) {
 		require.Equal(t, authoring.StateProposed, r.State)
 		require.Equal(t, "https://github.com/example/gitops/pull/1", r.PullRequest)
 		require.Equal(t, []fakegithub.Pull{{Number: 1, Title: "Add watch jira-dashboard-watch for agent assistant", Head: watchBranch, Base: "main", Open: true,
-			Body: "The agent `assistant` proposed this through the kagent-workflows authoring server. Merging it lands the change; closing it drops the proposal."}}, repo.Pulls())
+			Body: "The agent `assistant` proposed this through the kworkflow authoring server. Merging it lands the change; closing it drops the proposal."}}, repo.Pulls())
 		_, onMain := repo.File("main", watchFile)
 		require.False(t, onMain, "nothing lands before the merge")
 		content, ok := repo.File(watchBranch, watchFile)

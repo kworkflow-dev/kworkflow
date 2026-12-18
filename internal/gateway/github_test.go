@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
 func githubHook(h http.Handler, event, body string) *httptest.ResponseRecorder {
@@ -133,7 +133,7 @@ func TestTheSkillListsTheGitHubEventShapes(t *testing.T) {
 		shape := githubEventShapes[event]
 		fmt.Fprintf(&table, "| `%s` | %s | %s |\n", event, codes(shape.has), codes(shape.lacks))
 	}
-	doc, err := os.ReadFile("../../skills/kagent-workflows/references/events.md")
+	doc, err := os.ReadFile("../../skills/kworkflow/references/events.md")
 	if err != nil {
 		t.Fatal(err)
 	}

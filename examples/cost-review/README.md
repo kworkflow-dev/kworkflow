@@ -56,7 +56,7 @@ the trigger's Temporal Schedule by hand. The controller names it
 ```sh
 id=$(kubectl -n kagent get workflowtrigger cost-review -o jsonpath='{.status.schedules[0]}')
 temporal schedule trigger --schedule-id "$id" \
-  --namespace kagent-workflows --address temporal-frontend.temporal.svc:7233
+  --namespace kworkflow --address temporal-frontend.temporal.svc:7233
 ```
 
 ## What to expect

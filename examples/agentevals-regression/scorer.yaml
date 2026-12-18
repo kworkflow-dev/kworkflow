@@ -7,7 +7,7 @@ metadata:
   name: agentevals-scorer
   namespace: agentevals
 automountServiceAccountToken: false
-# The image's package is private while the repository is. See Install in README.md.
+# Uncomment this only while the image's package is private. See Install in README.md.
 # imagePullSecrets:
 #   - name: ghcr-pull
 ---
@@ -80,11 +80,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: scorer
-          image: ghcr.io/jayaras/kagent-workflows/agentevals-scorer:0.21.0  # x-release-please-version
+          image: ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:0.21.0  # x-release-please-version
           args:
             - -agentevals-url=http://agentevals.agentevals.svc.cluster.local:8001
-            - -events-url=http://kagent-workflows-server.kagent-workflows.svc.cluster.local:8080/v1/events/kagent/agentevals-verdicts
-            - -token-file=/var/run/secrets/kagent-workflows/token
+            - -events-url=http://kworkflow-server.kworkflow.svc.cluster.local:8080/v1/events/kagent/agentevals-verdicts
+            - -token-file=/var/run/secrets/kworkflow/token
             - -gates=/etc/scorer/gates.json
             - -eval-sets=/eval-sets
           # The scorer streams each session export to agentevals instead of holding it.
@@ -101,7 +101,7 @@ spec:
               drop: [ALL]
           volumeMounts:
             - name: token
-              mountPath: /var/run/secrets/kagent-workflows
+              mountPath: /var/run/secrets/kworkflow
               readOnly: true
             - name: gates
               mountPath: /etc/scorer
@@ -114,7 +114,7 @@ spec:
           projected:
             sources:
               - serviceAccountToken:
-                  audience: kagent-workflows
+                  audience: kworkflow
                   expirationSeconds: 3600
                   path: token
         - name: gates

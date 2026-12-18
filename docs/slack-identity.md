@@ -20,11 +20,9 @@ Because of that, three things break for any agent that serves more than one pers
 - An approval in Slack cannot count as the person who tapped it, so approvals stay in the
   inbox's web page.
 
-A workflow `tool` step, which doesn't exist yet
-([#190](https://github.com/jayaras/kagent-workflows/issues/190)), would have the same gap if
-it called an MCP server with the namespace's service credential.
-[#204](https://github.com/jayaras/kagent-workflows/issues/204) asks for such calls to run as
-the person who caused the run.
+A workflow `tool` step, which doesn't exist yet, would have the same gap if it called an MCP
+server with the namespace's service credential. Such calls should run as the person who
+caused the run.
 
 ## What exists
 
@@ -34,7 +32,7 @@ the person who caused the run.
 | kagent `trusted-proxy` auth | Takes the principal from a bearer JWT: authority `trusted-proxy:<iss>`, subject `sub`. kagent stores the pair as `base64url(authority).base64url(subject)`. It does not verify the signature or require an audience. It relies on oauth2-proxy having verified the token first |
 | kagent ServiceAccount auth | Verifies Kubernetes tokens with TokenReview. It runs alongside `trusted-proxy`, and a Kubernetes token never falls back to the proxy path |
 | oauth2-proxy (kagent's chart) | `skip-jwt-bearer-tokens: true` passes API callers that present a verified JWT. `--extra-jwt-issuers` adds `issuer=audience` pairs, found through each issuer's `.well-known` discovery or JWKS |
-| kagent-workflows inbox | Verifies OIDC ID tokens from one issuer (`server.oidc`) and checks the responder against the task's policy in the Update validator |
+| kworkflow inbox | Verifies OIDC ID tokens from one issuer (`server.oidc`) and checks the responder against the task's policy in the Update validator |
 
 ## Decision
 
@@ -47,7 +45,7 @@ Slack (Socket Mode, user ID from Slack)
   └─► bridge: Slack user → person, signs a 5-minute JWT
         sub=<person>, act={sub: slack-bridge}, aud=<target>, jti, exp
         ├─► oauth2-proxy (extra-jwt-issuers: bridge=kagent) ─► kagent, principal = person
-        └─► kagent-workflows inbox (issuer = bridge, aud = inbox) ─► policy check
+        └─► kworkflow inbox (issuer = bridge, aud = inbox) ─► policy check
 ```
 
 1. **A new bridge, ours.** It replaces the template rather than forking it. The template is
@@ -84,7 +82,7 @@ become an impersonation.
 
 kagent's documentation makes this the operator's job, and its chart installs no
 NetworkPolicy. Before `trusted-proxy` is on, a NetworkPolicy must allow the controller's HTTP
-and A2A ports only from oauth2-proxy, the UI's nginx and the kagent-workflows worker. The
+and A2A ports only from oauth2-proxy, the UI's nginx and the kworkflow worker. The
 worker presents ServiceAccount tokens, which kagent verifies itself.
 
 The proper fix is upstream. kagent should verify the JWT's signature and audience against
@@ -96,7 +94,7 @@ closed as not planned, declined an external authorization hook.
 
 ## What the trusted-proxy test found
 
-The test in [#146](https://github.com/jayaras/kagent-workflows/issues/146) ran kagent 1.0.1
+A test ran kagent 1.0.1
 in `trusted-proxy` mode behind its bundled oauth2-proxy 7.15.6, with Dex 2.46.0 as the
 issuer, in a disposable cluster. It found four things that affect this design:
 
@@ -184,13 +182,10 @@ Claude and Codex harnesses.
 
 ## Work items
 
-1. A Slack bridge in kagent-workflows: Socket Mode, DMs and threads, person table, OIDC
-   issuer, Approve and Reject buttons that call the inbox, routing a person to their agent
-   ([#133](https://github.com/jayaras/kagent-workflows/issues/133)).
-2. The inbox accepts more than one OIDC issuer
-   ([#134](https://github.com/jayaras/kagent-workflows/issues/134)).
-3. Done in [#146](https://github.com/jayaras/kagent-workflows/issues/146).
-   A spike in a disposable cluster ran oauth2-proxy in front of kagent with Dex as the
+1. A Slack bridge in kworkflow: Socket Mode, DMs and threads, person table, OIDC
+   issuer, Approve and Reject buttons that call the inbox, routing a person to their agent.
+2. The inbox accepts more than one OIDC issuer.
+3. Done. A spike in a disposable cluster ran oauth2-proxy in front of kagent with Dex as the
    issuer and the network rule. kagent took people's identities from Dex and still
    accepted a stand-in worker's ServiceAccount token.
 4. Upstream kagent issues for JWT verification in `trusted-proxy` mode and for MCP token

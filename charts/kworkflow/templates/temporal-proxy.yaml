@@ -1,0 +1,332 @@
+{{- $proxy := .Values.temporal.proxy }}
+{{- if $proxy.enabled }}
+{{- $tls := .Values.temporal.tls }}
+{{- $name := printf "%s-temporal-proxy" .Release.Name }}
+{{- $certManager := $tls.certManager }}
+{{- $processes := dict
+  "worker" .Values.worker.enabled
+  "server" .Values.server.enabled
+  "controller" .Values.controller.enabled
+  "authoring" .Values.authoring.enabled
+  "authoring-gitops" .Values.authoring.gitops.enabled }}
+{{- $owners := dict }}
+{{- range $process := keys $processes | sortAlpha }}
+{{- if get $processes $process }}
+{{- $secret := include "kworkflow.temporalClientSecret" (dict "root" $ "name" $process) }}
+{{- if not $secret }}
+{{- fail (printf "temporal.proxy needs a client certificate for the %s. Set temporal.tls.clientSecrets.%s or temporal.tls.certManager" $process (include "kworkflow.clientSecretsKey" $process)) }}
+{{- end }}
+{{- with get $owners $secret }}
+{{- fail (printf "temporal.proxy tells the processes apart by their certificates, but the %s and the %s both use the Secret %s. Give each its own in temporal.tls.clientSecrets, or use temporal.tls.certManager" . $process $secret) }}
+{{- end }}
+{{- $_ := set $owners $secret $process }}
+{{- end }}
+{{- end }}
+{{- if not (or $proxy.certificateSecret $certManager.issuerRef.name) }}
+{{- fail "temporal.proxy needs a certificate. Set temporal.proxy.certificateSecret or temporal.tls.certManager" }}
+{{- end }}
+{{- $config := dict
+  "envoy.yaml" (include "kworkflow.envoyConfig" .)
+  "certificate.yaml" (include "kworkflow.envoyCertificate" .)
+  "clients.yaml" (include "kworkflow.envoyClientCA" .) }}
+{{ include "kworkflow.serviceAccount" (dict "root" $ "name" "temporal-proxy") }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+data:
+  {{- toYaml $config | nindent 2 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 7233
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: temporal-proxy
+spec:
+  replicas: {{ $proxy.replicas }}
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson $config | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "kworkflow.podFields" . | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 20 }}
+      containers:
+        - name: envoy
+          image: {{ $proxy.image }}
+          command: [envoy]
+          args: [-c, /etc/envoy/envoy.yaml, --disable-hot-restart]
+          ports:
+            - name: grpc
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket: {port: grpc}
+          securityContext:
+            runAsUser: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml $proxy.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/envoy
+              readOnly: true
+            - name: certificate
+              mountPath: /etc/temporal-proxy
+              readOnly: true
+            {{- if and (include "kworkflow.upstreamTLS" .) $tls.caSecret }}
+            - name: temporal-ca
+              mountPath: /etc/temporal-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: certificate
+          secret:
+            secretName: {{ $proxy.certificateSecret | default $name }}
+        {{- if and (include "kworkflow.upstreamTLS" .) $tls.caSecret }}
+        - name: temporal-ca
+          secret:
+            secretName: {{ $tls.caSecret }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+{{- if gt (int $proxy.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "temporal-proxy" | nindent 6 }}
+{{- end }}
+{{- if not $proxy.certificateSecret }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: temporal-proxy
+spec:
+  secretName: {{ $name }}
+  dnsNames:
+    - {{ $name }}.{{ .Release.Namespace }}.svc
+  uris:
+    - {{ include "kworkflow.spiffeID" (dict "root" $ "name" "temporal-proxy") }}
+  usages: [digital signature, server auth, client auth]
+  duration: {{ $certManager.duration }}
+  renewBefore: {{ $certManager.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $certManager.issuerRef | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{/* Non-empty when the proxy dials the frontend over TLS. Takes $. */}}
+{{- define "kworkflow.upstreamTLS" -}}
+{{- $tls := .Values.temporal.tls }}
+{{- if or $tls.enabled $tls.caSecret $tls.serverName .Values.temporal.apiKey.secret }}true{{ end }}
+{{- end }}
+
+{{/* Envoy's bootstrap. Takes $. */}}
+{{- define "kworkflow.envoyConfig" -}}
+{{- $tls := .Values.temporal.tls }}
+{{- $host := regexReplaceAll ":[0-9]+$" .Values.temporal.address "" | trimPrefix "[" | trimSuffix "]" }}
+{{- $serverName := $tls.serverName | default $host }}
+{{- $ip := and (not $tls.serverName) (regexMatch "^[0-9.]+$|:" $host) -}}
+# File-based SDS needs a node.
+node: {id: temporal-proxy, cluster: temporal-proxy}
+admin:
+  address: {socket_address: {address: 127.0.0.1, port_value: 9901}}
+static_resources:
+  listeners:
+    - name: temporal
+      address: {socket_address: {address: 0.0.0.0, port_value: 8443}}
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              require_client_certificate: true
+              common_tls_context:
+                alpn_protocols: [h2]
+                tls_certificate_sds_secret_configs:
+                  - {name: certificate, sds_config: {path_config_source: {path: /etc/envoy/certificate.yaml}}}
+                validation_context_sds_secret_config:
+                  {name: clients, sds_config: {path_config_source: {path: /etc/envoy/clients.yaml}}}
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: temporal
+                codec_type: HTTP2
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    filter:
+                      or_filter:
+                        filters:
+                          - grpc_status_filter: {statuses: [PERMISSION_DENIED]}
+                          - metadata_filter:
+                              matcher:
+                                filter: envoy.filters.http.rbac
+                                path: [{key: shadow_engine_result}]
+                                value: {string_match: {exact: denied}}
+                              match_if_key_not_found: false
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        text_format_source:
+                          inline_string: "%START_TIME% %DOWNSTREAM_PEER_URI_SAN% %REQ(:PATH)% grpc-status=%GRPC_STATUS% rbac=%DYNAMIC_METADATA(envoy.filters.http.rbac)%\n"
+                route_config:
+                  virtual_hosts:
+                    - name: temporal
+                      domains: ["*"]
+                      routes:
+                        - match: {prefix: /}
+                          route: {cluster: frontend, timeout: 0s}
+                http_filters:
+                  - name: envoy.filters.http.rbac
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                      {{ ternary "rules" "shadow_rules" .Values.temporal.proxy.enforce }}:
+                        action: ALLOW
+                        policies:
+                          worker:
+                            permissions: [{any: true}]
+                            principals:
+                              - custom:
+                                  name: envoy.rbac.principals.mtls_authenticated
+                                  typed_config:
+                                    "@type": type.googleapis.com/envoy.extensions.rbac.principals.mtls_authenticated.v3.Config
+                                    san_matcher:
+                                      san_type: URI
+                                      matcher: {exact: {{ include "kworkflow.spiffeID" (dict "root" $ "name" "worker") | quote }}}
+                          clients:
+                            permissions:
+                              - and_rules:
+                                  rules:
+                                    - url_path: {path: {prefix: /temporal.api.workflowservice.v1.WorkflowService/}}
+                                    - not_rule:
+                                        or_rules:
+                                          rules:
+                                            {{- range .Files.Lines "files/temporal-worker-methods.txt" }}
+                                            {{- with trim . }}
+                                            - url_path: {path: {exact: /temporal.api.workflowservice.v1.WorkflowService/{{ . }}}}
+                                            {{- end }}
+                                            {{- end }}
+                            principals: [{any: true}]
+                          health:
+                            permissions: [{url_path: {path: {exact: /grpc.health.v1.Health/Check}}}]
+                            principals: [{any: true}]
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: frontend
+      type: STRICT_DNS
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: {http2_protocol_options: {}}
+      # Each worker poll holds a request open for about a minute, so Envoy's default of 1024
+      # would cap the pollers of every process together, not the load.
+      circuit_breakers:
+        thresholds:
+          - {max_connections: 10000, max_pending_requests: 10000, max_requests: 10000}
+      load_assignment:
+        cluster_name: frontend
+        endpoints:
+          - lb_endpoints:
+              - endpoint: {address: {socket_address: {address: {{ $host | quote }}, port_value: {{ regexFind "[0-9]+$" .Values.temporal.address }}}}}
+      {{- if include "kworkflow.upstreamTLS" . }}
+      transport_socket:
+        name: envoy.transport_sockets.tls
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+          {{- if not $ip }}
+          sni: {{ $serverName | quote }}
+          {{- end }}
+          common_tls_context:
+            alpn_protocols: [h2]
+            tls_certificate_sds_secret_configs:
+              - {name: certificate, sds_config: {path_config_source: {path: /etc/envoy/certificate.yaml}}}
+            validation_context:
+              trusted_ca: {filename: {{ ternary "/etc/temporal-ca/ca.crt" "/etc/ssl/certs/ca-certificates.crt" (not (empty $tls.caSecret)) }}}
+              match_typed_subject_alt_names:
+                - {san_type: {{ ternary "IP_ADDRESS" "DNS" $ip }}, matcher: {exact: {{ $serverName | quote }}}}
+      {{- end }}
+{{- end }}
+
+{{/* The proxy's certificate, which Envoy reloads when the mounted Secret changes
+(TestOnlyTheWorkerPollsThroughTheProxy). An SDS file holds one secret. Takes $. */}}
+{{- define "kworkflow.envoyCertificate" -}}
+resources:
+  - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+    name: certificate
+    tls_certificate:
+      certificate_chain: {filename: /etc/temporal-proxy/tls.crt}
+      private_key: {filename: /etc/temporal-proxy/tls.key}
+      watched_directory: {path: /etc/temporal-proxy}
+{{- end }}
+
+{{/* The CA Envoy checks client certificates against. Takes $. */}}
+{{- define "kworkflow.envoyClientCA" -}}
+resources:
+  - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+    name: clients
+    validation_context:
+      trusted_ca: {filename: /etc/temporal-proxy/ca.crt}
+      watched_directory: {path: /etc/temporal-proxy}
+{{- end }}

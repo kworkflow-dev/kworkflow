@@ -25,8 +25,8 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // sharedWith is meta for a Secret that the named EventSources may use.
@@ -152,7 +152,7 @@ func TestOnlyASecretReaderMayWriteASourceThatUsesIt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	admin, kubeconfig := testCluster(t)
-	out, err := exec.Command("helm", "template", "kw", "../../charts/kagent-workflows", "-s", "templates/credentials-policy.yaml", "--set", "responseSigning.publicKeys={k}").Output()
+	out, err := exec.Command("helm", "template", "kw", "../../charts/kworkflow", "-s", "templates/credentials-policy.yaml", "--set", "responseSigning.publicKeys={k}").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
 	}

@@ -6,7 +6,7 @@ import (
 	"iter"
 	"time"
 
-	"github.com/jayaras/kagent-workflows/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 )
 
 // Version is bumped for changes the current interpreter can't read.

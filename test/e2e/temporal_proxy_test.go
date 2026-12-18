@@ -44,16 +44,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/jayaras/kagent-workflows/internal/engine"
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/test/inboxkey"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-const proxyName = "kw-temporal-proxy.kagent-workflows.svc"
+const proxyName = "kw-temporal-proxy.kworkflow.svc"
 
 // TestOnlyTheWorkerPollsThroughTheProxy runs Envoy with the config the chart renders, in front
 // of the dev server, and checks that only the worker's certificate can poll for or answer a
-// task (#295).
+// task.
 func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 	envoy, err := exec.LookPath(env("KW_E2E_ENVOY", "envoy"))
 	if err != nil {
@@ -69,10 +69,10 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 	ca := newCA(t)
 	certs := map[string]tls.Certificate{}
 	for _, p := range []string{"worker", "server", "authoring", "controller"} {
-		certs[p] = ca.issue(t, nil, "spiffe://cluster.local/ns/kagent-workflows/sa/kw-"+p)
+		certs[p] = ca.issue(t, nil, "spiffe://cluster.local/ns/kworkflow/sa/kw-"+p)
 	}
-	certs["other CA"] = newCA(t).issue(t, nil, "spiffe://cluster.local/ns/kagent-workflows/sa/kw-worker")
-	certs["worker's name as a DNS SAN"] = ca.issue(t, []string{"spiffe://cluster.local/ns/kagent-workflows/sa/kw-worker"}, "")
+	certs["other CA"] = newCA(t).issue(t, nil, "spiffe://cluster.local/ns/kworkflow/sa/kw-worker")
+	certs["worker's name as a DNS SAN"] = ca.issue(t, []string{"spiffe://cluster.local/ns/kworkflow/sa/kw-worker"}, "")
 	proxyCerts := filepath.Join(dir, "temporal-proxy")
 	first := ca.issue(t, []string{proxyName}, "")
 	ca.writeSecret(t, proxyCerts, "a", first)
@@ -115,7 +115,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 		t.Fatalf("the server can't start a run through the proxy: %v", err)
 	}
 
-	methods, err := os.ReadFile(filepath.Join("..", "..", "charts", "kagent-workflows", "files", "temporal-worker-methods.txt"))
+	methods, err := os.ReadFile(filepath.Join("..", "..", "charts", "kworkflow", "files", "temporal-worker-methods.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 				t.Errorf("the %s's health check: %v", process, err)
 			}
 
-			// The rogue worker from #295, which approves every task it gets.
+			// A rogue worker that approves every task it gets.
 			w := worker.New(c, engine.TaskQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(func(workflow.Context, engine.TaskInput) (engine.Decision, error) {
 				return engine.Decision{Approved: true, Responder: "rogue"}, nil
@@ -274,8 +274,8 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 // admin, and runs Envoy until the test ends.
 func startProxy(t *testing.T, envoy, dir, certs, addr, admin string, enforce bool) {
 	t.Helper()
-	out, err := exec.Command("helm", "template", "kw", filepath.Join("..", "..", "charts", "kagent-workflows"),
-		"--namespace", "kagent-workflows", "-s", "templates/temporal-proxy.yaml",
+	out, err := exec.Command("helm", "template", "kw", filepath.Join("..", "..", "charts", "kworkflow"),
+		"--namespace", "kworkflow", "-s", "templates/temporal-proxy.yaml",
 		"--set", "temporal.proxy.enabled=true,temporal.tls.certManager.issuerRef.name=ca",
 		"--set", "temporal.proxy.enforce="+strconv.FormatBool(enforce),
 		// Envoy may resolve localhost to ::1, where the dev server doesn't listen.

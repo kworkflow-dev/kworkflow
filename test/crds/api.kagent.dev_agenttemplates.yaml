@@ -1,5 +1,5 @@
 # kagent's AgentTemplate CRD, from the kagent-crds chart 1.0.0, for the test that authored steps
-# get a policy when their agent needs tool approvals. kagent-workflows does not install it.
+# get a policy when their agent needs tool approvals. kworkflow does not install it.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

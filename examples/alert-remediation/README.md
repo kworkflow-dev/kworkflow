@@ -32,7 +32,7 @@ reject it, the agent finishes without it.
 
 ## Try it
 
-Post a CloudEvent to `POST /v1/events/kagent/alerts` on the kagent-workflows server
+Post a CloudEvent to `POST /v1/events/kagent/alerts` on the kworkflow server
 Service. The gateway requires `id`, `source` and `type`, and dedupes on `source` plus `id`.
 
 ```sh

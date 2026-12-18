@@ -1,8 +1,8 @@
 # GitHub access and webhook delivery
 
-kagent-workflows and its agents reach GitHub in both directions. Agents call GitHub's API to
+kworkflow and its agents reach GitHub in both directions. Agents call GitHub's API to
 read pull requests, post reviews and propose workflows. GitHub posts webhooks to the
-kagent-workflows server, and those deliveries start runs. This page covers the credential
+kworkflow server, and those deliveries start runs. This page covers the credential
 for each job and how to get webhooks into the cluster.
 
 ## What needs GitHub
@@ -163,7 +163,7 @@ apiVersion: generators.external-secrets.io/v1alpha1
 kind: GithubAccessToken
 metadata:
   name: authoring-gitops
-  namespace: kagent-workflows
+  namespace: kworkflow
 spec:
   appID: "<app id>"
   installID: "<installation id>"
@@ -181,7 +181,7 @@ apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: github-authoring
-  namespace: kagent-workflows
+  namespace: kworkflow
 spec:
   refreshInterval: 30m   # under the token's one-hour lifetime
   target:
@@ -199,7 +199,7 @@ The generator writes the token under the key `token`, which is the key the proce
 ## Getting webhooks in
 
 GitHub needs a public HTTPS URL for `POST /hooks/<namespace>/<source>` on the
-kagent-workflows server. Expose only the `/hooks/` path. Keep the inbox API and the direct
+kworkflow server. Expose only the `/hooks/` path. Keep the inbox API and the direct
 event API off the public route. Each webhook profile authenticates every delivery, with an
 HMAC signature or a bearer token, before it starts anything.
 

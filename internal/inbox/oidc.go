@@ -11,7 +11,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
-	"github.com/jayaras/kagent-workflows/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
 // OIDC accepts ID tokens from one issuer, the way the Kubernetes API server does: the

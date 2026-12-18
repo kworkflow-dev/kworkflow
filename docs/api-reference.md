@@ -6,7 +6,7 @@
 
 ## kworkflow.dev/v1alpha1
 
-Package v1alpha1 holds the kagent-workflows CRD types.
+Package v1alpha1 holds the kworkflow CRD types.
 
 
 ### Resource Types

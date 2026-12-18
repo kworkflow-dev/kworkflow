@@ -1,7 +1,7 @@
 # Tenancy
 
 A tenant is a Kubernetes namespace. A team's Workflows, WorkflowTriggers, EventSources,
-agents and Secrets live in its namespace. kagent-workflows keeps one team's runs from
+agents and Secrets live in its namespace. kworkflow keeps one team's runs from
 reaching another's.
 
 ## What kagent does and does not do
@@ -11,7 +11,7 @@ is a Go field the shipped controller never sets, so any authenticated caller may
 agent. [kagent #3326](https://github.com/kagent-dev/kagent/issues/3326) asks for a
 webhook implementation of it. As of 2026-11-19 it is open with no fix PR. kagent does bind each session
 to the caller that opened it, and keys an agent's memory by agent and caller.
-kagent-workflows enforces the isolation below, and kagent only keeps sessions and memory
+kworkflow enforces the isolation below, and kagent only keeps sessions and memory
 apart by caller.
 
 So an agent must not hand the token it was called with to a tool or a model. kagent does
@@ -22,7 +22,7 @@ reaches such a server or model (see
 `runtimeDefaults` of kagent's controller configuration forwards the token to every MCP
 server of every agent. kagent compiles it into each agent's runtime as
 `token_propagation.enabled`. No kagent object the worker can read shows it, so the worker
-can't check it. Keep it off in a cluster that runs kagent-workflows.
+can't check it. Keep it off in a cluster that runs kworkflow.
 
 ## Agent identity
 
@@ -82,7 +82,7 @@ ID token as a bearer token. The inbox never trusts a forwarded user header, beca
 anything in the cluster could set one.
 
 The inbox accepts one issuer today, and `oidc` is its name. When the inbox accepts more
-than one issuer ([#134](https://github.com/jayaras/kagent-workflows/issues/134)), each will
+than one issuer ([roadmap](../ROADMAP.md)), each will
 have a name, and its groups prefix will default to that name and a colon. The issuer set
 with `server.oidc.issuer` will be the one named `oidc`, so its group names stay the same.
 
@@ -99,7 +99,7 @@ ClusterRole, or a Role on `workflows.kworkflow.dev`, to the team's OIDC group.
 
 A direct source, and a webhook source with the `alertmanager` profile, takes a shared
 bearer token from its Secret or a Kubernetes token. A
-Kubernetes token must be for the server's event audience (`kagent-workflows` by default),
+Kubernetes token must be for the server's event audience (`kworkflow` by default),
 and its identity must be allowed to `create` `eventsources/events` on the source by name:
 
 ```yaml

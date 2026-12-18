@@ -31,7 +31,7 @@ func TestDocumentedLimits(t *testing.T) {
 	if raceEnabled {
 		t.Skip("slow under the race detector, so CI runs it without -race")
 	}
-	skill, err := os.ReadFile("../../skills/kagent-workflows/SKILL.md")
+	skill, err := os.ReadFile("../../skills/kworkflow/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}

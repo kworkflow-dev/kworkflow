@@ -5,7 +5,7 @@ out=$1
 G=/sys/fs/cgroup/worker
 printf 'time\tcg_current_mib\tcg_peak_mib\tcg_anon_mib\toom_kill\trss_mib\theap_inuse_mib\theap_alloc_mib\tstack_inuse_mib\tgo_sys_mib\tnext_gc_mib\tgoroutines\tcache_size\tevictions\tgc_count\tcpu_s\n' > "$out"
 while :; do
-  pid=$(pgrep -f '^/[^ ]*/kagent-workflows worker' | head -1)
+  pid=$(pgrep -f '^/[^ ]*/kworkflow worker' | head -1)
   addr=""
   [ -n "$pid" ] && addr=$(tr '\0' ' ' < /proc/$pid/cmdline | sed -n 's/.*--metrics-addr \([^ ]*\).*/\1/p')
   m=""

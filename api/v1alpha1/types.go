@@ -1,4 +1,4 @@
-// Package v1alpha1 holds the kagent-workflows CRD types.
+// Package v1alpha1 holds the kworkflow CRD types.
 //
 // +kubebuilder:object:generate=true
 // +groupName=kworkflow.dev
@@ -261,7 +261,7 @@ func (s *Step) Leaves() []LeafStep {
 type WorkflowSpec struct {
 	// HumanPolicies names the policies that approval and agent steps refer to.
 	// +optional
-	HumanPolicies map[string]HumanPolicy `json:"humanPolicies,omitempty"` //nolint:kubeapilinter // nomaps: a list keyed by name is #164
+	HumanPolicies map[string]HumanPolicy `json:"humanPolicies,omitempty"` //nolint:kubeapilinter // nomaps: a list keyed by name is on the roadmap
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map
 	// +listMapKey=name

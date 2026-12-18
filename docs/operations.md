@@ -1,4 +1,4 @@
-# Operating kagent-workflows
+# Operating kworkflow
 
 Reference for deploying, Temporal TLS, response signing, who can decide tasks through
 Temporal, sizing the worker, releases, upgrading, metrics, logs, traces, diagnosing a failed
@@ -6,17 +6,17 @@ run, large payloads, payload encryption and locked sessions.
 
 ## Deploying
 
-The chart `oci://ghcr.io/jayaras/charts/kagent-workflows` lists every setting in
-[`values.yaml`](../charts/kagent-workflows/values.yaml): the Temporal address, the kagent URL
+The chart `oci://ghcr.io/kworkflow-dev/charts/kworkflow` lists every setting in
+[`values.yaml`](../charts/kworkflow/values.yaml): the Temporal address, the kagent URL
 and token audience, an OTLP endpoint, image pull secrets, a node selector, resources, and
 the namespaces where the server may read Secrets. `podMonitor`, `prometheusRule`,
 `dashboards` and `externalStorage` are off by default. The PodMonitor sets the job label from
 the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
-`job="kagent-workflows"` whatever the release or namespace is named.
+`job="kworkflow"` whatever the release or namespace is named.
 
 - **kagent auth.** The worker authenticates to kagent with a projected ServiceAccount token.
   Set `config.server.auth.serviceAccount.authority: kubernetes` in kagent's Helm values.
-- **Release name.** Name the release `kagent-workflows` and keep that name. The chart names
+- **Release name.** Name the release `kworkflow` and keep that name. The chart names
   objects after the release, and kagent binds a session to the worker ServiceAccount's UID,
   so a new release name orphans the sessions of open runs.
 - **Response signing key.** Create the inbox's key and list its public half before you
@@ -116,11 +116,11 @@ The frontend must trust the CA that signs the new certificates before you upgrad
 does, the processes can't connect.
 
 To issue one without cert-manager, sign a key with the CA that the frontend trusts for
-clients. This issues the worker's certificate for release `kagent-workflows` in namespace
-`kagent-workflows` and stores it:
+clients. This issues the worker's certificate for release `kworkflow` in namespace
+`kworkflow` and stores it:
 
 ```sh
-release=kagent-workflows namespace=kagent-workflows process=worker trust_domain=cluster.local
+release=kworkflow namespace=kworkflow process=worker trust_domain=cluster.local
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
   -keyout tls.key -out client.csr -subj "/CN=$release-$process"
 openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -out tls.crt \
@@ -146,7 +146,7 @@ mounts only `ca.crt` from `tls.caSecret`. But the server's ServiceAccount can re
 every namespace it serves, to read an EventSource's `credentialsRef`. When the release
 namespace is one of them, the server can read every client Secret, the worker's included. This
 holds with `server.namespaces` unset, with a list that names the release namespace, and with
-the default list, `[kagent]`, when the release is in `kagent`. The plan for #295 treats a compromised server as out of
+the default list, `[kagent]`, when the release is in `kagent`. The Temporal proxy's design treats a compromised server as out of
 scope, because the server holds the response-signing key and can forge decisions anyway. To
 keep the server from reading the client Secrets, install the release in a namespace that
 `server.namespaces` doesn't list.
@@ -196,7 +196,7 @@ Temporal's certificates and its clients'.
    ```
 
 2. Issue a certificate for the frontend, one for traffic between Temporal's services, one
-   for the UI, and one for kagent-workflows. Each Secret then holds `tls.crt`, `tls.key`
+   for the UI, and one for kworkflow. Each Secret then holds `tls.crt`, `tls.key`
    and `ca.crt`:
 
    ```yaml
@@ -237,10 +237,10 @@ Temporal's certificates and its clients'.
    kind: Certificate
    metadata:
      name: temporal-client
-     namespace: kagent-workflows
+     namespace: kworkflow
    spec:
      secretName: temporal-client-tls
-     commonName: kagent-workflows
+     commonName: kworkflow
      usages: [client auth]
      issuerRef: {kind: ClusterIssuer, name: temporal-ca}
    ```
@@ -280,7 +280,7 @@ Temporal's certificates and its clients'.
        clientSecret: temporal-client-tls
    ```
 
-Between the two upgrades, kagent-workflows can't reach Temporal. The worker and the direct
+Between the two upgrades, kworkflow can't reach Temporal. The worker and the direct
 authoring server report not ready, and event ingress answers 503. Runs stay in Temporal and
 continue when the worker reconnects. Upgrade both releases together to keep the gap short.
 
@@ -325,7 +325,7 @@ the release namespace, or create pods there, can still read the key.
 ```sh
 openssl genpkey -algorithm ed25519 -out key.pem
 openssl pkey -in key.pem -pubout -out public.pem
-kubectl -n kagent-workflows create secret generic response-signing --from-file=key.pem
+kubectl -n kworkflow create secret generic response-signing --from-file=key.pem
 ```
 
 Put the contents of `public.pem` in `responseSigning.publicKeys`, or pass it with
@@ -358,10 +358,10 @@ starts:
    template carries a checksum of the list, so the worker restarts. Wait until no worker
    without the new key takes tasks:
    - For the unversioned worker, wait until
-     `kubectl -n kagent-workflows rollout status deployment/kagent-workflows-worker` returns.
+     `kubectl -n kworkflow rollout status deployment/kworkflow-worker` returns.
    - With `worker.versioning.enabled`, the change is a new worker version, and the old
      version keeps taking tasks until the new one is current. Wait until
-     `temporal worker deployment describe --name kagent-workflows/kagent-workflows-worker`
+     `temporal worker deployment describe --name kworkflow/kworkflow-worker`
      shows the new version's build ID as current and no version ramping. With a
      `Progressive` rollout, that is after the last step reaches 100%. With `Manual`, make
      the new version current yourself, as [Upgrading](#upgrading) describes.
@@ -369,8 +369,8 @@ starts:
    server signs with the old key:
 
    ```sh
-   kubectl -n kagent-workflows rollout restart deployment/kagent-workflows-server
-   kubectl -n kagent-workflows rollout status deployment/kagent-workflows-server
+   kubectl -n kworkflow rollout restart deployment/kworkflow-server
+   kubectl -n kworkflow rollout status deployment/kworkflow-server
    ```
 
 3. Remove the old public key and upgrade.
@@ -384,15 +384,14 @@ human tasks with no key trusted.
 Temporal can't tell the worker apart from any other client it accepts. A client can poll the
 worker's task queue, run its own code for a human task, and finish the task with any
 decision. It never sends a `respond` update, so the signature check in
-[Response signing](#response-signing) never runs. In a test during the review of
-[#294](https://github.com/jayaras/kagent-workflows/pull/294), a second worker on the same
+[Response signing](#response-signing) never runs. In a test, a second worker on the same
 task queue decided 5 of 10 tasks while the real worker ran.
 
 Without [the Temporal proxy](#let-only-the-worker-poll), these clients can do it:
 
 - With Temporal TLS off, the default, any pod that can reach the frontend.
 - With [mutual TLS](#require-mutual-tls-in-temporal), any process that holds a client
-  certificate the frontend accepts. By default every kagent-workflows process presents the
+  certificate the frontend accepts. By default every kworkflow process presents the
   same one. [A client certificate per process](#a-client-certificate-per-process) gives each
   its own, but without the proxy each can still poll.
 - Anyone with write access to the namespace through Temporal's CLI, because the same
@@ -422,7 +421,7 @@ allows each certificate these calls, and answers any other call with `Permission
 | Client certificate | Calls it may make |
 |---|---|
 | The worker's: a URI SAN equal to the worker's name in [the table above](#a-client-certificate-per-process) | Any |
-| Any other from the CA | `WorkflowService` except the 19 methods in [`files/temporal-worker-methods.txt`](../charts/kagent-workflows/files/temporal-worker-methods.txt), and `grpc.health.v1.Health/Check` |
+| Any other from the CA | `WorkflowService` except the 19 methods in [`files/temporal-worker-methods.txt`](../charts/kworkflow/files/temporal-worker-methods.txt), and `grpc.health.v1.Health/Check` |
 
 The 19 methods poll for a task, answer one, heartbeat one, or complete an activity by ID.
 `OperatorService`, `AdminService` and every service Envoy doesn't know are the worker's
@@ -435,7 +434,7 @@ config the chart renders. `TestProxyWorkerMethodsMatchTheAPI` fails when `go.tem
 adds a method that polls, answers or heartbeats a task and the list lacks it.
 
 The other values under `temporal.proxy` are in the
-[chart's README](../charts/kagent-workflows/README.md). The proxy runs 2 replicas by default,
+[chart's README](../charts/kworkflow/README.md). The proxy runs 2 replicas by default,
 with a PodDisruptionBudget that keeps one up and a preference for separate nodes. Its own
 certificate comes from `tls.certManager` or from `temporal.proxy.certificateSecret`. Envoy
 rereads a renewed certificate without a restart. The proxy dials `temporal.address` over TLS
@@ -461,7 +460,7 @@ To check it, read Envoy's log. It prints each refused call with the client's URI
 method. Its counters are on its admin port, which listens only inside the pod:
 
 ```sh
-kubectl -n kagent-workflows port-forward deploy/kagent-workflows-temporal-proxy 9901 &
+kubectl -n kworkflow port-forward deploy/kworkflow-temporal-proxy 9901 &
 curl -s localhost:9901/stats | grep rbac
 ```
 
@@ -494,11 +493,11 @@ What the proxy doesn't cover:
 
 ### Limit who reaches the frontend
 
-A NetworkPolicy on Temporal's frontend admits only kagent-workflows and Temporal's own
+A NetworkPolicy on Temporal's frontend admits only kworkflow and Temporal's own
 services. This example is
 [`examples/temporal-network-policy/network-policy.yaml`](../examples/temporal-network-policy/network-policy.yaml).
 It assumes Temporal's official Helm chart, installed as release `temporal` in namespace
-`temporal` with no `nameOverride`, and kagent-workflows in namespace `kagent-workflows`.
+`temporal` with no `nameOverride`, and kworkflow in namespace `kworkflow`.
 Change the names to match your installs.
 
 ```yaml
@@ -538,10 +537,10 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: kagent-workflows
+              kubernetes.io/metadata.name: kworkflow
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: kagent-workflows
+              app.kubernetes.io/name: kworkflow
       ports:
         - port: rpc
     - ports:
@@ -585,17 +584,17 @@ spec:
 ```
 
 **With the proxy on**, admit only its pods to the frontend. Add
-`app.kubernetes.io/component: temporal-proxy` to the kagent-workflows rule's
+`app.kubernetes.io/component: temporal-proxy` to the kworkflow rule's
 `podSelector.matchLabels`:
 
 ```yaml
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: kagent-workflows
+              kubernetes.io/metadata.name: kworkflow
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: kagent-workflows
+              app.kubernetes.io/name: kworkflow
               app.kubernetes.io/component: temporal-proxy
       ports:
         - port: rpc
@@ -614,22 +613,22 @@ Each rule admits one group of clients:
   Add a rule for the ingress controller's namespace.
 - The web UI and admin-tools reach only the gRPC port. Remove them from the list to keep
   them out. Read [Restrict the UI and CLI](#restrict-the-ui-and-cli) before you keep them.
-- kagent-workflows pods in their own namespace reach only the gRPC port. Every pod the chart
-  runs carries `app.kubernetes.io/name: kagent-workflows`. A pod with that label in another
+- kworkflow pods in their own namespace reach only the gRPC port. Every pod the chart
+  runs carries `app.kubernetes.io/name: kworkflow`. A pod with that label in another
   namespace gets nothing.
 - Anything may scrape the metrics port. Narrow it to your Prometheus namespace if you like.
 
 The second policy covers the internal-frontend, which the chart runs when
 `server.internal-frontend.enabled` is set. The internal-frontend gives admin access to
 anything that reaches it, so the policy admits only Temporal's servers and admin-tools.
-kagent-workflows never needs the internal-frontend.
+kworkflow never needs the internal-frontend.
 With the internal-frontend off, the policy selects no pods.
 
 With `worker.versioning.enabled` and the proxy off, the Temporal Worker Controller connects
-to the frontend as well. Add a rule for its namespace. A second kagent-workflows release in another namespace,
+to the frontend as well. Add a rule for its namespace. A second kworkflow release in another namespace,
 such as GitOps authoring in
 [Running both modes](agent-authored-workflows.md#running-both-modes), connects too, to read
-runs for `listRuns`. Add a rule for each namespace that runs a kagent-workflows release.
+runs for `listRuns`. Add a rule for each namespace that runs a kworkflow release.
 
 **Your CNI must enforce NetworkPolicy.** Flannel alone doesn't. k3s does, with its built-in
 policy controller, unless the server runs with `--disable-network-policy`.
@@ -644,12 +643,12 @@ which connects once, fails under the policy for the same reason.
 Temporal's chart 1.8.0 (server 1.32.2) with the internal-frontend on. Before the policy,
 every test pod reached both frontends. After it:
 
-- A pod labelled `app.kubernetes.io/name: kagent-workflows` in namespace
-  `kagent-workflows` ran `temporal operator namespace list` against the frontend, and ran a
+- A pod labelled `app.kubernetes.io/name: kworkflow` in namespace
+  `kworkflow` ran `temporal operator namespace list` against the frontend, and ran a
   worker that completed a workflow with one activity. It couldn't reach the
   internal-frontend.
-- An unlabelled pod in `kagent-workflows`, an unlabelled pod in another namespace, and a pod
-  in another namespace with the kagent-workflows label all got `connection refused` from
+- An unlabelled pod in `kworkflow`, an unlabelled pod in another namespace, and a pod
+  in another namespace with the kworkflow label all got `connection refused` from
   both frontends. A worker in that other namespace couldn't connect.
 - Every Temporal pod stayed ready, admin-tools reported `SERVING` through the
   internal-frontend, a schedule ran its actions through Temporal's own worker service, and
@@ -669,7 +668,7 @@ poll. Three more ways get past it:
   example with Pod Security Admission `baseline` or `restricted` on namespaces that don't
   need it.
 - A pod's labels are what the policy trusts. Anyone who can create pods in
-  `kagent-workflows` can add the `app.kubernetes.io/name: kagent-workflows` label and be
+  `kworkflow` can add the `app.kubernetes.io/name: kworkflow` label and be
   admitted. A test confirmed this. The policy admits a pod in Temporal's namespace with a
   server component label the same way. That comes from reading the policy, not from a test.
   So the right to create pods in either namespace is access to the frontend.
@@ -680,10 +679,10 @@ Make the frontend require client certificates, as
 [Require mutual TLS in Temporal](#require-mutual-tls-in-temporal) describes. Then a pod
 needs a certificate as well as a network path.
 
-Keep the client certificate's Secret readable only by kagent-workflows. A pod that mounts a
+Keep the client certificate's Secret readable only by kworkflow. A pod that mounts a
 Secret needs no RBAC to read it, so the limit is who may `get` Secrets, create pods, or
 `exec` into pods in the release namespace. Grant those to no one who shouldn't act as
-kagent-workflows. Anyone who may create a cert-manager `Certificate` that the CA's issuer
+kworkflow. Anyone who may create a cert-manager `Certificate` that the CA's issuer
 signs can get a certificate of their own, so limit that too. A `ClusterIssuer` signs for
 every namespace.
 
@@ -711,7 +710,7 @@ certificate for the CLI only to people who may act as anyone.
 
 Temporal's stock authorizer and JWT claim mapper narrow the clients that can poll to holders
 of a Writer credential. They don't separate polling from updates. The
-[findings in #295](https://github.com/jayaras/kagent-workflows/issues/295) are from
+findings below come from
 Temporal's server source:
 
 - The authorizer maps every call to the Reader, Writer or Admin role. Polling, completing a
@@ -724,8 +723,7 @@ Temporal's server source:
   ServiceAccount tokens have none, so you need an issuer that adds it or your own claim
   mapper.
 - Calls from Temporal's own services to the frontend carry no token, so with the authorizer
-  on they need the internal-frontend.
-  [#295](https://github.com/jayaras/kagent-workflows/issues/295) found this for history's
+  on they need the internal-frontend. This holds for history's
   Nexus calls. Keep the internal-frontend's NetworkPolicy, because the internal-frontend
   gives admin access to anything that reaches it.
 
@@ -740,7 +738,7 @@ key, so it could forge an answer through `respond` anyway.
 
 The proxy matches the gRPC method alone. Matching the task queue wouldn't help, because a
 task token isn't signed, and any client allowed to answer tasks can answer any task in the
-namespace ([#295](https://github.com/jayaras/kagent-workflows/issues/295)).
+namespace.
 
 ## Sizing the worker
 
@@ -838,10 +836,10 @@ Conventional Commits on `main`. It keeps a release PR open with the next version
 `CHANGELOG.md` entry, and the chart's `version` and `appVersion`. Before 1.0.0, a `feat` or a
 breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
 release PR tags `v<version>`, creates a GitHub Release, and publishes the image
-`ghcr.io/jayaras/kagent-workflows:<version>` and the chart at `<version>`, which installs
+`ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart at `<version>`, which installs
 that image. It also publishes the
 [agentevals regression example](../examples/agentevals-regression/README.md)'s scorer image,
-`ghcr.io/jayaras/kagent-workflows/agentevals-scorer:<version>`. The release PR sets the
+`ghcr.io/kworkflow-dev/kworkflow/agentevals-scorer:<version>`. The release PR sets the
 image tag in the example's `scorer.yaml` to that version.
 
 Every push to `main` also publishes the tags `sha-<commit>` and `main` of both images, and
@@ -850,8 +848,8 @@ time, so Renovate can't tell which is newer.
 
 ## Give an agent a skill
 
-CI publishes each skill in `skills/` as an OCI image, `ghcr.io/jayaras/skills/<skill>`.
-An agent that writes Workflows in the cluster can load the `kagent-workflows` skill from it.
+CI publishes each skill in `skills/` as an OCI image, `ghcr.io/kworkflow-dev/skills/<skill>`.
+An agent that writes Workflows in the cluster can load the `kworkflow` skill from it.
 kagent accepts only an image pinned by digest. Find the digest in the summary of the
 latest [Skill images](../.github/workflows/skills.yaml) run on `main`, or build the
 images locally as [CONTRIBUTING.md](../CONTRIBUTING.md#skill-images) shows. Each image
@@ -865,15 +863,15 @@ metadata:
   namespace: kagent
 spec:
   skills:
-    - name: kagent-workflows
+    - name: kworkflow
       source:
-        oci: ghcr.io/jayaras/skills/kagent-workflows@sha256:<digest>
+        oci: ghcr.io/kworkflow-dev/skills/kworkflow@sha256:<digest>
 ```
 
 A skill change publishes a new digest. The agent keeps the old skill until you update the
-digest in its AgentTemplate, and only new sessions use the new one. Issue
-[#239](https://github.com/jayaras/kagent-workflows/issues/239) tracks serving the skill
-from the authoring server instead, so its version always matches the compiler.
+digest in its AgentTemplate, and only new sessions use the new one. Serving the skill from
+the authoring server instead, so its version always matches the compiler, is on the
+[roadmap](../ROADMAP.md).
 
 ## Upgrading
 
@@ -938,7 +936,7 @@ both pods take tasks, so only the patch rule protects open runs.
 The chart then renders a `WorkerDeployment` and a `Connection` (`temporal.io/v1alpha1`) for
 the worker in place of its Deployment. The server, controller and authoring server don't
 change, because they only start, signal and query workflows. Run the `temporal` commands
-below with `--address` set to `temporal.address` and `--namespace kagent-workflows`, and
+below with `--address` set to `temporal.address` and `--namespace kworkflow`, and
 with [Temporal TLS](#temporal-tls) on, with the CLI's `--tls-*` options.
 
 - **Prerequisites.** Install the controller's two charts,
@@ -1124,7 +1122,7 @@ logs that approvals may stay open, terminate them yourself, with the same reason
 `listMine` asks the agent to apply them again:
 
 ```sh
-temporal workflow terminate --namespace kagent-workflows \
+temporal workflow terminate --namespace kworkflow \
   --query "TaskQueue = 'kagent-workflows-authoring' AND ExecutionStatus = 'Running'" \
   --reason "approvals moved to the worker"
 ```
@@ -1137,7 +1135,7 @@ worker can't run them, and the old authoring server doesn't poll the worker's qu
 them, and have each agent apply again:
 
 ```sh
-temporal workflow terminate --namespace kagent-workflows \
+temporal workflow terminate --namespace kworkflow \
   --query "WorkflowType IN ('TriggerApproval_v1','ToolApproval_v1') AND ExecutionStatus = 'Running'" \
   --reason "rolled back"
 ```
@@ -1196,11 +1194,11 @@ sum by (workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_o
 ```
 
 The chart's alerts are in
-[`files/alerts.yaml`](../charts/kagent-workflows/files/alerts.yaml). A task closes a few
+[`files/alerts.yaml`](../charts/kworkflow/files/alerts.yaml). A task closes a few
 seconds after its deadline, once the worker has handled the timer and written the audit line.
-So `KagentWorkflowsHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` holds for
-10 minutes. `KagentWorkflowsEventWaitsOverdue` does the same for `kw_event_waits_overdue`.
-`KagentWorkflowsLaneEventAbandoned` fires when a concurrency lane drops an event because
+So `KworkflowHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` holds for
+10 minutes. `KworkflowEventWaitsOverdue` does the same for `kw_event_waits_overdue`.
+`KworkflowLaneEventAbandoned` fires when a concurrency lane drops an event because
 no start of its run landed in a day, so the event never ran.
 
 ### Many triggers on one source
@@ -1299,7 +1297,7 @@ events, because it continued as new at about 5 MB. When each run carried its own
 event, the small-field events terminated it in every try at 32 and above. Temporal terminates the
 lane as `temporal workflow terminate` would. The lane loses the run it had queued, and the key's
 next event opens a new lane whose run can overlap the old one.
-[#361](https://github.com/jayaras/kagent-workflows/issues/361) tracks the fix, smaller lane
+[#12](https://github.com/kworkflow-dev/kworkflow/issues/12) tracks the fix, smaller lane
 signals that carry a reference instead of the whole run.
 
 The lane decodes every waiting signal in one workflow task. The worker's data converter
@@ -1354,7 +1352,7 @@ Watch `kw_events_total{outcome="unavailable"}`, and `kw_event_accept_seconds` as
 
 ### The gateway dashboard
 
-With `dashboards.enabled`, the chart also ships "kagent-workflows / Gateway". Its
+With `dashboards.enabled`, the chart also ships "kworkflow / Gateway". Its
 EventSource variable filters the panels that carry a source. It shows:
 
 - Events by source and outcome, and the 503s and 4xx answers among them. Posts that failed
@@ -1369,30 +1367,30 @@ EventSource variable filters the panels that carry a source. It shows:
   and the gateway's warnings and errors.
 
 The Temporal panels use the Temporal SDK's series, which an SDK upgrade can rename. Like
-the Operations dashboard, they select Temporal namespace `kagent-workflows`, the
+the Operations dashboard, they select Temporal namespace `kworkflow`, the
 `--temporal-namespace` default that the chart keeps. The consumer panel needs Loki, because
 the consumers have no metrics of their own.
 
 ### Route alerts and task notices
 
-kagent-workflows produces two kinds of message for two audiences:
+kworkflow produces two kinds of message for two audiences:
 
 | Message | From | For |
 |---|---|---|
 | Operator alerts | Alertmanager, from the chart's alert rules | Whoever runs the platform |
 | Human task notices | The worker, once per new human task | The task's assignees |
 
-Two of the chart's alerts are `critical`. `KagentWorkflowsSessionLocked` fires when a kagent
-session is stuck and an answer can't reach it. `KagentWorkflowsGatewayUnavailable` fires
+Two of the chart's alerts are `critical`. `KworkflowSessionLocked` fires when a kagent
+session is stuck and an answer can't reach it. `KworkflowGatewayUnavailable` fires
 when the gateway refuses events. The rest are `warning`. Alertmanager routes them with its
 built-in receivers, such as email, Slack, Discord, Telegram and Pushover, or with its
 generic `webhook` receiver and a small bridge. One common split sends `critical` to a phone
 push that can wake someone, and `warning` to a chat channel or a daily email.
 
-Alertmanager's `webhook` receiver can also post to kagent-workflows itself. An
+Alertmanager's `webhook` receiver can also post to kworkflow itself. An
 `EventSource` with the `alertmanager` profile accepts its notifications, and a
 `WorkflowTrigger` on that source can start a run per alert group. See
-[the alertmanager profile](../skills/kagent-workflows/references/events.md#webhook-profile-alertmanager)
+[the alertmanager profile](../skills/kworkflow/references/events.md#webhook-profile-alertmanager)
 and [`examples/ops-triage`](../examples/ops-triage/README.md).
 
 Add a dead man's switch. If the cluster, Prometheus or Alertmanager is down, nothing
@@ -1426,16 +1424,16 @@ and the event ID. The IDs of its steps and human tasks extend it, as in
 as in `.../s/reviews/3/s/analyze/a1`. In Loki:
 
 ```logql
-{app="kagent-workflows"} | json | WorkflowID=~"run/team-a/review/<hash>.*"   # one run
-{app="kagent-workflows"} | json | WorkflowID=~"run/.*/s/reviews/3/.*"          # one forEach item
-{app="kagent-workflows"} | json | run=~"run/team-a/review/.*"                  # events forwarded to a trigger's runs
+{app="kworkflow"} | json | WorkflowID=~"run/team-a/review/<hash>.*"   # one run
+{app="kworkflow"} | json | WorkflowID=~"run/.*/s/reviews/3/.*"          # one forEach item
+{app="kworkflow"} | json | run=~"run/team-a/review/.*"                  # events forwarded to a trigger's runs
 ```
 
 ## Traces
 
 Every process exports spans over OTLP gRPC when `OTEL_EXPORTER_OTLP_ENDPOINT` or
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set, and makes no connection otherwise. The other
-standard `OTEL_*` variables apply. The service name is `kagent-workflows-<component>` unless
+standard `OTEL_*` variables apply. The service name is `kworkflow-<component>` unless
 `OTEL_SERVICE_NAME` is set. The chart sets the endpoint from its `otlpEndpoint` value, empty
 by default.
 
@@ -1505,7 +1503,7 @@ scores one agent step against a golden EvalSet on a schedule.
 
 The diagram follows one agent step's spans to a Collector at `otlpEndpoint`. The box
 marked `examples/agentevals-regression` is that example's wiring, and the chart installs
-none of it. The example's Collector drops kagent-workflows' own spans before agentevals and
+none of it. The example's Collector drops kworkflow' own spans before agentevals and
 sends Loki only agentevals' scores.
 
 ```mermaid
@@ -1545,13 +1543,13 @@ Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
 ## Diagnose a failed run
 
 You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`. A
-`KagentWorkflowsRunsFailing` alert names the workflow, and the dashboard's "Warnings and
+`KworkflowRunsFailing` alert names the workflow, and the dashboard's "Warnings and
 errors" panel shows the failing lines. Two lookups explain the failure without Temporal's UI.
 
 In Loki, this query returns the run's `run failed` line and the failed activities under it:
 
 ```logql
-{app="kagent-workflows"} | json | WorkflowID=~"run/team-a/review/<hash>.*" | level=~"WARN|ERROR"
+{app="kworkflow"} | json | WorkflowID=~"run/team-a/review/<hash>.*" | level=~"WARN|ERROR"
 ```
 
 The worker logs `run failed` once, at ERROR, with the run's own `WorkflowID`. Its `error`
@@ -1698,7 +1696,7 @@ pod wrote, and an activity that gets one fails.
    key. Each key is 32 random bytes in base64 under its key ID:
 
    ```sh
-   kubectl -n kagent-workflows create secret generic payload-keys \
+   kubectl -n kworkflow create secret generic payload-keys \
      --from-literal=k2026-11="$(openssl rand -base64 32)"
    ```
 
@@ -1712,9 +1710,9 @@ pod wrote, and an activity that gets one fails.
    reads them only at start.
 
    ```sh
-   kubectl -n kagent-workflows patch secret payload-keys \
+   kubectl -n kworkflow patch secret payload-keys \
      -p '{"stringData":{"current":"k2026-11"}}'
-   kubectl -n kagent-workflows rollout restart deployment -l app.kubernetes.io/name=kagent-workflows
+   kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow
    ```
 
 **Versioned worker.** With `worker.versioning.enabled`, the Worker Controller creates the
@@ -1725,7 +1723,7 @@ Deployment recreates its pods, and each new pod reads the ring at start. This ha
 tried against the Worker Controller.
 
 ```sh
-kubectl -n kagent-workflows delete pod -l app.kubernetes.io/name=kagent-workflows,app.kubernetes.io/component=worker
+kubectl -n kworkflow delete pod -l app.kubernetes.io/name=kworkflow,app.kubernetes.io/component=worker
 ```
 
 Without the chart, give every process that talks to Temporal the same directory:
@@ -1759,7 +1757,7 @@ A process encrypts with the new key only after every process can decrypt it, so 
 takes two restarts:
 
 1. Add the new key to the Secret and leave `current` as it is. Restart every Deployment:
-   `kubectl -n kagent-workflows rollout restart deployment -l app.kubernetes.io/name=kagent-workflows`.
+   `kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow`.
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it
@@ -1801,7 +1799,7 @@ Temporal's CLI decodes through the endpoint with an inbox token:
 
 ```sh
 temporal workflow show --workflow-id <id> \
-  --codec-endpoint https://kagent-workflows.example.com/codec \
+  --codec-endpoint https://kworkflow.example.com/codec \
   --codec-auth "Bearer <inbox token>"
 ```
 
@@ -1812,7 +1810,7 @@ For Temporal's UI, set `server.codecCORSOrigin` to the UI's origin, such as
 `https://temporal.example.com`, and give the UI these settings:
 
 ```sh
-TEMPORAL_CODEC_ENDPOINT=https://kagent-workflows.example.com/codec
+TEMPORAL_CODEC_ENDPOINT=https://kworkflow.example.com/codec
 TEMPORAL_CODEC_PASS_ACCESS_TOKEN=true
 ```
 
@@ -1859,7 +1857,7 @@ reported steps after them.
 Each attempt logs a worker WARN line, `session is locked, answer not delivered yet`, with the
 kagent `task` and `session` IDs, and counts in
 `kw_kagent_calls_total{method="SendAnswer",reason="SESSION_LOCKED"}`. The chart's
-`KagentWorkflowsSessionLocked` alert fires on that counter. Cancelling a locked task hangs
+`KworkflowSessionLocked` alert fires on that counter. Cancelling a locked task hangs
 upstream, so the engine caps each cancel attempt at 30 seconds.
 
 As of 2026-11-19 no kagent release fixes the lock. The fix,
@@ -1888,7 +1886,7 @@ Each component takes the flags below, and reads each flag's environment variable
 flag is not on the command line. `TEMPORAL_API_KEY`, `TEMPORAL_DEPLOYMENT_NAME`,
 `TEMPORAL_WORKER_BUILD_ID` and the `OTEL_*` and `AWS_*` variables have no flag. A test
 generates the table from the code. After you change a flag, run
-`go test ./cmd/kagent-workflows -run TestFlagTable -update`.
+`go test ./cmd/kworkflow -run TestFlagTable -update`.
 
 <!-- flags:begin -->
 | Flag | Environment variable | Default | Components | Description |
@@ -1902,7 +1900,7 @@ generates the table from the code. After you change a flag, run
 | `--codec-access` | `CODEC_ACCESS` |  | server | Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one |
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |
-| `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kagent-workflows` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
+| `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
 | `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | all | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
 | `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | all | Address the bucket by path, as self-hosted stores such as MinIO need |
 | `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | all | Size in bytes from which a payload goes to the bucket |
@@ -1942,7 +1940,7 @@ generates the table from the code. After you change a flag, run
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |
 | `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | all | Temporal frontend address |
-| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kagent-workflows` | all | Temporal namespace |
+| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | all | Temporal namespace |
 | `--temporal-tls` | `TEMPORAL_TLS` | `false` | all | Connect to Temporal over TLS, trusting the system roots. Any other --temporal-tls-* flag, or TEMPORAL_API_KEY, turns TLS on as well |
 | `--temporal-tls-ca-path` | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | all | PEM file of the CA that signed Temporal's certificate, trusted in place of the system roots |
 | `--temporal-tls-cert-path` | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | all | PEM client certificate for mutual TLS. It and the key are read again at each new connection, so a rotated pair takes effect without a restart |

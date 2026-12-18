@@ -9,7 +9,7 @@ it is charged for its work, so that the cost limit of 1,000,000 units stops an e
 before it runs for long.
 
 This document is for contributors. The authoring reference, with the functions a workflow
-can use and what each costs, is the [Expressions](../skills/kagent-workflows/SKILL.md#expressions)
+can use and what each costs, is the [Expressions](../skills/kworkflow/SKILL.md#expressions)
 section of the skill. [Known gaps](cel-known-gaps.md) lists what the bounds still miss.
 
 ## How an expression is bounded

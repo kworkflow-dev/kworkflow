@@ -9,9 +9,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/jayaras/kagent-workflows/api/v1alpha1"
-	"github.com/jayaras/kagent-workflows/internal/ids"
-	"github.com/jayaras/kagent-workflows/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 func valid() *v1alpha1.Workflow {
@@ -420,7 +420,7 @@ func TestCompileWaitEvent(t *testing.T) {
 	wf.Spec.Steps = append(wf.Spec.Steps,
 		waitStep("early", "${{ input.repo + '@' + run.workflow }}"),
 		late,
-		waitStep("literal", "jayaras/kagent-workflows@abc"),
+		waitStep("literal", "kworkflow-dev/kworkflow@abc"),
 	)
 	def, err := Compile(wf, 0)
 	if err != nil {

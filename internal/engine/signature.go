@@ -33,7 +33,8 @@ func (k ResponseKeys) Verify(task workflow.Execution, r Response) bool {
 }
 
 // signed is what a signature covers: the task's workflow and run IDs and every field of
-// the response but the signature.
+// the response but the signature. The prefix keeps the name earlier releases used, so a
+// worker accepts what an older inbox signed (TestAResponseTheLastReleaseSignedVerifies).
 func signed(task workflow.Execution, r Response) []byte {
 	r.Signature = nil
 	body, _ := json.Marshal(struct {

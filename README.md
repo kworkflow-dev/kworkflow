@@ -1,4 +1,4 @@
-# kagent-workflows
+# kworkflow
 
 Multi-step workflows for [kagent](https://github.com/kagent-dev/kagent), declared as
 Kubernetes resources and run by Temporal. A workflow starts from an event or a schedule,
@@ -33,14 +33,14 @@ The chart needs Temporal, kagent, a Secret with the inbox tokens, and the key th
 signs answers with:
 
 ```sh
-kubectl create namespace kagent-workflows
-kubectl -n kagent-workflows create secret generic inbox-tokens \
+kubectl create namespace kworkflow
+kubectl -n kworkflow create secret generic inbox-tokens \
   --from-literal=tokens.json='{"<token>": {"user": "alice", "groups": ["reviewers"]}}'
 openssl genpkey -algorithm ed25519 -out key.pem
 openssl pkey -in key.pem -pubout -out public.pem
-kubectl -n kagent-workflows create secret generic response-signing --from-file=key.pem
-helm install kagent-workflows oci://ghcr.io/jayaras/charts/kagent-workflows \
-  --version <version> -n kagent-workflows --set-file 'responseSigning.publicKeys[0]=public.pem'
+kubectl -n kworkflow create secret generic response-signing --from-file=key.pem
+helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow \
+  --version <version> -n kworkflow --set-file 'responseSigning.publicKeys[0]=public.pem'
 ```
 
 Read [Deploying](docs/operations.md#deploying) first. kagent needs ServiceAccount auth, the
@@ -59,14 +59,16 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, the inbox list |
 | [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
-| [`charts/kagent-workflows/README.md`](charts/kagent-workflows/README.md) | Every chart value, generated from `values.yaml` |
+| [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps |
-| [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kagent-workflows compares with Argo Workflows, when to pick each, and how to use both |
+| [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
-| [`skills/kagent-workflows`](skills/kagent-workflows/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |
+| [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |
 | [`skills/review-rules`](skills/review-rules/SKILL.md) | The checklist a pull request reviewer agent judges a diff against, adapted from pstack's unslop and deslop rules |
 | [`test/e2e/README.md`](test/e2e/README.md) | The end-to-end suites and how to run them |
+| [`ROADMAP.md`](ROADMAP.md) | Ideas nobody has scheduled yet |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |
 | [`docs/`](docs/) | Designs for `waitEvent`, fan-out and Slack identity, and the guide to GitHub access |
 
 ## Development

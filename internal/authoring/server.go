@@ -15,13 +15,13 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jayaras/kagent-workflows/internal/ir"
-	"github.com/jayaras/kagent-workflows/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 var errNoAgent = errors.New("no authenticated agent")
 
-var calls, _ = metrics.Provider().Meter("kagent-workflows").Int64Counter("kw_authoring_calls_total", metric.WithDescription("Authoring tool calls by outcome."))
+var calls, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_authoring_calls_total", metric.WithDescription("Authoring tool calls by outcome."))
 
 // Server serves the authoring tools to agents in one mode. land and landTool are that mode's
 // only landing tools, applyWorkflow and applyTool or proposeWorkflow and proposeTool, as
@@ -82,7 +82,7 @@ type Mine struct {
 
 // Handler serves the tools over streamable HTTP, behind bearer authentication.
 func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "kagent-workflows-authoring"}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "kworkflow-authoring"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{Name: "compileWorkflow", Description: "Compile a Workflow and its WorkflowTrigger without applying them. Returns the digest, or the errors to fix."}, tool(s, "compileWorkflow", s.compile))
 	mcp.AddTool(srv, s.land, tool(s, s.land.Name, s.submit))
 	mcp.AddTool(srv, &mcp.Tool{Name: "listMine", Description: "List the workflows and tools you authored and where each one stands."}, tool(s, "listMine", s.listMine))

@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Generate the kworkflow Grafana dashboards as JSON.
+
+Usage, from charts/kworkflow: python3 dashboards/generate.py dashboards
+Writes kworkflow-operations.json, kworkflow-workflows.json and
+kworkflow-gateway.json. CI regenerates them and fails on a diff. A stand-in for
+grafana-foundation-sdk.
+"""
+import json
+import sys
+
+PROM = {"type": "prometheus", "uid": "${datasource}"}
+LOKI = {"type": "loki", "uid": "${loki}"}
+JOB = 'job="kworkflow"'
+QUEUE = 'exported_namespace="kworkflow", taskqueue="kagent_workflows"'
+# The Temporal namespace, which the chart leaves at the flag's default. honorLabels keeps it
+# in place of the pod's namespace on temporal_ series.
+TEMPORAL = 'namespace="kworkflow"'
+
+
+def target(expr, legend="", ds=PROM, instant=False, ref="A"):
+    t = {"datasource": ds, "expr": expr, "refId": ref}
+    if legend:
+        t["legendFormat"] = legend
+    if instant:
+        t["instant"] = True
+        t["range"] = False
+    return t
+
+
+def panel(kind, title, x, y, w, h, targets, unit=None, desc=None, **extra):
+    p = {
+        "type": kind,
+        "title": title,
+        "gridPos": {"x": x, "y": y, "w": w, "h": h},
+        "datasource": targets[0]["datasource"],
+        "targets": targets,
+    }
+    if desc:
+        p["description"] = desc
+    if unit:
+        p["fieldConfig"] = {"defaults": {"unit": unit}, "overrides": []}
+    p.update(extra)
+    return p
+
+
+def stat(title, x, y, expr, unit=None, desc=None):
+    return panel("stat", title, x, y, 6, 4, [target(expr, instant=True)], unit, desc,
+                 options={"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"})
+
+
+def series(title, x, y, w, h, targets, unit=None, desc=None):
+    return panel("timeseries", title, x, y, w, h, targets, unit, desc)
+
+
+def table(title, x, y, w, h, expr, desc=None):
+    return panel("table", title, x, y, w, h, [target(expr, instant=True)], None, desc,
+                 transformations=[{"id": "labelsToFields", "options": {"mode": "columns"}},
+                                  {"id": "organize", "options": {"excludeByName": {"Time": True}}}])
+
+
+def logs(title, x, y, w, h, expr, desc=None):
+    return panel("logs", title, x, y, w, h, [target(expr, ds=LOKI)], None, desc,
+                 options={"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending"})
+
+
+def row(title, y):
+    return {"type": "row", "title": title, "gridPos": {"x": 0, "y": y, "w": 24, "h": 1}, "collapsed": False, "panels": []}
+
+
+def datasource_var(name, label, kind):
+    return {
+        "name": name,
+        "label": label,
+        "type": "datasource",
+        "query": kind,
+        "current": {"text": "default", "value": "default"},
+    }
+
+
+# The Kubernetes namespace of the install, for the Loki selectors.
+namespace_var = {
+    "name": "namespace",
+    "type": "query",
+    "datasource": PROM,
+    "query": {"query": f"label_values(up{{{JOB}}}, namespace)", "refId": "namespace"},
+    "definition": f"label_values(up{{{JOB}}}, namespace)",
+    "hide": 2,
+    "refresh": 1,
+}
+
+
+def dashboard(uid, title, panels, variables=()):
+    return {
+        "uid": uid,
+        "title": title,
+        "tags": ["kworkflow"],
+        "timezone": "browser",
+        "schemaVersion": 39,
+        "time": {"from": "now-24h", "to": "now"},
+        "refresh": "1m",
+        "templating": {"list": [
+            datasource_var("datasource", "Prometheus", "prometheus"),
+            datasource_var("loki", "Loki", "loki"),
+            namespace_var,
+            *variables,
+        ]},
+        "links": [{"type": "dashboards", "title": "kworkflow", "tags": ["kworkflow"], "asDropdown": True,
+                   "keepTime": True, "includeVars": True}],
+        "panels": panels,
+    }
+
+
+operations = dashboard("kw-operations", "kworkflow / Operations", [
+    stat("Processes up", 0, 0, f"sum(up{{{JOB}}})", desc="Controller, worker and server pods answering scrapes. Expect one per pod."),
+    stat("Human tasks open", 6, 0, "max(kw_human_tasks_open)"),
+    stat("Oldest queued task", 12, 0, f"max(approximate_backlog_age_seconds{{{QUEUE}}})", "s",
+         "Age of the oldest task waiting for the worker. Above a minute means the worker is down or stuck."),
+    stat("Locked-session refusals (1h)", 18, 0, 'sum(increase(kw_kagent_calls_total{reason="SESSION_LOCKED"}[1h])) or vector(0)',
+         desc="kagent #3312: answers refused because a failed suspend locked the session."),
+    series("Events by outcome", 0, 4, 12, 8,
+           [target("sum by (outcome) (rate(kw_events_total[5m]))", "{{outcome}}")], "reqps"),
+    series("Event accept latency", 12, 4, 12, 8, [
+        target("histogram_quantile(0.5, sum by (le) (rate(kw_event_accept_seconds_bucket[5m])))", "p50"),
+        target("histogram_quantile(0.95, sum by (le) (rate(kw_event_accept_seconds_bucket[5m])))", "p95", ref="B"),
+    ], "s", "From request start until the durable start returns."),
+    series("kagent calls", 0, 12, 12, 8,
+           [target("sum by (method, reason) (rate(kw_kagent_calls_total[5m]))", "{{method}} {{reason}}")], "reqps"),
+    series("Task queue backlog age", 12, 12, 12, 8,
+           [target(f"max by (task_type) (approximate_backlog_age_seconds{{{QUEUE}}})", "{{task_type}}")], "s"),
+    series("Workflow task latency p95", 0, 20, 12, 8, [target(
+        f'histogram_quantile(0.95, sum by (le, workflow_type) (rate(temporal_workflow_task_execution_latency_seconds_bucket{{{TEMPORAL}}}[5m])))',
+        "{{workflow_type}}")], "s"),
+    series("Inbox responses", 12, 20, 12, 8,
+           [target("sum by (outcome) (rate(kw_inbox_responses_total[5m]))", "{{outcome}}")], "reqps"),
+    series("Event waits", 0, 28, 12, 8, [
+        target("max(kw_event_waits_open)", "open"),
+        target("max(kw_event_waits_overdue)", "overdue", ref="B"),
+    ], desc="Runs waiting in a waitEvent step, and those past their timeout. Overdue above zero means the worker is down or stuck."),
+    series("Correlated events by outcome", 12, 28, 12, 8,
+           [target("sum by (outcome) (rate(kw_correlated_events_total[5m]))", "{{outcome}}")], "reqps",
+           "What mailboxes did with events. dropped means a full mailbox lost a buffered event."),
+    logs("Warnings and errors", 0, 36, 24, 10,
+         '{namespace="$namespace"} | json | level=~"WARN|ERROR"'),
+])
+
+workflow_var = {
+    "name": "workflow",
+    "label": "Workflow",
+    "type": "query",
+    "datasource": PROM,
+    "query": {"query": "label_values(kw_runs_total, workflow)", "refId": "workflow"},
+    "definition": "label_values(kw_runs_total, workflow)",
+    "includeAll": True,
+    "multi": True,
+    "allValue": ".*",
+    "current": {"text": "All", "value": "$__all"},
+    "refresh": 2,
+}
+
+W = 'workflow=~"$workflow"'
+workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
+    stat("Runs completed (24h)", 0, 0, f'sum(increase(kw_runs_total{{{W}, status="completed"}}[24h])) or vector(0)'),
+    stat("Runs failed (24h)", 6, 0, f'sum(increase(kw_runs_total{{{W}, status="failed"}}[24h])) or vector(0)'),
+    stat("Human tasks open", 12, 0, "max(kw_human_tasks_open)"),
+    stat("Human tasks timed out (24h)", 18, 0, f'sum(increase(kw_human_tasks_total{{{W}, decision="timed_out"}}[24h])) or vector(0)'),
+    series("Runs", 0, 4, 12, 8,
+           [target(f"sum by (workflow, status) (increase(kw_runs_total{{{W}}}[1h]))", "{{workflow}} {{status}}")],
+           desc="Runs that ended, per hour."),
+    series("Steps", 12, 4, 12, 8,
+           [target(f"sum by (workflow, step, status) (increase(kw_steps_total{{{W}}}[1h]))", "{{workflow}}/{{step}} {{status}}")],
+           desc="Steps that ended, per hour."),
+    table("Steps by outcome (24h)", 0, 12, 12, 8,
+          f"sum by (workflow, step, kind, status) (increase(kw_steps_total{{{W}}}[24h]))"),
+    table("Human decisions (24h)", 12, 12, 12, 8,
+          f"sum by (workflow, step, kind, decision) (increase(kw_human_tasks_total{{{W}}}[24h]))"),
+    logs("Decisions (audit)", 0, 20, 24, 10,
+         '{namespace="$namespace", container="worker"} | json | audit="true" | line_format "{{.workflow}}/{{.step}} {{.kind}} by {{.responder}} approved={{.approved}} timedOut={{.timedOut}}"',
+         "Who decided what. The audit line is the record of human decisions."),
+    series("Concurrency lanes", 0, 30, 24, 8,
+           [target("sum by (namespace, group, outcome) (increase(kw_lane_events_total[1h]))", "{{namespace}}/{{group}} {{outcome}}")],
+           desc="What lanes did with keyed events, per hour. abandoned is an event whose run never started after a day of tries."),
+], [workflow_var])
+
+source_var = {
+    "name": "source",
+    "label": "EventSource",
+    "type": "query",
+    "datasource": PROM,
+    "query": {"query": "label_values(kw_events_total, source)", "refId": "source"},
+    "definition": "label_values(kw_events_total, source)",
+    "regex": ".+",
+    "includeAll": True,
+    "multi": True,
+    "allValue": ".*",
+    "current": {"text": "All", "value": "$__all"},
+    "refresh": 2,
+}
+
+S = 'source=~"$source"'
+DISPATCH = f'{TEMPORAL}, workflow_type=~"EventDispatch_v[12]"'
+START = f'operation="StartWorkflowExecution", {DISPATCH}'
+RUN_START = f'{TEMPORAL}, operation="StartWorkflowExecution", workflow_type="WorkflowRun_v1"'
+SERVER_LOGS = '{namespace="$namespace", container="server"} | json'
+gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
+    row("Traffic", 0),
+    stat("Events accepted (1h)", 0, 1, f'sum(increase(kw_events_total{{{S}, outcome="accepted"}}[1h])) or vector(0)'),
+    stat("Events answered 503 (1h)", 6, 1, f'sum(increase(kw_events_total{{{S}, outcome="unavailable"}}[1h])) or vector(0)',
+         desc="Senders that don't retry lost these events. KworkflowGatewayUnavailable fires on any."),
+    stat("Events rejected (1h)", 12, 1, f'sum(increase(kw_events_total{{{S}, outcome="rejected"}}[1h])) or vector(0)',
+         desc="Senders got a 4xx: a bad signature or token, a caller not allowed, a body too large or malformed, or an unknown source. With EventSource set to All, this includes posts to no known source."),
+    stat("Posts to no known source (1h)", 18, 1, 'sum(increase(kw_events_total{source=""}[1h])) or vector(0)',
+         desc="HTTP posts that failed before the gateway found their EventSource, such as a 404 for an unknown path. These carry no source, so the EventSource variable doesn't filter them."),
+    series("Events by source and outcome", 0, 5, 12, 8,
+           [target(f"sum by (namespace, source, outcome) (rate(kw_events_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{outcome}}")], "reqps",
+           "noMatch means no trigger matched and no correlation key had a value."),
+    series("Refused events by source", 12, 5, 12, 8,
+           [target(f'sum by (namespace, source, outcome) (rate(kw_events_total{{{S}, outcome=~"rejected|unavailable"}}[5m]))', "{{namespace}}/{{source}} {{outcome}}")], "reqps",
+           "rejected is a 4xx, or a broker message dead-lettered or dropped. unavailable is a 503, or a broker message left for redelivery."),
+    row("Latency", 13),
+    series("Accept latency p95 by source", 0, 14, 12, 8,
+           [target(f"histogram_quantile(0.95, sum by (le, namespace, source) (rate(kw_event_accept_seconds_bucket{{{S}}}[5m])))", "{{namespace}}/{{source}}")], "s",
+           "From the start of a delivery to the durable start, for accepted and duplicate events. An event that runs out of its 8 seconds is answered 503 and isn't timed here."),
+    series("Durable start", 12, 14, 12, 8, [
+        target(f"histogram_quantile(0.5, sum by (le) (rate(temporal_request_latency_seconds_bucket{{{START}}}[5m])))", "p50"),
+        target(f"histogram_quantile(0.95, sum by (le) (rate(temporal_request_latency_seconds_bucket{{{START}}}[5m])))", "p95", ref="B"),
+    ], "s", "How long Temporal takes for the one start each event makes, across all sources. It is part of the accept latency."),
+    row("Triggers and dispatch", 22),
+    series("Trigger skips by reason", 0, 23, 12, 8,
+           [target(f"sum by (namespace, source, reason) (rate(kw_trigger_skips_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{reason}}")], "reqps",
+           "Triggers an event started no run for, other than because their filter said no. deadline means the trigger's expressions ran past their share of 4 seconds. The gateway logs each skip at ERROR with the trigger's name."),
+    series("Durable start errors", 12, 23, 12, 8,
+           [target(f'sum by (status_code) (rate(temporal_request_failure_total{{{START}, status_code!="ALREADY_EXISTS"}}[5m]))', "{{status_code}}")], "reqps",
+           "Starts Temporal refused, across all sources. ALREADY_EXISTS is left out, as it is a duplicate event."),
+    series("Average fan-out", 0, 31, 12, 8, [target(
+        f"(sum(rate(temporal_request_total{{{RUN_START}}}[15m])) - sum(rate(temporal_request_failure_total{{{RUN_START}}}[15m])))"
+        ' / sum(rate(kw_events_total{outcome="accepted"}[15m]))', "runs started per event")],
+           desc="Runs the worker started, over accepted events, across all sources. A keyed target counts when its lane starts the run. A start that Temporal refuses as ALREADY_EXISTS, such as a redelivered event's, doesn't count. A dispatch retries for up to a day, so its runs can start hours after the event, and short windows are noisy."),
+    series("Dispatch retries and failures", 12, 31, 12, 8, [
+        target(f"sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{{{DISPATCH}}}[5m]))", "{{activity_type}} {{failure_reason}}"),
+        target(f"sum(rate(temporal_workflow_failed_total{{{DISPATCH}}}[5m]))", "dispatch failed", ref="B"),
+    ], "reqps", "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed."),
+    row("Correlation", 39),
+    series("Mailbox events by source and outcome", 0, 40, 24, 8,
+           [target(f"sum by (namespace, source, outcome) (rate(kw_correlated_events_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{outcome}}")], "reqps",
+           "What mailboxes did with events. dropped means a full mailbox lost a buffered event."),
+    row("Server", 48),
+    series("Broker consumer problems", 0, 49, 12, 8, [target(
+        f'sum by (event_source, msg) (count_over_time({SERVER_LOGS} | event_source=~"$source" | level=~"WARN|ERROR" | msg=~"(nats|jetstream|kafka|message|settle|commit|dead-letter|event not accepted|start consumer|list event sources|report source status).*" [5m]))',
+        "{{event_source}} {{msg}}", ds=LOKI)],
+           desc="NATS JetStream and Kafka consumers have no metrics. This counts their warning and error lines, such as redeliveries, dead letters and failed fetches. Failures to list EventSources carry no source, so they show only with EventSource set to All."),
+    series("Kubernetes API requests", 12, 49, 12, 8,
+           [target(f'sum by (method, code) (rate(rest_client_requests_total{{{JOB}, namespace="$namespace", container="server"}}[5m]))', "{{method}} {{code}}")], "reqps",
+           "Requests from the server process, the inbox's included. Each HTTP event reads its EventSource, a caller token makes a TokenReview and a SubjectAccessReview, and a source with a pinned trigger lists its triggers. A 403 means the server lacks RBAC in a namespace."),
+    logs("Gateway warnings and errors", 0, 57, 24, 10,
+         f'{SERVER_LOGS} | event_source=~"$source" | level=~"WARN|ERROR"'),
+], [source_var])
+
+out = sys.argv[1]
+for name, d in (("kworkflow-operations.json", operations), ("kworkflow-workflows.json", workflows),
+                ("kworkflow-gateway.json", gateway)):
+    with open(f"{out}/{name}", "w") as f:
+        json.dump(d, f, indent=2)
+        f.write("\n")

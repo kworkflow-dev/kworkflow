@@ -715,3 +715,26 @@ One case can still refuse a response the inbox received in time. When the timer 
 task while the response is on its way from the inbox to Temporal, the response is refused.
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
 sets the deadline, so keep both synced with NTP.
+
+## Where a run is
+
+A client such as a chat bridge reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
+is the run's workflow ID without `run/<namespace>/`. The inbox authenticates the caller and
+checks namespace access as it does for `GET /v1/runs`. It returns 404 both for a run that
+doesn't exist and for one the caller may not read, so the answer doesn't reveal which runs
+exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+
+- **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
+  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
+  `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
+  with `from` and `to`. A linear run reports the top-level `step` it is in. `tasks` lists up
+  to 20 open human tasks of the run, from approval steps and agents' questions, each with
+  `id`, `kind`, `title`, `step`, `item`, `deadlineAt` and `assignees`. A worker answers the
+  query, so the call returns 503 when no worker answers within 10 seconds.
+- **A completed run.** It adds its `output` and each stage's `visits`.
+- **A failed run.** It adds `failedStep`, `failureType` and `failure`, the error message, as the
+  authoring server's `listRuns` does. Temporal stores failure messages in plain text even
+  with payload encryption on ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)).
+
+`GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
+who would see it in that list, and 404 to anyone else and once the task closes.

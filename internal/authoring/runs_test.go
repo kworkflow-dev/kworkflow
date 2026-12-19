@@ -122,6 +122,20 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.Equal(t, engine.ErrExpression, bad.FailureType)
 	require.Equal(t, "step each failed: step diff: message: ${{ item.missing }}: no such key: missing", bad.Failure)
 
+	v, raw, msg := statusOf(t, reader, ok.ID)
+	require.Empty(t, msg)
+	require.Equal(t, engine.RunView{ID: ok.ID, Status: "completed", Start: v.Start, Close: v.Close}, v)
+	v, raw, msg = statusOf(t, reader, bad.ID)
+	require.Empty(t, msg)
+	require.Equal(t, [4]string{"failed", "diff", engine.ErrExpression, bad.Failure}, [4]string{v.Status, v.FailedStep, v.FailureType, v.Failure})
+	require.NotContains(t, raw, secret, "no step input or output")
+	_, _, msg = statusOf(t, reader, engine.RunID(testNS, name, "earlier"))
+	require.Contains(t, msg, "no run", "a run from before the agent's Workflow")
+	_, _, msg = statusOf(t, reader, engine.RunID("other", name, "ok"))
+	require.Contains(t, msg, "is not a run of a workflow in "+testNS)
+	_, _, msg = statusOf(t, intruder, ok.ID)
+	require.Contains(t, msg, "was not authored by you")
+
 	got, _, _ = listRuns(t, reader, map[string]any{"name": name, "limit": 1})
 	require.Len(t, got.Runs, 1)
 
@@ -151,8 +165,24 @@ func listRuns(t *testing.T, cs *mcp.ClientSession, args map[string]any) (authori
 	return runs, string(data), ""
 }
 
+// statusOf calls runStatus and returns the run, the JSON the agent reads, and the error
+// text it would read instead.
+func statusOf(t *testing.T, cs *mcp.ClientSession, id string) (engine.RunView, string, string) {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "runStatus", Arguments: map[string]any{"id": id}})
+	require.NoError(t, err)
+	if res.IsError {
+		return engine.RunView{}, "", res.Content[0].(*mcp.TextContent).Text
+	}
+	data, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var v engine.RunView
+	require.NoError(t, json.Unmarshal(data, &v))
+	return v, string(data), ""
+}
+
 // noRuns is a Temporal server with no runs.
-type noRuns struct{}
+type noRuns struct{ temporalclient.Client }
 
 func (noRuns) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
 	return &workflowservice.ListWorkflowExecutionsResponse{}, nil

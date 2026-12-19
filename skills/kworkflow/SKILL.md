@@ -1310,6 +1310,7 @@ An agent bound to an authoring MCP server has these tools. A direct-mode server 
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. |
+| `runStatus(id)` | Reads one run of a workflow this agent authored, by the `id` that `listRuns` returns. An open run has `stage` (or `step` in a linear workflow), `visits` per stage, the latest 20 `transitions` (`from`, `to`) and its open human `tasks` (`id`, `kind`, `title`, `step`, `assignees`). A failed run has `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and a run from before the agent's workflow existed. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
 | `proposeTool(yaml)` | GitOps mode. Opens a pull request that adds a `RemoteMCPServer` under the calling agent's name. It exists once a person merges it. |
@@ -1364,7 +1365,8 @@ after a delete, so wait a moment and apply again. A trigger stuck terminating re
 apply of its name until it is gone, and `deleteWorkflow` still works on it. A one-shot `at` that passes before the
 person approves or merges it never fires, so tell them when it is due.
 
-When asked why a workflow fails, or to fix one, call `listRuns` with its name. Read
+When asked where a run is or what it waits on, call `runStatus` with its ID. When asked why
+a workflow fails, or to fix one, call `listRuns` with its name. Read
 `failedStep` and `failure` of the failed runs, change that step, compile, and land the
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
 `timeout` or give it less work. `OpeningRefused` means kagent refused the last attempt

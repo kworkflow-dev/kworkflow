@@ -343,6 +343,11 @@ type runner struct {
 	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
 	// TestARetriedContinuationOpensANewSession).
 	sessions map[string]session
+	// top is the run's own scope. at is the top-level step or stage the run is in, and
+	// transitions the graph's latest moves, for StatusQuery.
+	top         *scope
+	at          string
+	transitions []Transition
 	waits
 }
 
@@ -389,6 +394,10 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 		r.run["scheduledTime"] = at
 	}
 	top := &scope{steps: map[string]StepResult{}}
+	r.top = top
+	if err := r.setStatusQuery(ctx); err != nil {
+		return nil, err
+	}
 	defer r.unsubscribeAll(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
@@ -423,6 +432,9 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
 	def := r.in.Definition
 	for _, step := range steps {
+		if sc == r.top {
+			r.at = step.Name
+		}
 		sr, err := r.step(ctx, sc, step)
 		status := stepStatus(sr, err)
 		count(ctx, "kw_steps_total", map[string]string{

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -60,4 +62,19 @@ func (c inboxClient) Respond(id string, body map[string]any) (int, string) {
 	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/tasks/respond", bytes.NewReader(data))
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	return do(c.t, req)
+}
+
+// Run reads the run with workflow ID id, and reports the status when it isn't 200.
+func (c inboxClient) Run(id string) (engine.RunView, int) {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/"), nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	status, body := do(c.t, req)
+	var v engine.RunView
+	if status == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	return v, status
 }

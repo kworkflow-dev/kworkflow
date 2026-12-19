@@ -110,10 +110,12 @@ func TestListRunsFailsClosedWhenAccessIsUnknown(t *testing.T) {
 		Access:   accessDown{},
 		Logger:   slog.New(slog.DiscardHandler),
 	}).Routes(mux)
-	w := call(mux, http.MethodGet, "/v1/runs", "alice-token", "")
-	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	require.NotEmpty(t, w.Header().Get("Retry-After"), "a 503 says when to retry")
-	require.NotContains(t, w.Body.String(), "team-a")
+	for _, path := range []string{"/v1/runs", "/v1/runs/team-a/t/1"} {
+		w := call(mux, http.MethodGet, path, "alice-token", "")
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, path)
+		require.NotEmpty(t, w.Header().Get("Retry-After"), "a 503 says when to retry")
+		require.NotContains(t, w.Body.String(), "team-a")
+	}
 }
 
 // An answer is reused only for the same user with the same groups, so a person who loses

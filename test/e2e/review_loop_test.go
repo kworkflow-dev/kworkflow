@@ -197,6 +197,13 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	t.Run("a failed CI run, review changes and a rejection each send the run back to implement, which continues its session", func(t *testing.T) {
 		const reason = "add a changelog entry"
 		run := labelled(t, 1)
+		// The inbox shows the run waiting for CI after implement's first visit.
+		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Stage == "ci" && v.Status == "Running" &&
+				maps.Equal(v.Visits, map[string]int{"implement": 1, "ci": 1}) &&
+				slices.Equal(v.Transitions, []engine.Transition{{From: "implement", To: "ci"}})
+		})
 		// Another workflow passes first, so only the named CI workflow's failure sends the run back.
 		ci(t, "Lint", sha(1, 1), "completed", "success")
 		ci(t, "YOUR-CI-WORKFLOW", sha(1, 1), "completed", "failure")
@@ -236,6 +243,10 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 				t.Errorf("implement's visit %d sent %q, want the feedback %q", i+2, text, feedback)
 			}
 		}
+		v, status := alice.Run(run.GetID())
+		if status != http.StatusOK || v.Status != "Completed" || !maps.Equal(v.Output, res.Output) || !maps.Equal(v.Visits, visits(res)) {
+			t.Errorf("the inbox shows the finished run as %d %+v, want its output %v and visits %v", status, v, res.Output, visits(res))
+		}
 		recordHistory(t, ctx, tc, run.GetID(), "workflow_run_review_loop_v1")
 	})
 
@@ -260,6 +271,13 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	t.Run("a review without a verdict goes to stuck", func(t *testing.T) {
 		run := labelled(t, 3)
 		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "completed", "success")
+		// The inbox shows the run in stuck, waiting on the maintainers' task.
+		waitFor(t, time.Minute, "the run to wait on stuck's task", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Stage == "stuck" && len(v.Tasks) == 1 &&
+				v.Tasks[0].Title == "Issue 3 has a review reply that couldn't be read. Take it over?" &&
+				slices.Equal(slices.Sorted(slices.Values(v.Tasks[0].Assignees)), []string{"user:alice", "user:bob"})
+		})
 		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
 		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 1, "stuck": 1}; !maps.Equal(got, want) {

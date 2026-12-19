@@ -259,8 +259,10 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 
 ## The inbox
 
-The inbox runs in the server. Its routes `GET /v1/tasks`, `POST /v1/tasks/respond` and
-`GET /v1/runs` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`).
+The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
+`POST /v1/tasks/respond`, `GET /v1/runs` and `GET /v1/runs/{namespace}/{id}` each require an
+identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`). Test:
+`TestRoutesRequireAuthExceptThePage`.
 `Inbox.identify` tries two sources in order:
 
 1. **A static token.** The token file maps each token to a user and groups, and the server
@@ -284,7 +286,9 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
 - **Listing.** `GET /v1/tasks` lists open tasks whose assignees include the caller's user or
   one of their groups (`inbox.go:tasksQuery`). It hides a task from its run's initiator when
   the policy sets `excludeInitiator` (`inbox.go:listTasks`). Test:
-  `TestListTasksHidesATaskFromItsExcludedInitiator`.
+  `TestListTasksHidesATaskFromItsExcludedInitiator`. `GET /v1/tasks/{id}` shows one task by
+  its ID under the same rules, and returns 404 for any task the list wouldn't show, including
+  a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
 - **Answering.** The inbox takes the responder and groups from authentication, stamps when
   it received the response, and signs it for the task's current run with the server's key
   (`inbox.go:respond`, `internal/engine/signature.go:SignResponse`). Test: `TestRespond`. The
@@ -317,9 +321,10 @@ authoring server's `--approvers`, which never sets `excludeInitiator`
 |---|---|---|
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
 | `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 open tasks with their kind, title, step, item, deadline and assignees. A completed run adds its `output` and visits. A failed run adds `failedStep`, `failureType` and `failure`, the error message (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`. A run that doesn't exist and one the caller may not read both return 404. Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
-| Authoring `listRuns` | Status, times, the failed step and the failure messages, never step input or output (`internal/authoring/runs.go:Server.listRuns`, `reason`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow |
+| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds what `GET /v1/runs/{namespace}/{id}` shows of an open run (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow |
 | `/codec/` | Any payload, decrypted (`internal/encryption/encryption.go:Handler`, test `TestHandler`) | The users and groups in `server.codecAccess`, for every tenant |
 | Temporal | Everything. Failure messages, search attributes and workflow IDs stay plain text with encryption on (`internal/engine/visibility.go:humanTaskVisibility`, test `TestHumanTasksCarrySearchAttributes`) | Any client the frontend accepts, which without [Temporal TLS](operations.md#temporal-tls) is anyone who reaches it ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)) |
 

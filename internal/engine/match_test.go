@@ -16,7 +16,7 @@ func TestMatchEventTestsPendingEventsUnderOneBudget(t *testing.T) {
 	}
 	heavy := "lists.range(30000).all(i, i >= 0) && event.n == 11.0"
 	start := time.Now()
-	m := matchEvent(ctx, heavy, map[string]any{}, events)
+	m := matchEvent(ctx, heavy, map[string]any{}, events, nil)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("12 events took %v", elapsed)
 	}
@@ -26,7 +26,7 @@ func TestMatchEventTestsPendingEventsUnderOneBudget(t *testing.T) {
 	first, batches := len(events)-m.Untested, 1
 	for m.Index < 0 {
 		batch := events[first:]
-		m = matchEvent(ctx, heavy, map[string]any{}, batch)
+		m = matchEvent(ctx, heavy, map[string]any{}, batch, nil)
 		batches++
 		if m.Retry || m.Index < 0 && m.Untested == 0 {
 			t.Fatalf("batch %d = %+v", batches, m)
@@ -39,11 +39,11 @@ func TestMatchEventTestsPendingEventsUnderOneBudget(t *testing.T) {
 		t.Fatalf("matched event %d over %d batches, want 11 over at least 2", first+m.Index, batches)
 	}
 
-	m = matchEvent(ctx, "event.n == 3.0", map[string]any{}, events)
+	m = matchEvent(ctx, "event.n == 3.0", map[string]any{}, events, nil)
 	if m.Index != 3 || m.Err != "" || m.Untested != 0 {
 		t.Fatalf("matched = %+v, want index 3", m)
 	}
-	m = matchEvent(ctx, "event.missing == 3.0", map[string]any{}, events)
+	m = matchEvent(ctx, "event.missing == 3.0", map[string]any{}, events, nil)
 	if m.Index != -1 || m.Retry || m.Err == "" || m.Untested != 0 {
 		t.Fatalf("matched = %+v, want every event tested and the shape error reported", m)
 	}
@@ -56,13 +56,13 @@ func TestMatchEventKeepsTheEventsTestedBeforeADeadline(t *testing.T) {
 	}
 	expr.Stall = 400 * time.Millisecond
 	t.Cleanup(func() { expr.Stall = 0 })
-	m := matchEvent(context.Background(), "event.n == 11.0", map[string]any{}, events)
+	m := matchEvent(context.Background(), "event.n == 11.0", map[string]any{}, events, nil)
 	if m.Retry || m.Index != -1 || m.Untested == 0 || m.Untested > len(events)-2 {
 		t.Fatalf("matched = %+v, want at least two events tested and the rest untested", m)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	m = matchEvent(ctx, "event.n == 11.0", map[string]any{}, events)
+	m = matchEvent(ctx, "event.n == 11.0", map[string]any{}, events, nil)
 	if !m.Retry || m.Untested != len(events) {
 		t.Fatalf("matched = %+v, want a retry with every event untested", m)
 	}

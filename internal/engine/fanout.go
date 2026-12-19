@@ -20,12 +20,22 @@ type item struct {
 
 // fork is the scope of a branch or item: the steps before the fan-out, then its own.
 func (sc *scope) fork(it *item, deadline time.Time) *scope {
-	return &scope{steps: maps.Clone(sc.steps), item: it, deadline: deadline}
+	return &scope{steps: maps.Clone(sc.steps), item: it, deadline: deadline, visit: sc.visit}
 }
 
-// path names a wait's subscriber: the step's name, or <forEach>/<index>/<step> inside a
-// forEach, so each item has a subscriber of its own.
+// path names a wait's subscriber: its site, and in a graph run the stage's visit, so a
+// forward meant for an earlier visit reaches no wait
+// (TestARevisitedWaitIgnoresALateForwardForTheLastVisit).
 func (sc *scope) path(step string) string {
+	if sc.visit > 0 {
+		return fmt.Sprintf("%s/v%d", sc.site(step), sc.visit)
+	}
+	return sc.site(step)
+}
+
+// site names a wait across visits: the step's name, or <forEach>/<index>/<step> inside a
+// forEach, so each item has a subscriber of its own.
+func (sc *scope) site(step string) string {
 	if sc.item == nil {
 		return step
 	}
@@ -181,10 +191,15 @@ func (sc *scope) index() *int {
 }
 
 // childID is the start of a step's child workflow IDs. Inside a forEach it names the
-// forEach and the index, so each item's children are distinct.
+// forEach and the index, so each item's children are distinct. In a graph run it ends with
+// the stage's visit, so a revisit starts new children (TestEachVisitHasItsOwnIDs).
 func (r *runner) childID(sc *scope, step string) string {
-	if sc.item == nil {
-		return fmt.Sprintf("%s/s/%s", r.id, step)
+	id := fmt.Sprintf("%s/s/%s", r.id, step)
+	if sc.item != nil {
+		id = fmt.Sprintf("%s/s/%s/%d/s/%s", r.id, sc.item.forEach, sc.item.index, step)
 	}
-	return fmt.Sprintf("%s/s/%s/%d/s/%s", r.id, sc.item.forEach, sc.item.index, step)
+	if sc.visit > 0 {
+		id += fmt.Sprintf("/v%d", sc.visit)
+	}
+	return id
 }

@@ -528,12 +528,36 @@ kind`.
 
 A Workflow can set `start` and `stages` instead of `steps`, so a run can go back to an
 earlier stage, for example from a review to the implementing agent
-([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)). The compiler accepts stages,
-but no worker runs them yet. A worker of this release fails such a run at once with
-`ExpressionError` and a message that says to upgrade the worker. An older worker fails it
-with `definition version 2 is not supported`. A controller from before stages compiles a
-Workflow with stages to a run with no steps, which a worker of this release fails with `has
-no steps`, so roll out the controller before you apply one. A later release runs stages.
+([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)).
+
+A run starts at `start` and runs one stage at a time. It runs the stage's step, then takes
+the first transition in the stage's `next` whose `when` is true, until a transition goes
+to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
+of step. Its `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
+as they do in `steps`. A stage whose `if` is false reads as `skipped`, and the run still
+takes its `next`. One local activity picks each transition, so the run's history records
+every choice. A visit adds one history event to what its step costs.
+
+The run keeps only each stage's latest result, so a stage reads `steps.<stage>.status` and
+`output` from the stage's last visit. A stage that hasn't run reads as `pending` with an
+empty `output`. The inner steps of a `parallel` or `forEach` stage have results per visit,
+so each visit starts without the last visit's. During a visit, a `parallel` step that hasn't
+run yet reads as `pending`. After the visit, one that didn't run reads as `skipped`, as in
+a run of `steps`.
+
+On each visit, an agent stage opens a new kagent session with a new message ID, and an
+approval stage opens a new human task. The IDs of a stage's child workflows, and the names
+its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
+the stage starts, for the stage's `timeout`. A wait never takes an event that an earlier
+visit of the same wait took. Different waits, in other stages or in another branch of the
+same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
+earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
+for the source's retention, and the next visit receives it.
+
+Roll out the controller and the worker before you apply a Workflow with stages. A controller
+from before stages compiles it to a run with no steps, which a worker fails with `has no
+steps`. A worker that can't run stages fails the run at once, with `definition version 2 is
+not supported` or a message that says to upgrade the worker.
 
 `stages` maps each stage's name to a step without `name`, plus:
 
@@ -541,8 +565,8 @@ no steps`, so roll out the controller before you apply one. A later release runs
   last leaves `when` out, and only the last, so a stage always has a next stage. `to` names
   a stage, or `end` to end the run.
 - `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run. A
-  transition into a stage that has run `maxVisits` times fails the run, with a reason that
-  names the stage.
+  transition into a stage that has run `maxVisits` times fails the run with
+  `MaxVisitsExceeded` and a reason that names the stage.
 
 A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
 `next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
@@ -568,8 +592,8 @@ review:
 ```
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
-same `agentRef`, to continue that stage's conversation. The compiler checks it, and nothing
-acts on it yet.
+same `agentRef`, to continue that stage's conversation. The compiler checks it, but no
+worker acts on it yet, so each visit opens a new session.
 
 The compiler checks the graph:
 

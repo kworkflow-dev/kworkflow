@@ -833,7 +833,7 @@ _Appears in:_
 | `humanPolicies` _object (keys:string, values:[HumanPolicy](#humanpolicy))_ | HumanPolicies names the policies that approval and agent steps refer to. |  | Optional: \{\} <br /> |
 | `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Optional: \{\} <br /> |
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
-| `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. The compiler accepts them,<br />but no worker runs them yet. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
+| `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
 
 

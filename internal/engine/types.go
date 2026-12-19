@@ -49,6 +49,8 @@ const (
 	// onFailure: continue. Elsewhere its failure ends the run.
 	StatusFailed   StepStatus = "failed"
 	StatusCanceled StepStatus = "canceled"
+	// StatusPending is a stage that hasn't run yet in a graph run.
+	StatusPending StepStatus = "pending"
 )
 
 // Human task kinds.
@@ -73,6 +75,8 @@ const (
 	ErrRejected       = "ApprovalRejected"
 	ErrHumanDeadline  = "HumanDeadlineExceeded"
 	ErrTooManyItems   = "TooManyItems"
+	// ErrMaxVisits fails a run whose transition enters a stage that has run maxVisits times.
+	ErrMaxVisits = "MaxVisitsExceeded"
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
 	// when the inbox can't tell whether a responder is that initiator.
 	ErrInitiatorUnmapped = "InitiatorUnmapped"
@@ -145,6 +149,8 @@ type RunInput struct {
 type StepResult struct {
 	Status StepStatus     `json:"status"`
 	Output map[string]any `json:"output"`
+	// Visits is how many visits of a stage have started. It is 0 outside a graph run.
+	Visits int `json:"visits,omitempty"`
 }
 
 // RunResult is the outcome of a run.

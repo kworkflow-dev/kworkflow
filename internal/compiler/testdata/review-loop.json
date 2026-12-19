@@ -2,7 +2,7 @@
   "Version": 2,
   "Namespace": "team-a",
   "Name": "review-loop",
-  "Digest": "sha256:a989225a95a3f8d87835124f09100caad42efb50a4735ecb0d23650195515143",
+  "Digest": "sha256:d6a2621113eddc419b6ad56bb18316211494a55271e74f8dcd675d068915753b",
   "Steps": null,
   "Output": {
     "sha": "${{ steps.implement.output.data.sha }}"
@@ -103,6 +103,10 @@
       "Approval": null,
       "Next": [
         {
+          "When": "steps.review.visits \u003e= 5",
+          "To": "approve"
+        },
+        {
           "When": "size(steps.review.output.data.findings) \u003e 0",
           "To": "implement"
         },
@@ -110,8 +114,7 @@
           "To": "approve"
         }
       ],
-      "MaxVisits": 5,
-      "OnMaxVisits": "approve"
+      "MaxVisits": 5
     }
   ]
 }

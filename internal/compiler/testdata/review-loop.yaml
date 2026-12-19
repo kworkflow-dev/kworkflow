@@ -32,8 +32,9 @@ spec:
         agentRef: {name: reviewer}
         message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"findings": [...]}.'
       maxVisits: 5
-      onMaxVisits: approve
       next:
+        - when: steps.review.visits >= 5
+          to: approve
         - when: size(steps.review.output.data.findings) > 0
           to: implement
         - to: approve

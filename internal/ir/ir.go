@@ -64,9 +64,6 @@ type Stage struct {
 	Step
 	Next      []Transition
 	MaxVisits int
-	// OnMaxVisits is the stage a transition goes to instead when this stage has run
-	// MaxVisits times. Empty means the transition fails the run.
-	OnMaxVisits string `json:",omitempty"`
 }
 
 // Transition is taken when When is empty or true. To is a stage or End.

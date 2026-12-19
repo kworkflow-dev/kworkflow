@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -85,6 +86,13 @@ spec:
   stages:
     b: {approval: {policy: p, title: t}, next: [{when: "true", to: end}]}
 `, "the last transition must leave out when"},
+		{"stage transition with an empty when", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{when: "", to: end}, {to: end}]}
+`, "spec.stages.b.next[0].when: Invalid value"},
 		{"stage visited too often", `
 kind: Workflow
 spec:
@@ -332,6 +340,25 @@ spec:
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+
+	t.Run("an empty next gives one error", func(t *testing.T) {
+		var u unstructured.Unstructured
+		require.NoError(t, yaml.Unmarshal([]byte(`
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: []}
+`), &u.Object))
+		u.SetAPIVersion("kworkflow.dev/v1alpha1")
+		u.SetNamespace("default")
+		u.SetName("invalid")
+		var status apierrors.APIStatus
+		require.ErrorAs(t, c.Create(t.Context(), &u, client.DryRunAll), &status)
+		causes := status.Status().Details.Causes
+		require.Len(t, causes, 1, "%v", causes)
+		require.Contains(t, causes[0].Message, "should have at least 1 items")
+	})
 
 	t.Run("a review loop of stages", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "compiler", "testdata", "review-loop.yaml"))

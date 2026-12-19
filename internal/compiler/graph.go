@@ -37,37 +37,13 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 	}
 	names := slices.Sorted(maps.Keys(spec.Stages))
 	edges, reverse := map[string][]string{}, map[string][]string{}
-	edge := func(from, field, to string) {
-		if _, ok := spec.Stages[to]; !ok && to != ir.End {
-			errs = append(errs, fmt.Errorf("stage %q: %s %q is not a stage or %s", from, field, to, ir.End))
-		}
-		edges[from] = append(edges[from], to)
-		reverse[to] = append(reverse[to], from)
-	}
 	for _, name := range names {
 		for i, t := range spec.Stages[name].Next {
-			edge(name, fmt.Sprintf("next[%d].to", i), t.To)
-		}
-	}
-	// A redirect fires only on a transition into its stage, so it counts only from a stage
-	// a transition enters.
-	entered := maps.Clone(reverse)
-	redirects := map[string][]string{}
-	for _, name := range names {
-		if to := spec.Stages[name].OnMaxVisits; to != "" {
-			redirects[name] = []string{to}
-		}
-	}
-	for _, name := range names {
-		to := spec.Stages[name].OnMaxVisits
-		switch {
-		case to == "":
-		case len(entered[name]) == 0:
-			errs = append(errs, fmt.Errorf("stage %q: no transition enters it, so its onMaxVisits never applies", name))
-		case reach(redirects[to], redirects)[name]:
-			errs = append(errs, fmt.Errorf("stage %q: its onMaxVisits leads back to it through onMaxVisits alone", name))
-		default:
-			edge(name, "onMaxVisits", to)
+			if _, ok := spec.Stages[t.To]; !ok && t.To != ir.End {
+				errs = append(errs, fmt.Errorf("stage %q: next[%d].to %q is not a stage or %s", name, i, t.To, ir.End))
+			}
+			edges[name] = append(edges[name], t.To)
+			reverse[t.To] = append(reverse[t.To], name)
 		}
 	}
 	reached := reach([]string{spec.Start}, edges)
@@ -150,7 +126,7 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
 		}
 	}
-	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits), OnMaxVisits: st.OnMaxVisits}
+	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}
 	if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
 		errs = append(errs, fmt.Errorf("maxVisits is %d, must be from 1 to %d", st.MaxVisits, ir.MaxMaxVisits))
 	}

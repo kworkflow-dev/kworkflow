@@ -55,8 +55,8 @@ func TestReviewLoopCompiles(t *testing.T) {
 		t.Errorf("start %q, steps %v, stages %v: want start implement, no steps, stages sorted by name", def.Start, def.Steps, names)
 	}
 	approve, implement, review := def.Stages[0], def.Stages[2], def.Stages[3]
-	if approve.MaxVisits != ir.DefaultMaxVisits || review.MaxVisits != 5 || review.OnMaxVisits != "approve" {
-		t.Errorf("maxVisits: approve %d, review %d onMaxVisits %q", approve.MaxVisits, review.MaxVisits, review.OnMaxVisits)
+	if approve.MaxVisits != ir.DefaultMaxVisits || review.MaxVisits != 5 {
+		t.Errorf("maxVisits: approve %d, review %d", approve.MaxVisits, review.MaxVisits)
 	}
 	if implement.Agent.ContinueFrom != "implement" {
 		t.Errorf("continueFrom = %q", implement.Agent.ContinueFrom)
@@ -175,11 +175,6 @@ func TestCompileGraphErrors(t *testing.T) {
 		want   string
 	}{
 		{"to names no stage", func(w *v1alpha1.Workflow) { w.Spec.Stages["ci"].Next[1].To = "reviews" }, `stage "ci": next[1].to "reviews" is not a stage or end`},
-		{"onMaxVisits names no stage", func(w *v1alpha1.Workflow) {
-			s := w.Spec.Stages["review"]
-			s.OnMaxVisits = "aprove"
-			w.Spec.Stages["review"] = s
-		}, `stage "review": onMaxVisits "aprove" is not a stage or end`},
 		{"start names no stage", func(w *v1alpha1.Workflow) { w.Spec.Start = "plan" }, `start "plan" is not a stage`},
 		{"a stage named end", func(w *v1alpha1.Workflow) { w.Spec.Stages["end"] = notify }, `stage "end": end ends the run, so no stage may be named end`},
 		{"a stage name that is no identifier", func(w *v1alpha1.Workflow) {
@@ -189,34 +184,15 @@ func TestCompileGraphErrors(t *testing.T) {
 		{"a last transition with a when", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["ci"].Next[1].When = "true"
 		}, `stage "ci": next[1] has a when; the last transition must leave out when`},
-		{"onMaxVisits names its own stage", func(w *v1alpha1.Workflow) {
-			r := w.Spec.Stages["review"]
-			r.OnMaxVisits = "review"
-			w.Spec.Stages["review"] = r
-		}, `stage "review": its onMaxVisits leads back to it through onMaxVisits alone`},
-		{"onMaxVisits redirects form a cycle", func(w *v1alpha1.Workflow) {
-			a := w.Spec.Stages["approve"]
-			a.OnMaxVisits = "review"
-			w.Spec.Stages["approve"] = a
-		}, `stage "approve": its onMaxVisits leads back to it through onMaxVisits alone`},
-		{"onMaxVisits on a stage no transition enters", func(w *v1alpha1.Workflow) {
-			n := notify
-			n.Next = []v1alpha1.Transition{{To: "implement"}}
-			n.OnMaxVisits = "approve"
-			w.Spec.Stages["notify"], w.Spec.Start = n, "notify"
-		}, `stage "notify": no transition enters it, so its onMaxVisits never applies`},
-		{"a stage reached only by the onMaxVisits of a stage no transition enters", func(w *v1alpha1.Workflow) {
-			n := notify
-			n.Next = []v1alpha1.Transition{{To: "implement"}}
-			n.OnMaxVisits = "after"
-			w.Spec.Stages["notify"], w.Spec.Stages["after"], w.Spec.Start = n, notify, "notify"
-		}, `stage "after": no path from start "notify" reaches it`},
 		{"continueFrom names a stage of another agent", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "review"
 		}, `stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder`},
-		{"a transition without when before another", func(w *v1alpha1.Workflow) {
+		{"a transition with an empty when before another", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["ci"].Next[0].When = ""
 		}, `stage "ci": next[0] has no when, so the transitions after it never run`},
+		{"neither steps nor stages", func(w *v1alpha1.Workflow) {
+			w.Spec.Start, w.Spec.Stages, w.Spec.Output = "", nil, nil
+		}, "set exactly one of steps or stages"},
 		{"a stage no path from start reaches", func(w *v1alpha1.Workflow) { w.Spec.Stages["notify"] = notify }, `stage "notify": no path from start "implement" reaches it`},
 		{"a stage with no path to end", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["approve"].Next[0].To = "notify"
@@ -328,15 +304,21 @@ func TestHistoryBudgetCountsEveryItemOfAForEachStage(t *testing.T) {
 	}
 }
 
-func TestOnMaxVisitsEndsASelfLoop(t *testing.T) {
-	wf := &v1alpha1.Workflow{}
-	wf.Spec.Start, wf.Spec.Stages = "poll", map[string]v1alpha1.Stage{"poll": {
-		LeafBody:    v1alpha1.LeafBody{Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "poller"}, Message: "Check"}},
-		Next:        []v1alpha1.Transition{{To: "poll"}},
-		OnMaxVisits: "end",
-	}}
+// TestTransitionOnVisitsCompiles checks that a stage can read steps.<stage>.visits in a
+// when, an if and a template, so a transition can leave a loop before maxVisits.
+func TestTransitionOnVisitsCompiles(t *testing.T) {
+	wf := loop(t)
+	r := wf.Spec.Stages["review"]
+	r.If = "steps.review.visits < 5"
+	r.Agent.Message += " Round ${{ steps.review.visits }}."
+	r.Next = append([]v1alpha1.Transition{{When: "steps.review.visits >= 5", To: "escalate"}}, r.Next...)
+	wf.Spec.Stages["review"] = r
+	wf.Spec.Stages["escalate"] = v1alpha1.Stage{
+		Approval: &v1alpha1.ApprovalStep{Policy: "maintainers", Title: "Review loop hit 5 rounds"},
+		Next:     []v1alpha1.Transition{{To: "end"}},
+	}
 	if _, err := Compile(wf, 0); err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
 }
 

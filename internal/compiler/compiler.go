@@ -58,6 +58,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
 	l := &lowerer{policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
 	seen := map[string]bool{}
+	if len(wf.Spec.Steps) == 0 && len(wf.Spec.Stages) == 0 && wf.Spec.Start == "" {
+		errs = append(errs, errors.New("set exactly one of steps or stages"))
+	}
 	if wf.Spec.Stages != nil || wf.Spec.Start != "" {
 		var err error
 		def.Version, def.Start = ir.GraphVersion, wf.Spec.Start

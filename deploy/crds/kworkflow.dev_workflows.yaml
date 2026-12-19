@@ -368,8 +368,9 @@ spec:
                         it is false.
                       type: string
                     maxVisits:
-                      description: MaxVisits is how many times the stage may run in
-                        one run. Defaults to 10.
+                      description: |-
+                        MaxVisits is how many times the stage may run in one run. Defaults to 10. A
+                        transition into a stage that has run maxVisits times fails the run.
                       maximum: 50
                       minimum: 1
                       type: integer
@@ -388,6 +389,7 @@ spec:
                             description: |-
                               When is a CEL condition. The first transition whose condition is true is taken. The
                               last transition leaves it out, and only the last.
+                            minLength: 1
                             type: string
                         required:
                         - to
@@ -396,14 +398,7 @@ spec:
                       type: array
                       x-kubernetes-validations:
                       - message: the last transition must leave out when
-                        rule: '!has(self[size(self)-1].when)'
-                    onMaxVisits:
-                      description: |-
-                        OnMaxVisits names the stage, or end, that a transition into this stage goes to
-                        instead once this stage has run maxVisits times. Without it, that transition fails
-                        the run.
-                      pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
-                      type: string
+                        rule: size(self) == 0 || !has(self[size(self)-1].when)
                     parallel:
                       description: ParallelStep runs its branches at the same time.
                       properties:

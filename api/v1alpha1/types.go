@@ -276,6 +276,7 @@ func (s *Step) Leaves() []LeafStep {
 type Transition struct {
 	// When is a CEL condition. The first transition whose condition is true is taken. The
 	// last transition leaves it out, and only the last.
+	// +kubebuilder:validation:MinLength=1
 	// +optional
 	When string `json:"when,omitempty"`
 	// To names the next stage, or is end to end the run.
@@ -296,20 +297,15 @@ type Stage struct {
 	ForEach *ForEachStep `json:"forEach,omitempty"`
 	// Next lists the transitions after the stage, tried in order. The last has no when.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:XValidation:rule="!has(self[size(self)-1].when)",message="the last transition must leave out when"
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !has(self[size(self)-1].when)",message="the last transition must leave out when"
 	// +required
 	Next []Transition `json:"next"`
-	// MaxVisits is how many times the stage may run in one run. Defaults to 10.
+	// MaxVisits is how many times the stage may run in one run. Defaults to 10. A
+	// transition into a stage that has run maxVisits times fails the run.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=50
 	// +optional
 	MaxVisits int `json:"maxVisits,omitempty"`
-	// OnMaxVisits names the stage, or end, that a transition into this stage goes to
-	// instead once this stage has run maxVisits times. Without it, that transition fails
-	// the run.
-	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
-	// +optional
-	OnMaxVisits string `json:"onMaxVisits,omitempty"`
 }
 
 // Step returns the stage as a step with the given name.

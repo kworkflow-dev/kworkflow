@@ -540,9 +540,23 @@ no steps`, so roll out the controller before you apply one. A later release runs
 - `next`, a list of `{when, to}` transitions. The first whose `when` is true is taken. The
   last leaves `when` out, and only the last, so a stage always has a next stage. `to` names
   a stage, or `end` to end the run.
-- `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run.
-- `onMaxVisits`, the stage or `end` that a transition into the stage goes to once it has
-  run `maxVisits` times. Without it, that transition fails the run.
+- `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run. A
+  transition into a stage that has run `maxVisits` times fails the run, with a reason that
+  names the stage.
+
+A stage's expressions can read `steps.<stage>.visits`, the times that stage has run so
+far. To leave a loop before `maxVisits` fails the run, put a transition on it first:
+
+```yaml
+review:
+  agent: {agentRef: {name: reviewer}, message: Review the change.}
+  next:
+    - when: steps.review.visits >= 5
+      to: escalate
+    - when: size(steps.review.output.data.findings) > 0
+      to: implement
+    - to: approve
+```
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
 same `agentRef`, to continue that stage's conversation. The compiler checks it, and nothing
@@ -550,10 +564,11 @@ acts on it yet.
 
 The compiler checks the graph:
 
-- every `to` and `onMaxVisits` names a stage or `end`, and no stage is named `end`;
+- the workflow sets `steps` or `stages`;
+- every `to` names a stage or `end`, and no stage is named `end`;
 - every stage is reachable from `start`, and `end` is reachable from every stage;
-- an `onMaxVisits` is set only on a stage that some `next` enters, never names its own
-  stage, and never leads back to its stage through other stages' `onMaxVisits`;
+- only the last transition leaves out `when`. The compiler reads an empty `when` as left
+  out, and the CRD rejects it;
 - a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
   itself and the stages with a path to it;
 - stage names are unique with every step name inside them;

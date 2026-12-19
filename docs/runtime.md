@@ -544,15 +544,24 @@ no steps`, so roll out the controller before you apply one. A later release runs
   transition into a stage that has run `maxVisits` times fails the run, with a reason that
   names the stage.
 
-A stage's expressions can read `steps.<stage>.visits`, the times that stage has run so
-far. To leave a loop before `maxVisits` fails the run, put a transition on it first:
+A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
+`next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
+the number of visits that have started. To leave a loop before `maxVisits` fails the run,
+put a transition on `visits` first. An exit guard caps a loop only when every cycle back
+into the stage passes through that stage, so put the cap on a stage that every loop passes
+through. Here every loop returns to `implement`, and on its fifth visit it goes to `stuck`:
 
 ```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Implement the issue.}
+  maxVisits: 6
+  next:
+    - when: steps.implement.visits >= 5
+      to: stuck
+    - to: ci
 review:
   agent: {agentRef: {name: reviewer}, message: Review the change.}
   next:
-    - when: steps.review.visits >= 5
-      to: escalate
     - when: size(steps.review.output.data.findings) > 0
       to: implement
     - to: approve

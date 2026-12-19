@@ -2,7 +2,7 @@
   "Version": 2,
   "Namespace": "team-a",
   "Name": "review-loop",
-  "Digest": "sha256:d6a2621113eddc419b6ad56bb18316211494a55271e74f8dcd675d068915753b",
+  "Digest": "sha256:576cebb595138a0645d15f58fb0fd65c2ad81f1f16c3a2e4b6dc5ce37784e54d",
   "Steps": null,
   "Output": {
     "sha": "${{ steps.implement.output.data.sha }}"
@@ -83,10 +83,14 @@
       "Approval": null,
       "Next": [
         {
+          "When": "steps.implement.visits \u003e= 5",
+          "To": "stuck"
+        },
+        {
           "To": "ci"
         }
       ],
-      "MaxVisits": 10
+      "MaxVisits": 6
     },
     {
       "Name": "review",
@@ -103,10 +107,6 @@
       "Approval": null,
       "Next": [
         {
-          "When": "steps.review.visits \u003e= 5",
-          "To": "approve"
-        },
-        {
           "When": "size(steps.review.output.data.findings) \u003e 0",
           "To": "implement"
         },
@@ -115,6 +115,33 @@
         }
       ],
       "MaxVisits": 5
+    },
+    {
+      "Name": "stuck",
+      "Kind": "approval",
+      "If": "",
+      "Timeout": 518400000000000,
+      "MaxAttempts": 1,
+      "Agent": null,
+      "Approval": {
+        "Policy": {
+          "Users": null,
+          "Groups": [
+            "maintainers"
+          ],
+          "ExcludeInitiator": false,
+          "Deadline": 0,
+          "FailOnDeadline": false
+        },
+        "Title": "Issue ${{ input.issue }} is still open after 5 rounds. Take it over?",
+        "ContinueOnReject": false
+      },
+      "Next": [
+        {
+          "To": "end"
+        }
+      ],
+      "MaxVisits": 10
     }
   ]
 }

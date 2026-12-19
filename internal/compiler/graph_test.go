@@ -51,12 +51,12 @@ func TestReviewLoopCompiles(t *testing.T) {
 	for _, s := range def.Stages {
 		names = append(names, s.Name)
 	}
-	if def.Version != ir.GraphVersion || def.Start != "implement" || def.Steps != nil || strings.Join(names, ",") != "approve,ci,implement,review" {
+	if def.Version != ir.GraphVersion || def.Start != "implement" || def.Steps != nil || strings.Join(names, ",") != "approve,ci,implement,review,stuck" {
 		t.Errorf("start %q, steps %v, stages %v: want start implement, no steps, stages sorted by name", def.Start, def.Steps, names)
 	}
 	approve, implement, review := def.Stages[0], def.Stages[2], def.Stages[3]
-	if approve.MaxVisits != ir.DefaultMaxVisits || review.MaxVisits != 5 {
-		t.Errorf("maxVisits: approve %d, review %d", approve.MaxVisits, review.MaxVisits)
+	if approve.MaxVisits != ir.DefaultMaxVisits || implement.MaxVisits != 6 || review.MaxVisits != 5 {
+		t.Errorf("maxVisits: approve %d, implement %d, review %d", approve.MaxVisits, implement.MaxVisits, review.MaxVisits)
 	}
 	if implement.Agent.ContinueFrom != "implement" {
 		t.Errorf("continueFrom = %q", implement.Agent.ContinueFrom)
@@ -74,7 +74,7 @@ func TestAWaitInAStageNeverSubscribesEarly(t *testing.T) {
 	}}, nil
 	ci.Next = []v1alpha1.Transition{{To: "ci"}}
 	wf.Spec.Stages["ci2"] = ci
-	wf.Spec.Stages["implement"].Next[0].To = "ci2"
+	wf.Spec.Stages["implement"].Next[1].To = "ci2"
 	def, err := Compile(wf, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +105,7 @@ func TestStageScope(t *testing.T) {
 		}, ""},
 		{"a when reads its stage's output", func(w *v1alpha1.Workflow) {
 			s := w.Spec.Stages["implement"]
-			s.Next = []v1alpha1.Transition{{When: "has(steps.implement.output.data.sha)", To: "ci"}, {To: "implement"}}
+			s.Next = []v1alpha1.Transition{{When: "has(steps.implement.output.data.sha)", To: "ci"}, {To: "stuck"}}
 			w.Spec.Stages["implement"] = s
 		}, ""},
 		{"a stage reads a stage with no path to it", func(w *v1alpha1.Workflow) {
@@ -247,7 +247,7 @@ func TestCompileGraphErrors(t *testing.T) {
 			}
 			w.Spec.Stages["approve"].Next[0].To = "notify"
 			w.Spec.Stages["notify"] = notify
-		}, "the stages may add about 8400 events to a run's history at their maxVisits"},
+		}, "the stages may add about 10400 events to a run's history at their maxVisits"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,16 +261,16 @@ func TestCompileGraphErrors(t *testing.T) {
 	}
 }
 
-// TestHistoryBudgetCountsEveryStepOfAStage checks the budget's edges: four stages at 50
-// visits fit, and the same four with a parallel of two do not.
+// TestHistoryBudgetCountsEveryStepOfAStage checks the budget's edges: five stages at 40
+// visits fit, and the same five with a parallel of two do not.
 func TestHistoryBudgetCountsEveryStepOfAStage(t *testing.T) {
 	wf := loop(t)
 	for name, s := range wf.Spec.Stages {
-		s.MaxVisits = 50
+		s.MaxVisits = 40
 		wf.Spec.Stages[name] = s
 	}
 	if _, err := Compile(wf, 0); err != nil {
-		t.Fatalf("4 stages at 50 visits are %d events, at the limit: %v", 4*50*eventsPerVisit, err)
+		t.Fatalf("5 stages at 40 visits are %d events, at the limit: %v", 5*40*eventsPerVisit, err)
 	}
 	r := wf.Spec.Stages["review"]
 	r.Parallel = &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{
@@ -280,7 +280,7 @@ func TestHistoryBudgetCountsEveryStepOfAStage(t *testing.T) {
 	r.Agent = nil
 	r.Next[0].When = "true"
 	wf.Spec.Stages["review"] = r
-	if _, err := Compile(wf, 0); err == nil || !strings.Contains(err.Error(), "about 10000 events") {
+	if _, err := Compile(wf, 0); err == nil || !strings.Contains(err.Error(), "about 9600 events") {
 		t.Errorf("a parallel of two counts twice: %v", err)
 	}
 }
@@ -304,19 +304,14 @@ func TestHistoryBudgetCountsEveryItemOfAForEachStage(t *testing.T) {
 	}
 }
 
-// TestTransitionOnVisitsCompiles checks that a stage can read steps.<stage>.visits in a
-// when, an if and a template, so a transition can leave a loop before maxVisits.
+// TestTransitionOnVisitsCompiles checks that a stage can read its own steps.<stage>.visits
+// in an if and a template. The golden review loop reads it in a when.
 func TestTransitionOnVisitsCompiles(t *testing.T) {
 	wf := loop(t)
-	r := wf.Spec.Stages["review"]
-	r.If = "steps.review.visits < 5"
-	r.Agent.Message += " Round ${{ steps.review.visits }}."
-	r.Next = append([]v1alpha1.Transition{{When: "steps.review.visits >= 5", To: "escalate"}}, r.Next...)
-	wf.Spec.Stages["review"] = r
-	wf.Spec.Stages["escalate"] = v1alpha1.Stage{
-		Approval: &v1alpha1.ApprovalStep{Policy: "maintainers", Title: "Review loop hit 5 rounds"},
-		Next:     []v1alpha1.Transition{{To: "end"}},
-	}
+	i := wf.Spec.Stages["implement"]
+	i.If = "steps.implement.visits <= 5"
+	i.Agent.Message += " This is round ${{ steps.implement.visits }}."
+	wf.Spec.Stages["implement"] = i
 	if _, err := Compile(wf, 0); err != nil {
 		t.Fatal(err)
 	}

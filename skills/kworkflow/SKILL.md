@@ -833,9 +833,9 @@ step without `name`, plus `next`, a list of transitions. After the stage, the ru
 first transition whose `when` is true, and the last transition leaves `when` out. `to: end`
 ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
 `pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
-it includes the current visit. A transition into a stage that has run `maxVisits` times, 10 unless
-set, fails the run, so put a transition on `visits` first, on a stage every loop passes
-through:
+it includes the current visit. A transition into a stage that has run `maxVisits` times,
+10 unless set, fails the run, so put a transition on `visits` first, on a stage every loop
+passes through:
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1

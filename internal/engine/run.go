@@ -371,7 +371,7 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	}
 	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
 	if graph {
-		r.consumed = map[string]bool{}
+		r.consumed = map[string]map[string]bool{}
 	}
 	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
 	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}

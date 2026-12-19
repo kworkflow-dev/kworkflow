@@ -26,9 +26,13 @@ type waits struct {
 	feeds   map[MailboxKey]*feed
 	subs    map[string]*cursor
 	waiting int
-	// consumed holds the IDs of the events a wait in a graph run ended on. No later wait in
-	// the run takes one (TestARevisitedWaitTakesANewEvent). It is nil in a linear run.
-	consumed map[string]bool
+	// consumed holds, for each wait's site in a graph run, the IDs of the events its visits
+	// ended on. A wait never takes an event an earlier visit of it took, whether the event
+	// is forwarded again or already in a feed it joins (TestARevisitedWaitTakesANewEvent,
+	// TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent). Other waits can take it
+	// (TestTwoWaitsInAParallelStageTakeTheSameEvent, TestWaitsInTwoStagesTakeTheSameEvent).
+	// It is nil in a linear run.
+	consumed map[string]map[string]bool
 }
 
 // feed is the run's subscription to one mailbox and the events forwarded to it, in arrival
@@ -57,7 +61,7 @@ func newWaits(ctx workflow.Context) waits {
 func (w *waits) add(e WaitEvent) {
 	id, _ := e.Event["id"].(string)
 	for _, f := range w.feeds {
-		if f.name == e.Step && !f.seen[id] && !w.consumed[id] {
+		if f.name == e.Step && !f.seen[id] {
 			f.seen[id] = true
 			f.events = append(f.events, e.Event)
 		}
@@ -88,25 +92,29 @@ type matchInput struct {
 	Filter string
 	Vars   map[string]any
 	Events []map[string]any
+	// Taken holds the IDs of the events earlier visits of the wait took.
+	Taken map[string]bool `json:",omitempty"`
 }
 
 func evalMatch(ctx context.Context, in matchInput) (matched, error) {
-	out := matchEvent(ctx, in.Filter, in.Vars, in.Events)
+	out := matchEvent(ctx, in.Filter, in.Vars, in.Events, in.Taken)
 	return out, out.attemptError()
 }
 
-// matchEvent finds the first pending event the filter accepts. The events the budget did
-// not reach are Untested, and the next evaluation starts from the first of them.
-func matchEvent(ctx context.Context, filter string, vars map[string]any, events []map[string]any) matched {
+// matchEvent finds the first pending event that isn't taken and that the filter accepts.
+// The events the budget did not reach are Untested, and the next evaluation starts from the
+// first of them.
+func matchEvent(ctx context.Context, filter string, vars map[string]any, events []map[string]any, taken map[string]bool) matched {
 	out := matched{Index: -1}
-	if filter == "" {
-		if len(events) > 0 {
-			out.Index = 0
-		}
-		return out
-	}
 	b := expr.NewBudget(ctx)
 	for i, ev := range events {
+		if id, _ := ev["id"].(string); taken[id] {
+			continue
+		}
+		if filter == "" {
+			out.Index = i
+			return out
+		}
 		v := maps.Clone(vars)
 		v["event"] = ev
 		ok, err := b.Bool(filter, v)
@@ -408,8 +416,12 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		}
 		if ev != nil {
 			if r.consumed != nil {
+				site := sc.site(step.Name)
+				if r.consumed[site] == nil {
+					r.consumed[site] = map[string]bool{}
+				}
 				id, _ := ev["id"].(string)
-				r.consumed[id] = true
+				r.consumed[site][id] = true
 			}
 			return StepResult{Status: StatusSucceeded, Output: map[string]any{"event": ev}}, nil
 		}
@@ -444,7 +456,7 @@ func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor)
 	if len(pending) == 0 {
 		return nil, nil
 	}
-	m, err := evaluate(ctx, r, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending})
+	m, err := evaluate(ctx, r, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: r.consumed[sc.site(step.Name)]})
 	if err != nil {
 		return nil, expressionFailed("step "+step.Name, err)
 	}

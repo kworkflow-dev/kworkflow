@@ -539,16 +539,20 @@ takes its `next`. One local activity picks each transition, so the run's history
 every choice. A visit adds one history event to what its step costs.
 
 The run keeps only each stage's latest result, so a stage reads `steps.<stage>.status` and
-`output` from the stage's last visit. A stage that hasn't run, or a step in a stage's
-`parallel` that hasn't run, reads as `pending` with an empty `output`.
+`output` from the stage's last visit. A stage that hasn't run reads as `pending` with an
+empty `output`. The inner steps of a `parallel` or `forEach` stage have results per visit,
+so each visit starts without the last visit's. During a visit, a `parallel` step that hasn't
+run yet reads as `pending`. After the visit, one that didn't run reads as `skipped`, as in
+a run of `steps`.
 
 On each visit, an agent stage opens a new kagent session with a new message ID, and an
 approval stage opens a new human task. The IDs of a stage's child workflows, and the names
 its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
-the stage starts, for the stage's `timeout`, and takes only an event that no earlier wait
-in the run took. A forward meant for an earlier visit reaches no wait. An event that
-arrives between visits stays in the mailbox for the source's retention, and the next visit
-receives it.
+the stage starts, for the stage's `timeout`. A wait never takes an event that an earlier
+visit of the same wait took. Different waits, in other stages or in another branch of the
+same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
+earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
+for the source's retention, and the next visit receives it.
 
 Roll out the controller and the worker before you apply a Workflow with stages. A controller
 from before stages compiles it to a run with no steps, which a worker fails with `has no

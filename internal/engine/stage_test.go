@@ -349,6 +349,140 @@ func TestAForEachStageRunsEachItemOnEachVisit(t *testing.T) {
 	}
 }
 
+// failOnVisit2 fails the agent task for "PR 9", which the steps below send only on their
+// stage's second visit, and completes every other task.
+func failOnVisit2(fake *fakea2a.Server) {
+	byNumber(fake, func(n int) []fakea2a.Stage {
+		if n == 9 {
+			return []fakea2a.Stage{{State: failed}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+}
+
+// On the second visit b fails, so c doesn't run. c reads skipped, as in a linear run, not
+// as the first visit's result.
+func TestARevisitedParallelReadsAStepThatDidNotRunAsSkipped(t *testing.T) {
+	fake := fakea2a.New(nil)
+	failOnVisit2(fake)
+	env := newEnv(t, fake)
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	tr := traceRun(env)
+	p := named("p", parallelStep(true,
+		[]ir.Step{agentStep("x", "PR 0")},
+		[]ir.Step{agentStep("b", "PR ${{ steps.p.visits == 2 ? 9 : 1 }}"), agentStep("c", "PR 2")},
+	))
+	def := graph("p",
+		stage(p, 2, when("steps.p.visits < 2", "p"), when("steps.c.status == 'succeeded'", "merge"), to("fix")),
+		stage(named("merge", approvalStep(false)), 1, to(ir.End)),
+		stage(named("fix", approvalStep(false)), 1, to(ir.End)))
+	res, err := run(t, env, def, map[string]any{"v": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Steps["c"].Status != engine.StatusSkipped {
+		t.Errorf("c = %+v after the second visit, where it didn't run; want skipped", res.Steps["c"])
+	}
+	if want := []string{"p", "fix", ir.End}; !slices.Equal(tr.choices, want) {
+		t.Errorf("transitions = %v, want %v", tr.choices, want)
+	}
+}
+
+// The same for a forEach: on the second visit the item's b fails, so its c reads skipped.
+func TestARevisitedForEachReadsAStepThatDidNotRunAsSkipped(t *testing.T) {
+	fake := fakea2a.New(nil)
+	failOnVisit2(fake)
+	env := newEnv(t, fake)
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	tr := traceRun(env)
+	each := forEachStep(1, true, agentStep("b", "PR ${{ steps.each.visits == 2 ? 9 : 1 }}"), agentStep("c", "PR 2"))
+	def := graph("each",
+		stage(each, 2,
+			when("steps.each.visits < 2", "each"),
+			when("steps.each.output.items[0].steps.c.status == 'succeeded'", "merge"),
+			to("fix")),
+		stage(named("merge", approvalStep(false)), 1, to(ir.End)),
+		stage(named("fix", approvalStep(false)), 1, to(ir.End)))
+	res, err := run(t, env, def, map[string]any{"v": "1", "prs": []any{map[string]any{"number": 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := items(t, res)[0]["steps"].(map[string]any)["c"].(map[string]any); c["status"] != string(engine.StatusSkipped) {
+		t.Errorf("c = %v after the second visit, where it didn't run; want skipped", c)
+	}
+	if want := []string{"each", "fix", ir.End}; !slices.Equal(tr.choices, want) {
+		t.Errorf("transitions = %v, want %v", tr.choices, want)
+	}
+}
+
+func eventID(res *engine.RunResult, step string) any {
+	ev, _ := res.Steps[step].Output["event"].(map[string]any)
+	return ev["id"]
+}
+
+// Two waits in one parallel stage take the same event, as in a linear parallel. w2 starts
+// an hour after w1 took e1.
+func TestTwoWaitsInAParallelStageTakeTheSameEvent(t *testing.T) {
+	env := newEnv(t, nil)
+	mb := newMailbox(env)
+	mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
+	gap := approveAfter(env, time.Hour)
+	w1, w2 := named("w1", waitStep("${{ input.sha }}", success)), named("w2", waitStep("${{ input.sha }}", success))
+	w1.WaitEvent.Early, w2.WaitEvent.Early = false, false
+	p := named("p", parallelStep(false, []ir.Step{w1}, []ir.Step{named("gap", gap), w2}))
+	res, err := runWith(t, env, graph("p", stage(p, 1, to(ir.End))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eventID(res, "w1") != "e1" || eventID(res, "w2") != "e1" {
+		t.Errorf("w1 took %v and w2 %v, want e1 for both", eventID(res, "w1"), eventID(res, "w2"))
+	}
+}
+
+// Waits in two stages take the same event, as in a linear run.
+func TestWaitsInTwoStagesTakeTheSameEvent(t *testing.T) {
+	env := newEnv(t, nil)
+	mb := newMailbox(env)
+	mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
+	gap := approveAfter(env, time.Hour)
+	ci, deploy := named("ci", waitStep("${{ input.sha }}", success)), named("deploy", waitStep("${{ input.sha }}", success))
+	ci.WaitEvent.Early, deploy.WaitEvent.Early = false, false
+	def := graph("ci", stage(ci, 1, to("gap")), stage(named("gap", gap), 1, to("deploy")), stage(deploy, 1, to(ir.End)))
+	res, err := runWith(t, env, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eventID(res, "deploy") != "e1" {
+		t.Errorf("deploy took %v, want e1", eventID(res, "deploy"))
+	}
+}
+
+// Each visit subscribes once, so w2, and w1 or w3, read a feed another wait subscribed,
+// from its start. On the second visit, that feed holds e1 again, and neither w1 nor w2
+// takes it.
+func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
+	env := newEnv(t, nil)
+	mb := newMailbox(env)
+	mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success"), ciEvent("e2", "success")}
+	w3 := named("w3", waitStep("${{ input.sha }}", "event.data.conclusion == 'failure'"))
+	w3.Timeout, w3.WaitEvent.ContinueOnTimeout = time.Minute, true
+	w1, w2 := named("w1", waitStep("${{ input.sha }}", success)), named("w2", waitStep("${{ input.sha }}", success))
+	for _, w := range []*ir.Step{&w1, &w2, &w3} {
+		w.WaitEvent.Early = false
+	}
+	p := named("p", parallelStep(false, []ir.Step{w3}, []ir.Step{w1, w2}))
+	res, err := runWith(t, env, graph("p", stage(p, 2, when("steps.p.visits < 2", "p"), to(ir.End))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mb.paths) != 2 {
+		t.Fatalf("subscribers = %v, want one per visit", mb.paths)
+	}
+	if eventID(res, "w1") != "e2" || eventID(res, "w2") != "e2" {
+		t.Errorf("on the second visit w1 took %v and w2 %v, want e2 for both", eventID(res, "w1"), eventID(res, "w2"))
+	}
+}
+
 // A wait ends on one event, and a later visit of it waits for a new one. The mailbox
 // forwards its buffer again on each subscription, and the run ignores the event it took.
 // The new event can arrive while the run is between visits or during the second.

@@ -29,6 +29,11 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		}
 		sr.Visits++
 		top.steps[name], top.visit = sr, sr.Visits
+		for leaf := range ir.Leaves([]ir.Step{st.Step}) {
+			if leaf.Name != name {
+				delete(top.steps, leaf.Name)
+			}
+		}
 		err := r.runSteps(ctx, top, []ir.Step{st.Step})
 		done := top.steps[name]
 		done.Visits = sr.Visits

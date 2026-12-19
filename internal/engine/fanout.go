@@ -23,19 +23,23 @@ func (sc *scope) fork(it *item, deadline time.Time) *scope {
 	return &scope{steps: maps.Clone(sc.steps), item: it, deadline: deadline, visit: sc.visit}
 }
 
-// path names a wait's subscriber: the step's name, or <forEach>/<index>/<step> inside a
-// forEach, so each item has a subscriber of its own. In a graph run it ends with the
-// stage's visit, so a forward meant for an earlier visit reaches no wait
+// path names a wait's subscriber: its site, and in a graph run the stage's visit, so a
+// forward meant for an earlier visit reaches no wait
 // (TestARevisitedWaitIgnoresALateForwardForTheLastVisit).
 func (sc *scope) path(step string) string {
-	p := step
-	if sc.item != nil {
-		p = fmt.Sprintf("%s/%d/%s", sc.item.forEach, sc.item.index, step)
-	}
 	if sc.visit > 0 {
-		p += fmt.Sprintf("/v%d", sc.visit)
+		return fmt.Sprintf("%s/v%d", sc.site(step), sc.visit)
 	}
-	return p
+	return sc.site(step)
+}
+
+// site names a wait across visits: the step's name, or <forEach>/<index>/<step> inside a
+// forEach, so each item has a subscriber of its own.
+func (sc *scope) site(step string) string {
+	if sc.item == nil {
+		return step
+	}
+	return fmt.Sprintf("%s/%d/%s", sc.item.forEach, sc.item.index, step)
 }
 
 // result is a step's result in the scope, or skipped for a step that didn't run because

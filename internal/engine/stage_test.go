@@ -69,6 +69,7 @@ type mailbox struct {
 	mu     sync.Mutex
 	buffer map[string][]map[string]any
 	values []string
+	paths  []string
 }
 
 func newMailbox(env *testsuite.TestWorkflowEnvironment) *mailbox {
@@ -78,6 +79,7 @@ func newMailbox(env *testsuite.TestWorkflowEnvironment) *mailbox {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.values = append(m.values, in.Value)
+		m.paths = append(m.paths, in.Subscriber.Step)
 		for _, ev := range m.buffer[in.Value] {
 			env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: in.Subscriber.Step, Event: ev})
 		}
@@ -356,7 +358,7 @@ func TestARevisitedWaitTakesANewEvent(t *testing.T) {
 			env := newEnv(t, nil)
 			mb := newMailbox(env)
 			mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
-			mb.arrive(at, "abc", "ci", ciEvent("e2", "success"))
+			mb.arrive(at, "abc", "ci/v2", ciEvent("e2", "success"))
 			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
 			ci := waitStep("${{ input.sha }}", success)
 			ci.WaitEvent.Early = false
@@ -422,4 +424,34 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 		t.Fatalf("the stage loop can't replay: %v", err)
 	}
 	c.record(id, "workflow_run_stages_v1")
+}
+
+// A forward that the first visit's mailbox sent before it took the unsubscribe reaches the
+// run after the visit ended. The second visit waits on another value, and must not take it.
+func TestARevisitedWaitIgnoresALateForwardForTheLastVisit(t *testing.T) {
+	env := newEnv(t, nil)
+	mb := newMailbox(env)
+	mb.buffer["abc1"] = []map[string]any{ciEvent("e1", "success")}
+	mb.buffer["abc2"] = []map[string]any{ciEvent("e2", "success")}
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: mb.paths[0], Event: ciEvent("late", "success")})
+	}, 30*time.Minute)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	ci := waitStep("${{ input.sha + string(steps.ci.visits) }}", success)
+	ci.WaitEvent.Early = false
+	def := graph("ci",
+		stage(ci, 2, when("steps.ci.visits < 2", "gap"), to(ir.End)),
+		stage(named("gap", approvalStep(false)), 1, to("ci")),
+	)
+	def.Output = map[string]string{"event": "${{ steps.ci.output.event.id }}"}
+	res, err := runWith(t, env, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output["event"] != "e2" {
+		t.Errorf("the second visit took %v, want e2", res.Output["event"])
+	}
+	if !slices.Equal(mb.paths, []string{"ci/v1", "ci/v2"}) {
+		t.Errorf("subscribers = %v, want one per visit", mb.paths)
+	}
 }

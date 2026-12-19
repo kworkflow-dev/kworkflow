@@ -543,9 +543,10 @@ The run keeps only each stage's latest result, so a stage reads `steps.<stage>.s
 `parallel` that hasn't run, reads as `pending` with an empty `output`.
 
 On each visit, an agent stage opens a new kagent session with a new message ID, and an
-approval stage opens a new human task. The IDs of a stage's child workflows end with
-`/v<n>`, its visit. A `waitEvent` stage subscribes when the stage starts, for the stage's
-`timeout`, and takes only an event that no earlier wait in the run took. An event that
+approval stage opens a new human task. The IDs of a stage's child workflows, and the names
+its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
+the stage starts, for the stage's `timeout`, and takes only an event that no earlier wait
+in the run took. A forward meant for an earlier visit reaches no wait. An event that
 arrives between visits stays in the mailbox for the source's retention, and the next visit
 receives it.
 

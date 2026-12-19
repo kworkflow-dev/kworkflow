@@ -28,6 +28,11 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   question can't be delivered. The budget caps every human wait in an agent step, and the
   compiler rejects an agent step whose policy `deadline` is longer. The default is `144h`,
   under kagent's 7-day default. Each run keeps the budget it started with.
+- **Runtime suspend.** On kagent 1.1.0 an agent's runtime suspends as soon as the agent
+  pauses for a person, and the answer resumes it. `config.runtimeDefaults.idleTimeout`
+  suspends a runtime that wakes and gets no work, so it doesn't end or shorten a wait. In a
+  check with `idleTimeout: 60s`, kagent took an answer sent 150 seconds after the pause on
+  the first send and resumed the runtime, and the run finished.
 
 ## Temporal TLS
 
@@ -1609,13 +1614,15 @@ credentials, then start the run again.
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
 with `message ID was already used with a different request`. The body changes only when
 the worker builds it differently between attempts, for example after the agent moves to or
-from a kagent Harness. The engine doesn't resend it, and `retry.maxAttempts` retries the
-step with a new message ID.
+from a kagent Harness. The engine doesn't retry the send, and `retry.maxAttempts` retries
+the step with a new message ID.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, such a task stays running until its agent ends it.
-Cancel it in kagent once the credentials work.
+Cancel it in kagent once the credentials work. After a reused message ID, kagent refuses
+that send too, so the task kagent created for the earlier body stays running. Cancel it in
+kagent.
 
 ### Agent forwards token
 
@@ -1895,6 +1902,12 @@ kagent `task` and `session` IDs, and counts in
 `KworkflowSessionLocked` alert fires on that counter. Cancelling a locked task hangs
 upstream, so the engine caps each cancel attempt at 30 seconds.
 
+kagent v1.1.0 sends the same refusal in two more cases. A worker that drains its runtime
+for a restart refuses the send, and the next send resumes the session on another worker.
+With `sessions.automaticRecovery` on, a session whose crash recovery kagent has admitted
+refuses the send while it recovers. Both count as `SESSION_LOCKED`, so the alert can fire
+during a rolling restart of the agent workers and clear once the resent answer lands.
+
 As of 2026-12-18 no kagent release fixes the lock. The fix,
 [kagent #3654](https://github.com/kagent-dev/kagent/pull/3654), is open, and v1.1.0 is the
 latest release. One user on #3312
@@ -1910,10 +1923,14 @@ have not tested either.
 
 kagent v1.1.0 adds an opt-in `sessions.automaticRecovery`
 ([#3399](https://github.com/kagent-dev/kagent/pull/3399)) for a send blocked by a suspend
-whose worker was lost. It does not claim to fix #3312, and #3654 is still the PR that does.
-It covers sends only, not cancel or delete. While kagent recovers, it refuses the send with
-`KAGENT_SEND_NOT_ACCEPTED` and state `RECOVERING`, and the engine resends the answer
-(`TestRefusedAnswerIsRetried` in `internal/engine`).
+whose worker was lost. It does not claim to fix #3312, and #3654 is still the PR that
+does. It covers sends only, not cancel or delete. While kagent recovers, it refuses the
+send with `KAGENT_SEND_NOT_ACCEPTED` and state `RECOVERING`. The engine resends the answer
+after that refusal, a turn-active conflict or a refusal during a lifecycle operation
+(`TestRefusedAnswerIsRetried` in `internal/engine`), first after 5 seconds and then with a
+delay that grows to a minute. When the refusals last for the whole 30 minutes, the step
+fails with `SessionLocked`, and a step with attempts left opens a fresh session and asks
+again (`TestPersistentRefusalOfAnAnswerRetriesTheStep`).
 
 ## Flags and environment variables
 

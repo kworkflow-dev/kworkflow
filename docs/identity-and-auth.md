@@ -91,10 +91,10 @@ server's URL elicitation, such as a sign-in link, from the Harness runtimes
 ([#3500](https://github.com/kagent-dev/kagent/pull/3500),
 [#3884](https://github.com/kagent-dev/kagent/pull/3884)). The task pauses as `auth-required`,
 or as a tool approval whose tool carries `url_elicitation`. kworkflow can't show the URL,
-so either pause fails the step with `UnanswerablePause`. kagent
-[#2326](https://github.com/kagent-dev/kagent/issues/2326) asks for per-user OAuth to MCP
-servers. Until kagent has it, an agent step can use app identity only. A workflow that needs
-to act as the person would need a tool step for that call.
+so either pause fails the step with `UnanswerablePause`. kagent closed
+[#2326](https://github.com/kagent-dev/kagent/issues/2326), a request for per-user OAuth to MCP
+servers, as not planned on 2026-12-07, so an agent step can use app identity only. A workflow
+that needs to act as the person would need a tool step for that call.
 
 ## Rules every mode shares
 

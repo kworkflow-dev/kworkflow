@@ -358,16 +358,19 @@ func TestAnswerConflictChecksHistoryAndDoesNotDoubleDeliver(t *testing.T) {
 	}
 }
 
-// A refused answer is resent rather than ending the step. The faults are the errors kagent
-// v1.1.0 returns, from go/core/internal/service/session/interactions.go: ErrRuntimeRecovering
-// (line 343), errTurnActive (337) and the lifecycle-operation refusal (646).
+// refusals are the errors kagent v1.1.0 returns for an answer it never applied, from
+// go/core/internal/service/session/interactions.go: ErrRuntimeRecovering (line 343),
+// errTurnActive (337) and the lifecycle-operation refusal (646).
+var refusals = map[string]fakea2a.Fault{
+	"recovering": {Code: -32004, Message: "input was not accepted; the runtime is recovering from a crash",
+		Metadata: map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "state": "RECOVERING", "retryAfterMs": "1000"}},
+	"turn active":         {Code: -32004, Message: "resource conflict", Metadata: map[string]string{"reason": "KAGENT_TURN_ACTIVE"}},
+	"lifecycle operation": {Code: -32004, Message: "Session cannot accept work during a lifecycle operation"},
+}
+
+// A refused answer is resent rather than ending the step.
 func TestRefusedAnswerIsRetried(t *testing.T) {
-	for name, fault := range map[string]fakea2a.Fault{
-		"recovering": {Code: -32004, Message: "input was not accepted; the runtime is recovering from a crash",
-			Metadata: map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "state": "RECOVERING", "retryAfterMs": "1000"}},
-		"turn active":         {Code: -32004, Message: "resource conflict", Metadata: map[string]string{"reason": "KAGENT_TURN_ACTIVE"}},
-		"lifecycle operation": {Code: -32004, Message: "Session cannot accept work during a lifecycle operation"},
-	} {
+	for name, fault := range refusals {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(always(
 				fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")},
@@ -381,6 +384,38 @@ func TestRefusedAnswerIsRetried(t *testing.T) {
 			}
 			if n := len(fake.Answers()); n != 1 {
 				t.Errorf("answers = %d", n)
+			}
+		})
+	}
+}
+
+func TestPersistentRefusalOfAnAnswerRetriesTheStep(t *testing.T) {
+	t.Cleanup(engine.SetDeliveryBudget(0))
+	for name, fault := range refusals {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				return []fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, {State: completed, Text: fmt.Sprint("try ", i+1)}}
+			})
+			fake.AnswerFault = []fakea2a.Fault{fault}
+			env := newEnv(t, fake)
+			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
+			step := agentStep("a", "go")
+			step.MaxAttempts = 2
+			res, err := run(t, env, definition(step), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Steps["a"].Output["text"] != "try 2" || len(fake.Opens()) != 2 {
+				t.Errorf("result = %+v, opens = %d", res, len(fake.Opens()))
+			}
+		})
+		t.Run(name+" with no attempts left", func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}))
+			fake.AnswerFault = []fakea2a.Fault{fault}
+			env := newEnv(t, fake)
+			decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
+			if _, err := run(t, env, definition(agentStep("a", "go")), nil); engine.ErrorType(err) != engine.ErrSessionLocked {
+				t.Errorf("error = %v, want %s", err, engine.ErrSessionLocked)
 			}
 		})
 	}

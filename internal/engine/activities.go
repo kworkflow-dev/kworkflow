@@ -353,8 +353,13 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 		activity.GetLogger(ctx).Warn("session is locked, answer not delivered yet", "task", in.TaskID, "session", in.ContextID)
 		return temporal.NewApplicationErrorWithOptions(fmt.Sprintf("session is locked, the answer will be retried: %v", err), ErrSessionLocked,
 			temporal.ApplicationErrorOptions{NextRetryDelay: LockedRetryDelay, Category: temporal.ApplicationErrorCategoryBenign})
+	case kagent.ReasonConflict, kagent.ReasonNotAccepted:
+		// Typed so that a refusal that outlasts deliveryBudget fails the step as
+		// SessionLocked, which retry.maxAttempts retries
+		// (TestPersistentRefusalOfAnAnswerRetriesTheStep).
+		return temporal.NewApplicationErrorWithCause(fmt.Sprintf("kagent did not accept the answer, it will be retried: %v", err), ErrSessionLocked, err)
 	}
-	// Other errors, including conflict and not-accepted, retry and recheck history first.
+	// Other errors retry and recheck history first.
 	return err
 }
 

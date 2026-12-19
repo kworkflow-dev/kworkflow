@@ -136,39 +136,48 @@ func (e *Error) classify() {
 	}
 	_ = json.Unmarshal(e.Data, &details)
 	for _, d := range details {
-		switch Reason(cmp.Or(d.Metadata["reason"], d.Reason)) {
-		case ReasonNotAccepted:
-			e.Reason = ReasonNotAccepted
-			if strings.Contains(e.Message, "retry after the session becomes available") {
-				e.Reason = ReasonSessionLocked
+		for _, r := range []string{d.Metadata["reason"], d.Reason} {
+			if e.reason(r) {
+				return
 			}
-		case "KAGENT_TURN_ACTIVE":
-			e.Reason = ReasonConflict
-		case ReasonRuntimeCrashed:
-			e.Reason = ReasonRuntimeCrashed
-		case ReasonTaskNotFound:
-			e.Reason = ReasonTaskNotFound
-		case "INVALID_REQUEST":
-			if strings.Contains(e.Message, "message ID was already used") {
-				e.Reason = ReasonMessageIDReused
-			}
-		case ReasonTerminal:
-			switch {
-			case strings.Contains(e.Message, "resource conflict"):
-				e.Reason = ReasonConflict
-			case strings.Contains(e.Message, "during a lifecycle operation"):
-				e.Reason = ReasonNotAccepted
-			default:
-				e.Reason = ReasonTerminal
-			}
-		default:
-			continue
 		}
-		return
 	}
 	if strings.Contains(e.Message, "resource conflict") {
 		e.Reason = ReasonConflict
 	}
+}
+
+// reason sets e.Reason from one reason on the wire and reports whether it knew r.
+func (e *Error) reason(r string) bool {
+	switch Reason(r) {
+	case ReasonNotAccepted:
+		e.Reason = ReasonNotAccepted
+		if strings.Contains(e.Message, "retry after the session becomes available") {
+			e.Reason = ReasonSessionLocked
+		}
+	case "KAGENT_TURN_ACTIVE":
+		e.Reason = ReasonConflict
+	case ReasonRuntimeCrashed:
+		e.Reason = ReasonRuntimeCrashed
+	case ReasonTaskNotFound:
+		e.Reason = ReasonTaskNotFound
+	case "INVALID_REQUEST":
+		if strings.Contains(e.Message, "message ID was already used") {
+			e.Reason = ReasonMessageIDReused
+		}
+	case ReasonTerminal:
+		switch {
+		case strings.Contains(e.Message, "resource conflict"):
+			e.Reason = ReasonConflict
+		case strings.Contains(e.Message, "during a lifecycle operation"):
+			e.Reason = ReasonNotAccepted
+		default:
+			e.Reason = ReasonTerminal
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // ReasonOf returns the gateway's reason for an error, or ReasonUnknown for any other error.

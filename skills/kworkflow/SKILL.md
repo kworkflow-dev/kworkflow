@@ -1150,13 +1150,15 @@ When asked why a workflow fails, or to fix one, call `listRuns` with its name. R
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
 `timeout` or give it less work. `OpeningRefused` means kagent refused the last attempt
 of the agent's first message, which no change to the workflow fixes. Tell the person to
-check the credentials the worker uses to call the agent. If `failure` says the message ID
-was already used with a different request, the agent changed between retries of its
-first message, so start the run again. `UnanswerablePause` means the agent paused in a way the inbox can't answer,
-such as an MCP server's sign-in URL. Use an agent whose tools need no person to sign in.
-`AgentForwardsToken` means the
-agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and `failure`
-names it. Use another agent, or tell the person who owns the server or model.
+check the credentials the worker uses to call the agent. If `failure` says the message
+ID was already used with a different request, the agent changed between retries of its
+first message, so start the run again. `UnanswerablePause` means the agent paused in a
+way the inbox can't answer, such as an MCP server's sign-in URL. Use an agent whose
+tools need no person to sign in. `SessionLocked` means kagent refused a person's answer to
+the agent for 30 minutes, which no change to the workflow fixes, so tell the person who
+runs kagent. `AgentForwardsToken` means the agent reaches a `RemoteMCPServer` or
+`ModelConfig` with `tokenPassthrough`, and `failure` names it. Use another agent, or tell
+the person who owns the server or model.
 `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For

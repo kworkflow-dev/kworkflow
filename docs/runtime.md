@@ -530,6 +530,9 @@ A Workflow can set `start` and `stages` instead of `steps`, so a run can go back
 earlier stage, for example from a review to the implementing agent
 ([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)).
 
+This section is the reference. [Stages](stages.md) is the guide to writing them, built on
+[`examples/review-loop`](../examples/review-loop/).
+
 A run starts at `start` and runs one stage at a time. It runs the stage's step, then takes
 the first transition in the stage's `next` whose `when` is true, until a transition goes
 to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
@@ -570,26 +573,9 @@ not supported` or a message that says to upgrade the worker.
 
 A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
 `next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
-the number of visits that have started. To leave a loop before `maxVisits` fails the run,
-put a transition on `visits` first. An exit guard caps a loop only when every cycle back
-into the stage passes through that stage, so put the cap on a stage that every loop passes
-through. Here every loop returns to `implement`, and on its fifth visit it goes to `stuck`:
-
-```yaml
-implement:
-  agent: {agentRef: {name: coder}, message: Implement the issue.}
-  maxVisits: 6
-  next:
-    - when: steps.implement.visits >= 5
-      to: stuck
-    - to: ci
-review:
-  agent: {agentRef: {name: reviewer}, message: Review the change.}
-  next:
-    - when: size(steps.review.output.data.findings) > 0
-      to: implement
-    - to: approve
-```
+the number of visits that have started. [Visits and loop caps](stages.md#visits-and-loop-caps)
+shows where to put a transition on `visits` so that a loop ends before `maxVisits` fails
+the run.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
 same `agentRef`, to continue that stage's conversation. The step sends its message to the

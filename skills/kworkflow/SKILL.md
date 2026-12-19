@@ -1155,10 +1155,10 @@ ID was already used with a different request, the agent changed between retries 
 first message, so start the run again. `UnanswerablePause` means the agent paused in a
 way the inbox can't answer, such as an MCP server's sign-in URL. Use an agent whose
 tools need no person to sign in. `SessionLocked` means kagent refused a person's answer to
-the agent for 30 minutes, which no change to the workflow fixes, so tell the person who
-runs kagent. `AgentForwardsToken` means the agent reaches a `RemoteMCPServer` or
-`ModelConfig` with `tokenPassthrough`, and `failure` names it. Use another agent, or tell
-the person who owns the server or model.
+the agent for 30 minutes. `retry.maxAttempts` starts a new session and asks again, and
+when every attempt is locked, tell the person who runs kagent. `AgentForwardsToken` means
+the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and
+`failure` names it. Use another agent, or tell the person who owns the server or model.
 `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For

@@ -268,8 +268,9 @@ func TestErrorClassificationMatchesKagentsErrors(t *testing.T) {
 		{"another invalid request", errorBody(-32600, "message context does not match task", "INVALID_REQUEST", nil), ReasonUnknown},
 		// The gateway's ReasonRuntimeUnavailable: the turn may still finish.
 		{"runtime unavailable", errorBody(-32603, "failed", "INTERNAL_ERROR", map[string]string{"reason": "KAGENT_RUNTIME_UNAVAILABLE"}), ReasonUnknown},
-		// A kagent reason we don't know yet falls back to the a2a reason.
+		// A kagent reason we don't know yet falls back to TASK_NOT_FOUND, and to nothing else.
 		{"unknown kagent reason", errorBody(-32001, "task not found", "TASK_NOT_FOUND", map[string]string{"reason": "KAGENT_SOMETHING_NEW"}), ReasonTaskNotFound},
+		{"unknown kagent refusal", errorBody(-32004, "input was not accepted", "UNSUPPORTED_OPERATION", map[string]string{"reason": "KAGENT_SOMETHING_NEW"}), ReasonUnknown},
 		{"reason after other details", `{"error":{"code":-32001,"message":"x","data":[{"@type":"y"},{"reason":"TASK_NOT_FOUND"}]}}`, ReasonTaskNotFound},
 		{"unclassified", `{"error":{"code":-32000,"message":"internal"}}`, ReasonUnknown},
 	}

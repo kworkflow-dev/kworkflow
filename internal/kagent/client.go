@@ -136,7 +136,13 @@ func (e *Error) classify() {
 	}
 	_ = json.Unmarshal(e.Data, &details)
 	for _, d := range details {
-		if slices.ContainsFunc([]string{d.Metadata["reason"], d.Reason}, e.reason) {
+		k := d.Metadata["reason"]
+		if e.reason(k) {
+			return
+		}
+		// A new kagent reason under UNSUPPORTED_OPERATION may refuse a live task, so it stays
+		// ReasonUnknown (TestErrorClassificationMatchesKagentsErrors).
+		if (k == "" || d.Reason == string(ReasonTaskNotFound)) && e.reason(d.Reason) {
 			return
 		}
 	}

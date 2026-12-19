@@ -1902,11 +1902,13 @@ kagent `task` and `session` IDs, and counts in
 `KworkflowSessionLocked` alert fires on that counter. Cancelling a locked task hangs
 upstream, so the engine caps each cancel attempt at 30 seconds.
 
-kagent v1.1.0 sends the same refusal in two more cases. A worker that drains its runtime
-for a restart refuses the send, and the next send resumes the session on another worker.
-With `sessions.automaticRecovery` on, a session whose crash recovery kagent has admitted
-refuses the send while it recovers. Both count as `SESSION_LOCKED`, so the alert can fire
-during a rolling restart of the agent workers and clear once the resent answer lands.
+kagent v1.1.0 sends the same refusal when a worker drains its runtime for a restart, and
+the next send resumes the session on another worker. This refusal counts as
+`SESSION_LOCKED`, so the alert can fire during a rolling restart of the agent workers and
+clear once the resent answer lands. A session that kagent is recovering from a crash
+refuses the send with a different message. That refusal counts as
+`KAGENT_SEND_NOT_ACCEPTED` and doesn't fire the alert. The paragraph on
+`sessions.automaticRecovery` below describes how the engine retries it.
 
 As of 2026-12-18 no kagent release fixes the lock. The fix,
 [kagent #3654](https://github.com/kagent-dev/kagent/pull/3654), is open, and v1.1.0 is the

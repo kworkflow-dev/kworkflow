@@ -2,16 +2,18 @@
 
 A GitHub issue labelled `kworkflow` starts a run. The `coder` agent fixes the issue and
 pushes a commit, the repository's CI workflow checks the commit, and the `reviewer` agent
-reviews it. A maintainer approves the merge in the inbox. A failed CI run, a review that
-asks for changes or a rejection sends the run back to `coder`, which continues the same
-kagent conversation and gets the feedback in its data. After five rounds, or when the
-reviewer's reply has no verdict, a maintainer decides whether to take the issue over.
+reviews it. A maintainer approves the merge in the inbox. A CI run that fails or times out,
+a review that asks for changes or a rejection sends the run back to `coder`, which continues
+the same kagent conversation and gets the feedback in its data. After five rounds, after a
+CI run that ends any other way, or when the reviewer's reply has no verdict, a maintainer
+decides whether to take the issue over.
 
 ```mermaid
 flowchart LR
   implement --> ci
-  ci -- failed --> implement
-  ci -- passed or skipped --> review
+  ci -- failure or timed_out --> implement
+  ci -- success, skipped or neutral --> review
+  ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
   review -- no verdict --> stuck
@@ -54,6 +56,10 @@ the workflow. They must do the following:
 - Replace `YOUR-CI-WORKFLOW` in the `ci` stage's filter with the `name` of the GitHub
   Actions workflow that checks the branch. GitHub sends a `workflow_run`
   event for each workflow file, and the stage waits for that one.
+- Make that workflow run once per commit. The `ci` stage takes the first completed run on
+  the commit, so if the workflow runs on both `push` and `pull_request`, or someone re-runs
+  a failed run, a failure that came first sends the run back to `coder` even when a later
+  run passes. [Waits in loops](../../docs/stages.md#waits-in-loops) explains why.
 - The webhook secret:
 
   ```sh
@@ -80,7 +86,7 @@ If GitHub can't reach the server, replay the CI workflow's latest run on the com
 
 ```sh
 run="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" \
-  --jq '[.workflow_runs[] | select(.name == "YOUR-CI-WORKFLOW")] | max_by(.id)')"
+  --jq '[.workflow_runs[] | select(.name == "YOUR-CI-WORKFLOW" and .status == "completed")] | max_by(.id)')"
 body="$(gh api "repos/$REPO" | jq -c --argjson run "$run" \
   '{action: "completed", workflow_run: $run, workflow: {name: $run.name}, repository: .}')"
 curl -sS -X POST "$SERVER/hooks/kagent/github" \

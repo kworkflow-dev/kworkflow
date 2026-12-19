@@ -1,8 +1,8 @@
 # A GitHub issue labelled kworkflow starts a loop. The coder agent pushes a fix, the
-# repository's CI workflow checks the commit, and the reviewer agent reviews it. A failed
-# check, a review that asks for changes or a maintainer's rejection send the run back to the
-# coder, which continues its conversation. After five rounds, a maintainer decides whether to
-# take the issue over.
+# repository's CI workflow checks the commit, and the reviewer agent reviews it. A CI run that
+# fails or times out, a review that asks for changes or a maintainer's rejection send the run
+# back to the coder, which continues its conversation. After five rounds, or a CI run that
+# ends any other way, a maintainer decides whether to take the issue over.
 #
 # The EventSource is the one in pr-review/ci.yaml plus the workflowRun key, so pr-review keeps
 # working when you apply this one.
@@ -53,7 +53,9 @@ spec:
           title: ${{ input.title }}
           feedback: >-
             ${{ steps.implement.visits == 1 ? '' :
-            !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped']) ? 'CI failed on ' + steps.implement.output.data.sha + '.' :
+            steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+            'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+            steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
@@ -75,10 +77,13 @@ spec:
         filter: >-
           event.type == 'workflow_run.completed' &&
           event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
       next:
-        - when: "!(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped'])"
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+          to: review
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
           to: implement
-        - to: review
+        - to: stuck
     review:
       agent:
         agentRef:
@@ -107,8 +112,11 @@ spec:
       approval:
         policy: maintainers
         title: >-
-          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5
-          rounds" : "has a review reply that couldn't be read" }}. Take it over?
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5 rounds" :
+          !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']) ?
+          (steps.ci.output.event.data.workflow_run.conclusion == null ? 'has a CI run with no conclusion' :
+          'has a CI run that concluded ' + steps.ci.output.event.data.workflow_run.conclusion) :
+          "has a review reply that couldn't be read" }}. Take it over?
       next:
         - to: end
   output:

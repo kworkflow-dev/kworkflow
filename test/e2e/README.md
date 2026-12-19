@@ -149,8 +149,9 @@ the test's directory in `-outputdir`, which defaults to the current directory.
 replays. It first runs `TestEventDispatchHistoryReplays`,
 `TestAPersonsDecisionIsAuditedOnTheDevServer`,
 `TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer`, `TestAStageLoopOnTheDevServer` and
-`TestAContinuedStageLoopSurvivesAWorkerRestart` in `internal/engine`, and
-`TestReviewLoopThroughTheBinaries` here, which need only Temporal at `TEMPORAL_ADDRESS`. Then
+`TestAContinuedStageLoopSurvivesAWorkerRestart` in `internal/engine`, which need only Temporal
+at `TEMPORAL_ADDRESS`, and `TestReviewLoopThroughTheBinaries` here, which also needs the envtest
+API server at `KUBEBUILDER_ASSETS`. Then
 it runs `TestRealTemporalSemantics`,
 `TestEventToAgentToHuman`, `TestWaitEventRace`, `TestFanOutRespectsLimits`,
 `TestOneShotScheduleFiresOnce`, `TestKeyedEventsRunOneAtATime` and

@@ -28,8 +28,9 @@ The review loop has five stages:
 ```mermaid
 flowchart LR
   implement --> ci
-  ci -- failed --> implement
-  ci -- passed or skipped --> review
+  ci -- failure or timed_out --> implement
+  ci -- success, skipped or neutral --> review
+  ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
   review -- no verdict --> stuck
@@ -175,9 +176,11 @@ ci:
       event.type == 'workflow_run.completed' &&
       event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
   next:
-    - when: "!(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped'])"
+    - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+      to: review
+    - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
       to: implement
-    - to: review
+    - to: stuck
 ```
 
 The `github` EventSource keys `workflow_run` events on the repository and the run's head
@@ -196,8 +199,28 @@ correlation:
   event names its workflow in `workflow_run.name` and its commit in
   `workflow_run.head_sha`. Replace `YOUR-CI-WORKFLOW` with the `name` of the workflow file
   that checks the branch.
-- A workflow run concludes `skipped` when its jobs' conditions skip them, so the loop
-  treats it as a pass.
+- Wait for `workflow_run.completed`. GitHub also sends `workflow_run.requested` and
+  `workflow_run.in_progress` for the same commit, with a null `conclusion`, and without the
+  `event.type` test the wait would take the first of them.
+- Give each conclusion a transition. The coder can fix some conclusions and not others:
+
+  | `conclusion` | Next stage | Why |
+  | --- | --- | --- |
+  | `success`, `skipped`, `neutral` | `review` | The check passed, or its jobs' conditions skipped them. |
+  | `failure`, `timed_out` | `implement` | The coder can fix the code or make it faster. Its feedback names the run. |
+  | `cancelled`, `action_required`, `stale`, `startup_failure`, or null | `stuck` | Something outside the code stopped the run. The `stuck` title names the conclusion. |
+
+  The last transition leaves out `when`, so a conclusion that GitHub adds later also goes
+  to `stuck`.
+- A `ci` visit that waits for its whole `timeout` fails the run with `StepTimedOut`, because
+  the stage leaves `onTimeout` at `fail`.
+- The wait takes the oldest matching event in the mailbox. When the CI workflow runs more
+  than once on one commit, a failed run that finished first sends the run back to
+  `implement` even when a later run passes. This happens when the workflow runs on both
+  `push` and `pull_request`, or when someone re-runs a failed run. Make the CI workflow run
+  once per commit. A filter on `workflow_run.run_attempt` or `workflow_run.event` doesn't
+  fix it. A filter can drop a re-run but can't make the wait prefer it, and a filter on
+  `event` drops every run of a workflow that doesn't trigger on that event.
 - Ask the agent for the full 40-character commit SHA. GitHub sends the full SHA in
   `head_sha`, so a short one never matches.
 - A wait never takes an event that an earlier visit of the same wait took. If `implement`
@@ -232,7 +255,8 @@ review:
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
 the run to a person instead of on to the merge approval. Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
-its two causes sent the run there.
+its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
+without a verdict.
 
 ## Human gates and rework reasons
 
@@ -266,7 +290,9 @@ them that failed is the one that sent the run back:
 data:
   feedback: >-
     ${{ steps.implement.visits == 1 ? '' :
-    !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped']) ? 'CI failed on ' + steps.implement.output.data.sha + '.' :
+    steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+    'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+    steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
     steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
     'A maintainer rejected the change: ' + steps.approve.output.reason }}
 ```

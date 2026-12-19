@@ -866,7 +866,9 @@ spec:
           title: ${{ input.title }}
           feedback: >-
             ${{ steps.implement.visits == 1 ? '' :
-            !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped']) ? 'CI failed on ' + steps.implement.output.data.sha + '.' :
+            steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+            'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+            steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
@@ -888,10 +890,13 @@ spec:
         filter: >-
           event.type == 'workflow_run.completed' &&
           event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
       next:
-        - when: "!(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped'])"
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+          to: review
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
           to: implement
-        - to: review
+        - to: stuck
     review:
       agent:
         agentRef:
@@ -920,8 +925,11 @@ spec:
       approval:
         policy: maintainers
         title: >-
-          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5
-          rounds" : "has a review reply that couldn't be read" }}. Take it over?
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5 rounds" :
+          !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']) ?
+          (steps.ci.output.event.data.workflow_run.conclusion == null ? 'has a CI run with no conclusion' :
+          'has a CI run that concluded ' + steps.ci.output.event.data.workflow_run.conclusion) :
+          "has a review reply that couldn't be read" }}. Take it over?
       next:
         - to: end
   output:
@@ -941,7 +949,17 @@ spec:
 - **Wait for the named CI workflow.** GitHub Actions creates a check suite for each
   workflow run, so a wait on the first `check_suite` event can take a lint workflow's
   result. Wait for `workflow_run.completed` with the CI workflow's `name`, correlated on
-  `workflow_run.head_sha`. Treat `skipped` as a pass.
+  `workflow_run.head_sha`. GitHub also sends `requested` and `in_progress` for the commit,
+  with a null conclusion, so keep the `event.type` test.
+- **Give each CI conclusion a transition.** `success`, `skipped` and `neutral` go to
+  `review`. `failure` and `timed_out` go back to `implement`, whose feedback names the run.
+  `cancelled`, `action_required`, `stale`, `startup_failure`, a null conclusion and any
+  conclusion GitHub adds later go to `stuck`, whose title names the conclusion. A `ci`
+  visit that reaches its `timeout` fails the run with `StepTimedOut`.
+- **Run the CI workflow once per commit.** The wait takes the oldest matching event. If the
+  workflow runs on both `push` and `pull_request`, or someone re-runs a failed run, a
+  failure that finished first sends the run back to `implement` even when a later run
+  passes. A filter on `run_attempt` or `event` doesn't fix it.
 - **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
   `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
   shape never reaches the merge approval.

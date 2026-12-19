@@ -34,10 +34,10 @@ import (
 
 // TestReviewLoopThroughTheBinaries applies examples/review-loop as it is to a Kubernetes
 // API server and drives it through the server and worker binaries, against the fake
-// gateway. Signed GitHub deliveries start each run and report its CI workflow. A failed CI
-// run, review changes and a rejection in the inbox each send the run back to implement,
-// which continues one kagent session. Implement's visit cap and an unreadable review each
-// route to stuck. It runs in a Temporal namespace of its own.
+// gateway. Signed GitHub deliveries start each run and report its CI workflow. A failed or
+// timed-out CI run, review changes and a rejection in the inbox each send the run back to
+// implement, which continues one kagent session. Implement's visit cap, an unreadable review
+// and any other CI conclusion each route to stuck. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -73,8 +73,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	apply(t, ctx, kube, objects...)
 
 	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
-	// issue 1 it asks for changes on visit 2's commit only, on issue 2 always, and on issue
-	// 3 it replies without a verdict.
+	// issues 1 and 4 it asks for changes on visit 2's commit only, on issue 2 always, and on
+	// issue 3 it replies without a verdict.
 	var mu sync.Mutex
 	implemented := map[int]int{}
 	fake := fakea2a.New(nil)
@@ -90,7 +90,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		} else if strings.HasPrefix(text, "Review commit ") {
 			reply = `{"verdict": "approve", "findings": []}`
 			switch {
-			case strings.Contains(text, sha(1, 2)), strings.Contains(text, "for issue 2."):
+			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, "for issue 2."):
 				reply = `{"verdict": "changes", "findings": ["add a test"]}`
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
@@ -146,11 +146,18 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		return tc.GetWorkflow(ctx, targets[0], "")
 	}
-	// ci reports a completed GitHub Actions workflow run on a commit.
-	ci := func(t *testing.T, name, commit, conclusion string) {
+	// ci reports a GitHub Actions workflow run on a commit. GitHub sends the actions
+	// requested and in_progress with a null conclusion before completed.
+	ci := func(t *testing.T, name, commit, action string, conclusion any) {
 		t.Helper()
-		deliver(t, "workflow_run", fmt.Sprintf(`{"action":"completed","workflow":{"name":%q},`+
-			`"workflow_run":{"name":%q,"head_sha":%q,"conclusion":%q},"repository":{"full_name":"o/r"}}`, name, name, commit, conclusion))
+		body, _ := json.Marshal(map[string]any{
+			"action":   action,
+			"workflow": map[string]any{"name": name},
+			"workflow_run": map[string]any{"name": name, "head_sha": commit, "conclusion": conclusion,
+				"html_url": runURL(commit)},
+			"repository": map[string]any{"full_name": "o/r"},
+		})
+		deliver(t, "workflow_run", string(body))
 	}
 	decide := func(t *testing.T, title string, decision map[string]any) {
 		t.Helper()
@@ -191,11 +198,11 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		const reason = "add a changelog entry"
 		run := labelled(t, 1)
 		// Another workflow passes first, so only the named CI workflow's failure sends the run back.
-		ci(t, "Lint", sha(1, 1), "success")
-		ci(t, "YOUR-CI-WORKFLOW", sha(1, 1), "failure")
-		ci(t, "YOUR-CI-WORKFLOW", sha(1, 2), "skipped")
-		ci(t, "YOUR-CI-WORKFLOW", sha(1, 3), "success")
-		ci(t, "YOUR-CI-WORKFLOW", sha(1, 4), "success")
+		ci(t, "Lint", sha(1, 1), "completed", "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 1), "completed", "failure")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 2), "completed", "skipped")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 3), "completed", "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 4), "completed", "success")
 		decide(t, "Merge the fix for issue 1 at "+sha(1, 3)+"?", map[string]any{"approved": false, "reason": reason})
 		decide(t, "Merge the fix for issue 1 at "+sha(1, 4)+"?", map[string]any{"approved": true})
 		res := finish(t, run)
@@ -224,7 +231,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 				t.Errorf("implement's visit %d sent on session %v, want the first visit's %s", i+2, o["contextId"], first)
 			}
 		}
-		for i, feedback := range []string{"CI failed on " + sha(1, 1), "add a test", reason} {
+		for i, feedback := range []string{"CI run " + runURL(sha(1, 1)) + " concluded failure on " + sha(1, 1) + ".", "add a test", reason} {
 			if text := implement[i+1]["parts"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, feedback) {
 				t.Errorf("implement's visit %d sent %q, want the feedback %q", i+2, text, feedback)
 			}
@@ -235,7 +242,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	t.Run("implement's sixth visit does no work and goes to stuck", func(t *testing.T) {
 		run := labelled(t, 2)
 		for visit := 1; visit <= 5; visit++ {
-			ci(t, "YOUR-CI-WORKFLOW", sha(2, visit), "success")
+			ci(t, "YOUR-CI-WORKFLOW", sha(2, visit), "completed", "success")
 		}
 		decide(t, "Issue 2 isn't ready after 5 rounds. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
@@ -252,14 +259,68 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 
 	t.Run("a review without a verdict goes to stuck", func(t *testing.T) {
 		run := labelled(t, 3)
-		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "completed", "success")
 		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
 		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 1, "stuck": 1}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
 		}
+		if got, want := res.Output, map[string]any{"sha": sha(3, 1), "approved": false}; !maps.Equal(got, want) {
+			t.Errorf("output = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("each CI conclusion goes to review, back to implement or to stuck, and only a completed run ends the wait", func(t *testing.T) {
+		run := labelled(t, 4)
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 1), "requested", nil)
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 1), "in_progress", nil)
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 1), "completed", "timed_out")
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 2), "completed", "neutral")
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 3), "completed", "failure")
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 4), "completed", "failure")
+		ci(t, "YOUR-CI-WORKFLOW", sha(4, 5), "completed", "cancelled")
+		// The run reaches stuck on implement's fifth visit, below the cap, so the title names the conclusion.
+		decide(t, "Issue 4 has a CI run that concluded cancelled. Take it over?", map[string]any{"approved": true})
+		res := finish(t, run)
+
+		want := []string{"ci", "implement", "ci", "review", "implement", "ci", "implement", "ci", "implement", "ci", "stuck", "end"}
+		if got := transitions(t, ctx, tc, run.GetID()); !slices.Equal(got, want) {
+			t.Errorf("history records transitions %v, want %v", got, want)
+		}
+		if got, want := res.Output, map[string]any{"sha": sha(4, 5), "approved": false}; !maps.Equal(got, want) {
+			t.Errorf("output = %v, want %v", got, want)
+		}
+		feedback := "CI run " + runURL(sha(4, 1)) + " concluded timed_out on " + sha(4, 1) + "."
+		if implement := opens("Fix issue 4 "); len(implement) < 2 || !strings.Contains(implement[1]["parts"].([]map[string]any)[0]["text"].(string), feedback) {
+			t.Errorf("implement's second visit didn't send the feedback %q", feedback)
+		}
+	})
+
+	t.Run("the EventSource keeps pr-review's commit key and adds workflowRun", func(t *testing.T) {
+		var applied v1alpha1.EventSource
+		if err := kube.Get(ctx, ctrlclient.ObjectKey{Namespace: testNS, Name: "github"}, &applied); err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile("../../examples/pr-review/ci.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var prReview v1alpha1.EventSource
+		if err := yaml.Unmarshal(bytes.SplitN(src, []byte("\n---\n"), 2)[0], &prReview); err != nil {
+			t.Fatal(err)
+		}
+		keys := applied.Spec.Correlation.Keys
+		if got := slices.Sorted(maps.Keys(keys)); !slices.Equal(got, []string{"commit", "workflowRun"}) {
+			t.Errorf("keys = %v, want [commit workflowRun]", got)
+		}
+		if want := prReview.Spec.Correlation.Keys["commit"]; keys["commit"] != want {
+			t.Errorf("commit = %q, want pr-review's %q", keys["commit"], want)
+		}
 	})
 }
+
+// runURL is the html_url of the fake workflow run on a commit.
+func runURL(commit string) string { return "https://github.com/o/r/actions/runs/" + commit }
 
 // sha is the 40-character commit the fake coder reports for an issue on a visit.
 func sha(issue, visit int) string { return fmt.Sprintf("%020d%020d", issue, visit) }

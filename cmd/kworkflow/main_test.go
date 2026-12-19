@@ -35,6 +35,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -206,11 +207,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, opts)
 	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), c.namespace); err != nil {
 		t.Fatal(err)
 	}
@@ -386,10 +383,6 @@ func freeAddr(t *testing.T) string {
 
 // The worker posts each new human task to --notify-webhook, with the --inbox-url link.
 func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
-	address := os.Getenv("TEMPORAL_ADDRESS")
-	if address == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
 	posts := make(chan map[string]string, 10)
 	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		var body map[string]string
@@ -398,11 +391,7 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	}))
 	t.Cleanup(hook.Close)
 
-	tc, err := client.Dial(client.Options{HostPort: address, Namespace: "kworkflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
 	id := "notify-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -470,15 +459,7 @@ func TestWorkerWithATokenNeedsAKubernetesConfig(t *testing.T) {
 // size of 3 keeps two, and two parked approvals, each a run and its human task, make four.
 // The SDK's default of 10000 would evict none of them.
 func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
-	address := os.Getenv("TEMPORAL_ADDRESS")
-	if address == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
-	tc, err := client.Dial(client.Options{HostPort: address, Namespace: "kworkflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
 	id := "sticky-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 

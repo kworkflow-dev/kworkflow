@@ -13,13 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -32,8 +33,9 @@ func TestInboxListsFromSearchAttributes(t *testing.T) {
 	if err := engine.RegisterSearchAttributes(ctx, tc.OperatorService(), temporalNS); err != nil {
 		t.Fatal(err)
 	}
+	queue := testutil.Queue(t)
 	startWorker := func() worker.Worker {
-		w := worker.New(tc, engine.TaskQueue, worker.Options{})
+		w := worker.New(tc, queue, worker.Options{})
 		engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
 		if err := w.Start(); err != nil {
 			t.Fatal(err)
@@ -73,12 +75,12 @@ func TestInboxListsFromSearchAttributes(t *testing.T) {
 		}
 		return mine
 	}
-	overdue := func() float64 { return testutil.ToFloat64(ib.OverdueTasks()) }
+	overdue := func() float64 { return promtestutil.ToFloat64(ib.OverdueTasks()) }
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	approve := func(id string, deadline time.Duration) {
 		t.Helper()
 		policy := ir.Policy{Users: []string{"alice", "bob"}, Groups: []string{"o'brien"}, ExcludeInitiator: true, Deadline: deadline}
-		_, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{
+		_, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{
 			Definition: ir.Definition{Version: ir.Version, Namespace: "ns", Name: "inbox", Digest: "sha256:inbox", Steps: []ir.Step{{
 				Name: "ship", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
 				Approval: &ir.ApprovalStep{Policy: policy, Title: "Ship it?"},

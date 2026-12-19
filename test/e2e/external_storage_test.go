@@ -27,6 +27,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -59,12 +60,8 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: ns,
+	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: ns,
 		ExternalStorage: converter.ExternalStorage{Drivers: []converter.StorageDriver{driver}, PayloadSizeThreshold: 256 << 10}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
 
 	reply := strings.Repeat("x", 1<<20)
 	question := strings.Repeat("?", 300<<10)

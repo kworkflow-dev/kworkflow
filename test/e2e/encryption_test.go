@@ -27,6 +27,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -51,12 +52,8 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: ns,
+	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: ns,
 		DataConverter: converter.NewCodecDataConverter(converter.GetDefaultDataConverter(), codec)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
 
 	const (
 		prompt   = "the prompt only the run may read"

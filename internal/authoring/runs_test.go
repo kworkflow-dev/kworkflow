@@ -1,13 +1,11 @@
 package authoring_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +24,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -61,13 +60,8 @@ const secret = "s3cret-token"
 // testListRuns runs real runs on Temporal and reads them through a direct-mode server whose
 // Temporal client is real. It skips without a server at TEMPORAL_ADDRESS.
 func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.ClientSession) {
-	if os.Getenv("TEMPORAL_ADDRESS") == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
-	tc, err := temporalclient.Dial(temporalclient.Options{HostPort: os.Getenv("TEMPORAL_ADDRESS"), Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")})
-	require.NoError(t, err)
-	t.Cleanup(tc.Close)
-	queue := "authoring-runs-" + t.Name()
+	tc := testutil.Temporal(t, temporalclient.Options{})
+	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
 	require.NoError(t, w.Start())

@@ -3,7 +3,9 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,48 +13,90 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
-	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
-// TestReviewLoopThroughTheBinaries runs examples/review-loop's stages, without its CI wait,
-// through the worker and server binaries against the fake gateway. Review findings and a
-// rejection in the inbox each send the run back to implement, which continues one kagent
-// session, and implement's visit cap routes to stuck. It runs in a Temporal namespace of
-// its own.
+// TestReviewLoopThroughTheBinaries applies examples/review-loop as it is to a Kubernetes
+// API server and drives it through the server and worker binaries, against the fake
+// gateway. Signed GitHub deliveries start each run and report its CI workflow. A failed CI
+// run, review changes and a rejection in the inbox each send the run back to implement,
+// which continues one kagent session. Implement's visit cap and an unreadable review each
+// route to stuck. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
+	kube, kubeconfig := testCluster(t)
 	ns, tc := temporalNamespace(t, ctx, "kw-e2e-review-loop-")
 
-	// Each opening's first line is "<stage> <workflow> <visit>". implement replies with
-	// commit c<visit>. review finds something on its first visit in rework, and on every
-	// visit in stuck.
+	src, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := []ctrlclient.Object{
+		&corev1.Namespace{Name: testNS},
+		&corev1.Secret{ObjectMeta: sharedWith(metav1.ObjectMeta{Namespace: testNS, Name: "github-hook"}, "github"), StringData: map[string]string{"current": webhookKey}},
+	}
+	for doc := range bytes.SplitSeq(src, []byte("\n---\n")) {
+		var obj ctrlclient.Object
+		switch {
+		case bytes.Contains(doc, []byte("\nkind: EventSource\n")):
+			obj = &v1alpha1.EventSource{}
+		case bytes.Contains(doc, []byte("\nkind: Workflow\n")):
+			obj = &v1alpha1.Workflow{}
+		default:
+			obj = &v1alpha1.WorkflowTrigger{}
+		}
+		if err := yaml.UnmarshalStrict(doc, obj); err != nil {
+			t.Fatal(err)
+		}
+		if obj.GetNamespace() != testNS {
+			t.Fatalf("%s is in namespace %q, want %q", obj.GetName(), obj.GetNamespace(), testNS)
+		}
+		objects = append(objects, obj)
+	}
+	apply(t, ctx, kube, objects...)
+
+	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
+	// issue 1 it asks for changes on visit 2's commit only, on issue 2 always, and on issue
+	// 3 it replies without a verdict.
+	var mu sync.Mutex
+	implemented := map[int]int{}
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
 	fake.PlanText = func(text string) []fakea2a.Stage {
-		var stage, workflow string
-		var visit int
-		if _, err := fmt.Sscanf(text, "%s %s %d", &stage, &workflow, &visit); err != nil {
-			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
-		}
-		reply := fmt.Sprintf(`{"sha": "c%d"}`, visit)
-		if stage == "review" {
-			reply = `{"findings": []}`
-			if workflow == "stuck" || visit == 1 {
-				reply = `{"findings": ["add a test"]}`
+		var issue int
+		reply := ""
+		if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
+			mu.Lock()
+			implemented[issue]++
+			reply = fmt.Sprintf(`{"sha": %q}`, sha(issue, implemented[issue]))
+			mu.Unlock()
+		} else if strings.HasPrefix(text, "Review commit ") {
+			reply = `{"verdict": "approve", "findings": []}`
+			switch {
+			case strings.Contains(text, sha(1, 2)), strings.Contains(text, "for issue 2."):
+				reply = `{"verdict": "changes", "findings": ["add a test"]}`
+			case strings.Contains(text, "for issue 3."):
+				reply = `{"findings": []}`
 			}
+		} else {
+			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
 		}
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: reply}}
 	}
@@ -67,76 +111,47 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	temporal := "TEMPORAL_NAMESPACE=" + ns
 	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "review-loop-worker.log"), env: []string{temporal},
 		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "review-loop-server.log"), env: []string{temporal, "KUBECONFIG=" + noCluster(t)},
+	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "review-loop-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
 		args: []string{"--inbox-tokens", tokensFile}}
 	for _, p := range []*process{worker, server} {
 		p.start()
 		t.Cleanup(p.crash)
 	}
-	alice := inboxClient{t, "http://" + server.addr("http"), aliceToken}
+	worker.addr("metrics")
+	serverURL := "http://" + server.addr("http")
+	alice := inboxClient{t, serverURL, aliceToken}
 
-	start := func(t *testing.T, name string) client.WorkflowRun {
+	deliver := func(t *testing.T, event, body string) gateway.Result {
 		t.Helper()
-		var wf v1alpha1.Workflow
-		if err := yaml.Unmarshal([]byte(`
-metadata: {name: `+name+`, namespace: ns}
-spec:
-  humanPolicies:
-    maintainers: {users: [alice]}
-  start: implement
-  stages:
-    implement:
-      agent:
-        agentRef: {name: coder}
-        message: implement `+name+` ${{ steps.implement.visits }}
-        data:
-          feedback: >-
-            ${{ steps.implement.visits == 1 ? '' :
-            has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0 ? steps.review.output.text :
-            steps.approve.output.reason }}
-        continueFrom: implement
-      maxVisits: 5
-      next:
-        - when: steps.implement.visits >= 5
-          to: stuck
-        - to: review
-    review:
-      agent:
-        agentRef: {name: reviewer}
-        message: review `+name+` ${{ steps.review.visits }}
-      next:
-        - when: has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0
-          to: implement
-        - to: approve
-    approve:
-      approval:
-        policy: maintainers
-        title: Merge `+name+` visit ${{ steps.approve.visits }}?
-        onReject: continue
-      next:
-        - when: steps.approve.output.approved
-          to: end
-        - to: implement
-    stuck:
-      approval:
-        policy: maintainers
-        title: Take over `+name+`?
-      next:
-        - to: end
-`), &wf); err != nil {
-			t.Fatal(err)
+		req := signedWebhook(t, serverURL+"/hooks/"+testNS+"/github", fmt.Sprint(event, "-", time.Now().UnixNano()), body)
+		req.Header.Set("X-GitHub-Event", event)
+		status, resp := do(t, req)
+		var res gateway.Result
+		if err := json.Unmarshal([]byte(resp), &res); err != nil || status != http.StatusAccepted {
+			t.Fatalf("a %s delivery: %d %s, want 202", event, status, resp)
 		}
-		def, err := compiler.Compile(&wf, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "run/ns/" + name, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: *def})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return run
+		return res
 	}
-	// A decided task stays listed until its workflow closes, so the task is found by title.
+	// labelled starts a run for the issue, through the example's trigger.
+	labelled := func(t *testing.T, issue int) client.WorkflowRun {
+		t.Helper()
+		targets := deliver(t, "issues", fmt.Sprintf(`{"action":"labeled","label":{"name":"kworkflow"},`+
+			`"issue":{"number":%d,"title":"Issue %d"},"repository":{"full_name":"o/r"},"sender":{"login":"bob"}}`, issue, issue)).Targets
+		if len(targets) != 1 {
+			t.Fatalf("labelling issue %d started %v, want one run", issue, targets)
+		}
+		waitFor(t, 30*time.Second, targets[0]+" to start", func() bool {
+			_, err := tc.DescribeWorkflow(ctx, targets[0], "")
+			return err == nil
+		})
+		return tc.GetWorkflow(ctx, targets[0], "")
+	}
+	// ci reports a completed GitHub Actions workflow run on a commit.
+	ci := func(t *testing.T, name, commit, conclusion string) {
+		t.Helper()
+		deliver(t, "workflow_run", fmt.Sprintf(`{"action":"completed","workflow":{"name":%q},`+
+			`"workflow_run":{"name":%q,"head_sha":%q,"conclusion":%q},"repository":{"full_name":"o/r"}}`, name, name, commit, conclusion))
+	}
 	decide := func(t *testing.T, title string, decision map[string]any) {
 		t.Helper()
 		var id string
@@ -153,11 +168,11 @@ spec:
 			t.Fatalf("respond to %s: %d %s", title, status, body)
 		}
 	}
-	// opens is each task the fake opened for a workflow's stage, in order.
-	opens := func(stage, workflow string) []map[string]any {
+	// opens is each task the fake opened whose text starts with prefix, in order.
+	opens := func(prefix string) []map[string]any {
 		var out []map[string]any
 		for _, o := range fake.Opens() {
-			if parts, _ := o["parts"].([]map[string]any); len(parts) > 0 && strings.HasPrefix(parts[0]["text"].(string), stage+" "+workflow+" ") {
+			if parts, _ := o["parts"].([]map[string]any); len(parts) > 0 && strings.HasPrefix(parts[0]["text"].(string), prefix) {
 				out = append(out, o)
 			}
 		}
@@ -172,23 +187,32 @@ spec:
 		return &res
 	}
 
-	t.Run("findings and a rejection each send the run back to implement, which continues its session", func(t *testing.T) {
+	t.Run("a failed CI run, review changes and a rejection each send the run back to implement, which continues its session", func(t *testing.T) {
 		const reason = "add a changelog entry"
-		run := start(t, "rework")
-		decide(t, "Merge rework visit 1?", map[string]any{"approved": false, "reason": reason})
-		decide(t, "Merge rework visit 2?", map[string]any{"approved": true})
+		run := labelled(t, 1)
+		// Another workflow passes first, so only the named CI workflow's failure sends the run back.
+		ci(t, "Lint", sha(1, 1), "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 1), "failure")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 2), "skipped")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 3), "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(1, 4), "success")
+		decide(t, "Merge the fix for issue 1 at "+sha(1, 3)+"?", map[string]any{"approved": false, "reason": reason})
+		decide(t, "Merge the fix for issue 1 at "+sha(1, 4)+"?", map[string]any{"approved": true})
 		res := finish(t, run)
 
-		if got, want := visits(res), map[string]int{"implement": 3, "review": 3, "approve": 2}; !maps.Equal(got, want) {
+		if got, want := visits(res), map[string]int{"implement": 4, "ci": 4, "review": 3, "approve": 2}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
 		}
-		want := []string{"review", "implement", "review", "approve", "implement", "review", "approve", "end"}
+		want := []string{"ci", "implement", "ci", "review", "implement", "ci", "review", "approve", "implement", "ci", "review", "approve", "end"}
 		if got := transitions(t, ctx, tc, run.GetID()); !slices.Equal(got, want) {
 			t.Errorf("history records transitions %v, want %v", got, want)
 		}
-		implement := opens("implement", "rework")
-		if len(implement) != 3 {
-			t.Fatalf("implement opened %d tasks, want 3", len(implement))
+		if got, want := res.Output, map[string]any{"sha": sha(1, 4), "approved": true}; !maps.Equal(got, want) {
+			t.Errorf("output = %v, want %v", got, want)
+		}
+		implement := opens("Fix issue 1 ")
+		if len(implement) != 4 {
+			t.Fatalf("implement opened %d tasks, want 4", len(implement))
 		}
 		if session := implement[0]["contextId"]; session != "" {
 			t.Errorf("implement's first visit sent on session %v, want a new one", session)
@@ -200,30 +224,45 @@ spec:
 				t.Errorf("implement's visit %d sent on session %v, want the first visit's %s", i+2, o["contextId"], first)
 			}
 		}
-		if out := res.Steps["implement"].Output; out["continued"] != true || out["contextId"] != first {
-			t.Errorf("implement's output = %v, want continued in %s", out, first)
-		}
-		if text := implement[1]["parts"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, "add a test") {
-			t.Errorf("implement's second visit sent %q, want the review's findings", text)
-		}
-		if text := implement[2]["parts"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, reason) {
-			t.Errorf("implement's third visit sent %q, want the rejection's reason %q", text, reason)
+		for i, feedback := range []string{"CI failed on " + sha(1, 1), "add a test", reason} {
+			if text := implement[i+1]["parts"].([]map[string]any)[0]["text"].(string); !strings.Contains(text, feedback) {
+				t.Errorf("implement's visit %d sent %q, want the feedback %q", i+2, text, feedback)
+			}
 		}
 		recordHistory(t, ctx, tc, run.GetID(), "workflow_run_review_loop_v1")
 	})
 
-	t.Run("implement's fifth visit goes to stuck", func(t *testing.T) {
-		run := start(t, "stuck")
-		decide(t, "Take over stuck?", map[string]any{"approved": true})
+	t.Run("implement's sixth visit does no work and goes to stuck", func(t *testing.T) {
+		run := labelled(t, 2)
+		for visit := 1; visit <= 5; visit++ {
+			ci(t, "YOUR-CI-WORKFLOW", sha(2, visit), "success")
+		}
+		decide(t, "Issue 2 isn't ready after 5 rounds. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
-		if got, want := visits(res), map[string]int{"implement": 5, "review": 4, "stuck": 1}; !maps.Equal(got, want) {
+		if got, want := visits(res), map[string]int{"implement": 6, "ci": 5, "review": 5, "stuck": 1}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
 		}
-		if got := transitions(t, ctx, tc, run.GetID()); len(got) < 2 || !slices.Equal(got[len(got)-2:], []string{"stuck", "end"}) {
-			t.Errorf("history records transitions %v, want them to end with stuck, end", got)
+		if n := len(opens("Fix issue 2 ")); n != 5 {
+			t.Errorf("implement opened %d tasks, want 5", n)
+		}
+		if got, want := res.Output, map[string]any{"sha": sha(2, 5), "approved": false}; !maps.Equal(got, want) {
+			t.Errorf("output = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a review without a verdict goes to stuck", func(t *testing.T) {
+		run := labelled(t, 3)
+		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "success")
+		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
+		res := finish(t, run)
+		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 1, "stuck": 1}; !maps.Equal(got, want) {
+			t.Errorf("visits = %v, want %v", got, want)
 		}
 	})
 }
+
+// sha is the 40-character commit the fake coder reports for an issue on a visit.
+func sha(issue, visit int) string { return fmt.Sprintf("%020d%020d", issue, visit) }
 
 // visits is each stage's visit count in a run's result. A stage that never ran isn't in it.
 func visits(res *engine.RunResult) map[string]int {

@@ -834,7 +834,7 @@ first transition whose `when` is true, and the last transition leaves `when` out
 ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
 `pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
 it includes the current visit. This review loop, from `examples/review-loop`, sends the
-coder's commit back after a failed check, review findings or a rejection:
+coder's commit back after a failed CI run, a review that asks for changes or a rejection:
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1
@@ -849,6 +849,8 @@ spec:
   start: implement
   stages:
     implement:
+      # The sixth visit does no work and only routes the run to stuck.
+      if: steps.implement.visits <= 5
       timeout: 2h
       agent:
         agentRef:
@@ -856,21 +858,21 @@ spec:
         message: >-
           Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
-          below has feedback, address it first. Reply with JSON: {"sha": "<the commit you
-          pushed>"}.
+          below has feedback, address it first. Reply with JSON: {"sha": "<the full
+          40-character SHA of the commit you pushed>"}.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
           title: ${{ input.title }}
           feedback: >-
             ${{ steps.implement.visits == 1 ? '' :
-            steps.ci.output.event.data.check_suite.conclusion != 'success' ? 'GitHub Actions failed on ' + steps.implement.output.data.sha + '.' :
-            has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0 ? steps.review.output.text :
+            !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped']) ? 'CI failed on ' + steps.implement.output.data.sha + '.' :
+            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
-      maxVisits: 5
+      maxVisits: 6
       next:
-        - when: steps.implement.visits >= 5
+        - when: steps.implement.visits > 5
           to: stuck
         - to: ci
     ci:
@@ -879,13 +881,15 @@ spec:
         sourceRef:
           name: github
         correlation:
-          key: commit
+          key: workflowRun
           value: ${{ input.repo + '@' + steps.implement.output.data.sha }}
+        # GitHub Actions sends one workflow_run event for each workflow file, so wait for
+        # the one that checks the branch. Replace YOUR-CI-WORKFLOW with its name.
         filter: >-
-          event.type == 'check_suite.completed' &&
-          event.data.check_suite.app.slug == 'github-actions'
+          event.type == 'workflow_run.completed' &&
+          event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
       next:
-        - when: steps.ci.output.event.data.check_suite.conclusion != 'success'
+        - when: "!(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped'])"
           to: implement
         - to: review
     review:
@@ -894,12 +898,15 @@ spec:
           name: reviewer
         message: >-
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
-          for issue ${{ input.issue }}. Reply with JSON: {"findings": ["<what to change>"]},
-          with an empty list when the change is ready to merge.
+          for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
+          []} when the change is ready to merge, or {"verdict": "changes", "findings":
+          ["<what to change>"]}.
       next:
-        - when: has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - to: approve
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+          to: approve
+        - to: stuck
     approve:
       approval:
         policy: maintainers
@@ -912,19 +919,32 @@ spec:
     stuck:
       approval:
         policy: maintainers
-        title: Issue ${{ input.issue }} isn't ready after 5 rounds. Take it over?
+        title: >-
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5
+          rounds" : "has a review reply that couldn't be read" }}. Take it over?
       next:
         - to: end
   output:
-    sha: ${{ steps.implement.output.data.sha }}
-    approved: ${{ steps.approve.status == 'succeeded' }}
+    sha: ${{ steps.ci.output.event.data.workflow_run.head_sha }}
+    approved: ${{ steps.approve.status == 'succeeded' && steps.approve.output.approved }}
 ```
 
 - **Cap the loop on a stage every cycle passes through.** A transition into a stage that
   has run `maxVisits` times, 10 unless set, fails the run. Put a transition on `visits`
   first, on a stage every loop passes through. Here a failed check returns from `ci` to
-  `implement` without passing `review`, so the cap is on `implement`. A `maxVisits` equal
-  to the guard's number never fails the run.
+  `implement` without passing `review`, so the cap is on `implement`. `maxVisits: 6` never
+  fails the run, because the guard sends the run to `stuck` on the sixth visit.
+- **Skip the work on the capping visit.** `if: steps.implement.visits <= 5` skips the sixth
+  visit, and the skipped visit still takes its `next` to `stuck`. So the coder pushes no
+  commit that CI and the reviewer never see. A skipped visit's `output` is empty, so read
+  the last checked commit from `steps.ci`, as `output.sha` does.
+- **Wait for the named CI workflow.** GitHub Actions creates a check suite for each
+  workflow run, so a wait on the first `check_suite` event can take a lint workflow's
+  result. Wait for `workflow_run.completed` with the CI workflow's `name`, correlated on
+  `workflow_run.head_sha`. Treat `skipped` as a pass.
+- **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
+  `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
+  shape never reaches the merge approval.
 - **Continue the conversation with `continueFrom`.** `continueFrom: implement` makes each
   later visit of `implement` a new turn in the session of its last visit, so the coder
   sees its earlier work. Set `continueFrom` on a stage's own agent step, to a stage with a
@@ -940,8 +960,8 @@ spec:
   run. Branch on `steps.approve.output.approved`, and pass `output.reason` to the agent in
   `data`.
 - **Take feedback from the stage that sent the run back.** Older rounds' results stay, so
-  after a rejection and then review findings, `steps.approve` still holds the rejection.
-  Test the stages in the order the loop runs them, as `feedback` does above.
+  after a rejection and then a review that asks for changes, `steps.approve` still holds
+  the rejection. Test the stages in the order the loop runs them, as `feedback` does above.
 - **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
   earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
 - **Keep replies short.** The run's result holds each stage's latest output. A result over

@@ -1,9 +1,11 @@
-# A GitHub issue labelled kworkflow starts a loop. The coder agent pushes a fix, GitHub
-# Actions checks the commit, and the reviewer agent reviews it. A failed check, review
-# findings or a maintainer's rejection send the run back to the coder, which continues its
-# conversation. After five rounds, a maintainer decides whether to take the issue over.
+# A GitHub issue labelled kworkflow starts a loop. The coder agent pushes a fix, the
+# repository's CI workflow checks the commit, and the reviewer agent reviews it. A failed
+# check, a review that asks for changes or a maintainer's rejection send the run back to the
+# coder, which continues its conversation. After five rounds, a maintainer decides whether to
+# take the issue over.
 #
-# The EventSource is the one in pr-review/ci.yaml, so the two examples can share it.
+# The EventSource is the one in pr-review/ci.yaml plus the workflowRun key, so pr-review keeps
+# working when you apply this one.
 apiVersion: kworkflow.dev/v1alpha1
 kind: EventSource
 metadata:
@@ -17,8 +19,10 @@ spec:
       keys: [current]
   correlation:
     keys:
-      # An issues event has no check_suite, so the expression fails and the event has no key.
+      # An event without check_suite or workflow_run fails that key's expression and has
+      # no value for it.
       commit: ${{ event.data.repository.full_name + '@' + event.data.check_suite.head_sha }}
+      workflowRun: ${{ event.data.repository.full_name + '@' + event.data.workflow_run.head_sha }}
 ---
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
@@ -32,6 +36,8 @@ spec:
   start: implement
   stages:
     implement:
+      # The sixth visit does no work and only routes the run to stuck.
+      if: steps.implement.visits <= 5
       timeout: 2h
       agent:
         agentRef:
@@ -39,21 +45,21 @@ spec:
         message: >-
           Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
-          below has feedback, address it first. Reply with JSON: {"sha": "<the commit you
-          pushed>"}.
+          below has feedback, address it first. Reply with JSON: {"sha": "<the full
+          40-character SHA of the commit you pushed>"}.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
           title: ${{ input.title }}
           feedback: >-
             ${{ steps.implement.visits == 1 ? '' :
-            steps.ci.output.event.data.check_suite.conclusion != 'success' ? 'GitHub Actions failed on ' + steps.implement.output.data.sha + '.' :
-            has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0 ? steps.review.output.text :
+            !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped']) ? 'CI failed on ' + steps.implement.output.data.sha + '.' :
+            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
-      maxVisits: 5
+      maxVisits: 6
       next:
-        - when: steps.implement.visits >= 5
+        - when: steps.implement.visits > 5
           to: stuck
         - to: ci
     ci:
@@ -62,13 +68,15 @@ spec:
         sourceRef:
           name: github
         correlation:
-          key: commit
+          key: workflowRun
           value: ${{ input.repo + '@' + steps.implement.output.data.sha }}
+        # GitHub Actions sends one workflow_run event for each workflow file, so wait for
+        # the one that checks the branch. Replace YOUR-CI-WORKFLOW with its name.
         filter: >-
-          event.type == 'check_suite.completed' &&
-          event.data.check_suite.app.slug == 'github-actions'
+          event.type == 'workflow_run.completed' &&
+          event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
       next:
-        - when: steps.ci.output.event.data.check_suite.conclusion != 'success'
+        - when: "!(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped'])"
           to: implement
         - to: review
     review:
@@ -77,12 +85,15 @@ spec:
           name: reviewer
         message: >-
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
-          for issue ${{ input.issue }}. Reply with JSON: {"findings": ["<what to change>"]},
-          with an empty list when the change is ready to merge.
+          for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
+          []} when the change is ready to merge, or {"verdict": "changes", "findings":
+          ["<what to change>"]}.
       next:
-        - when: has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - to: approve
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+          to: approve
+        - to: stuck
     approve:
       approval:
         policy: maintainers
@@ -95,12 +106,14 @@ spec:
     stuck:
       approval:
         policy: maintainers
-        title: Issue ${{ input.issue }} isn't ready after 5 rounds. Take it over?
+        title: >-
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5
+          rounds" : "has a review reply that couldn't be read" }}. Take it over?
       next:
         - to: end
   output:
-    sha: ${{ steps.implement.output.data.sha }}
-    approved: ${{ steps.approve.status == 'succeeded' }}
+    sha: ${{ steps.ci.output.event.data.workflow_run.head_sha }}
+    approved: ${{ steps.approve.status == 'succeeded' && steps.approve.output.approved }}
 ---
 apiVersion: kworkflow.dev/v1alpha1
 kind: WorkflowTrigger

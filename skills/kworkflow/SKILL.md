@@ -833,60 +833,164 @@ step without `name`, plus `next`, a list of transitions. After the stage, the ru
 first transition whose `when` is true, and the last transition leaves `when` out. `to: end`
 ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
 `pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
-it includes the current visit. A transition into a stage that has run `maxVisits` times,
-10 unless set, fails the run, so put a transition on `visits` first, on a stage every loop
-passes through:
+it includes the current visit. This review loop, from `examples/review-loop`, sends the
+coder's commit back after a failed CI run, a review that asks for changes or a rejection:
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:
-  name: fix-until-clean
+  name: review-loop
   namespace: team-a
 spec:
   humanPolicies:
     maintainers:
-      groups: [maintainers]
+      users: [alice, bob]
   start: implement
   stages:
     implement:
+      # The sixth visit does no work and only routes the run to stuck.
+      if: steps.implement.visits <= 5
+      timeout: 2h
       agent:
-        agentRef: {name: coder}
-        message: |
-          Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.
-          Review findings: ${{ steps.review.status == 'succeeded' ? steps.review.output.text : 'none yet' }}
+        agentRef:
+          name: coder
+        message: >-
+          Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
+          kw/issue-${{ input.issue }} and open or update its pull request. If the data
+          below has feedback, address it first. Reply with JSON: {"sha": "<the full
+          40-character SHA of the commit you pushed>"}.
+        # Only the stage that sent the run back here has news, so the feedback comes from
+        # the first of ci, review and approve that failed in the last round.
+        data:
+          title: ${{ input.title }}
+          feedback: >-
+            ${{ steps.implement.visits == 1 ? '' :
+            steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+            'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+            steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
+            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
+            'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
-      maxVisits: 4
+      maxVisits: 6
       next:
-        - when: steps.implement.visits >= 3
-          to: escalate
-        - to: review
+        - when: steps.implement.visits > 5
+          to: stuck
+        - to: ci
+    ci:
+      timeout: 2h
+      waitEvent:
+        sourceRef:
+          name: github
+        correlation:
+          key: workflowRun
+          value: ${{ input.repo + '@' + steps.implement.output.data.sha }}
+        # GitHub Actions sends one workflow_run event for each workflow file, so wait for
+        # the one that checks the branch. Replace YOUR-CI-WORKFLOW with its name.
+        filter: >-
+          event.type == 'workflow_run.completed' &&
+          event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
+      next:
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+          to: review
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
+          to: implement
+        - to: stuck
     review:
       agent:
-        agentRef: {name: reviewer}
-        message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"findings": [...]}.'
+        agentRef:
+          name: reviewer
+        message: >-
+          Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
+          for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
+          []} when the change is ready to merge, or {"verdict": "changes", "findings":
+          ["<what to change>"]}.
       next:
-        - when: has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - to: end
-    escalate:
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+          to: approve
+        - to: stuck
+    approve:
       approval:
         policy: maintainers
-        title: Issue ${{ input.issue }} still has findings after 3 rounds. Take it over?
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
+        onReject: continue
+      next:
+        - when: steps.approve.output.approved
+          to: end
+        - to: implement
+    stuck:
+      approval:
+        policy: maintainers
+        title: >-
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5 rounds" :
+          !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']) ?
+          (steps.ci.output.event.data.workflow_run.conclusion == null ? 'has a CI run with no conclusion' :
+          'has a CI run that concluded ' + steps.ci.output.event.data.workflow_run.conclusion) :
+          "has a review reply that couldn't be read" }}. Take it over?
       next:
         - to: end
+  output:
+    sha: ${{ steps.ci.output.event.data.workflow_run.head_sha }}
+    approved: ${{ steps.approve.status == 'succeeded' && steps.approve.output.approved }}
 ```
 
-`continueFrom: implement` makes each later visit of `implement` a new turn in the session
-of its last visit, so the coder sees its earlier work and the findings it was given. Set
-`continueFrom` on a stage's own agent step, to a stage with a path to it and the same
-`agentRef`. When the stage named has no successful visit yet, the step opens a new
-session. A skipped visit keeps the session for the next one. A retry opens a new session,
-and later visits continue that one. `steps.<stage>.output.continued` is true when the
-visit continued and false when it opened a new session. When kagent no longer has the session, the step opens a new one, or
-with `onMissing: fail` it fails with `ConversationLost`. kagent also reports a session
-another identity opened as gone, so a worker that changes the identity it calls kagent as
-starts each loop's conversation over. This was checked against kagent v1.1.0.
+- **Cap the loop on a stage every cycle passes through.** A transition into a stage that
+  has run `maxVisits` times, 10 unless set, fails the run. Put a transition on `visits`
+  first, on a stage every loop passes through. Here a failed check returns from `ci` to
+  `implement` without passing `review`, so the cap is on `implement`. `maxVisits: 6` never
+  fails the run, because the guard sends the run to `stuck` on the sixth visit.
+- **Skip the work on the capping visit.** `if: steps.implement.visits <= 5` skips the sixth
+  visit, and the skipped visit still takes its `next` to `stuck`. So the coder pushes no
+  commit that CI and the reviewer never see. A skipped visit's `output` is empty, so read
+  the last checked commit from `steps.ci`, as `output.sha` does.
+- **Wait for the named CI workflow.** GitHub Actions creates a check suite for each
+  workflow run, so a wait on the first `check_suite` event can take a lint workflow's
+  result. Wait for `workflow_run.completed` with the CI workflow's `name`, correlated on
+  `workflow_run.head_sha`. GitHub also sends `requested` and `in_progress` for the commit,
+  with a null conclusion, so keep the `event.type` test.
+- **Give each CI conclusion a transition.** `success`, `skipped` and `neutral` go to
+  `review`. `failure` and `timed_out` go back to `implement`, whose feedback names the run.
+  `cancelled`, `action_required`, `stale`, `startup_failure`, a null conclusion and any
+  conclusion GitHub adds later go to `stuck`, whose title names the conclusion. A `ci`
+  visit that reaches its `timeout` fails the run with `StepTimedOut`.
+- **Run the CI workflow once per commit.** The wait takes the oldest matching event. If the
+  workflow runs on both `push` and `pull_request`, or someone re-runs a failed run, a
+  failure that finished first sends the run back to `implement` even when a later run
+  passes. A filter on `run_attempt` or `event` doesn't fix it.
+- **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
+  `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
+  shape never reaches the merge approval.
+- **Continue the conversation with `continueFrom`.** `continueFrom: implement` makes each
+  later visit of `implement` a new turn in the session of its last visit, so the coder
+  sees its earlier work. Set `continueFrom` on a stage's own agent step, to a stage with a
+  path to it and the same `agentRef`. When the stage named has no successful visit yet,
+  the step opens a new session. A skipped visit keeps the session for the next one. A
+  retry opens a new session, and later visits continue that one.
+  `steps.<stage>.output.continued` is true when the visit continued and false when it
+  opened a new session. When kagent no longer has the session, the step opens a new one,
+  or with `onMissing: fail` it fails with `ConversationLost`. kagent also reports a
+  session another identity opened as gone, so a worker that changes the identity it calls
+  kagent as starts each loop's conversation over. This was checked against kagent v1.1.0.
+- **Send a rejection back with `onReject: continue`.** Without it, a rejection fails the
+  run. Branch on `steps.approve.output.approved`, and pass `output.reason` to the agent in
+  `data`.
+- **Take feedback from the stage that sent the run back.** Older rounds' results stay, so
+  after a rejection and then a review that asks for changes, `steps.approve` still holds
+  the rejection. Test the stages in the order the loop runs them, as `feedback` does above.
+- **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
+  earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
+- **Keep replies short.** The run's result holds each stage's latest output. A result over
+  Temporal's 2 MB payload limit never finishes, and copying a reply into a later message
+  adds a copy to the history on every visit.
+- **A `forEach` stage compiles only alone.** The compiler budgets 8,000 history events. A
+  `forEach` stage uses all of them, so it must be the workflow's one stage, with one step
+  and `maxVisits: 1`.
+
+[docs/stages.md](../../docs/stages.md)
+explains each part.
 
 ## Mistakes the compiler rejects
 
@@ -1138,6 +1242,59 @@ spec:
                         agentRef:
                           name: reviewer
                         message: Review pull request ${{ item.number }}.
+```
+
+A loop whose last transition has a `when`, so some outcome has no next stage:
+
+```yaml invalid
+# error: the last transition must leave out when
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: last-when
+spec:
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef:
+          name: coder
+        message: Fix issue ${{ input.issue }}.
+      next:
+        - when: steps.implement.visits < 3
+          to: implement
+        - when: steps.implement.visits >= 3
+          to: end
+```
+
+A stage that continues another agent's conversation:
+
+```yaml invalid
+# error: a conversation continues only on the agent that began it
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: wrong-agent
+spec:
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef:
+          name: coder
+        message: Fix issue ${{ input.issue }}.
+        continueFrom: review
+      next:
+        - to: review
+    review:
+      agent:
+        agentRef:
+          name: reviewer
+        message: Review the fix for issue ${{ input.issue }}.
+      next:
+        - when: steps.review.visits < 3
+          to: implement
+        - to: end
 ```
 
 ## Authoring tools

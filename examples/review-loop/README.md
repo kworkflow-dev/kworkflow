@@ -1,0 +1,99 @@
+# Review loop
+
+A GitHub issue labelled `kworkflow` starts a run. The `coder` agent fixes the issue and
+pushes a commit, the repository's CI workflow checks the commit, and the `reviewer` agent
+reviews it. A maintainer approves the merge in the inbox. A CI run that fails or times out,
+a review that asks for changes or a rejection sends the run back to `coder`, which continues
+the same kagent conversation and gets the feedback in its data. After five rounds, after a
+CI run that ends any other way, or when the reviewer's reply has no verdict, a maintainer
+decides whether to take the issue over.
+
+```mermaid
+flowchart LR
+  implement --> ci
+  ci -- failure or timed_out --> implement
+  ci -- success, skipped or neutral --> review
+  ci -- any other conclusion --> stuck
+  review -- changes --> implement
+  review -- approve --> approve
+  review -- no verdict --> stuck
+  approve -- rejected --> implement
+  approve -- approved --> done([end])
+  implement -- 6th visit, skipped --> stuck
+  stuck --> done
+```
+
+[Stages](../../docs/stages.md) explains each part of this workflow.
+`TestReviewLoopThroughTheBinaries` in `test/e2e` applies `workflow.yaml` unchanged and runs
+it through the worker and server binaries with signed GitHub deliveries.
+
+## Files
+
+`workflow.yaml` holds the `EventSource` for the webhook, the `Workflow` and the
+`WorkflowTrigger`. The `EventSource` is the one in [`pr-review/ci.yaml`](../pr-review/)
+plus a `workflowRun` key, which keys `workflow_run` events on `<repo>@<head sha>`. Applying
+it keeps `pr-review` working. Applying `pr-review/ci.yaml` after it removes the key, and
+the `ci` stage then waits until its timeout.
+
+The example has no agents. Coding agents differ in their runtime and in how they push to
+GitHub, so bring your own and name them `coder` and `reviewer`, or change `agentRef` in
+the workflow. They must do the following:
+
+- `coder` pushes a commit to the branch `kw/issue-<number>`, opens or updates the pull
+  request, and replies with JSON such as `{"sha": "<full 40-character commit SHA>"}`. It
+  must reply with a new commit on each visit, because the `ci` stage never takes a
+  workflow run event that an earlier visit took. [GitHub access](../../docs/github-access.md)
+  covers its credentials.
+- `reviewer` reads the commit and replies with JSON such as
+  `{"verdict": "approve", "findings": []}` or
+  `{"verdict": "changes", "findings": ["<what to change>"]}`. A reply without one of those
+  verdicts sends the run to `stuck`. The `pr-reviewer` agent in
+  [`pr-review`](../pr-review/) can read a commit but replies with a different shape, so
+  change its system prompt.
+
+## Fill in
+
+- Replace `YOUR-CI-WORKFLOW` in the `ci` stage's filter with the `name` of the GitHub
+  Actions workflow that checks the branch. GitHub sends a `workflow_run`
+  event for each workflow file, and the stage waits for that one.
+- Make that workflow run once per commit. The `ci` stage takes the first completed run on
+  the commit, so if the workflow runs on both `push` and `pull_request`, or someone re-runs
+  a failed run, a failure that came first sends the run back to `coder` even when a later
+  run passes. [Waits in loops](../../docs/stages.md#waits-in-loops) explains why.
+- The webhook secret:
+
+  ```sh
+  kubectl -n kagent create secret generic github-hook \
+    --from-literal=current="$(openssl rand -hex 32)"
+  kubectl -n kagent annotate secret github-hook kworkflow.dev/event-sources=github
+  ```
+
+- The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.
+
+The trigger has no `concurrency` key, so labelling the issue again while a run is open
+starts a second run on the same branch. Choose a policy for your repository. [How runs
+behave](../../docs/runtime.md#concurrency-keys) describes the options.
+
+## Try it
+
+Point a repository webhook at `POST /hooks/kagent/github` on the kworkflow server
+Service, with content type `application/json`, the secret above, and the "Issues" and
+"Workflow runs" events. Label an issue `kworkflow`.
+
+If GitHub can't reach the server, replay the CI workflow's latest run on the commit that
+`coder` reported. Set `GITHUB_WEBHOOK_SECRET` to the secret above, and `REPO`, `SHA` and
+`SERVER` to the repository, the commit and the server's URL:
+
+```sh
+run="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA" \
+  --jq '[.workflow_runs[] | select(.name == "YOUR-CI-WORKFLOW" and .status == "completed")] | max_by(.id)')"
+body="$(gh api "repos/$REPO" | jq -c --argjson run "$run" \
+  '{action: "completed", workflow_run: $run, workflow: {name: $run.name}, repository: .}')"
+curl -sS -X POST "$SERVER/hooks/kagent/github" \
+  -H 'Content-Type: application/json' -H 'X-GitHub-Event: workflow_run' \
+  -H "X-Hub-Signature-256: sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | awk '{print $NF}')" \
+  --data-binary "$body"
+```
+
+Upgrade the controller and the worker to a release with stages before you apply the
+workflow.

@@ -384,6 +384,48 @@ func TestABusySessionFailsTheAttemptWithSessionBusy(t *testing.T) {
 	}
 }
 
+// The busy turn ends after the step's send gives up. The step's cleanup must not resend the
+// opening, because that resend would land the message in the session the retry left.
+func TestACleanupAfterSessionBusyLandsNoTurn(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: working, Until: func() bool { return false }}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+	env := newEnv(t, fake)
+	c := &kagent.Client{BaseURL: fake.URL}
+	var busy string
+	env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		if strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+			task, err := c.SendOpening(context.Background(), "ns", "agent", kagent.Turn{MessageID: "other", ContextID: "ctx-0"}, "someone else's turn", nil)
+			if err != nil {
+				t.Error(err)
+			}
+			busy = task.ID
+		}
+	})
+	sends := 0
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "SendOpening" && info.Attempt == 1 && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+			if sends++; sends == 2 {
+				if err := c.CancelTask(context.Background(), "ns", "agent", busy); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.MaxAttempts = 2
+	a.Agent.ContinueFrom = "a"
+	if _, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := continued(fake), []any{"", "ctx-0", ""}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+}
+
 // The test environment caps unlimited retries at ten and its activity info has no retry
 // policy, so this checks the options: a send is bounded by its 15 minutes, not by a count.
 func TestAnOpeningIsBoundedByTimeNotAttempts(t *testing.T) {

@@ -91,6 +91,11 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
 		// roadmap.
 		if opened.TaskID == "" {
+			// kagent stores nothing for a refused continuation, so a resend would only start a
+			// turn once the busy one ends (TestACleanupAfterSessionBusyLandsNoTurn).
+			if ErrorType(err) == ErrSessionBusy {
+				return
+			}
 			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 				return
 			}

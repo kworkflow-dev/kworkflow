@@ -37,8 +37,8 @@ namespace.
 
 ## 2. kagent and kworkflow
 
-Install kagent v1.0.1 into the cluster by its install guide, with ServiceAccount auth on
-(`config.server.auth.serviceAccount.authority: kubernetes`) and a ModelConfig for your
+Install kagent 1.1.0 or 1.0.x into the cluster by its install guide, with ServiceAccount
+auth on (`config.server.auth.serviceAccount.authority: kubernetes`) and a ModelConfig for your
 provider. Then build the image, load it into kind and install the chart, as
 `test/e2e/smoke-deploy.sh` does:
 

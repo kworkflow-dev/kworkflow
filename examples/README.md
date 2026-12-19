@@ -21,9 +21,9 @@ lists.
 
 ## What every scenario needs
 
-- kagent `v1.0.1`, installed with Helm as release `kagent` in namespace `kagent`. Its chart
-  creates the `default-model-config` ModelConfig, the `kagent-default` WorkerPool and the
-  `kagent-tool-server` RemoteMCPServer that the agents use. To list them, run
+- kagent 1.1.0 or 1.0.x, installed with Helm as release `kagent` in namespace `kagent`.
+  Its chart creates the `default-model-config` ModelConfig, the `kagent-default` WorkerPool
+  and the `kagent-tool-server` RemoteMCPServer that the agents use. To list them, run
   `kubectl -n kagent get modelconfigs,workerpools,remotemcpservers`.
 - kworkflow, installed from [the chart](../charts/kworkflow) with `kagent` in
   `server.namespaces`.

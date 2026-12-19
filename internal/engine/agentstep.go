@@ -25,7 +25,7 @@ var (
 	// session, and with it the message ID, once the session's idle TTL passes with no task
 	// event. The TTL is seven days by default and may be set to any duration
 	// (go/core/pkg/config/defaults.go, go/core/internal/service/session/expiration.go and
-	// go/core/internal/database/session_deletion.go at kagent 558e3d7).
+	// go/core/internal/database/session_deletion.go at kagent v1.0.1 and v1.1.0).
 	sendOpeningOptions = workflow.ActivityOptions{
 		ScheduleToCloseTimeout: 15 * time.Minute,
 		StartToCloseTimeout:    3 * time.Minute,
@@ -81,7 +81,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		defer cancel()
 		// A failed opening may still have created a task whose replies were all lost. kagent
 		// returns the saved task for a repeated opening (InteractionService.PrepareSend in
-		// go/core/internal/service/session/interactions.go at kagent 558e3d7), and
+		// go/core/internal/service/session/interactions.go at kagent v1.0.1 and v1.1.0), and
 		// TestSendOpeningWireShape pins that the opening's bytes repeat, so one more send finds
 		// the task. When kagent never had the opening, the resend creates a task that the agent
 		// may start on before it is cancelled. When kagent refuses the resend for its whole

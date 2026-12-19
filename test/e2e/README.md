@@ -29,8 +29,8 @@ export KUBECONFIG=$PWD/kind-kw-e2e.kubeconfig
 bash test/e2e/env.sh up "$KUBECONFIG"
 ```
 
-`TestEventToAgentToHuman` also needs a real kagent v1.0.0 gateway on `localhost:18083` and
-an agent that calls `ask_user`. `kw-e2e-agent.yaml` defines `kw-e2e`, the agent the test
+`TestEventToAgentToHuman` also needs a real kagent gateway, 1.1.0 or 1.0.x, on
+`localhost:18083` and an agent that calls `ask_user`. `kw-e2e-agent.yaml` defines `kw-e2e`, the agent the test
 calls unless `KW_E2E_AGENT` names another. Set its worker pool, snapshot location and model
 config to match your kagent before you apply it. Each run makes a few model calls and leaves
 one session owned by `kw-e2e@example.com` on that kagent. The test sends `X-User-Id`, so it

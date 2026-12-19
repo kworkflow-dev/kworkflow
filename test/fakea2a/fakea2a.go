@@ -1,14 +1,16 @@
 // Package fakea2a is a scriptable stand-in for the kagent gateway. Its behaviour copies
-// what kagent v1.0.0-rc3 did when called by hand, including the failure modes, so tests
-// exercise the real contract and not an idealized one. No test checks the fake against a
-// real kagent.
+// what kagent did when called by hand and what its v1.1.0 source does, including the
+// failure modes, so tests exercise the real contract and not an idealized one. No test
+// checks the fake against a real kagent.
 package fakea2a
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -42,7 +44,8 @@ type Fault struct {
 	Accept  bool
 	Code    int
 	Message string
-	Reason  string
+	// Metadata is what kagent adds to the error's ErrorInfo, such as its own reason.
+	Metadata map[string]string
 }
 
 // Answer is a received continuation.
@@ -62,6 +65,7 @@ type task struct {
 	// ended is the terminal state a task was forced into, or empty while its plan runs.
 	ended   string
 	history []map[string]any
+	opening []map[string]any
 }
 
 // Server is a fake gateway.
@@ -195,7 +199,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		case "GetTask", "CancelTask":
 			return s.taskCall(req.Method, req.Params)
 		}
-		return nil, rpcError(-32601, "unknown method "+req.Method, ""), false
+		return nil, rpcError(-32601, "unknown method "+req.Method, nil), false
 	}()
 	if hang {
 		<-r.Context().Done()
@@ -211,12 +215,29 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-func rpcError(code int, message, reason string) map[string]any {
-	e := map[string]any{"code": code, "message": message}
-	if reason != "" {
-		e["data"] = []map[string]any{{"reason": reason}}
+// rpcError builds the error a2a-go's JSON-RPC transport writes for kagent: the a2a reason
+// for code, and kagent's metadata, in one ErrorInfo detail (ToJSONRPCError in
+// internal/jsonrpc/jsonrpc.go of a2a-go v2.7.0, which kagent v1.0.1 uses, and of the
+// v2.9.1 pseudo-version kagent v1.1.0 uses).
+func rpcError(code int, message string, metadata map[string]string) map[string]any {
+	reason, ok := reasons[code]
+	if !ok {
+		code, reason = -32603, "INTERNAL_ERROR"
 	}
-	return e
+	meta := map[string]string{"timestamp": time.Now().UTC().Format(time.RFC3339)}
+	maps.Copy(meta, metadata)
+	info := map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "a2a-protocol.org", "metadata": meta}
+	return map[string]any{"code": code, "message": message, "data": []map[string]any{info}}
+}
+
+var reasons = map[int]string{
+	-32600: "INVALID_REQUEST",
+	-32601: "METHOD_NOT_FOUND",
+	-32602: "INVALID_PARAMS",
+	-32603: "INTERNAL_ERROR",
+	-32000: "SERVER_ERROR",
+	-32001: "TASK_NOT_FOUND",
+	-32004: "UNSUPPORTED_OPERATION",
 }
 
 func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
@@ -230,12 +251,14 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, rpcError(-32602, err.Error(), "")
+		return nil, rpcError(-32602, err.Error(), nil)
 	}
 	msg := params.Message
 	if msg.TaskID == "" {
-		// A repeated opening returns the same task, even if the body changed.
 		if t, ok := s.byMessage[msg.MessageID]; ok {
+			if !reflect.DeepEqual(t.opening, msg.Parts) {
+				return nil, rpcError(-32600, "message ID was already used with a different request", nil)
+			}
 			return map[string]any{"task": s.view(t)}, nil
 		}
 		index := len(s.opens)
@@ -243,6 +266,7 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 			id:      fmt.Sprintf("task-%d", index),
 			context: fmt.Sprintf("ctx-%d", index),
 			since:   time.Now(),
+			opening: msg.Parts,
 		}
 		if s.PlanText != nil {
 			text, _ := msg.Parts[0]["text"].(string)
@@ -263,19 +287,20 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 
 	t, ok := s.tasks[msg.TaskID]
 	if !ok {
-		return nil, rpcError(-32001, "task not found", "TASK_NOT_FOUND")
+		return nil, rpcError(-32001, "task not found", nil)
 	}
 	defer s.track(t)
 	if t.state() == "TASK_STATE_COMPLETED" || t.ended != "" {
-		return nil, rpcError(-32004, "task in a terminal state", "UNSUPPORTED_OPERATION")
+		return nil, rpcError(-32004, "task in a terminal state", nil)
 	}
 	if t.stages[t.stage].Locked {
-		return nil, rpcError(-32004, "input was not accepted; retry after the session becomes available", "UNSUPPORTED_OPERATION")
+		return nil, rpcError(-32004, "input was not accepted; retry after the session becomes available",
+			map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "retryAfterMs": "100"})
 	}
 	// A second answer while one is being applied gets a conflict.
 	for _, h := range t.history {
 		if h["messageId"] == msg.MessageID {
-			return nil, rpcError(-32004, "resource conflict", "")
+			return nil, rpcError(-32004, "resource conflict", nil)
 		}
 	}
 	payload, _ := msg.Metadata[hitlExtension].(map[string]any)
@@ -291,21 +316,21 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 		s.AnswerFault = s.AnswerFault[1:]
 		fault = &f
 		if !f.Accept {
-			return nil, rpcError(f.Code, f.Message, f.Reason)
+			return nil, rpcError(f.Code, f.Message, f.Metadata)
 		}
 	}
 
 	t.history = append(t.history, map[string]any{"messageId": msg.MessageID, "role": "ROLE_USER"})
 	s.answers = append(s.answers, Answer{TaskID: t.id, MessageID: msg.MessageID, Payload: payload})
 
-	// kagent v1.0.0-rc3 accepted a wrong request ID, then permanently failed the task.
+	// The claude and codex runtimes fail the task on an answer to the wrong request.
 	if id, _ := request["id"].(string); id != "" && payload["id"] != id {
 		t.ended = "TASK_STATE_FAILED"
 	} else {
 		t.advance()
 	}
 	if fault != nil {
-		return nil, rpcError(fault.Code, fault.Message, fault.Reason)
+		return nil, rpcError(fault.Code, fault.Message, fault.Metadata)
 	}
 	return map[string]any{"task": s.view(t)}, nil
 }
@@ -317,11 +342,11 @@ func (s *Server) taskCall(method string, raw json.RawMessage) (result any, rpcEr
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, rpcError(-32602, err.Error(), ""), false
+		return nil, rpcError(-32602, err.Error(), nil), false
 	}
 	t, ok := s.tasks[params.ID]
 	if !ok || s.LoseTasks {
-		return nil, rpcError(-32001, "task not found", "TASK_NOT_FOUND"), false
+		return nil, rpcError(-32001, "task not found", nil), false
 	}
 	defer s.track(t)
 	switch method {
@@ -407,7 +432,7 @@ func ToolApproval(toolID, name string) map[string]any {
 // harnessAccepts reports whether the runtime behind a claude or codex Harness would run a
 // message sent while request is pending, or with no request pending when it is nil. It
 // follows validateRequest in go/harness/runtime/a2a/executor.go and the HITL checks in
-// go/api/a2a/hitl.go at kagent 558e3d7, and the claude and codex drivers' check for a blank
+// go/api/a2a/hitl.go at kagent v1.0.1 and v1.1.0, and the claude and codex drivers' check for a blank
 // prompt: a new turn is exactly one text part that isn't blank, and an answer is a HITL
 // payload that decides the pending request, at most one tool at a time.
 // TestHarnessAcceptsOnlyWhatKagentsHarnessAccepts checks these rules.

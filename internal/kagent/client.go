@@ -1,5 +1,5 @@
 // Package kagent is a small A2A client for the kagent gateway. The wire types are copied
-// from kagent v1.0.0-rc3 (go/api/a2a/hitl.go) so production code doesn't import kagent.
+// from kagent's go/api/a2a/hitl.go so production code doesn't import kagent.
 package kagent
 
 import (
@@ -87,10 +87,11 @@ func (f TokenFile) Token(context.Context, string) (string, error) {
 	return strings.TrimSpace(string(token)), nil
 }
 
-// Reason classifies a gateway error. The mapping follows the errors kagent v1.0.0-rc3
-// returned for a locked session, a conflict, a missing task and an ended task.
-// TestErrorClassificationMatchesObservedResponses holds the bodies and says which are
-// synthetic. Anything else is ReasonUnknown.
+// Reason classifies a gateway error. kagent's gateway writes an error through a2a-go's
+// JSON-RPC transport, which puts the a2a reason, such as UNSUPPORTED_OPERATION, in an
+// ErrorInfo detail and kagent's own reason in that detail's metadata.
+// TestErrorClassificationMatchesKagentsErrors holds the bodies, captured from kagent v1.1.0
+// or built from its source. Anything else is ReasonUnknown.
 type Reason string
 
 const (
@@ -98,18 +99,23 @@ const (
 	// ReasonTaskNotFound means the session expired, is hidden from us, or never existed.
 	// kagent doesn't distinguish these.
 	ReasonTaskNotFound Reason = "TASK_NOT_FOUND"
-	// ReasonNotAccepted is the only rejection kagent documents as safe to resend blindly.
+	// ReasonNotAccepted means kagent refused the send before dispatching it, so resending
+	// it is safe: the session was busy, recovering from a crash, or in a lifecycle operation.
 	ReasonNotAccepted Reason = "KAGENT_SEND_NOT_ACCEPTED"
 	// ReasonTerminal means the task had already ended when the send arrived.
 	ReasonTerminal Reason = "UNSUPPORTED_OPERATION"
-	// ReasonSessionLocked means a failed suspend left the session locked (kagent #3312).
-	// The task still reads as paused but no answer is accepted, even after storage
-	// recovers. On the wire it is UNSUPPORTED_OPERATION with a retry-later message, so this
-	// value is ours.
+	// ReasonSessionLocked is a not-accepted send with kagent's "retry after the session
+	// becomes available" message. A failed suspend can leave a session refusing every
+	// answer this way while the task still reads as paused (kagent #3312), so this value is
+	// ours and gets a longer retry delay.
 	ReasonSessionLocked Reason = "SESSION_LOCKED"
-	// ReasonConflict means another send is in progress on this task. Observed for a
-	// retried or competing answer, so it means "check history", not "failed".
+	// ReasonConflict means another turn or send is in progress on this task. Observed for
+	// a retried or competing answer, so it means "check history", not "failed".
 	ReasonConflict Reason = "conflict"
+	// ReasonRuntimeCrashed means the agent's runtime crashed before the turn finished.
+	ReasonRuntimeCrashed Reason = "KAGENT_RUNTIME_CRASHED"
+	// ReasonMessageIDReused means kagent saw the message ID before with a different body.
+	ReasonMessageIDReused Reason = "MESSAGE_ID_REUSED"
 )
 
 // Error is a JSON-RPC error from the gateway.
@@ -122,29 +128,60 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("a2a error %d: %s", e.Code, e.Message) }
 
-// classify is the one place the wire shape of an error becomes a Reason. Conflicts carry
-// no reason detail, only message text.
+// classify is the one place the wire shape of an error becomes a Reason.
 func (e *Error) classify() {
 	var details []struct {
-		Reason Reason `json:"reason"`
+		Reason   string            `json:"reason"`
+		Metadata map[string]string `json:"metadata"`
 	}
 	_ = json.Unmarshal(e.Data, &details)
 	for _, d := range details {
-		switch d.Reason {
-		case ReasonTerminal:
-			e.Reason = d.Reason
-			if strings.Contains(e.Message, "retry after the session becomes available") {
-				e.Reason = ReasonSessionLocked
-			}
+		k := d.Metadata["reason"]
+		if e.reason(k) {
 			return
-		case ReasonTaskNotFound, ReasonNotAccepted:
-			e.Reason = d.Reason
+		}
+		// A new kagent reason under UNSUPPORTED_OPERATION may refuse a live task, so it stays
+		// ReasonUnknown (TestErrorClassificationMatchesKagentsErrors).
+		if (k == "" || d.Reason == string(ReasonTaskNotFound)) && e.reason(d.Reason) {
 			return
 		}
 	}
 	if strings.Contains(e.Message, "resource conflict") {
 		e.Reason = ReasonConflict
 	}
+}
+
+// reason sets e.Reason from one reason on the wire and reports whether it knew r.
+func (e *Error) reason(r string) bool {
+	switch Reason(r) {
+	case ReasonNotAccepted:
+		e.Reason = ReasonNotAccepted
+		if strings.Contains(e.Message, "retry after the session becomes available") {
+			e.Reason = ReasonSessionLocked
+		}
+	case "KAGENT_TURN_ACTIVE":
+		e.Reason = ReasonConflict
+	case ReasonRuntimeCrashed:
+		e.Reason = ReasonRuntimeCrashed
+	case ReasonTaskNotFound:
+		e.Reason = ReasonTaskNotFound
+	case "INVALID_REQUEST":
+		if strings.Contains(e.Message, "message ID was already used") {
+			e.Reason = ReasonMessageIDReused
+		}
+	case ReasonTerminal:
+		switch {
+		case strings.Contains(e.Message, "resource conflict"):
+			e.Reason = ReasonConflict
+		case strings.Contains(e.Message, "during a lifecycle operation"):
+			e.Reason = ReasonNotAccepted
+		default:
+			e.Reason = ReasonTerminal
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // ReasonOf returns the gateway's reason for an error, or ReasonUnknown for any other error.
@@ -156,7 +193,8 @@ func ReasonOf(err error) Reason {
 }
 
 // refusedError is an HTTP 401 or 403 with no JSON-RPC body, which kagent's gateway sends
-// when authentication fails (go/core/internal/a2agateway/http.go at kagent 558e3d7).
+// when authentication fails (go/core/internal/a2agateway/http.go at kagent v1.0.1 and
+// v1.1.0).
 type refusedError struct {
 	StatusCode int
 	Body       string
@@ -173,7 +211,8 @@ func (e *refusedError) Error() string {
 // out, because kagent also returns them after it has accepted the message, from the
 // accepted task's lookup or from the agent runtime
 // (InteractionService.PrepareSend in go/core/internal/service/session/interactions.go and
-// Gateway.sendMessage in go/core/internal/a2agateway/interactions.go at kagent 558e3d7).
+// Gateway.sendMessage in go/core/internal/a2agateway/interactions.go at kagent v1.0.1 and
+// v1.1.0).
 func Refused(err error) bool {
 	if _, ok := errors.AsType[*refusedError](err); ok {
 		return true
@@ -240,6 +279,9 @@ type Tool struct {
 	ID   string         `json:"id"`
 	Name string         `json:"name"`
 	Args map[string]any `json:"args"`
+	// URLElicitation is set when the call waits on a person opening a URL, such as an MCP
+	// server's sign-in link (kagent v1.1.0).
+	URLElicitation map[string]any `json:"url_elicitation,omitempty"`
 }
 
 // Request is a pending human request carried on an input-required task.
@@ -469,8 +511,8 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 }
 
 // SendOpening starts a task in a new session. Repeating the same messageID returns the
-// same task, so it is safe to retry, but the body must stay stable. kagent v1.0.0-rc3
-// returned the original task with no error when the body changed.
+// same task, so it is safe to retry, but the body must stay stable. kagent v1.1.0 refuses a
+// changed body with ReasonMessageIDReused. v1.0.0-rc3 returned the original task.
 //
 // data follows the text as labelled, fenced JSON. encoding/json sorts map keys, so the
 // body stays stable, as TestSendOpeningWireShape shows. An agent on a kagent Harness gets

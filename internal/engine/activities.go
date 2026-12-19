@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -137,8 +138,13 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 		if _, ok := errors.AsType[*kagent.ForwardsTokenError](err); ok {
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrForwardsToken, err)
 		}
-		if kagent.Refused(err) {
+		switch {
+		case kagent.Refused(err):
 			return nil, temporal.NewApplicationErrorWithCause(err.Error(), ErrOpeningRefused, err)
+		case kagent.ReasonOf(err) == kagent.ReasonMessageIDReused:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrOpeningRefused, err)
+		case kagent.ReasonOf(err) == kagent.ReasonRuntimeCrashed:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrAgentFailed, err)
 		}
 		return nil, err
 	}
@@ -202,6 +208,8 @@ func classify(task *kagent.Task) (TaskSnapshot, error) {
 		case req.Nested:
 			// A second approval in the same sub-agent run is lost upstream (kagent #3244).
 			return TaskSnapshot{}, finalError(ErrNested, "nested human requests are not supported")
+		case slices.ContainsFunc(req.Tools, func(t kagent.Tool) bool { return t.URLElicitation != nil }):
+			return TaskSnapshot{}, finalError(ErrUnanswerable, "a tool call waits on a person opening a URL, which workflows can't show")
 		}
 		return TaskSnapshot{Outcome: OutcomeNeedsHuman, Request: req}, nil
 	}
@@ -270,8 +278,9 @@ func (d *deliveryTime) addAttempt(start time.Time) {
 	d.Tried += d.Ended.Sub(start)
 }
 
-// DeliverAnswer relays a decision. kagent v1.0.0-rc3 accepted a wrong request ID and then
-// permanently failed the task, so the pending request is checked before every send. An
+// DeliverAnswer relays a decision. The runtimes behind the claude and codex Harnesses fail
+// the task on an answer to the wrong request, so the pending request is checked before
+// every send (TestDeliverRefusesWhenThePendingRequestChanged). An
 // accepted answer's message ID appears in public history, which resolves any ambiguous
 // response from an earlier attempt. A locked session (kagent #3312) refuses every send
 // while still reading as paused, so the answer is retried a minute apart; the decision
@@ -337,13 +346,20 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 	switch kagent.ReasonOf(err) {
 	case kagent.ReasonTerminal:
 		return finalError(ErrTaskEnded, "task ended before the answer arrived: %v", err)
+	case kagent.ReasonRuntimeCrashed:
+		return finalError(ErrAgentFailed, "the agent's runtime crashed before the answer was applied: %v", err)
 	case kagent.ReasonSessionLocked:
 		// Nothing in the inbox shows this, so the log line is the operator's only view.
 		activity.GetLogger(ctx).Warn("session is locked, answer not delivered yet", "task", in.TaskID, "session", in.ContextID)
 		return temporal.NewApplicationErrorWithOptions(fmt.Sprintf("session is locked, the answer will be retried: %v", err), ErrSessionLocked,
 			temporal.ApplicationErrorOptions{NextRetryDelay: LockedRetryDelay, Category: temporal.ApplicationErrorCategoryBenign})
+	case kagent.ReasonConflict, kagent.ReasonNotAccepted:
+		// Typed so that a refusal that outlasts deliveryBudget fails the step as
+		// SessionLocked, which retry.maxAttempts retries
+		// (TestPersistentRefusalOfAnAnswerRetriesTheStep).
+		return temporal.NewApplicationErrorWithCause(fmt.Sprintf("kagent did not accept the answer, it will be retried: %v", err), ErrSessionLocked, err)
 	}
-	// Other errors, including conflict and not-accepted, retry and recheck history first.
+	// Other errors retry and recheck history first.
 	return err
 }
 

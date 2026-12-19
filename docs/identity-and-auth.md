@@ -28,7 +28,11 @@ risk in its [Decisions needed](auth.md#decisions-needed) list.
 Versions read: kagent v1.0.1 (`558e3d76`) and kagent main (`68b2d197`, 2026-11-24), the MCP
 specification 2025-11-25 and 2026-07-28, the Go MCP SDK v1.8.0, the version in `go.mod`
 on 2026-12-07, and Coder v2.38. The claims about kworkflow describe the code on
-2026-12-07.
+2026-12-07. kworkflow is tested against kagent 1.1.0, and 1.0.x is supported. A check of
+v1.1.0 (`52af2d3`) on 2026-12-18 found two changes to what this page cites: `kagent install`
+has Substrate sign actor JWTs with ES384 instead of ES256, which kworkflow accepts, and
+kagent relays MCP URL elicitation, described below. That check did not re-verify the
+kagent line numbers on this page.
 
 ## Summary of the proposal
 
@@ -61,9 +65,9 @@ on 2026-12-07, and Coder v2.38. The claims about kworkflow describe the code on
 auth.md stops at our boundary. This section is kagent's side, which every mode has to work
 with for agent steps.
 
-kagent v1.0.1 runs agents as Substrate Actors. Outbound traffic goes through Substrate's
-egress gateway, which intercepts HTTPS and injects credentials, so the agent runtime sees
-only a placeholder value (kagent `go/core/internal/translator/credentials.go:22`,
+kagent v1.0.1 and v1.1.0 run agents as Substrate Actors. Outbound traffic goes through
+Substrate's egress gateway, which intercepts HTTPS and injects credentials, so the agent
+runtime sees only a placeholder value (kagent `go/core/internal/translator/credentials.go:22`,
 `docs/architecture/credential-injection.md`). Substrate v1.0.0's chart runs that gateway
 as agentgateway v1.7.0 (`charts/substrate/values.yaml:250`), but configures only
 credential injection, not agentgateway's own OAuth or ID-JAG features. A `RemoteMCPServer`
@@ -81,11 +85,16 @@ A controller-wide setting, `runtimeDefaults.tokenPropagation`, forwards the call
 8693 token exchange per request (`go/adk/pkg/mcp/registry.go:329-344`).
 
 kagent has no MCP OAuth client. It does no Protected Resource Metadata discovery and no
-PKCE, and it has no per-user token store. Its MCP client declares no elicitation support, and no kagent code
-sets the A2A `auth-required` state. kagent
-[#2326](https://github.com/kagent-dev/kagent/issues/2326) asks for per-user OAuth to MCP
-servers. Until kagent has it, an agent step can use app identity only. A workflow that needs
-to act as the person would need a tool step for that call.
+PKCE, and it has no per-user token store. In v1.0.1 its MCP client declares no elicitation
+support, and no kagent code sets the A2A `auth-required` state. v1.1.0 relays an MCP
+server's URL elicitation, such as a sign-in link, from the Harness runtimes
+([#3500](https://github.com/kagent-dev/kagent/pull/3500),
+[#3884](https://github.com/kagent-dev/kagent/pull/3884)). The task pauses as `auth-required`,
+or as a tool approval whose tool carries `url_elicitation`. kworkflow can't show the URL,
+so either pause fails the step with `UnanswerablePause`. kagent closed
+[#2326](https://github.com/kagent-dev/kagent/issues/2326), a request for per-user OAuth to MCP
+servers, as not planned on 2026-12-07, so an agent step can use app identity only. A workflow
+that needs to act as the person would need a tool step for that call.
 
 ## Rules every mode shares
 

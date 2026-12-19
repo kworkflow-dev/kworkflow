@@ -29,3 +29,9 @@ func SetLaneStartTimeout(d time.Duration) func() {
 }
 
 const MaxBatches = maxBatches
+
+func SetDeliveryBudget(d time.Duration) func() {
+	prev := deliveryBudget
+	deliveryBudget = d
+	return func() { deliveryBudget = prev }
+}

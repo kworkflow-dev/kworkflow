@@ -4,8 +4,9 @@ Multi-step workflows for [kagent](https://github.com/kagent-dev/kagent), declare
 Kubernetes resources and run by Temporal. A workflow starts from an event or a schedule,
 runs agents, asks people, and can wait for days.
 
-This is a proof of concept. It targets kagent `v1.0.1`, and its APIs will change. Before
-you run it anywhere real, read [Limits and security](docs/design.md#limits-and-security).
+This is a proof of concept, and its APIs will change. It is tested against kagent 1.1.0;
+1.0.x is supported. Before you run it anywhere real, read
+[Limits and security](docs/design.md#limits-and-security).
 
 CI tests the Kafka source only against `kfake`, the in-memory broker from franz-go, and
 never against a real Kafka cluster. Those tests cover all three SASL mechanisms, over

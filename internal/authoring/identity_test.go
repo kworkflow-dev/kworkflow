@@ -2,9 +2,11 @@ package authoring_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
 	"net"
@@ -35,11 +37,9 @@ type idp struct {
 	signer jose.Signer
 }
 
-func newIDP(t *testing.T) (*idp, string) {
+func newIDP(t *testing.T, key crypto.Signer, alg jose.SignatureAlgorithm) (*idp, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k1"))
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k1"))
 	require.NoError(t, err)
 	mux := http.NewServeMux()
 	srv := httptest.NewTLSServer(mux)
@@ -48,7 +48,7 @@ func newIDP(t *testing.T) (*idp, string) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "jwks_uri": srv.URL + "/keys"})
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "ES256", Use: "sig"}}})
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k1", Algorithm: string(alg), Use: "sig"}}})
 	})
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600))
@@ -84,7 +84,7 @@ func fakeKagent(t *testing.T, token string, agent *apiv1.AgentIdentity) string {
 }
 
 func TestActorJWTNamesTheAgentKagentResolves(t *testing.T) {
-	issuer, ca := newIDP(t)
+	issuer, ca := newIDP(t, ecKey(t, elliptic.P256()), jose.ES256)
 	good := issuer.token(t, []string{authoring.Audience, "kagent-agent-info"}, time.Now().Add(time.Hour))
 	kagent := fakeKagent(t, good, &apiv1.AgentIdentity{Namespace: "kagent", Name: "assistant"})
 	verify, err := authoring.NewActorJWT(context.Background(), issuer.url, ca, kagent, "kagent")
@@ -116,6 +116,41 @@ func TestActorJWTNamesTheAgentKagentResolves(t *testing.T) {
 		_, err = verify.Verify(t.Context(), other, nil)
 		require.ErrorIs(t, err, auth.ErrInvalidToken)
 	})
+}
+
+func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+func rsaKey(t *testing.T) crypto.Signer {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	return key
+}
+
+// kagent 1.1.0's install has Substrate sign actor JWTs with ES384. The RSA algorithms are
+// the others kagent's own verifier accepts.
+func TestActorJWTAcceptsKagentsAlgorithms(t *testing.T) {
+	for alg, key := range map[jose.SignatureAlgorithm]crypto.Signer{
+		jose.ES384: ecKey(t, elliptic.P384()),
+		jose.RS384: rsaKey(t),
+		jose.RS512: rsaKey(t),
+	} {
+		t.Run(string(alg), func(t *testing.T) {
+			issuer, ca := newIDP(t, key, alg)
+			token := issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour))
+			verify, err := authoring.NewActorJWT(context.Background(), issuer.url, ca, fakeKagent(t, token, &apiv1.AgentIdentity{Namespace: "kagent", Name: "assistant"}), "kagent")
+			require.NoError(t, err)
+			t.Cleanup(func() { verify.Close() })
+			info, err := verify.Verify(t.Context(), token, nil)
+			require.NoError(t, err)
+			require.Equal(t, "assistant", info.UserID)
+		})
+	}
 }
 
 func TestTokensFile(t *testing.T) {

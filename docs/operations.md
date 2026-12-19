@@ -1908,7 +1908,12 @@ the next send resumes the session on another worker. This refusal counts as
 clear once the resent answer lands. A session that kagent is recovering from a crash
 refuses the send with a different message. That refusal counts as
 `KAGENT_SEND_NOT_ACCEPTED` and doesn't fire the alert. The paragraph on
-`sessions.automaticRecovery` below describes how the engine retries it.
+`sessions.automaticRecovery` below describes how the engine retries it. kagent also sends
+the drain refusal in two more cases, so these sends count as `SESSION_LOCKED` and can fire
+the alert for a short time. One is a send that completes an admitted automatic recovery
+after its revert finishes. The other is a send the runtime rejects with an internal error,
+whether or not `sessions.automaticRecovery` is on. kagent v1.0.x refuses that send the
+same way.
 
 As of 2026-12-18 no kagent release fixes the lock. The fix,
 [kagent #3654](https://github.com/kagent-dev/kagent/pull/3654), is open, and v1.1.0 is the

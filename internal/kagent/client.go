@@ -116,6 +116,9 @@ const (
 	ReasonRuntimeCrashed Reason = "KAGENT_RUNTIME_CRASHED"
 	// ReasonMessageIDReused means kagent saw the message ID before with a different body.
 	ReasonMessageIDReused Reason = "MESSAGE_ID_REUSED"
+	// ReasonInvalidSession means a send named a contextId that is not a session ID. This
+	// value is ours: kagent sends it as INVALID_REQUEST.
+	ReasonInvalidSession Reason = "INVALID_SESSION"
 )
 
 // Error is a JSON-RPC error from the gateway.
@@ -166,8 +169,11 @@ func (e *Error) reason(r string) bool {
 	case ReasonTaskNotFound:
 		e.Reason = ReasonTaskNotFound
 	case "INVALID_REQUEST":
-		if strings.Contains(e.Message, "message ID was already used") {
+		switch {
+		case strings.Contains(e.Message, "message ID was already used"):
 			e.Reason = ReasonMessageIDReused
+		case strings.Contains(e.Message, "Session identifier is invalid"):
+			e.Reason = ReasonInvalidSession
 		}
 	case ReasonTerminal:
 		switch {
@@ -510,7 +516,8 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 	return a, nil
 }
 
-// SendOpening starts a task in a new session. Repeating the same messageID returns the
+// SendOpening starts a task in a new session, or with contextID, a new task in that
+// session, which sees the session's earlier turns. Repeating the same messageID returns the
 // same task, so it is safe to retry, but the body must stay stable. kagent v1.1.0 refuses a
 // changed body with ReasonMessageIDReused. v1.0.0-rc3 returned the original task.
 //
@@ -522,7 +529,7 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 // the client doesn't know, and agents it doesn't read because it sends no token.
 // TestTheOpeningsPartsFollowTheAgentsHarness and TestAHarnessAgentAcceptsEveryMessageOfAStep
 // show both.
-func (c *Client) SendOpening(ctx context.Context, namespace, agent, messageID, text string, data map[string]any) (*Task, error) {
+func (c *Client) SendOpening(ctx context.Context, namespace, agent, contextID, messageID, text string, data map[string]any) (*Task, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("agent %s/%s was not called: %w", namespace, agent, ErrBlankMessage)
 	}
@@ -541,7 +548,7 @@ func (c *Client) SendOpening(ctx context.Context, namespace, agent, messageID, t
 	if len(parts) == 2 && (a == nil || !a.KagentHarness) {
 		parts = []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
 	}
-	return c.send(ctx, namespace, agent, Message{MessageID: messageID, Parts: parts})
+	return c.send(ctx, namespace, agent, Message{MessageID: messageID, ContextID: contextID, Parts: parts})
 }
 
 // ErrBlankMessage is the error SendOpening returns for a blank message. The claude and codex runtimes

@@ -69,6 +69,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		MessageID: deterministicID(id + "/open"),
 		Text:      in.Message,
 		Data:      in.Data,
+		ContextID: in.ContextID,
+		Tenant:    in.Tenant,
 	}
 	var opened TaskRef
 
@@ -108,7 +110,14 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, sendOpeningOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+	octx = workflow.WithActivityOptions(octx, sendOpeningOptions)
+	err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
+		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
+		opening.ContextID, opening.Tenant, opening.MessageID = "", false, deterministicID(id+"/open/fresh")
+		err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -143,7 +152,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 
 		switch snap.Outcome {
 		case OutcomeCompleted:
-			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text}, nil
+			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {
 				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")

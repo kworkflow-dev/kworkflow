@@ -160,7 +160,7 @@ spec:
 		t.Run(name, func(t *testing.T) {
 			url, calls := gateway(t)
 			c := &kagent.Client{BaseURL: url, Tokens: staticToken("ours"), Kube: kagentCluster(t, tc.docs...)}
-			_, err := c.SendOpening(context.Background(), "team", "reviewer", "m1", "hi", nil)
+			_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "m1", "hi", nil)
 			refusal, ok := errors.AsType[*kagent.ForwardsTokenError](err)
 			require.True(t, ok, "error = %v", err)
 			require.Equal(t, []string{tc.server}, refusal.Targets)
@@ -192,7 +192,7 @@ metadata: {name: reviewer, namespace: team, generation: 1}
 		t.Run(name, func(t *testing.T) {
 			url, calls := gateway(t)
 			c := &kagent.Client{BaseURL: url, Tokens: staticToken("ours"), Kube: kagentCluster(t, docs...)}
-			_, err := c.SendOpening(context.Background(), "team", "reviewer", "m1", "hi", nil)
+			_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "m1", "hi", nil)
 			require.NoError(t, err)
 			require.EqualValues(t, 1, calls.Load())
 		})
@@ -236,7 +236,7 @@ metadata: {name: reviewer, namespace: team, generation: 1}
 		t.Run(name, func(t *testing.T) {
 			url, calls := gateway(t)
 			c := &kagent.Client{BaseURL: url, Tokens: staticToken("ours"), Kube: kagentCluster(t, tc.docs...)}
-			_, err := c.SendOpening(context.Background(), "team", "reviewer", "m1", "hi", nil)
+			_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "m1", "hi", nil)
 			require.ErrorContains(t, err, tc.want)
 			_, refused := errors.AsType[*kagent.ForwardsTokenError](err)
 			require.False(t, refused, "an unsettled agent is not refused for good")
@@ -258,7 +258,7 @@ func TestASendIsNotSentWhenTheAgentCannotBeChecked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			url, calls := gateway(t)
 			c := &kagent.Client{BaseURL: url, Tokens: staticToken("ours"), Kube: kube}
-			_, err := c.SendOpening(context.Background(), "team", "reviewer", "m1", "hi", nil)
+			_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "m1", "hi", nil)
 			require.Error(t, err)
 			require.Zero(t, calls.Load(), "a request reached the gateway")
 		})
@@ -269,7 +269,7 @@ func TestASendIsNotSentWhenTheAgentCannotBeChecked(t *testing.T) {
 func TestASendWithoutATokenIsNotChecked(t *testing.T) {
 	url, calls := gateway(t)
 	c := &kagent.Client{BaseURL: url}
-	_, err := c.SendOpening(context.Background(), "team", "reviewer", "m1", "hi", nil)
+	_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "m1", "hi", nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, calls.Load())
 }
@@ -315,7 +315,7 @@ kind: Harness
 metadata: {name: runner, namespace: team}
 spec: ` + tc.harness}
 			c := &kagent.Client{BaseURL: srv.URL, Tokens: staticToken("ours"), Kube: kagentCluster(t, docs...)}
-			_, err := c.SendOpening(context.Background(), "team", "reviewer", "open-1", message, data)
+			_, err := c.SendOpening(context.Background(), "team", "reviewer", "", "open-1", message, data)
 			require.NoError(t, err)
 			require.Len(t, parts, tc.want)
 			first, _ := parts[0]["text"].(string)

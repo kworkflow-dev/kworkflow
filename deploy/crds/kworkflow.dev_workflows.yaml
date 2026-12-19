@@ -141,9 +141,11 @@ spec:
                           type: object
                         continueFrom:
                           description: |-
-                            ContinueFrom names an agent stage that runs before this one, whose conversation this
-                            step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                            and no worker acts on it yet.
+                            ContinueFrom names an agent stage that runs before this one, whose kagent session
+                            this step continues. The agent gets the message as a new turn, with the earlier turns
+                            in context. Only a stage's own agent step may set it, and only for a stage with the
+                            same agentRef. When the named stage hasn't run, the step opens a new session. The
+                            worker must send as the identity that opened the session.
                           pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                           type: string
                         data:
@@ -159,6 +161,15 @@ spec:
                           description: |-
                             Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                             compile, and a message that renders blank fails the step.
+                          type: string
+                        onMissing:
+                          description: |-
+                            OnMissing is what the step does when the session ContinueFrom names is gone, or
+                            belongs to another identity. fresh, the default, opens a new session, and fail fails
+                            the step with ConversationLost. Only a step with continueFrom may set it.
+                          enum:
+                          - fresh
+                          - fail
                           type: string
                         policy:
                           description: Policy answers the agent's questions and tool
@@ -234,9 +245,11 @@ spec:
                                     type: object
                                   continueFrom:
                                     description: |-
-                                      ContinueFrom names an agent stage that runs before this one, whose conversation this
-                                      step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                                      and no worker acts on it yet.
+                                      ContinueFrom names an agent stage that runs before this one, whose kagent session
+                                      this step continues. The agent gets the message as a new turn, with the earlier turns
+                                      in context. Only a stage's own agent step may set it, and only for a stage with the
+                                      same agentRef. When the named stage hasn't run, the step opens a new session. The
+                                      worker must send as the identity that opened the session.
                                     pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                                     type: string
                                   data:
@@ -252,6 +265,15 @@ spec:
                                     description: |-
                                       Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                                       compile, and a message that renders blank fails the step.
+                                    type: string
+                                  onMissing:
+                                    description: |-
+                                      OnMissing is what the step does when the session ContinueFrom names is gone, or
+                                      belongs to another identity. fresh, the default, opens a new session, and fail fails
+                                      the step with ConversationLost. Only a step with continueFrom may set it.
+                                    enum:
+                                    - fresh
+                                    - fail
                                     type: string
                                   policy:
                                     description: Policy answers the agent's questions
@@ -431,9 +453,11 @@ spec:
                                           type: object
                                         continueFrom:
                                           description: |-
-                                            ContinueFrom names an agent stage that runs before this one, whose conversation this
-                                            step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                                            and no worker acts on it yet.
+                                            ContinueFrom names an agent stage that runs before this one, whose kagent session
+                                            this step continues. The agent gets the message as a new turn, with the earlier turns
+                                            in context. Only a stage's own agent step may set it, and only for a stage with the
+                                            same agentRef. When the named stage hasn't run, the step opens a new session. The
+                                            worker must send as the identity that opened the session.
                                           pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                                           type: string
                                         data:
@@ -449,6 +473,15 @@ spec:
                                           description: |-
                                             Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                                             compile, and a message that renders blank fails the step.
+                                          type: string
+                                        onMissing:
+                                          description: |-
+                                            OnMissing is what the step does when the session ContinueFrom names is gone, or
+                                            belongs to another identity. fresh, the default, opens a new session, and fail fails
+                                            the step with ConversationLost. Only a step with continueFrom may set it.
+                                          enum:
+                                          - fresh
+                                          - fail
                                           type: string
                                         policy:
                                           description: Policy answers the agent's
@@ -672,9 +705,11 @@ spec:
                           type: object
                         continueFrom:
                           description: |-
-                            ContinueFrom names an agent stage that runs before this one, whose conversation this
-                            step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                            and no worker acts on it yet.
+                            ContinueFrom names an agent stage that runs before this one, whose kagent session
+                            this step continues. The agent gets the message as a new turn, with the earlier turns
+                            in context. Only a stage's own agent step may set it, and only for a stage with the
+                            same agentRef. When the named stage hasn't run, the step opens a new session. The
+                            worker must send as the identity that opened the session.
                           pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                           type: string
                         data:
@@ -690,6 +725,15 @@ spec:
                           description: |-
                             Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                             compile, and a message that renders blank fails the step.
+                          type: string
+                        onMissing:
+                          description: |-
+                            OnMissing is what the step does when the session ContinueFrom names is gone, or
+                            belongs to another identity. fresh, the default, opens a new session, and fail fails
+                            the step with ConversationLost. Only a step with continueFrom may set it.
+                          enum:
+                          - fresh
+                          - fail
                           type: string
                         policy:
                           description: Policy answers the agent's questions and tool
@@ -765,9 +809,11 @@ spec:
                                     type: object
                                   continueFrom:
                                     description: |-
-                                      ContinueFrom names an agent stage that runs before this one, whose conversation this
-                                      step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                                      and no worker acts on it yet.
+                                      ContinueFrom names an agent stage that runs before this one, whose kagent session
+                                      this step continues. The agent gets the message as a new turn, with the earlier turns
+                                      in context. Only a stage's own agent step may set it, and only for a stage with the
+                                      same agentRef. When the named stage hasn't run, the step opens a new session. The
+                                      worker must send as the identity that opened the session.
                                     pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                                     type: string
                                   data:
@@ -783,6 +829,15 @@ spec:
                                     description: |-
                                       Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                                       compile, and a message that renders blank fails the step.
+                                    type: string
+                                  onMissing:
+                                    description: |-
+                                      OnMissing is what the step does when the session ContinueFrom names is gone, or
+                                      belongs to another identity. fresh, the default, opens a new session, and fail fails
+                                      the step with ConversationLost. Only a step with continueFrom may set it.
+                                    enum:
+                                    - fresh
+                                    - fail
                                     type: string
                                   policy:
                                     description: Policy answers the agent's questions
@@ -933,9 +988,11 @@ spec:
                                           type: object
                                         continueFrom:
                                           description: |-
-                                            ContinueFrom names an agent stage that runs before this one, whose conversation this
-                                            step would continue. Only a stage's own agent step may set it. The compiler checks it,
-                                            and no worker acts on it yet.
+                                            ContinueFrom names an agent stage that runs before this one, whose kagent session
+                                            this step continues. The agent gets the message as a new turn, with the earlier turns
+                                            in context. Only a stage's own agent step may set it, and only for a stage with the
+                                            same agentRef. When the named stage hasn't run, the step opens a new session. The
+                                            worker must send as the identity that opened the session.
                                           pattern: ^[a-zA-Z][a-zA-Z0-9_]*$
                                           type: string
                                         data:
@@ -951,6 +1008,15 @@ spec:
                                           description: |-
                                             Message is the prompt. May contain ${{ }} expressions. A blank message doesn't
                                             compile, and a message that renders blank fails the step.
+                                          type: string
+                                        onMissing:
+                                          description: |-
+                                            OnMissing is what the step does when the session ContinueFrom names is gone, or
+                                            belongs to another identity. fresh, the default, opens a new session, and fail fails
+                                            the step with ConversationLost. Only a step with continueFrom may set it.
+                                          enum:
+                                          - fresh
+                                          - fail
                                           type: string
                                         policy:
                                           description: Policy answers the agent's

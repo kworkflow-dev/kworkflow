@@ -208,6 +208,9 @@ func TestCompileGraphErrors(t *testing.T) {
 			w.Spec.Stages["notify"] = notify
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "notify"
 		}, `continueFrom "notify" is not an agent stage with a path to this one`},
+		{"onMissing without continueFrom", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["review"].Agent.OnMissing = v1alpha1.OnMissingFail
+		}, `onMissing applies only to a step with continueFrom`},
 		{"continueFrom names no stage", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "coder"
 		}, `continueFrom "coder" is not an agent stage`},
@@ -323,6 +326,20 @@ func TestContinueFromOnALinearStepDoesNotCompile(t *testing.T) {
 	_, err := Compile(wf, 0)
 	if err == nil || !strings.Contains(err.Error(), `step "analyze": continueFrom is allowed only on a stage's agent step`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOnMissingFailCompilesToFailOnMissing(t *testing.T) {
+	for missing, want := range map[v1alpha1.OnMissing]bool{"": false, v1alpha1.OnMissingFresh: false, v1alpha1.OnMissingFail: true} {
+		wf := loop(t)
+		wf.Spec.Stages["implement"].Agent.OnMissing = missing
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := def.Stages[2].Agent.FailOnMissing; got != want {
+			t.Errorf("onMissing %q: FailOnMissing = %v, want %v", missing, got, want)
+		}
 	}
 }
 

@@ -43,7 +43,7 @@ var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-auth
 
 func closeRetired(t *testing.T, tc authoring.Approvals) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
 	defer cancel()
 	n, err := authoring.CloseRetiredApprovals(ctx, tc, 200*time.Millisecond, 0, slog.Default())
 	require.NoError(t, err)

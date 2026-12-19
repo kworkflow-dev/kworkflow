@@ -519,7 +519,10 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 			errs = append(errs, fmt.Errorf("data.%s: %w", k, err))
 		}
 	}
-	out := &ir.AgentStep{Agent: a.AgentRef.Name, Message: a.Message, Data: maps.Clone(a.Data), ContinueFrom: a.ContinueFrom}
+	if a.OnMissing != "" && a.ContinueFrom == "" {
+		errs = append(errs, errors.New("onMissing applies only to a step with continueFrom"))
+	}
+	out := &ir.AgentStep{Agent: a.AgentRef.Name, Message: a.Message, Data: maps.Clone(a.Data), ContinueFrom: a.ContinueFrom, FailOnMissing: a.OnMissing == v1alpha1.OnMissingFail}
 	if a.Policy != "" {
 		pol, ok := policies[a.Policy]
 		if !ok {

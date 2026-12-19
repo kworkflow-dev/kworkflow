@@ -196,6 +196,94 @@ func TestTheReviewLoopGoesBackToImplementUntilTheReviewIsClean(t *testing.T) {
 	if !slices.Equal(mb.values, []string{"acme/api@c1", "acme/api@c2", "acme/api@c3"}) {
 		t.Errorf("subscribed to %v, one commit per visit of ci", mb.values)
 	}
+	// implement continues its own session on each later visit, and review opens a new one.
+	var sessions []any
+	for _, o := range fake.Opens() {
+		sessions = append(sessions, o["contextId"])
+	}
+	if want := []any{"", "", "ctx-0", "", "ctx-0", ""}; !slices.Equal(sessions, want) {
+		t.Errorf("sessions continued = %v, want %v", sessions, want)
+	}
+	if out := res.Steps["implement"].Output; out["continued"] != true || out["contextId"] != "ctx-0" {
+		t.Errorf("implement output = %v, want continued in ctx-0", out)
+	}
+}
+
+// A worker that opens sessions as the namespace's invoker continues them as the invoker.
+func TestAContinuationKeepsTheIdentityThatOpenedTheSession(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	t.Cleanup(fake.Close)
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{
+		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
+		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},
+	}, inboxkey.Keys)
+	var inputs []engine.AgentStepInput
+	env.SetOnChildWorkflowStartedListener(func(_ *workflow.Info, _ workflow.Context, args converter.EncodedValues) {
+		var in engine.AgentStepInput
+		if err := args.Get(&in); err != nil {
+			t.Error(err)
+		}
+		inputs = append(inputs, in)
+	})
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.Agent.ContinueFrom = "a"
+	if _, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 || inputs[0].ContextID != "" || inputs[1].ContextID != "ctx-0" || !inputs[1].Tenant {
+		t.Errorf("agent step inputs = %+v, want the second to continue ctx-0 as the invoker", inputs)
+	}
+	if got := fake.LastHeaders().Get("X-User-Id"); got != "invoker" {
+		t.Errorf("the last call went as %q, want the invoker", got)
+	}
+}
+
+// A stage that continues its own session. When the session is gone by the second visit,
+// onMissing decides between a new session and a failed step.
+func TestAContinuationWhoseSessionIsGone(t *testing.T) {
+	tests := []struct {
+		name          string
+		gone, failOn  bool
+		wantErr       string
+		wantSessions  []any
+		wantContinued bool
+		wantContext   string
+	}{
+		{name: "kept", wantSessions: []any{"", "ctx-0"}, wantContinued: true, wantContext: "ctx-0"},
+		{name: "gone, fresh", gone: true, wantSessions: []any{"", ""}, wantContext: "ctx-1"},
+		{name: "gone, fail", gone: true, failOn: true, wantErr: engine.ErrConversationLost, wantSessions: []any{""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+			env := newEnv(t, fake)
+			env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+				if tt.gone && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+					fake.DeleteSession("ctx-0")
+				}
+			})
+			a := agentStep("a", "turn ${{ steps.a.visits }}")
+			a.Agent.ContinueFrom, a.Agent.FailOnMissing = "a", tt.failOn
+			res, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil)
+			if engine.ErrorType(err) != tt.wantErr {
+				t.Fatalf("err = %v, want type %q", err, tt.wantErr)
+			}
+			var sessions []any
+			for _, o := range fake.Opens() {
+				sessions = append(sessions, o["contextId"])
+			}
+			if !slices.Equal(sessions, tt.wantSessions) {
+				t.Errorf("sessions = %v, want %v", sessions, tt.wantSessions)
+			}
+			if err != nil {
+				return
+			}
+			if out := res.Steps["a"].Output; out["continued"] != tt.wantContinued || out["contextId"] != tt.wantContext {
+				t.Errorf("output = %v, want continued %v in %s", out, tt.wantContinued, tt.wantContext)
+			}
+		})
+	}
 }
 
 func TestTheReviewLoopGoesToStuckOnImplementsFifthVisit(t *testing.T) {
@@ -515,7 +603,8 @@ func TestARevisitedWaitTakesANewEvent(t *testing.T) {
 	}
 }
 
-// A stage loop's history replays on the current code. hack/record-histories.sh sets
+// A stage loop's history replays on the current code, implement's second visit continuing
+// its first visit's session. hack/record-histories.sh sets
 // KW_E2E_RECORD_DIR to keep it in testdata. The test also measures what a stage visit adds
 // to the run's history beyond its step: the same agent steps in a linear run are the base.
 func TestAStageLoopOnTheDevServer(t *testing.T) {
@@ -541,8 +630,11 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 		return len(c.history(id).Events)
 	}
 	implement, review := agentStep("implement", "Implement it."), agentStep("review", "Review ${{ steps.implement.output.data.sha }}.")
+	again, continued := implement, *implement.Agent
+	continued.ContinueFrom = "implement"
+	again.Agent = &continued
 	loop := graph("implement",
-		stage(implement, 2, to("review")),
+		stage(again, 2, to("review")),
 		stage(review, 2, when("size(steps.review.output.data.findings) > 0", "implement"), to(ir.End)),
 	)
 	id := "run/" + queue + "/loop"

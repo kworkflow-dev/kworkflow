@@ -99,6 +99,9 @@ type SendOpeningInput struct {
 	MessageID string
 	Text      string
 	Data      map[string]any
+	// ContextID continues that session, as the identity Tenant names, instead of opening one.
+	ContextID string `json:",omitempty"`
+	Tenant    bool   `json:",omitempty"`
 }
 
 // TaskRef identifies a kagent task. Session IDs are assigned by the server.
@@ -130,7 +133,10 @@ func counted(ctx context.Context, method string, err error) error {
 // SendOpening starts the task. Retrying with the same message ID returns the same task.
 func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*TaskRef, error) {
 	tenant := a.TenantKagent != nil
-	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, in.MessageID, in.Text, in.Data)
+	if in.ContextID != "" {
+		tenant = in.Tenant && tenant
+	}
+	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, in.ContextID, in.MessageID, in.Text, in.Data)
 	if errors.Is(err, kagent.ErrBlankMessage) {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrExpression, err)
 	}
@@ -145,7 +151,14 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrOpeningRefused, err)
 		case kagent.ReasonOf(err) == kagent.ReasonRuntimeCrashed:
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrAgentFailed, err)
+		case in.ContextID != "" && kagent.ReasonOf(err) == kagent.ReasonTaskNotFound:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrConversationLost, err)
+		case kagent.ReasonOf(err) == kagent.ReasonInvalidSession:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrStepFailed, err)
 		}
+		// A continuation refused while a turn runs in its session, kagent's KAGENT_TURN_ACTIVE
+		// or KAGENT_SEND_NOT_ACCEPTED, is not stored, so the same send is retried
+		// (TestAContinuationToABusySessionIsSentAgain).
 		return nil, err
 	}
 	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant}, nil

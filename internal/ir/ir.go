@@ -173,6 +173,9 @@ type AgentStep struct {
 	Policy  *Policy
 	// ContinueFrom is the agent stage whose conversation this step continues.
 	ContinueFrom string `json:",omitempty"`
+	// FailOnMissing fails the step when ContinueFrom's session is gone, instead of opening
+	// a new one.
+	FailOnMissing bool `json:",omitempty"`
 }
 
 // ApprovalStep waits for a human decision.

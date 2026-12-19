@@ -75,6 +75,9 @@ const (
 	ErrRejected       = "ApprovalRejected"
 	ErrHumanDeadline  = "HumanDeadlineExceeded"
 	ErrTooManyItems   = "TooManyItems"
+	// ErrConversationLost fails a step with onMissing: fail whose continueFrom session is
+	// gone or belongs to another identity.
+	ErrConversationLost = "ConversationLost"
 	// ErrMaxVisits fails a run whose transition enters a stage that has run maxVisits times.
 	ErrMaxVisits = "MaxVisitsExceeded"
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
@@ -151,6 +154,9 @@ type StepResult struct {
 	Output map[string]any `json:"output"`
 	// Visits is how many visits of a stage have started. It is 0 outside a graph run.
 	Visits int `json:"visits,omitempty"`
+	// tenant says an agent step's session was opened as the namespace's invoker, so a
+	// continueFrom sends as the same identity.
+	tenant bool
 }
 
 // RunResult is the outcome of a run.
@@ -179,6 +185,12 @@ type AgentStepInput struct {
 	Item *int `json:",omitempty"`
 	// SessionIdleBudget is the definition's. It is zero in histories from before it existed.
 	SessionIdleBudget time.Duration `json:",omitempty"`
+	// ContextID is the session a continueFrom continues, opened as the namespace's invoker
+	// when Tenant is set. FailOnMissing fails the step when the session is gone, where
+	// otherwise it opens a new one.
+	ContextID     string `json:",omitempty"`
+	Tenant        bool   `json:",omitempty"`
+	FailOnMissing bool   `json:",omitempty"`
 }
 
 // AgentStepResult is a completed agent task.
@@ -186,6 +198,7 @@ type AgentStepResult struct {
 	TaskID    string
 	ContextID string
 	Text      string
+	Tenant    bool `json:",omitempty"`
 }
 
 // TaskInput creates a human task.

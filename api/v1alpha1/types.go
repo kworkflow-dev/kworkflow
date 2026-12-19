@@ -105,13 +105,29 @@ type AgentStep struct {
 	// Policy answers the agent's questions and tool approvals. Without one, a pause fails the step.
 	// +optional
 	Policy string `json:"policy,omitempty"`
-	// ContinueFrom names an agent stage that runs before this one, whose conversation this
-	// step would continue. Only a stage's own agent step may set it. The compiler checks it,
-	// and no worker acts on it yet.
+	// ContinueFrom names an agent stage that runs before this one, whose kagent session
+	// this step continues. The agent gets the message as a new turn, with the earlier turns
+	// in context. Only a stage's own agent step may set it, and only for a stage with the
+	// same agentRef. When the named stage hasn't run, the step opens a new session. The
+	// worker must send as the identity that opened the session.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +optional
 	ContinueFrom string `json:"continueFrom,omitempty"`
+	// OnMissing is what the step does when the session ContinueFrom names is gone, or
+	// belongs to another identity. fresh, the default, opens a new session, and fail fails
+	// the step with ConversationLost. Only a step with continueFrom may set it.
+	// +optional
+	OnMissing OnMissing `json:"onMissing,omitempty"`
 }
+
+// OnMissing is what a continueFrom step does when its session is gone.
+// +kubebuilder:validation:Enum=fresh;fail
+type OnMissing string
+
+const (
+	OnMissingFresh OnMissing = "fresh"
+	OnMissingFail  OnMissing = "fail"
+)
 
 // ApprovalStep waits for a human decision with no agent involved.
 type ApprovalStep struct {

@@ -265,6 +265,8 @@ func TestErrorClassificationMatchesKagentsErrors(t *testing.T) {
 			map[string]string{"reason": "KAGENT_RUNTIME_CRASHED"}), ReasonRuntimeCrashed},
 		// Captured: an opening that reused a message ID with different text.
 		{"message ID reused", `{"error":{"code":-32600,"message":"message ID was already used with a different request","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-18T23:29:22Z"},"reason":"INVALID_REQUEST"}]}}`, ReasonMessageIDReused},
+		// Captured on 2026-12-19: a send whose contextId is not a UUID.
+		{"invalid session", `{"jsonrpc":"2.0","id":"q4-m2","error":{"code":-32600,"message":"Session identifier is invalid","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-19T07:59:21Z"},"reason":"INVALID_REQUEST"}]}}`, ReasonInvalidSession},
 		{"another invalid request", errorBody(-32600, "message context does not match task", "INVALID_REQUEST", nil), ReasonUnknown},
 		// The gateway's ReasonRuntimeUnavailable: the turn may still finish.
 		{"runtime unavailable", errorBody(-32603, "failed", "INTERNAL_ERROR", map[string]string{"reason": "KAGENT_RUNTIME_UNAVAILABLE"}), ReasonUnknown},
@@ -365,7 +367,7 @@ func TestASendStartsALinkedAgentTrace(t *testing.T) {
 			otelhttp.WithTracerProvider(tp), otelhttp.WithPropagators(propagation.TraceContext{}))}
 		sends := map[string]func(context.Context) error{
 			"SendOpening": func(ctx context.Context) error {
-				_, err := c.SendOpening(ctx, "ns", "agent", "open-1", "go", nil)
+				_, err := c.SendOpening(ctx, "ns", "agent", "", "open-1", "go", nil)
 				return err
 			},
 			"SendAnswer": func(ctx context.Context) error {
@@ -478,7 +480,7 @@ func TestSendOpeningWireShape(t *testing.T) {
 	c := &Client{BaseURL: srv.URL}
 	data := map[string]any{"title": "Fix it", "number": 7, "labels": []string{"a", "b"}}
 	for range 2 {
-		task, err := c.SendOpening(context.Background(), "ns", "agent", "open-1", "Review the PR", data)
+		task, err := c.SendOpening(context.Background(), "ns", "agent", "", "open-1", "Review the PR", data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -501,11 +503,22 @@ func TestSendOpeningWireShape(t *testing.T) {
 		t.Errorf("parts = %v, want one text part:\n%s", parts, want)
 	}
 
-	if _, err := c.SendOpening(context.Background(), "ns", "agent", "open-2", "Review the PR", nil); err != nil {
+	if _, err := c.SendOpening(context.Background(), "ns", "agent", "", "open-2", "Review the PR", nil); err != nil {
 		t.Fatal(err)
 	}
 	if parts := params["message"].(map[string]any)["parts"].([]any); len(parts) != 1 {
 		t.Errorf("an opening without data has parts %v, want the text alone", parts)
+	}
+	if msg := params["message"].(map[string]any); msg["contextId"] != nil {
+		t.Errorf("an opening without a session names one: %v", msg)
+	}
+
+	// A continuation names the session and never the earlier task, which has ended.
+	if _, err := c.SendOpening(context.Background(), "ns", "agent", "c1", "open-3", "Revise it", nil); err != nil {
+		t.Fatal(err)
+	}
+	if msg := params["message"].(map[string]any); msg["contextId"] != "c1" || msg["taskId"] != nil {
+		t.Errorf("continuation = %v, want contextId c1 and no taskId", msg)
 	}
 }
 
@@ -519,7 +532,7 @@ func TestSendOpeningRefusesABlankMessage(t *testing.T) {
 	c := &Client{BaseURL: srv.URL}
 	for _, text := range []string{"", " \n\t"} {
 		for _, data := range []map[string]any{nil, {"diff": "remember the deploy password"}} {
-			_, err := c.SendOpening(context.Background(), "ns", "agent", "open", text, data)
+			_, err := c.SendOpening(context.Background(), "ns", "agent", "", "open", text, data)
 			if !errors.Is(err, ErrBlankMessage) || !strings.Contains(err.Error(), "ns/agent") {
 				t.Errorf("text %q, data %v: error = %v, want ErrBlankMessage naming the agent", text, data, err)
 			}
@@ -583,7 +596,7 @@ func TestRefusedOnlyForErrorsKagentSendsBeforeATask(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			t.Cleanup(srv.Close)
-			_, err := (&Client{BaseURL: srv.URL}).SendOpening(context.Background(), "n", "a", "m", "hi", nil)
+			_, err := (&Client{BaseURL: srv.URL}).SendOpening(context.Background(), "n", "a", "", "m", "hi", nil)
 			if err == nil {
 				t.Fatal("expected an error")
 			}

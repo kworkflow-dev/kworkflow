@@ -538,6 +538,12 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Timeout:           step.Timeout,
 		Item:              sc.index(),
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
+		FailOnMissing:     step.Agent.FailOnMissing,
+	}
+	if from := step.Agent.ContinueFrom; from != "" {
+		earlier := sc.steps[from]
+		input.ContextID, _ = earlier.Output["contextId"].(string)
+		input.Tenant = earlier.tenant
 	}
 	if step.MaxAttempts < 1 {
 		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
@@ -557,7 +563,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
 		if err == nil {
 			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
-			return StepResult{Status: StatusSucceeded, Output: output}, nil
+			if step.Agent.ContinueFrom != "" {
+				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
+			}
+			return StepResult{Status: StatusSucceeded, Output: output, tenant: res.Tenant}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
 			return StepResult{}, err

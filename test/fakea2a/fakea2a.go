@@ -66,6 +66,8 @@ type task struct {
 	ended   string
 	history []map[string]any
 	opening []map[string]any
+	// continues is the session an opening named, or empty for one that opened a session.
+	continues string
 }
 
 // Server is a fake gateway.
@@ -87,11 +89,13 @@ type Server struct {
 
 	tasks     map[string]*task
 	byMessage map[string]*task
-	opens     []map[string]any
-	answers   []Answer
-	cancels   []string
-	headers   []http.Header
-	gets      int
+	// sessions holds each session's tasks in order. A deleted session is gone from it.
+	sessions map[string][]*task
+	opens    []map[string]any
+	answers  []Answer
+	cancels  []string
+	headers  []http.Header
+	gets     int
 	// open holds the IDs of tasks not in a terminal state.
 	open    map[string]bool
 	maxOpen int
@@ -119,12 +123,19 @@ func (s *Server) track(t *task) {
 
 // New starts a fake gateway.
 func New(plan func(int) []Stage) *Server {
-	s := &Server{Plan: plan, tasks: map[string]*task{}, byMessage: map[string]*task{}, open: map[string]bool{}}
+	s := &Server{Plan: plan, tasks: map[string]*task{}, byMessage: map[string]*task{}, sessions: map[string][]*task{}, open: map[string]bool{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.handle))
 	return s
 }
 
-// Opens returns each new task's opening message.
+// DeleteSession deletes a session, as kagent does when its idle TTL passes.
+func (s *Server) DeleteSession(contextID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, contextID)
+}
+
+// Opens returns each new task's opening message, with the session it continued, if any.
 func (s *Server) Opens() []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,6 +256,7 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 		Message struct {
 			MessageID  string           `json:"messageId"`
 			TaskID     string           `json:"taskId"`
+			ContextID  string           `json:"contextId"`
 			Parts      []map[string]any `json:"parts"`
 			Extensions []string         `json:"extensions"`
 			Metadata   map[string]any   `json:"metadata"`
@@ -256,17 +268,32 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 	msg := params.Message
 	if msg.TaskID == "" {
 		if t, ok := s.byMessage[msg.MessageID]; ok {
-			if !reflect.DeepEqual(t.opening, msg.Parts) {
+			if !reflect.DeepEqual(t.opening, msg.Parts) || t.continues != msg.ContextID {
 				return nil, rpcError(-32600, "message ID was already used with a different request", nil)
 			}
 			return map[string]any{"task": s.view(t)}, nil
 		}
 		index := len(s.opens)
 		t := &task{
-			id:      fmt.Sprintf("task-%d", index),
-			context: fmt.Sprintf("ctx-%d", index),
-			since:   time.Now(),
-			opening: msg.Parts,
+			id:        fmt.Sprintf("task-%d", index),
+			context:   fmt.Sprintf("ctx-%d", index),
+			since:     time.Now(),
+			opening:   msg.Parts,
+			continues: msg.ContextID,
+		}
+		// A new turn in a session (kagent v1.1.0, called by hand on 2026-12-19). A session that
+		// is gone, or another caller's, is not found. kagent refuses the turn while an earlier
+		// one runs, and stores nothing. The fake also counts a paused task as running, which
+		// was not tried.
+		if msg.ContextID != "" {
+			earlier, ok := s.sessions[msg.ContextID]
+			if !ok {
+				return nil, rpcError(-32001, "task not found", nil)
+			}
+			if slices.ContainsFunc(earlier, func(e *task) bool { return s.open[e.id] }) {
+				return nil, rpcError(-32004, "resource conflict", map[string]string{"reason": "KAGENT_TURN_ACTIVE"})
+			}
+			t.context = msg.ContextID
 		}
 		if s.PlanText != nil {
 			text, _ := msg.Parts[0]["text"].(string)
@@ -278,7 +305,8 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 		s.tasks[t.id] = t
 		s.track(t)
 		s.byMessage[msg.MessageID] = t
-		s.opens = append(s.opens, map[string]any{"messageId": msg.MessageID, "parts": msg.Parts})
+		s.sessions[t.context] = append(s.sessions[t.context], t)
+		s.opens = append(s.opens, map[string]any{"messageId": msg.MessageID, "parts": msg.Parts, "contextId": msg.ContextID})
 		if s.Harness && !harnessAccepts(nil, msg.Parts, msg.Extensions, msg.Metadata) {
 			t.ended = "TASK_STATE_FAILED"
 		}

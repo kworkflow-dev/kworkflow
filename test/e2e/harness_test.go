@@ -42,6 +42,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -67,12 +68,7 @@ var (
 
 func dial(t *testing.T) client.Client {
 	t.Helper()
-	c, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: temporalNS})
-	if err != nil {
-		t.Fatalf("dial temporal: %v", err)
-	}
-	t.Cleanup(c.Close)
-	return c
+	return testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: temporalNS})
 }
 
 // temporalNamespace registers a Temporal namespace for one test and deletes it after. A
@@ -88,13 +84,9 @@ func temporalNamespace(t *testing.T, ctx context.Context, prefix string) (string
 	if err := nsClient.Register(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: ns, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: ns})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: ns})
 	t.Cleanup(func() {
 		_, _ = tc.OperatorService().DeleteNamespace(context.Background(), &operatorservice.DeleteNamespaceRequest{Namespace: ns})
-		tc.Close()
 	})
 	return ns, tc
 }

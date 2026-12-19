@@ -29,6 +29,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -470,16 +471,7 @@ type liveTemporal struct {
 }
 
 func dialTemporal(t *testing.T) liveTemporal {
-	addr := os.Getenv("TEMPORAL_ADDRESS")
-	if addr == "" {
-		t.Skip("TEMPORAL_ADDRESS")
-	}
-	c, err := client.Dial(client.Options{HostPort: addr, Namespace: liveNamespace(), DataConverter: engine.DataConverter()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
-	return liveTemporal{t, c}
+	return liveTemporal{t, testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})}
 }
 
 func (c liveTemporal) startWorker(queue string) worker.Worker {
@@ -534,7 +526,7 @@ func (c liveTemporal) startTask(queue string, deadline time.Duration) (client.Wo
 func TestResponseAfterTheDeadlineInTheSameTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	c := dialTemporal(t)
-	queue := "late-" + time.Now().Format("150405.000")
+	queue := testutil.Queue(t)
 	w1 := c.startWorker(queue)
 	run, id, _ := c.startTask(queue, 3*time.Second)
 	time.Sleep(time.Second)
@@ -558,7 +550,7 @@ func TestResponseAfterTheDeadlineInTheSameTaskIsRefused(t *testing.T) {
 
 func TestResponseBeforeTheDeadlineCountsWhenTheWorkerIsDown(t *testing.T) {
 	c := dialTemporal(t)
-	queue := "early-" + time.Now().Format("150405.000")
+	queue := testutil.Queue(t)
 	w1 := c.startWorker(queue)
 	run, id, _ := c.startTask(queue, 4*time.Second)
 	time.Sleep(time.Second)
@@ -715,7 +707,7 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 	c := dialTemporal(t)
 	for name, cancel := range map[string]bool{"human_task_audited_v1": false, "human_task_cancelled_mid_audit_v1": true} {
 		t.Run(name, func(t *testing.T) {
-			queue := "audit-" + time.Now().Format("150405.000000")
+			queue := testutil.Queue(t)
 			auditing, release := make(chan struct{}, 1), make(chan struct{})
 			audited := make(chan engine.Decision, 1)
 			w := worker.New(c.Client, queue, worker.Options{})

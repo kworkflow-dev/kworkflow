@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -78,11 +79,7 @@ func newPlatform(t *testing.T, cfg config) *platform {
 	tag := fmt.Sprintf("load-%d", time.Now().Unix())
 	p := &platform{ns: tag, approver: tag + "-approver", procs: map[string]int{}, metrics: map[string]string{}, drainLimit: cfg.DrainLimit.d()}
 
-	tc, err := client.Dial(client.Options{HostPort: cfg.TemporalAddress, Namespace: cfg.Namespace})
-	if err != nil {
-		t.Fatalf("dial temporal: %v", err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{HostPort: cfg.TemporalAddress, Namespace: cfg.Namespace})
 	p.tc, p.namespace = tc, cfg.Namespace
 
 	// An explicit false overrides USE_EXISTING_CLUSTER=true, which points envtest at a real cluster.

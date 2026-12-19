@@ -27,6 +27,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -41,11 +42,7 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(client.Options{HostPort: temporalAddr, Namespace: temporalNS, Interceptors: []interceptor.ClientInterceptor{tracer}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: temporalNS, Interceptors: []interceptor.ClientInterceptor{tracer}})
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
 
 	name := fmt.Sprint("trace-", time.Now().UnixNano())

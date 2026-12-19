@@ -21,21 +21,14 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // Anyone Temporal accepts can send the respond update. The worker decides a task only on
 // a response the server signed, so a forged one is refused and the inbox's still counts.
 func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
-	address := os.Getenv("TEMPORAL_ADDRESS")
-	if address == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
-	tc, err := client.Dial(client.Options{HostPort: address, Namespace: "kworkflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
 	id := "signed-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 

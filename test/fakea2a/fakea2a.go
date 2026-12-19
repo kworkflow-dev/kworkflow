@@ -281,10 +281,12 @@ func (s *Server) send(raw json.RawMessage) (any, map[string]any) {
 			opening:   msg.Parts,
 			continues: msg.ContextID,
 		}
-		// A new turn in a session (kagent v1.1.0, called by hand on 2026-12-19). A session that
-		// is gone, or another caller's, is not found. kagent refuses the turn while an earlier
-		// one runs, and stores nothing. The fake also counts a paused task as running, which
-		// was not tried.
+		// A new turn in a session (kagent v1.1.0, called by hand on 2026-12-19). The message ID
+		// check above comes first, so a resent turn gets its task even while it runs. A session
+		// that is gone, or another caller's, is not found. kagent refuses a new turn while an
+		// earlier one runs, and stores nothing. A failed or cancelled turn doesn't block the
+		// next. The fake also counts a paused task as running, which was not tried
+		// (TestAContinuationFollowsKagentsSessionRules).
 		if msg.ContextID != "" {
 			earlier, ok := s.sessions[msg.ContextID]
 			if !ok {

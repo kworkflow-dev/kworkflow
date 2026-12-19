@@ -593,18 +593,24 @@ review:
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
 same `agentRef`, to continue that stage's conversation. The step sends its message to the
-`contextId` of the named stage's latest result, with no `taskId`, and kagent starts a new
-task in that session. The agent sees the session's earlier turns, and the new task's
-artifacts hold only its own reply. Its message ID is the visit's own, so a retried send
-returns the same task. The step sends as the identity that opened the session, which is
-the namespace's invoker or the worker. When the named stage hasn't run, or was skipped, the
-step opens a new session. `output.continued` is true when the visit continued.
+session of the named stage's latest successful visit, with no `taskId`, and kagent starts
+a new task in that session. The agent sees the session's earlier turns, and the new task's
+artifacts hold only its own reply. Its message ID is the attempt's own, so a resent message
+returns the same task, even while it runs. The step sends as the identity that opened the
+session, which is the namespace's invoker or the worker. A skipped visit leaves the
+stage's session as it was, so a later visit continues it. When the named stage has no successful
+visit yet, the step opens a new session. A retry of the step, under `retry.maxAttempts`,
+opens a new session too, and later visits continue that one. `output.continued` is true
+when the visit continued.
 
 Calls by hand to kagent v1.1.0 showed how it answers a continuation:
 
-- A session with a turn still running refuses it with `KAGENT_TURN_ACTIVE` and stores
-  nothing. The worker sends it again with backoff, within the 15 minutes an opening has.
-  The worker treats `KAGENT_SEND_NOT_ACCEPTED` the same way.
+- A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
+  stores nothing. The worker sends it again with backoff, within the 15 minutes an opening
+  has, and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. When the session stays busy for
+  all 15 minutes, the attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
+  in a new session.
+- A session whose last turn failed or was cancelled takes the next turn.
 - A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.
   So does a session another identity opened. With `onMissing: fresh`, the default, the
   step logs it and opens a new session with a new message ID, and `output.continued` is

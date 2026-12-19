@@ -552,14 +552,14 @@ func TestAContinuationIsANewTaskInTheSameSession(t *testing.T) {
 }
 
 // kagent refuses a turn while another runs in the session and stores nothing, so the same
-// send succeeds once the earlier turn ends.
+// send, retried as SessionBusy, succeeds once the earlier turn ends.
 func TestAContinuationToABusySessionIsSentAgain(t *testing.T) {
 	fake, a, first := setup(t, fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed})
 	_, err := continueOn(a, first, "turn-2")
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
 	require.True(t, ok, "error = %v", err)
 	require.False(t, app.NonRetryable(), "a busy session must be retried: %v", err)
-	require.ErrorContains(t, err, "resource conflict")
+	require.Equal(t, engine.ErrSessionBusy, app.Type())
 	require.Len(t, fake.Opens(), 1)
 
 	for range 2 {
@@ -585,5 +585,56 @@ func TestAContinuationWithAnInvalidSessionIDFails(t *testing.T) {
 	_, err := continueOn(a, &engine.TaskRef{ContextID: "not-a-context"}, "turn-2")
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrStepFailed || !ok || !app.NonRetryable() {
 		t.Fatalf("error = %v, want non-retryable %s", err, engine.ErrStepFailed)
+	}
+}
+
+// kagent v1.1.0, called by hand on 2026-12-19: a resent turn returns its task even while
+// it runs, a different turn meanwhile is refused, and a cancelled or failed turn leaves the
+// session open to the next one.
+func TestAContinuationFollowsKagentsSessionRules(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		switch i {
+		case 1:
+			return []fakea2a.Stage{{State: working, Until: func() bool { return false }}}
+		case 2:
+			return []fakea2a.Stage{{State: failed}}
+		}
+		return []fakea2a.Stage{{State: completed}}
+	})
+	t.Cleanup(fake.Close)
+	a := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}
+	first, err := continueOn(a, &engine.TaskRef{}, "open")
+	require.NoError(t, err)
+
+	running, err := continueOn(a, first, "turn-2")
+	require.NoError(t, err)
+	again, err := continueOn(a, first, "turn-2")
+	require.NoError(t, err)
+	require.Equal(t, running, again)
+	_, err = continueOn(a, first, "other")
+	require.Equal(t, engine.ErrSessionBusy, engine.ErrorType(err), "error = %v", err)
+
+	_, err = activityEnv(a).ExecuteActivity(a.CancelTask, "n", "a", running.TaskID, false)
+	require.NoError(t, err)
+	_, err = continueOn(a, first, "turn-3")
+	require.NoError(t, err)
+	next, err := continueOn(a, first, "turn-4")
+	require.NoError(t, err)
+	require.Equal(t, first.ContextID, next.ContextID)
+}
+
+// kagent refuses a continuation it can't take yet as not accepted, and the activity retries
+// it as SessionBusy like a running turn.
+func TestANotAcceptedContinuationIsSessionBusy(t *testing.T) {
+	for name, body := range map[string]string{
+		"recovering": `{"jsonrpc":"2.0","id":"1","error":{"code":-32004,"message":"input was not accepted; the runtime is recovering from a crash","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_OPERATION","domain":"a2a-protocol.org","metadata":{"reason":"KAGENT_SEND_NOT_ACCEPTED","state":"RECOVERING","retryAfterMs":"1000"}}]}}`,
+		"locked":     `{"jsonrpc":"2.0","id":"1","error":{"code":-32004,"message":"input was not accepted; retry after the session becomes available","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_OPERATION","domain":"a2a-protocol.org","metadata":{"reason":"KAGENT_SEND_NOT_ACCEPTED","retryAfterMs":"100"}}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := continueOn(gatewayReturning(t, body), &engine.TaskRef{ContextID: "c1"}, "turn-2")
+			if app, ok := errors.AsType[*temporal.ApplicationError](err); engine.ErrorType(err) != engine.ErrSessionBusy || !ok || app.NonRetryable() {
+				t.Fatalf("error = %v, want retryable %s", err, engine.ErrSessionBusy)
+			}
+		})
 	}
 }

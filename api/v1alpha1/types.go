@@ -108,8 +108,9 @@ type AgentStep struct {
 	// ContinueFrom names an agent stage that runs before this one, whose kagent session
 	// this step continues. The agent gets the message as a new turn, with the earlier turns
 	// in context. Only a stage's own agent step may set it, and only for a stage with the
-	// same agentRef. When the named stage hasn't run, the step opens a new session. The
-	// worker must send as the identity that opened the session.
+	// same agentRef. The step continues the session of the named stage's latest successful
+	// visit, and opens a new session when there is none or when it retries. The worker must
+	// send as the identity that opened the session.
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +optional
 	ContinueFrom string `json:"continueFrom,omitempty"`

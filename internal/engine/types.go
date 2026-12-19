@@ -78,6 +78,9 @@ const (
 	// ErrConversationLost fails a step with onMissing: fail whose continueFrom session is
 	// gone or belongs to another identity.
 	ErrConversationLost = "ConversationLost"
+	// ErrSessionBusy fails a continueFrom step whose session refused the new turn for the
+	// whole send window, because another turn ran in it.
+	ErrSessionBusy = "SessionBusy"
 	// ErrMaxVisits fails a run whose transition enters a stage that has run maxVisits times.
 	ErrMaxVisits = "MaxVisitsExceeded"
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
@@ -97,6 +100,7 @@ var failures = map[string]struct {
 	ErrAgentFailed:    {retry: true},
 	ErrSessionLost:    {retry: true},
 	ErrSessionLocked:  {retry: true},
+	ErrSessionBusy:    {retry: true},
 	ErrTaskEnded:      {retry: true},
 	ErrRequestChanged: {retry: true},
 	ErrOpeningRefused: {retry: true},
@@ -154,9 +158,6 @@ type StepResult struct {
 	Output map[string]any `json:"output"`
 	// Visits is how many visits of a stage have started. It is 0 outside a graph run.
 	Visits int `json:"visits,omitempty"`
-	// tenant says an agent step's session was opened as the namespace's invoker, so a
-	// continueFrom sends as the same identity.
-	tenant bool
 }
 
 // RunResult is the outcome of a run.

@@ -136,7 +136,7 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 	if in.ContextID != "" {
 		tenant = in.Tenant && tenant
 	}
-	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, in.ContextID, in.MessageID, in.Text, in.Data)
+	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID}, in.Text, in.Data)
 	if errors.Is(err, kagent.ErrBlankMessage) {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrExpression, err)
 	}
@@ -155,10 +155,9 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrConversationLost, err)
 		case kagent.ReasonOf(err) == kagent.ReasonInvalidSession:
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrStepFailed, err)
+		case in.ContextID != "" && (kagent.ReasonOf(err) == kagent.ReasonConflict || kagent.ReasonOf(err) == kagent.ReasonNotAccepted || kagent.ReasonOf(err) == kagent.ReasonSessionLocked):
+			return nil, temporal.NewApplicationErrorWithCause(err.Error(), ErrSessionBusy, err)
 		}
-		// A continuation refused while a turn runs in its session, kagent's KAGENT_TURN_ACTIVE
-		// or KAGENT_SEND_NOT_ACCEPTED, is not stored, so the same send is retried
-		// (TestAContinuationToABusySessionIsSentAgain).
 		return nil, err
 	}
 	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant}, nil

@@ -339,7 +339,16 @@ type runner struct {
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run   map[string]any
 	local bool
+	// sessions holds each agent step's session from its latest success, for continueFrom. A
+	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
+	// TestARetriedContinuationOpensANewSession).
+	sessions map[string]session
 	waits
+}
+
+type session struct {
+	contextID string
+	tenant    bool
 }
 
 // scheduledStartKey is the fire time a Temporal Schedule records on each run it starts.
@@ -369,7 +378,7 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	if !graph && len(def.Steps) == 0 {
 		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
 	}
-	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
+	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sessions: map[string]session{}, waits: newWaits(ctx)}
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
@@ -540,10 +549,8 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
 		FailOnMissing:     step.Agent.FailOnMissing,
 	}
-	if from := step.Agent.ContinueFrom; from != "" {
-		earlier := sc.steps[from]
-		input.ContextID, _ = earlier.Output["contextId"].(string)
-		input.Tenant = earlier.tenant
+	if s, ok := r.sessions[step.Agent.ContinueFrom]; ok {
+		input.ContextID, input.Tenant = s.contextID, s.tenant
 	}
 	if step.MaxAttempts < 1 {
 		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
@@ -552,7 +559,11 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
 	for attempt := 1; ; attempt++ {
-		// Each attempt is a new child, so it gets a new messageId and a new session.
+		// Each attempt is a new child with a new messageId, and a retry opens a new session
+		// (TestARetriedContinuationOpensANewSession).
+		if attempt > 1 {
+			input.ContextID, input.Tenant = "", false
+		}
 		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
 			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
@@ -566,7 +577,8 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
-			return StepResult{Status: StatusSucceeded, Output: output, tenant: res.Tenant}, nil
+			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
+			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
 			return StepResult{}, err

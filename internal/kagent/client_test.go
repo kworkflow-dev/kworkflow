@@ -367,7 +367,7 @@ func TestASendStartsALinkedAgentTrace(t *testing.T) {
 			otelhttp.WithTracerProvider(tp), otelhttp.WithPropagators(propagation.TraceContext{}))}
 		sends := map[string]func(context.Context) error{
 			"SendOpening": func(ctx context.Context) error {
-				_, err := c.SendOpening(ctx, "ns", "agent", "", "open-1", "go", nil)
+				_, err := c.SendOpening(ctx, "ns", "agent", Turn{MessageID: "open-1"}, "go", nil)
 				return err
 			},
 			"SendAnswer": func(ctx context.Context) error {
@@ -480,7 +480,7 @@ func TestSendOpeningWireShape(t *testing.T) {
 	c := &Client{BaseURL: srv.URL}
 	data := map[string]any{"title": "Fix it", "number": 7, "labels": []string{"a", "b"}}
 	for range 2 {
-		task, err := c.SendOpening(context.Background(), "ns", "agent", "", "open-1", "Review the PR", data)
+		task, err := c.SendOpening(context.Background(), "ns", "agent", Turn{MessageID: "open-1"}, "Review the PR", data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -503,7 +503,7 @@ func TestSendOpeningWireShape(t *testing.T) {
 		t.Errorf("parts = %v, want one text part:\n%s", parts, want)
 	}
 
-	if _, err := c.SendOpening(context.Background(), "ns", "agent", "", "open-2", "Review the PR", nil); err != nil {
+	if _, err := c.SendOpening(context.Background(), "ns", "agent", Turn{MessageID: "open-2"}, "Review the PR", nil); err != nil {
 		t.Fatal(err)
 	}
 	if parts := params["message"].(map[string]any)["parts"].([]any); len(parts) != 1 {
@@ -514,7 +514,7 @@ func TestSendOpeningWireShape(t *testing.T) {
 	}
 
 	// A continuation names the session and never the earlier task, which has ended.
-	if _, err := c.SendOpening(context.Background(), "ns", "agent", "c1", "open-3", "Revise it", nil); err != nil {
+	if _, err := c.SendOpening(context.Background(), "ns", "agent", Turn{MessageID: "open-3", ContextID: "c1"}, "Revise it", nil); err != nil {
 		t.Fatal(err)
 	}
 	if msg := params["message"].(map[string]any); msg["contextId"] != "c1" || msg["taskId"] != nil {
@@ -532,7 +532,7 @@ func TestSendOpeningRefusesABlankMessage(t *testing.T) {
 	c := &Client{BaseURL: srv.URL}
 	for _, text := range []string{"", " \n\t"} {
 		for _, data := range []map[string]any{nil, {"diff": "remember the deploy password"}} {
-			_, err := c.SendOpening(context.Background(), "ns", "agent", "", "open", text, data)
+			_, err := c.SendOpening(context.Background(), "ns", "agent", Turn{MessageID: "open"}, text, data)
 			if !errors.Is(err, ErrBlankMessage) || !strings.Contains(err.Error(), "ns/agent") {
 				t.Errorf("text %q, data %v: error = %v, want ErrBlankMessage naming the agent", text, data, err)
 			}
@@ -596,7 +596,7 @@ func TestRefusedOnlyForErrorsKagentSendsBeforeATask(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			t.Cleanup(srv.Close)
-			_, err := (&Client{BaseURL: srv.URL}).SendOpening(context.Background(), "n", "a", "", "m", "hi", nil)
+			_, err := (&Client{BaseURL: srv.URL}).SendOpening(context.Background(), "n", "a", Turn{MessageID: "m"}, "hi", nil)
 			if err == nil {
 				t.Fatal("expected an error")
 			}

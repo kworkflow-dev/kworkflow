@@ -28,7 +28,7 @@ import (
 // Anyone Temporal accepts can send the respond update. The worker decides a task only on
 // a response the server signed, so a forged one is refused and the inbox's still counts.
 func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
-	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	id := "signed-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -54,11 +54,11 @@ func TestOnlyTheServersSignedResponsesDecideATask(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan error, 2)
 	go func() {
-		stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker", []string{"--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
+		stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker", []string{"--temporal-namespace", testNamespace, "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
 	}()
 	go func() {
 		stopped <- run(ctx, slog.New(slog.DiscardHandler), "server",
-			[]string{"--listen", listen, "--metrics-addr", "127.0.0.1:0", "--inbox-tokens", tokens, "--response-signing-key", signingKey})
+			[]string{"--temporal-namespace", testNamespace, "--listen", listen, "--metrics-addr", "127.0.0.1:0", "--inbox-tokens", tokens, "--response-signing-key", signingKey})
 	}()
 	t.Cleanup(func() {
 		cancel()

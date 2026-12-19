@@ -1,11 +1,13 @@
 package authoring_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +37,10 @@ import (
 
 const retiredQueue = "kagent-workflows-authoring"
 
+// testNamespace is this package's Temporal namespace. CloseRetiredApprovals closes every
+// approval on retiredQueue in its namespace, including another package's if they share one.
+var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-authoring")
+
 func closeRetired(t *testing.T, tc authoring.Approvals) int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -55,7 +61,7 @@ func runStatus(t *testing.T, tc temporalclient.Client, run temporalclient.Workfl
 // after the upgrade. One call closes every approval there, including those that visibility
 // lists only a moment after they start, and leaves other workflows alone.
 func TestApprovalsLeftOnTheRetiredQueueAreClosed(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	start := func(id, queue, workflowType string) temporalclient.WorkflowRun {
 		run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, workflowType, authoring.ApprovalRequest{})
 		require.NoError(t, err)
@@ -92,7 +98,7 @@ func TestApprovalsLeftOnTheRetiredQueueAreClosed(t *testing.T) {
 // again instead of reporting the old rejection, and the trigger stays suspended.
 func TestAnApprovalClosedAtTheUpgradeAsksTheAgentToApplyAgain(t *testing.T) {
 	admin, kube, worker := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	old := &starts{}
 	before := serve(t, kube, old, nil)
 	after := serve(t, kube, tc, nil)
@@ -185,7 +191,7 @@ func (l *lagging) ListWorkflow(ctx context.Context, req *workflowservice.ListWor
 func rejectedThenRetired(t *testing.T, name string) (tc temporalclient.Client, run temporalclient.WorkflowRun, item func() authoring.Receipt) {
 	t.Helper()
 	_, kube, worker := clusterWithWorker(t)
-	tc = testutil.Temporal(t, temporalclient.Options{})
+	tc = testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	old := &starts{}
 	before := serve(t, kube, old, nil)
 	after := serve(t, kube, tc, nil)
@@ -213,7 +219,7 @@ func TestATerminateWhoseReplyIsLostStillClosesTheApproval(t *testing.T) {
 // Visibility that lists a run only from the fourth search on doesn't end the close before
 // the minimum time.
 func TestClosingRetiredApprovalsOutlastsVisibilityLag(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	id := "approve/lag-" + time.Now().Format("150405.000000") + "/x"
 	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: retiredQueue}, authoring.ApprovalWorkflowName, authoring.ApprovalRequest{})
 	require.NoError(t, err)
@@ -234,7 +240,7 @@ func TestClosingRetiredApprovalsOutlastsVisibilityLag(t *testing.T) {
 // agent applies it.
 func TestAToolApprovalClosedAtTheUpgradeAsksTheAgentToApplyAgain(t *testing.T) {
 	_, kube := cluster(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	old := &starts{}
 	before := serve(t, kube, old, nil)
 	after := serve(t, kube, tc, nil)
@@ -284,7 +290,7 @@ func (s *staleOnce) ListWorkflow(context.Context, *workflowservice.ListWorkflowE
 }
 
 func TestTheCloseLeavesTheApprovalThatReplacedARetiredOne(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	id := "approve/replaced-" + time.Now().Format("150405.000000") + "/x"
 	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: retiredQueue}, authoring.ApprovalWorkflowName, authoring.ApprovalRequest{})
 	require.NoError(t, err)
@@ -327,7 +333,7 @@ func toolWorker(t *testing.T, tc temporalclient.Client, kube client.Client) func
 // in Temporal don't reach other tests' listMine.
 func TestAToolTheClusterRefusesIsReportedNotApplied(t *testing.T) {
 	_, kube, worker := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	srv := authoring.NewDirect(kube, tc, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default())
 	web := httptest.NewServer(srv.Handler(authoring.Tokens{"refused-token": "refused"}.Verify))
 	t.Cleanup(web.Close)
@@ -368,7 +374,7 @@ func TestAToolTheClusterRefusesIsReportedNotApplied(t *testing.T) {
 // third approval can't be opened, listMine reports that instead.
 func TestAFailedApprovalAfterARejectionReportsTheFailure(t *testing.T) {
 	_, kube, worker := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	queue := elsewhere(t, tc, kube)
 	old := &starts{}
 	before := serve(t, kube, old, nil)
@@ -415,7 +421,7 @@ func (h *heldPatch) Patch(ctx context.Context, obj client.Object, patch client.P
 // and listMine still reports the failure, the newer outcome.
 func TestAStaleSettleDoesNotHideANewerFailure(t *testing.T) {
 	_, kube, worker := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	queue := elsewhere(t, tc, kube)
 	old := &starts{}
 	applyPending(t, serve(t, kube, old, nil), strings.ReplaceAll(watch, "jira-dashboard-watch", "stale-settle"))
@@ -483,7 +489,7 @@ func elsewhere(t *testing.T, tc temporalclient.Client, kube client.Client) strin
 // reports the watch rejected with the cause, instead of asking the agent to apply again.
 func TestAnApprovalTheWorkerFailsIsReportedWithItsCause(t *testing.T) {
 	_, kube := cluster(t)
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	queue := elsewhere(t, tc, kube)
 	old := &starts{}
 	applyPending(t, serve(t, kube, old, nil), strings.ReplaceAll(watch, "jira-dashboard-watch", "wrong-namespace"))

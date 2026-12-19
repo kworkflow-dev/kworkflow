@@ -3,15 +3,21 @@ package testutil
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // Scale multiplies a test's timeout by KW_TEST_TIMEOUT_SCALE, a float that defaults to 1,
@@ -31,8 +37,9 @@ func Scale(d time.Duration) time.Duration {
 
 // Temporal dials Temporal and closes the client when the test ends. An empty HostPort comes
 // from TEMPORAL_ADDRESS, and an empty Namespace from TEMPORAL_NAMESPACE or else kworkflow.
-// With no address, it skips the test. The server gets Scale(30s) to answer the dial, where
-// the SDK gives it 5 s.
+// With no address, it skips the test. It registers the namespace when the server lacks it
+// (TestTemporalRegistersAMissingNamespace).
+// The server gets Scale(30s) to answer the dial, where the SDK gives it 5 s.
 func Temporal(t testing.TB, opts client.Options) client.Client {
 	t.Helper()
 	opts.HostPort = cmp.Or(opts.HostPort, os.Getenv("TEMPORAL_ADDRESS"))
@@ -41,12 +48,33 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 	}
 	opts.Namespace = cmp.Or(opts.Namespace, os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")
 	opts.ConnectionOptions.GetSystemInfoTimeout = Scale(30 * time.Second)
+	once, _ := registered.LoadOrStore(opts.HostPort+"/"+opts.Namespace, sync.OnceValue(func() error { return register(opts) }))
+	if err := once.(func() error)(); err != nil {
+		t.Fatalf("register namespace %s: %v", opts.Namespace, err)
+	}
 	c, err := client.Dial(opts)
 	if err != nil {
 		t.Fatalf("dial temporal: %v", err)
 	}
 	t.Cleanup(c.Close)
 	return c
+}
+
+var registered sync.Map
+
+func register(opts client.Options) error {
+	nc, err := client.NewNamespaceClient(opts)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), Scale(30*time.Second))
+	defer cancel()
+	err = nc.Register(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: opts.Namespace, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)})
+	if _, ok := errors.AsType[*serviceerror.NamespaceAlreadyExists](err); ok {
+		return nil
+	}
+	return err
 }
 
 // Queue returns a task queue named after the test, with a random suffix.

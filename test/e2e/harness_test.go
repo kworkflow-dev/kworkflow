@@ -61,9 +61,11 @@ func env(name, fallback string) string { return cmp.Or(os.Getenv(name), fallback
 
 var (
 	temporalAddr = env("TEMPORAL_ADDRESS", "localhost:7233")
-	temporalNS   = env("TEMPORAL_NAMESPACE", "kworkflow")
-	kagentURL    = env("KAGENT_URL", "http://localhost:18083")
-	agentName    = env("KW_E2E_AGENT", "kw-e2e")
+	// temporalNS is this package's own, because withFake runs a worker on the product's task
+	// queue, which a worker from another package would also poll in a shared namespace.
+	temporalNS = env("TEMPORAL_NAMESPACE", "kworkflow-test-e2e")
+	kagentURL  = env("KAGENT_URL", "http://localhost:18083")
+	agentName  = env("KW_E2E_AGENT", "kw-e2e")
 )
 
 func dial(t *testing.T) client.Client {
@@ -254,6 +256,8 @@ type platform struct {
 // server with kubeconfig, and returns once each is listening.
 func startPlatform(t *testing.T, kubeconfig string) *platform {
 	t.Helper()
+	// The binaries use temporalNS, and dial registers it when the server lacks it.
+	dial(t)
 	dir := t.TempDir()
 	tokens, _ := json.Marshal(map[string]any{
 		aliceToken: map[string]any{"user": "alice", "accounts": map[string]string{"github": "alice-gh"}},

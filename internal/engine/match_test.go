@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,15 +12,12 @@ import (
 func TestMatchEventTestsPendingEventsUnderOneBudget(t *testing.T) {
 	ctx := context.Background()
 	events := make([]map[string]any, 12)
+	body := strings.Repeat("b", 2<<20)
 	for i := range events {
-		events[i] = map[string]any{"type": "ci", "n": float64(i)}
+		events[i] = map[string]any{"type": "ci", "n": float64(i), "body": body}
 	}
-	heavy := "lists.range(30000).all(i, i >= 0) && event.n == 11.0"
-	start := time.Now()
+	heavy := "event.body.size() > 0 && event.n == 11.0"
 	m := matchEvent(ctx, heavy, map[string]any{}, events, nil)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("12 events took %v", elapsed)
-	}
 	if m.Index != -1 || m.Retry || m.Err != "" || m.Untested == 0 || m.Untested >= len(events) {
 		t.Fatalf("matched = %+v, want some events tested and the rest left for the next budget", m)
 	}

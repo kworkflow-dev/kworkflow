@@ -30,6 +30,8 @@ func SetLaneStartTimeout(d time.Duration) func() {
 
 const MaxBatches = maxBatches
 
+var SendOpeningOptions = sendOpeningOptions
+
 func SetDeliveryBudget(d time.Duration) func() {
 	prev := deliveryBudget
 	deliveryBudget = d

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +17,10 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/client"
+	"sigs.k8s.io/yaml"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -25,7 +29,8 @@ import (
 
 // TestAgentStepOutcomesThroughTheBinaries runs the worker and server binaries against the
 // fake gateway. A tool approval shows the tool in the inbox and alice's decision reaches the
-// agent. A failed attempt opens a new task. A failed run writes the one ERROR line the
+// agent. A failed attempt opens a new task. A revisited stage with continueFrom continues
+// its session, or follows onMissing when it is gone. A failed run writes the one ERROR line the
 // runbook looks for. The worker's metrics count each. It runs in a Temporal namespace of
 // its own.
 func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
@@ -52,6 +57,16 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		"reject":  {{toolApproval, completed("kept")}},
 		"retry":   {{failed}, {completed("second try")}},
 		"fail":    {{failed}},
+	}
+	// A continueFrom loop's two visits of coder, with a held stage between them.
+	var released sync.Map
+	for _, name := range []string{"kept", "fresh", "lost"} {
+		sessions["coder "+name+" 1"] = [][]fakea2a.Stage{{completed("first")}}
+		sessions["coder "+name+" 2"] = [][]fakea2a.Stage{{completed("second")}}
+		sessions["hold "+name] = [][]fakea2a.Stage{{
+			{State: "TASK_STATE_WORKING", Until: func() bool { _, ok := released.Load(name); return ok }},
+			completed("held"),
+		}}
 	}
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
@@ -177,6 +192,79 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		counted(t, "kw_runs_total", map[string]string{"namespace": "ns", "workflow": "retry", "status": "completed"})
 	})
 
+	t.Run("a revisited stage continues its session, and onMissing decides when it is gone", func(t *testing.T) {
+		for _, tt := range []struct {
+			name, onMissing string
+			// gone deletes the first visit's session while the held stage runs.
+			gone bool
+			// continued says the second visit sent on the first visit's session.
+			continued bool
+			wantErr   string
+		}{
+			{name: "kept", continued: true},
+			{name: "fresh", onMissing: "fresh", gone: true},
+			{name: "lost", onMissing: "fail", gone: true, wantErr: engine.ErrConversationLost},
+		} {
+			var wf v1alpha1.Workflow
+			if err := yaml.Unmarshal([]byte(`
+metadata: {name: `+tt.name+`, namespace: ns}
+spec:
+  start: coder
+  stages:
+    coder:
+      agent:
+        agentRef: {name: agent}
+        message: coder `+tt.name+` ${{ steps.coder.visits }}
+        continueFrom: coder
+        onMissing: "`+tt.onMissing+`"
+      next:
+        - when: steps.coder.visits < 2
+          to: hold
+        - to: end
+    hold:
+      agent: {agentRef: {name: agent}, message: hold `+tt.name+`}
+      next: [{to: coder}]
+`), &wf); err != nil {
+				t.Fatal(err)
+			}
+			def, err := compiler.Compile(&wf, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "run/ns/" + tt.name, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: *def})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened := func(text string) (int, map[string]any) {
+				for i, o := range fake.Opens() {
+					if parts, _ := o["parts"].([]map[string]any); len(parts) > 0 && parts[0]["text"] == text {
+						return i, o
+					}
+				}
+				return -1, nil
+			}
+			waitFor(t, 30*time.Second, "the held stage to start", func() bool { i, _ := opened("hold " + tt.name); return i >= 0 })
+			first, _ := opened("coder " + tt.name + " 1")
+			session := fmt.Sprintf("ctx-%d", first)
+			if tt.gone {
+				fake.DeleteSession(session)
+			}
+			released.Store(tt.name, true)
+			var res engine.RunResult
+			err = run.Get(ctx, &res)
+			if engine.ErrorType(err) != tt.wantErr {
+				t.Fatalf("%s: err = %v, want type %q", tt.name, err, tt.wantErr)
+			}
+			if err != nil {
+				continue
+			}
+			_, second := opened("coder " + tt.name + " 2")
+			if sent := second["contextId"] == session; sent != tt.continued || res.Steps["coder"].Output["continued"] != tt.continued {
+				t.Errorf("%s: the second visit sent on %v with output %v, want continued %v in %s", tt.name, second["contextId"], res.Steps["coder"].Output, tt.continued, session)
+			}
+		}
+	})
+
 	t.Run("a failed run logs one ERROR line that names its step", func(t *testing.T) {
 		run := start(t, "fail", 1)
 		if err := run.Get(ctx, nil); err == nil || ctx.Err() != nil {
@@ -191,7 +279,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			lines = nil
 			for raw := range bytes.SplitSeq(data, []byte("\n")) {
 				var line map[string]any
-				if json.Unmarshal(raw, &line) == nil && line["msg"] == "run failed" {
+				if json.Unmarshal(raw, &line) == nil && line["msg"] == "run failed" && line["workflow"] == "fail" {
 					lines = append(lines, line)
 				}
 			}

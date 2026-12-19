@@ -39,7 +39,8 @@ _Appears in:_
 | `message` _string_ | Message is the prompt. May contain $\{\{ \}\} expressions. A blank message doesn't<br />compile, and a message that renders blank fails the step. |  | Required: \{\} <br /> |
 | `data` _object (keys:string, values:string)_ | Data is sent after the message as a fenced JSON block labelled as content rather<br />than instructions. Put untrusted content here. When the worker sends a kagent token,<br />an agent on a kagent Harness gets it in a second text part. Any other agent gets it<br />in the message's text part. |  | Optional: \{\} <br /> |
 | `policy` _string_ | Policy answers the agent's questions and tool approvals. Without one, a pause fails the step. |  | Optional: \{\} <br /> |
-| `continueFrom` _string_ | ContinueFrom names an agent stage that runs before this one, whose conversation this<br />step would continue. Only a stage's own agent step may set it. The compiler checks it,<br />and no worker acts on it yet. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+| `continueFrom` _string_ | ContinueFrom names an agent stage that runs before this one, whose kagent session<br />this step continues. The agent gets the message as a new turn, with the earlier turns<br />in context. Only a stage's own agent step may set it, and only for a stage with the<br />same agentRef. The step continues the session of the named stage's latest successful<br />visit, and opens a new session when there is none or when it retries. The worker must<br />send as the identity that opened the session. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+| `onMissing` _[OnMissing](#onmissing)_ | OnMissing is what the step does when the session ContinueFrom names is gone, or<br />belongs to another identity. fresh, the default, opens a new session, and fail fails<br />the step with ConversationLost. Only a step with continueFrom may set it. |  | Enum: [fresh fail] <br />Optional: \{\} <br /> |
 
 
 #### ApprovalStep
@@ -403,6 +404,24 @@ _Appears in:_
 | --- | --- |
 | `fail` |  |
 | `continue` |  |
+
+
+#### OnMissing
+
+_Underlying type:_ _string_
+
+OnMissing is what a continueFrom step does when its session is gone.
+
+_Validation:_
+- Enum: [fresh fail]
+
+_Appears in:_
+- [AgentStep](#agentstep)
+
+| Field | Description |
+| --- | --- |
+| `fresh` |  |
+| `fail` |  |
 
 
 #### OnReject

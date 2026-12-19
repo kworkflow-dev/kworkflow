@@ -355,8 +355,8 @@ Each rule prevents a failure that the schema alone does not catch.
     authoring tools require it, and it keeps `kubectl get` output readable.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
     new session for each attempt after `AgentFailed`, `SessionLost`, `SessionLocked`,
-    `TaskEnded`, `RequestChanged`, `OpeningRefused` or `StepTimedOut`. A rejection, a
-    missed question deadline and `onDeadline: fail` are never retried. A tool
+    `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused` or `StepTimedOut`. A
+    rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored.
@@ -855,6 +855,7 @@ spec:
         message: |
           Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.
           Review findings: ${{ steps.review.status == 'succeeded' ? steps.review.output.text : 'none yet' }}
+        continueFrom: implement
       maxVisits: 4
       next:
         - when: steps.implement.visits >= 3
@@ -875,6 +876,17 @@ spec:
       next:
         - to: end
 ```
+
+`continueFrom: implement` makes each later visit of `implement` a new turn in the session
+of its last visit, so the coder sees its earlier work and the findings it was given. Set
+`continueFrom` on a stage's own agent step, to a stage with a path to it and the same
+`agentRef`. When the stage named has no successful visit yet, the step opens a new
+session. A skipped visit keeps the session for the next one. A retry opens a new session,
+and later visits continue that one. `steps.<stage>.output.continued` is true when the
+visit continued and false when it opened a new session. When kagent no longer has the session, the step opens a new one, or
+with `onMissing: fail` it fails with `ConversationLost`. kagent also reports a session
+another identity opened as gone, so a worker that changes the identity it calls kagent as
+starts each loop's conversation over. This was checked against kagent v1.1.0.
 
 ## Mistakes the compiler rejects
 
@@ -1209,7 +1221,12 @@ the agent for 30 minutes. `retry.maxAttempts` starts a new session and asks agai
 when every attempt is locked, tell the person who runs kagent. `AgentForwardsToken` means
 the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and
 `failure` names it. Use another agent, or tell the person who owns the server or model.
-`InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
+`ConversationLost` means a step with `continueFrom` and `onMissing: fail` found its
+session gone, because kagent deleted it after its idle TTL or the worker now calls kagent
+as another identity. Start the run again, or use `onMissing: fresh` when the agent can
+start over. `SessionBusy` means another turn ran in the session a `continueFrom` step
+continues, for all 15 minutes the step had to send its message. `retry.maxAttempts` retries
+in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the

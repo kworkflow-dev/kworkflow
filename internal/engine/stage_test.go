@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,6 +156,15 @@ func messages(fake *fakea2a.Server) []string {
 	return out
 }
 
+// continued is the session each task the agent opened continued, or "" for a new one.
+func continued(fake *fakea2a.Server) []any {
+	var out []any
+	for _, o := range fake.Opens() {
+		out = append(out, o["contextId"])
+	}
+	return out
+}
+
 func visits(res *engine.RunResult) map[string]int {
 	out := map[string]int{}
 	for name, sr := range res.Steps {
@@ -195,6 +205,233 @@ func TestTheReviewLoopGoesBackToImplementUntilTheReviewIsClean(t *testing.T) {
 	}
 	if !slices.Equal(mb.values, []string{"acme/api@c1", "acme/api@c2", "acme/api@c3"}) {
 		t.Errorf("subscribed to %v, one commit per visit of ci", mb.values)
+	}
+	// implement continues its own session on each later visit, and review opens a new one.
+	if sessions, want := continued(fake), []any{"", "", "ctx-0", "", "ctx-0", ""}; !slices.Equal(sessions, want) {
+		t.Errorf("sessions continued = %v, want %v", sessions, want)
+	}
+	if out := res.Steps["implement"].Output; out["continued"] != true || out["contextId"] != "ctx-0" {
+		t.Errorf("implement output = %v, want continued in ctx-0", out)
+	}
+}
+
+// A worker that opens sessions as the namespace's invoker continues them as the invoker.
+func TestAContinuationKeepsTheIdentityThatOpenedTheSession(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	t.Cleanup(fake.Close)
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{
+		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
+		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},
+	}, inboxkey.Keys)
+	var inputs []engine.AgentStepInput
+	env.SetOnChildWorkflowStartedListener(func(_ *workflow.Info, _ workflow.Context, args converter.EncodedValues) {
+		var in engine.AgentStepInput
+		if err := args.Get(&in); err != nil {
+			t.Error(err)
+		}
+		inputs = append(inputs, in)
+	})
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.Agent.ContinueFrom = "a"
+	if _, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 2 || inputs[0].ContextID != "" || inputs[1].ContextID != "ctx-0" || !inputs[1].Tenant {
+		t.Errorf("agent step inputs = %+v, want the second to continue ctx-0 as the invoker", inputs)
+	}
+	if got := fake.LastHeaders().Get("X-User-Id"); got != "invoker" {
+		t.Errorf("the last call went as %q, want the invoker", got)
+	}
+}
+
+// A stage that continues its own session. When the session is gone by the second visit,
+// onMissing decides between a new session and a failed step.
+func TestAContinuationWhoseSessionIsGone(t *testing.T) {
+	tests := []struct {
+		name          string
+		gone, failOn  bool
+		wantErr       string
+		wantSessions  []any
+		wantContinued bool
+		wantContext   string
+	}{
+		{name: "kept", wantSessions: []any{"", "ctx-0"}, wantContinued: true, wantContext: "ctx-0"},
+		{name: "gone, fresh", gone: true, wantSessions: []any{"", ""}, wantContext: "ctx-1"},
+		{name: "gone, fail", gone: true, failOn: true, wantErr: engine.ErrConversationLost, wantSessions: []any{""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+			env := newEnv(t, fake)
+			env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+				if tt.gone && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+					fake.DeleteSession("ctx-0")
+				}
+			})
+			a := agentStep("a", "turn ${{ steps.a.visits }}")
+			a.Agent.ContinueFrom, a.Agent.FailOnMissing = "a", tt.failOn
+			res, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil)
+			if engine.ErrorType(err) != tt.wantErr {
+				t.Fatalf("err = %v, want type %q", err, tt.wantErr)
+			}
+			if sessions := continued(fake); !slices.Equal(sessions, tt.wantSessions) {
+				t.Errorf("sessions = %v, want %v", sessions, tt.wantSessions)
+			}
+			if err != nil {
+				return
+			}
+			if out := res.Steps["a"].Output; out["continued"] != tt.wantContinued || out["contextId"] != tt.wantContext {
+				t.Errorf("output = %v, want continued %v in %s", out, tt.wantContinued, tt.wantContext)
+			}
+		})
+	}
+}
+
+// A visit skipped by its if leaves the stage's session for the next visit to continue.
+func TestASkippedVisitKeepsTheSession(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.If = "steps.a.visits != 2"
+	a.Agent.ContinueFrom = "a"
+	res, err := run(t, env, graph("a", stage(a, 3, when("steps.a.visits < 3", "a"), to(ir.End))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := continued(fake), []any{"", "ctx-0"}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+	if out := res.Steps["a"].Output; out["continued"] != true {
+		t.Errorf("output = %v, want visit 3 continued", out)
+	}
+}
+
+// A retried attempt opens a new session, which later visits continue. A failed attempt
+// leaves the session it failed in behind.
+func TestARetriedContinuationOpensANewSession(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: failed}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+	env := newEnv(t, fake)
+	var retried []bool
+	env.SetOnChildWorkflowCompletedListener(func(info *workflow.Info, result converter.EncodedValue, err error) {
+		if strings.Contains(info.WorkflowExecution.ID, "/s/a/v2/") {
+			retried = append(retried, err != nil)
+		}
+	})
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.MaxAttempts = 2
+	a.Agent.ContinueFrom = "a"
+	res, err := run(t, env, graph("a", stage(a, 3, when("steps.a.visits < 3", "a"), to(ir.End))), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(retried, []bool{true, false}) {
+		t.Errorf("visit 2 attempts failed = %v, want the first only", retried)
+	}
+	if got, want := continued(fake), []any{"", "ctx-0", "", "ctx-2"}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+	if out := res.Steps["a"].Output; out["continued"] != true || out["contextId"] != "ctx-2" {
+		t.Errorf("output = %v, want visit 3 continued in ctx-2", out)
+	}
+}
+
+// A session with another turn running for the whole send window fails the attempt with
+// SessionBusy, and a retry opens a new session.
+func TestABusySessionFailsTheAttemptWithSessionBusy(t *testing.T) {
+	for _, maxAttempts := range []int{1, 2} {
+		t.Run(fmt.Sprint(maxAttempts), func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i == 1 {
+					return []fakea2a.Stage{{State: working, Until: func() bool { return false }}}
+				}
+				return []fakea2a.Stage{{State: completed, Text: "ok"}}
+			})
+			env := newEnv(t, fake)
+			env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+				if strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+					c := &kagent.Client{BaseURL: fake.URL}
+					if _, err := c.SendOpening(context.Background(), "ns", "agent", kagent.Turn{MessageID: "other", ContextID: "ctx-0"}, "someone else's turn", nil); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			a := agentStep("a", "turn ${{ steps.a.visits }}")
+			a.MaxAttempts = maxAttempts
+			a.Agent.ContinueFrom = "a"
+			res, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil)
+			if maxAttempts == 1 {
+				if engine.ErrorType(err) != engine.ErrSessionBusy {
+					t.Fatalf("err = %v, want %s", err, engine.ErrSessionBusy)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := continued(fake), []any{"", "ctx-0", ""}; !slices.Equal(got, want) {
+				t.Errorf("sessions = %v, want %v", got, want)
+			}
+			if out := res.Steps["a"].Output; out["continued"] != false || out["contextId"] != "ctx-2" {
+				t.Errorf("output = %v, want a new session ctx-2", out)
+			}
+		})
+	}
+}
+
+// The busy turn ends after the step's send gives up. The step's cleanup must not resend the
+// opening, because that resend would land the message in the session the retry left.
+func TestACleanupAfterSessionBusyLandsNoTurn(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: working, Until: func() bool { return false }}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+	env := newEnv(t, fake)
+	c := &kagent.Client{BaseURL: fake.URL}
+	var busy string
+	env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		if strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+			task, err := c.SendOpening(context.Background(), "ns", "agent", kagent.Turn{MessageID: "other", ContextID: "ctx-0"}, "someone else's turn", nil)
+			if err != nil {
+				t.Error(err)
+			}
+			busy = task.ID
+		}
+	})
+	sends := 0
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "SendOpening" && info.Attempt == 1 && strings.HasSuffix(info.WorkflowExecution.ID, "/s/a/v2/a1") {
+			if sends++; sends == 2 {
+				if err := c.CancelTask(context.Background(), "ns", "agent", busy); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.MaxAttempts = 2
+	a.Agent.ContinueFrom = "a"
+	if _, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := continued(fake), []any{"", "ctx-0", ""}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+}
+
+// The test environment caps unlimited retries at ten and its activity info has no retry
+// policy, so this checks the options: a send is bounded by its 15 minutes, not by a count.
+func TestAnOpeningIsBoundedByTimeNotAttempts(t *testing.T) {
+	o := engine.SendOpeningOptions
+	if o.ScheduleToCloseTimeout != 15*time.Minute || o.RetryPolicy == nil || o.RetryPolicy.MaximumAttempts != 0 {
+		t.Errorf("SendOpening options = %+v, retry %+v, want 15m and no attempt limit", o, o.RetryPolicy)
 	}
 }
 
@@ -558,6 +795,61 @@ func TestAStageLoopOnTheDevServer(t *testing.T) {
 		t.Fatalf("the stage loop can't replay: %v", err)
 	}
 	c.record(id, "workflow_run_stages_v1")
+}
+
+// A worker that restarts between two visits replays the run, and the second visit still
+// continues the first visit's session: the run rebuilds its sessions from history.
+func TestAContinuedStageLoopSurvivesAWorkerRestart(t *testing.T) {
+	c := dialTemporal(t)
+	queue := "continue-" + time.Now().Format("150405.000000")
+	var released atomic.Bool
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: working, Until: released.Load}, {State: completed, Text: "ok"}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+	t.Cleanup(fake.Close)
+	start := func() worker.Worker {
+		w := worker.New(c.Client, queue, worker.Options{})
+		engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
+		if err := w.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	a := agentStep("a", "turn ${{ steps.a.visits }}")
+	a.Agent.ContinueFrom = "a"
+	def := graph("a",
+		stage(a, 2, when("steps.a.visits < 2", "b"), to(ir.End)),
+		stage(agentStep("b", "wait"), 1, to("a")),
+	)
+	id := "run/" + queue
+	w := start()
+	run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(fake.Opens()) < 2 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	w.Stop()
+	worker.PurgeStickyWorkflowCache()
+	defer start().Stop()
+	released.Store(true)
+	var res engine.RunResult
+	if err := run.Get(t.Context(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := continued(fake), []any{"", "", "ctx-0"}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+	r := worker.NewWorkflowReplayer()
+	engine.Register(r, &engine.Activities{}, nil)
+	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
+		t.Fatalf("the continued loop can't replay: %v", err)
+	}
+	c.record(id, "workflow_run_stages_continued_v1")
 }
 
 // A forward that the first visit's mailbox sent before it took the unsubscribe reaches the

@@ -75,6 +75,12 @@ const (
 	ErrRejected       = "ApprovalRejected"
 	ErrHumanDeadline  = "HumanDeadlineExceeded"
 	ErrTooManyItems   = "TooManyItems"
+	// ErrConversationLost fails a step with onMissing: fail whose continueFrom session is
+	// gone or belongs to another identity.
+	ErrConversationLost = "ConversationLost"
+	// ErrSessionBusy fails a continueFrom step whose session refused the new turn for the
+	// whole send window, because another turn ran in it.
+	ErrSessionBusy = "SessionBusy"
 	// ErrMaxVisits fails a run whose transition enters a stage that has run maxVisits times.
 	ErrMaxVisits = "MaxVisitsExceeded"
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
@@ -94,6 +100,7 @@ var failures = map[string]struct {
 	ErrAgentFailed:    {retry: true},
 	ErrSessionLost:    {retry: true},
 	ErrSessionLocked:  {retry: true},
+	ErrSessionBusy:    {retry: true},
 	ErrTaskEnded:      {retry: true},
 	ErrRequestChanged: {retry: true},
 	ErrOpeningRefused: {retry: true},
@@ -179,6 +186,12 @@ type AgentStepInput struct {
 	Item *int `json:",omitempty"`
 	// SessionIdleBudget is the definition's. It is zero in histories from before it existed.
 	SessionIdleBudget time.Duration `json:",omitempty"`
+	// ContextID is the session a continueFrom continues, opened as the namespace's invoker
+	// when Tenant is set. FailOnMissing fails the step when the session is gone, where
+	// otherwise it opens a new one.
+	ContextID     string `json:",omitempty"`
+	Tenant        bool   `json:",omitempty"`
+	FailOnMissing bool   `json:",omitempty"`
 }
 
 // AgentStepResult is a completed agent task.
@@ -186,6 +199,7 @@ type AgentStepResult struct {
 	TaskID    string
 	ContextID string
 	Text      string
+	Tenant    bool `json:",omitempty"`
 }
 
 // TaskInput creates a human task.

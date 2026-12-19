@@ -1,0 +1,50 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: review-loop
+  namespace: team-a
+spec:
+  humanPolicies:
+    maintainers:
+      groups: [maintainers]
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef: {name: coder}
+        message: |
+          Implement issue ${{ input.issue }} and push a commit. Reply with JSON: {"sha": "<commit>"}.
+          Findings from the last review: ${{ steps.review.status == 'succeeded' ? steps.review.output.text : 'none yet' }}
+        continueFrom: implement
+      next:
+        - to: ci
+    ci:
+      timeout: 2h
+      waitEvent:
+        sourceRef: {name: github}
+        correlation: {key: commit, value: "${{ input.repo + '@' + steps.implement.output.data.sha }}"}
+      next:
+        - when: steps.ci.output.event.data.check_suite.conclusion != 'success'
+          to: implement
+        - to: review
+    review:
+      agent:
+        agentRef: {name: reviewer}
+        message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"findings": [...]}.'
+      maxVisits: 5
+      onMaxVisits: approve
+      next:
+        - when: size(steps.review.output.data.findings) > 0
+          to: implement
+        - to: approve
+    approve:
+      approval:
+        policy: maintainers
+        title: Merge ${{ steps.implement.output.data.sha }}?
+        onReject: continue
+      next:
+        - when: steps.approve.output.approved
+          to: end
+        - to: implement
+  output:
+    sha: ${{ steps.implement.output.data.sha }}

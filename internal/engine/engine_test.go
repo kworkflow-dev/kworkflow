@@ -847,6 +847,17 @@ func TestUnknownDefinitionVersionIsRejected(t *testing.T) {
 	}
 }
 
+func TestADefinitionWithStagesFailsUntilTheWorkerRunsThem(t *testing.T) {
+	env := newEnv(t, nil)
+	def := definition()
+	def.Version, def.Start = ir.GraphVersion, "ok"
+	def.Stages = []ir.Stage{{Step: approvalStep(false), Next: []ir.Transition{{To: ir.End}}, MaxVisits: 1}}
+	_, err := run(t, env, def, nil)
+	if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "this worker can't run stages; upgrade the worker") {
+		t.Errorf("err = %v, want a non-retryable failure that says to upgrade the worker", err)
+	}
+}
+
 func TestCancellingARunCancelsTheAgentTask(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
 	env := newEnv(t, fake)

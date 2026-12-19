@@ -4,6 +4,7 @@ package ir
 
 import (
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -11,6 +12,10 @@ import (
 
 // Version is bumped for changes the current interpreter can't read.
 const Version = 1
+
+// GraphVersion is the version of a definition with stages, so a worker that predates
+// stages refuses it rather than running no steps (TestUnknownDefinitionVersionIsRejected).
+const GraphVersion = 2
 
 // DefaultSessionIdleBudget is the longest an agent step waits for a person when the engine
 // sets no budget. It sits under kagent's default 7-day sessions.idleTtl, after which kagent
@@ -29,6 +34,45 @@ type Definition struct {
 	// so a run keeps the one it started with. Zero means DefaultSessionIdleBudget, and is
 	// omitted so a definition compiled without one keeps its digest.
 	SessionIdleBudget time.Duration `json:",omitempty"`
+	// Start and Stages are set instead of Steps when the workflow runs as a graph. Stages
+	// are sorted by name.
+	Start  string  `json:",omitempty"`
+	Stages []Stage `json:",omitempty"`
+}
+
+// AllSteps returns the steps, then each stage's step.
+func (d *Definition) AllSteps() []Step {
+	out := slices.Clone(d.Steps)
+	for _, s := range d.Stages {
+		out = append(out, s.Step)
+	}
+	return out
+}
+
+// End is the transition target that ends a run.
+const End = "end"
+
+// DefaultMaxVisits is how many times a stage may run when it doesn't say, and
+// MaxMaxVisits the most it may say, as the CRD allows.
+const (
+	DefaultMaxVisits = 10
+	MaxMaxVisits     = 50
+)
+
+// Stage is a step that runs as part of a graph, and where the run goes after it.
+type Stage struct {
+	Step
+	Next      []Transition
+	MaxVisits int
+	// OnMaxVisits is the stage a transition goes to instead when this stage has run
+	// MaxVisits times. Empty means the transition fails the run.
+	OnMaxVisits string `json:",omitempty"`
+}
+
+// Transition is taken when When is empty or true. To is a stage or End.
+type Transition struct {
+	When string `json:",omitempty"`
+	To   string
 }
 
 // Policy says who may answer a human task.
@@ -130,6 +174,8 @@ type AgentStep struct {
 	Message string
 	Data    map[string]string
 	Policy  *Policy
+	// ContinueFrom is the agent stage whose conversation this step continues.
+	ContinueFrom string `json:",omitempty"`
 }
 
 // ApprovalStep waits for a human decision.

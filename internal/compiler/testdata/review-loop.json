@@ -1,0 +1,117 @@
+{
+  "Version": 2,
+  "Namespace": "team-a",
+  "Name": "review-loop",
+  "Digest": "sha256:a989225a95a3f8d87835124f09100caad42efb50a4735ecb0d23650195515143",
+  "Steps": null,
+  "Output": {
+    "sha": "${{ steps.implement.output.data.sha }}"
+  },
+  "Start": "implement",
+  "Stages": [
+    {
+      "Name": "approve",
+      "Kind": "approval",
+      "If": "",
+      "Timeout": 518400000000000,
+      "MaxAttempts": 1,
+      "Agent": null,
+      "Approval": {
+        "Policy": {
+          "Users": null,
+          "Groups": [
+            "maintainers"
+          ],
+          "ExcludeInitiator": false,
+          "Deadline": 0,
+          "FailOnDeadline": false
+        },
+        "Title": "Merge ${{ steps.implement.output.data.sha }}?",
+        "ContinueOnReject": true
+      },
+      "Next": [
+        {
+          "When": "steps.approve.output.approved",
+          "To": "end"
+        },
+        {
+          "To": "implement"
+        }
+      ],
+      "MaxVisits": 10
+    },
+    {
+      "Name": "ci",
+      "Kind": "wait_event",
+      "If": "",
+      "Timeout": 7200000000000,
+      "MaxAttempts": 1,
+      "Agent": null,
+      "Approval": null,
+      "WaitEvent": {
+        "Source": "github",
+        "Key": "commit",
+        "Value": "${{ input.repo + '@' + steps.implement.output.data.sha }}",
+        "Filter": "",
+        "ContinueOnTimeout": false,
+        "Early": false
+      },
+      "Next": [
+        {
+          "When": "steps.ci.output.event.data.check_suite.conclusion != 'success'",
+          "To": "implement"
+        },
+        {
+          "To": "review"
+        }
+      ],
+      "MaxVisits": 10
+    },
+    {
+      "Name": "implement",
+      "Kind": "agent",
+      "If": "",
+      "Timeout": 518400000000000,
+      "MaxAttempts": 1,
+      "Agent": {
+        "Agent": "coder",
+        "Message": "Implement issue ${{ input.issue }} and push a commit. Reply with JSON: {\"sha\": \"\u003ccommit\u003e\"}.\nFindings from the last review: ${{ steps.review.status == 'succeeded' ? steps.review.output.text : 'none yet' }}\n",
+        "Data": null,
+        "Policy": null,
+        "ContinueFrom": "implement"
+      },
+      "Approval": null,
+      "Next": [
+        {
+          "To": "ci"
+        }
+      ],
+      "MaxVisits": 10
+    },
+    {
+      "Name": "review",
+      "Kind": "agent",
+      "If": "",
+      "Timeout": 518400000000000,
+      "MaxAttempts": 1,
+      "Agent": {
+        "Agent": "reviewer",
+        "Message": "Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {\"findings\": [...]}.",
+        "Data": null,
+        "Policy": null
+      },
+      "Approval": null,
+      "Next": [
+        {
+          "When": "size(steps.review.output.data.findings) \u003e 0",
+          "To": "implement"
+        },
+        {
+          "To": "approve"
+        }
+      ],
+      "MaxVisits": 5,
+      "OnMaxVisits": "approve"
+    }
+  ]
+}

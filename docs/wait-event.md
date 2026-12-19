@@ -151,7 +151,7 @@ a `continue` timeout the output is `{}`, and `steps.ci.status == 'timed_out'` te
 cases apart.
 
 `ir.Step` gains `WaitEvent *ir.WaitEventStep` with `json:",omitempty"`. Without the tag every
-existing definition's digest changes, which `TestExampleCompilesToAKnownDigest` catches. The
+existing definition's digest changes, which `TestExamplesCompileToKnownDigests` catches. The
 compiler marks the step `Early` when `correlation.value` reads no `steps`, from the AST walk
 that `checkScope` already does. The compiler does not read the `EventSource`, so `Compile`
 stays a pure function. The workflow reconciler reports `Compiled=False` when the source or

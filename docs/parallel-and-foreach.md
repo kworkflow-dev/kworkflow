@@ -146,7 +146,7 @@ step name.
 API server either refuses or uses to drop the nested fields.
 
 `ir.Step` gains `Parallel *ir.ParallelStep` and `ForEach *ir.ForEachStep`, both with
-`json:",omitempty"`, so the example digest in `TestExampleCompilesToAKnownDigest` stays the
+`json:",omitempty"`, so the example digests in `TestExamplesCompileToKnownDigests` stay the
 same. The IR type may nest. Only the CRD and the compiler hold the depth at one. The compiler
 copies `concurrency` into the IR with its default applied, so a later change to the default
 cannot change a run in flight.

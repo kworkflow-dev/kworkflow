@@ -40,7 +40,7 @@ func checkAgents(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow)
 			errs = append(errs, fmt.Errorf("%s: agent %s asks a person before calling %s, and %s", where, name, strings.Join(gated, ", "), gatedFix))
 		}
 	}
-	for _, step := range wf.Spec.Steps {
+	for _, step := range wf.Spec.AllSteps() {
 		for _, s := range step.Leaves() {
 			if s.Agent == nil {
 				continue

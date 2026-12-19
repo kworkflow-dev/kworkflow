@@ -356,6 +356,9 @@ type scope struct {
 
 func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	def := in.Definition
+	if len(def.Stages) > 0 {
+		return nil, finalError(ErrExpression, "workflow %s has stages, and this worker can't run stages; upgrade the worker", def.Name)
+	}
 	if def.Version != ir.Version {
 		return nil, finalError(ErrExpression, "definition version %d is not supported", def.Version)
 	}

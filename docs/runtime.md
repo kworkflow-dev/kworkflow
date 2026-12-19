@@ -1,6 +1,6 @@
 # How runs behave
 
-Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, reminders and the inbox list. The
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders and the inbox list. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
@@ -523,6 +523,37 @@ holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md
 
 Upgrade the worker before using either step. An older worker fails it with `unknown step
 kind`.
+
+## Stages
+
+A Workflow can set `start` and `stages` instead of `steps`, so a run can go back to an
+earlier stage, for example from a review to the implementing agent
+([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)). The compiler accepts stages,
+but no worker runs them yet. A worker of this release fails such a run at once with
+`ExpressionError` and a message that says to upgrade the worker. An older worker fails it
+with `definition version 2 is not supported`. A later release runs them.
+
+`stages` maps each stage's name to a step without `name`, plus:
+
+- `next`, a list of `{when, to}` transitions. The first whose `when` is true is taken, and
+  only the last may leave `when` out. `to` names a stage, or `end` to end the run.
+- `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run.
+- `onMaxVisits`, the stage or `end` that a transition into the stage goes to once it has
+  run `maxVisits` times. Without it, that transition fails the run.
+
+An agent step in a stage may set `continueFrom` to an agent stage with a path to it, to
+continue that stage's conversation. The compiler checks the name, and nothing acts on it yet.
+
+The compiler checks the graph:
+
+- every `to` and `onMaxVisits` names a stage or `end`, and no stage is named `end`;
+- every stage is reachable from `start`, and `end` is reachable from every stage;
+- a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
+  itself and the stages with a path to it;
+- stage names are unique with every step name inside them;
+- each stage's `maxVisits`, times 40 history events per step in the stage, adds up to at
+  most 8,000, which keeps a run's history under Temporal's 10,240-event warning. A
+  `forEach` stage counts its steps once, not once per item.
 
 ## Reminders
 

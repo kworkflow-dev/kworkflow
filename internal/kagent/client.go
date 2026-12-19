@@ -136,10 +136,8 @@ func (e *Error) classify() {
 	}
 	_ = json.Unmarshal(e.Data, &details)
 	for _, d := range details {
-		for _, r := range []string{d.Metadata["reason"], d.Reason} {
-			if e.reason(r) {
-				return
-			}
+		if slices.ContainsFunc([]string{d.Metadata["reason"], d.Reason}, e.reason) {
+			return
 		}
 	}
 	if strings.Contains(e.Message, "resource conflict") {

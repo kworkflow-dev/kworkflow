@@ -1,0 +1,425 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
+)
+
+// reviewLoop is the compiler's golden review loop: implement, ci, review and approve,
+// with implement going to stuck on its fifth visit.
+func reviewLoop(t *testing.T) ir.Definition {
+	t.Helper()
+	data, err := os.ReadFile("../compiler/testdata/review-loop.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var def ir.Definition
+	if err := json.Unmarshal(data, &def); err != nil {
+		t.Fatal(err)
+	}
+	return def
+}
+
+func graph(start string, stages ...ir.Stage) ir.Definition {
+	def := definition()
+	def.Version, def.Start, def.Stages = ir.GraphVersion, start, stages
+	return def
+}
+
+func stage(step ir.Step, maxVisits int, next ...ir.Transition) ir.Stage {
+	return ir.Stage{Step: step, Next: next, MaxVisits: maxVisits}
+}
+
+func to(stage string) ir.Transition { return ir.Transition{To: stage} }
+
+func when(cond, stage string) ir.Transition { return ir.Transition{When: cond, To: stage} }
+
+func named(name string, step ir.Step) ir.Step {
+	step.Name = name
+	return step
+}
+
+// mailbox stands in for the mailboxes: each subscription gets every buffered event for
+// its value, as a real mailbox forwards its buffer to a new subscriber.
+type mailbox struct {
+	env    *testsuite.TestWorkflowEnvironment
+	mu     sync.Mutex
+	buffer map[string][]map[string]any
+	values []string
+}
+
+func newMailbox(env *testsuite.TestWorkflowEnvironment) *mailbox {
+	m := &mailbox{env: env, buffer: map[string][]map[string]any{}}
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.values = append(m.values, in.Value)
+		for _, ev := range m.buffer[in.Value] {
+			env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: in.Subscriber.Step, Event: ev})
+		}
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	return m
+}
+
+// arrive buffers ev for value at d after the run starts, and forwards it to the wait at
+// path as if the run were subscribed.
+func (m *mailbox) arrive(d time.Duration, value, path string, ev map[string]any) {
+	m.env.RegisterDelayedCallback(func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.buffer[value] = append(m.buffer[value], ev)
+		m.env.SignalWorkflow(engine.WaitEventSignal, engine.WaitEvent{Step: path, Event: ev})
+	}, d)
+}
+
+func checkSuite(id, conclusion string) map[string]any {
+	return map[string]any{"id": id, "data": map[string]any{"check_suite": map[string]any{"conclusion": conclusion}}}
+}
+
+// trace records the child workflow IDs a run starts and the stage each transition chose,
+// read from the local activity results that history keeps.
+type trace struct {
+	mu       sync.Mutex
+	children []string
+	choices  []string
+}
+
+func traceRun(env *testsuite.TestWorkflowEnvironment) *trace {
+	tr := &trace{}
+	env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		tr.children = append(tr.children, info.WorkflowExecution.ID)
+	})
+	env.SetOnLocalActivityCompletedListener(func(_ *activity.Info, result converter.EncodedValue, _ error) {
+		var next struct{ To string }
+		if result != nil && result.Get(&next) == nil && next.To != "" {
+			tr.mu.Lock()
+			defer tr.mu.Unlock()
+			tr.choices = append(tr.choices, next.To)
+		}
+	})
+	return tr
+}
+
+// coder plans the review loop's agents: implement and review take turns, implement
+// replies with commit c<n> on its nth visit, and review finds something on its first
+// clean-1 visits.
+func coder(clean int) *fakea2a.Server {
+	return fakea2a.New(func(i int) []fakea2a.Stage {
+		if i%2 == 0 {
+			return []fakea2a.Stage{{State: completed, Text: fmt.Sprintf(`{"sha": "c%d"}`, i/2+1)}}
+		}
+		findings := `["rename x"]`
+		if i/2+1 >= clean {
+			findings = `[]`
+		}
+		return []fakea2a.Stage{{State: completed, Text: `{"findings": ` + findings + `}`}}
+	})
+}
+
+// messages is the text of each task the agent opened, in order.
+func messages(fake *fakea2a.Server) []string {
+	var out []string
+	for _, o := range fake.Opens() {
+		out = append(out, o["parts"].([]map[string]any)[0]["text"].(string))
+	}
+	return out
+}
+
+func visits(res *engine.RunResult) map[string]int {
+	out := map[string]int{}
+	for name, sr := range res.Steps {
+		out[name] = sr.Visits
+	}
+	return out
+}
+
+func TestTheReviewLoopGoesBackToImplementUntilTheReviewIsClean(t *testing.T) {
+	fake := coder(3)
+	env := newEnv(t, fake)
+	mb := newMailbox(env)
+	for _, sha := range []string{"c1", "c2", "c3"} {
+		mb.buffer["acme/api@"+sha] = []map[string]any{checkSuite("ci-"+sha, "success")}
+	}
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	tr := traceRun(env)
+	res, err := run(t, env, reviewLoop(t), map[string]any{"issue": 7, "repo": "acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"implement": 3, "ci": 3, "review": 3, "approve": 1}; !maps.Equal(visits(res), want) {
+		t.Errorf("visits = %v, want %v", visits(res), want)
+	}
+	if res.Output["sha"] != "c3" {
+		t.Errorf("output = %v, want the last commit", res.Output)
+	}
+	want := []string{"ci", "review", "implement", "ci", "review", "implement", "ci", "review", "approve", "end"}
+	if !slices.Equal(tr.choices, want) {
+		t.Errorf("transitions = %v, want %v", tr.choices, want)
+	}
+	texts := messages(fake)
+	if len(texts) != 6 {
+		t.Fatalf("opened %d agent tasks, want 6", len(texts))
+	}
+	if !strings.Contains(texts[0], "none yet") || !strings.Contains(texts[2], "rename x") {
+		t.Errorf("implement's first visit must read review as pending, and its second the findings: %q, %q", texts[0], texts[2])
+	}
+	if !slices.Equal(mb.values, []string{"acme/api@c1", "acme/api@c2", "acme/api@c3"}) {
+		t.Errorf("subscribed to %v, one commit per visit of ci", mb.values)
+	}
+}
+
+func TestTheReviewLoopGoesToStuckOnImplementsFifthVisit(t *testing.T) {
+	env := newEnv(t, coder(100))
+	mb := newMailbox(env)
+	for i := 1; i <= 5; i++ {
+		sha := fmt.Sprintf("c%d", i)
+		mb.buffer["acme/api@"+sha] = []map[string]any{checkSuite("ci-"+sha, "success")}
+	}
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	tr := traceRun(env)
+	res, err := run(t, env, reviewLoop(t), map[string]any{"issue": 7, "repo": "acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"implement": 5, "ci": 4, "review": 4, "stuck": 1}; !maps.Equal(visits(res), want) {
+		t.Errorf("visits = %v, want %v", visits(res), want)
+	}
+	if got := tr.choices[len(tr.choices)-2:]; !slices.Equal(got, []string{"stuck", "end"}) {
+		t.Errorf("last transitions = %v, want stuck, then end", got)
+	}
+}
+
+func TestATransitionIntoAStageAtItsMaxVisitsFailsTheRun(t *testing.T) {
+	env := newEnv(t, nil)
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	tr := traceRun(env)
+	def := graph("poll", stage(named("poll", approvalStep(false)), 2, when("false", ir.End), to("poll")))
+	_, err := run(t, env, def, map[string]any{"v": "1"})
+	if engine.ErrorType(err) != engine.ErrMaxVisits || !strings.Contains(err.Error(), "step poll: the stage has run 2 times, its maxVisits") {
+		t.Fatalf("err = %v, want a %s failure that names poll", err, engine.ErrMaxVisits)
+	}
+	// Each visit of the approval is a new human task.
+	want := []string{"default-test-workflow-id/s/poll/v1/h", "default-test-workflow-id/s/poll/v2/h"}
+	if !slices.Equal(tr.children, want) {
+		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+}
+
+func TestVisitsCountTheCurrentVisitAndAStageNotRunIsPending(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	a := agentStep("a", "a ${{ steps.a.visits }}, b ${{ steps.b.visits }} ${{ steps.b.status }} ${{ size(steps.b.output) }}")
+	b := agentStep("b", "b ${{ steps.b.visits }}, a ${{ steps.a.visits }} ${{ steps.a.status }}")
+	def := graph("a", stage(a, 2, when("steps.a.visits < 2", "b"), to(ir.End)), stage(b, 1, to("a")))
+	res, err := run(t, env, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := messages(fake)
+	want := []string{"a 1, b 0 pending 0", "b 1, a 1 succeeded", "a 2, b 1 succeeded 4"}
+	if !slices.Equal(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
+	}
+	if want := map[string]int{"a": 2, "b": 1}; !maps.Equal(visits(res), want) {
+		t.Errorf("visits = %v, want %v", visits(res), want)
+	}
+}
+
+func TestEachVisitHasItsOwnIDs(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	tr := traceRun(env)
+	def := graph("a", stage(agentStep("a", "same message"), 3, when("steps.a.visits < 3", "a"), to(ir.End)))
+	if _, err := run(t, env, def, nil); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for v := 1; v <= 3; v++ {
+		want = append(want, fmt.Sprintf("default-test-workflow-id/s/a/v%d/a1", v))
+	}
+	if !slices.Equal(tr.children, want) {
+		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+	ids := map[any]bool{}
+	for _, o := range fake.Opens() {
+		ids[o["messageId"]] = true
+	}
+	if len(fake.Opens()) != 3 || len(ids) != 3 {
+		t.Errorf("each visit must open its own task with its own message ID: %v", fake.Opens())
+	}
+}
+
+func TestAStageWhoseIfIsFalseIsSkippedAndItsTransitionTaken(t *testing.T) {
+	env := newEnv(t, nil)
+	decide(env, engine.Decision{Responder: "alice", Approved: true})
+	maybe := named("maybe", approvalStep(false))
+	maybe.If = "false"
+	def := graph("maybe",
+		stage(maybe, 1, when("steps.maybe.status == 'skipped'", "after"), to(ir.End)),
+		stage(named("after", approvalStep(false)), 1, to(ir.End)),
+	)
+	res, err := run(t, env, def, map[string]any{"v": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Steps["maybe"].Status != engine.StatusSkipped || res.Steps["maybe"].Visits != 1 || res.Steps["after"].Status != engine.StatusSucceeded {
+		t.Errorf("steps = %+v", res.Steps)
+	}
+}
+
+func TestAParallelStageRunsAgainOnEachVisit(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	tr := traceRun(env)
+	p := named("p", parallelStep(false, []ir.Step{agentStep("x", "x")}, []ir.Step{agentStep("y", "y ${{ steps.x.status }}")}))
+	def := graph("p", stage(p, 2, when("steps.p.visits < 2 && steps.x.status == 'succeeded'", "p"), to(ir.End)))
+	res, err := run(t, env, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Steps["p"].Visits != 2 || res.Steps["x"].Status != engine.StatusSucceeded || res.Steps["y"].Status != engine.StatusSucceeded {
+		t.Errorf("steps = %+v", res.Steps)
+	}
+	slices.Sort(tr.children)
+	want := []string{
+		"default-test-workflow-id/s/x/v1/a1", "default-test-workflow-id/s/x/v2/a1",
+		"default-test-workflow-id/s/y/v1/a1", "default-test-workflow-id/s/y/v2/a1",
+	}
+	if !slices.Equal(tr.children, want) {
+		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+	// A branch reads its sibling as pending before the sibling has run in any visit.
+	if texts := messages(fake); !slices.Contains(texts, "y pending") {
+		t.Errorf("messages = %q, want y to read x as pending on the first visit", texts)
+	}
+}
+
+func TestAForEachStageRunsEachItemOnEachVisit(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	tr := traceRun(env)
+	each := forEachStep(5, false, agentStep("review", "PR ${{ item.number }}"))
+	def := graph("each", stage(each, 2, when("steps.each.visits < 2", "each"), to(ir.End)))
+	res, err := run(t, env, def, prs(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := res.Steps["each"].Output["items"].([]any); len(items) != 2 || res.Steps["each"].Visits != 2 {
+		t.Errorf("each = %+v", res.Steps["each"])
+	}
+	slices.Sort(tr.children)
+	var want []string
+	for i := range 2 {
+		for v := 1; v <= 2; v++ {
+			want = append(want, fmt.Sprintf("default-test-workflow-id/s/each/%d/s/review/v%d/a1", i, v))
+		}
+	}
+	if !slices.Equal(tr.children, want) {
+		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+}
+
+// A wait ends on one event, and a later visit of it waits for a new one. The mailbox
+// forwards its buffer again on each subscription, and the run ignores the event it took.
+// The new event can arrive while the run is between visits or during the second.
+func TestARevisitedWaitTakesANewEvent(t *testing.T) {
+	for name, at := range map[string]time.Duration{"between visits": 30 * time.Minute, "during the second visit": 90 * time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			mb := newMailbox(env)
+			mb.buffer["abc"] = []map[string]any{ciEvent("e1", "success")}
+			mb.arrive(at, "abc", "ci", ciEvent("e2", "success"))
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+			ci := waitStep("${{ input.sha }}", success)
+			ci.WaitEvent.Early = false
+			def := graph("ci",
+				stage(ci, 2, when("steps.ci.visits < 2", "gap"), to(ir.End)),
+				stage(named("gap", approvalStep(false)), 1, to("ci")),
+			)
+			def.Output = map[string]string{"event": "${{ steps.ci.output.event.id }}"}
+			res, err := runWith(t, env, def)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Output["event"] != "e2" || res.Steps["ci"].Visits != 2 {
+				t.Errorf("the second visit took %v after %d visits, want e2 after 2", res.Output["event"], res.Steps["ci"].Visits)
+			}
+			if len(mb.values) != 2 {
+				t.Errorf("subscribed %d times, want once per visit", len(mb.values))
+			}
+		})
+	}
+}
+
+// A stage loop's history replays on the current code. hack/record-histories.sh sets
+// KW_E2E_RECORD_DIR to keep it in testdata. The test also measures what a stage visit adds
+// to the run's history beyond its step: the same agent steps in a linear run are the base.
+func TestAStageLoopOnTheDevServer(t *testing.T) {
+	c := dialTemporal(t)
+	queue := "stages-" + time.Now().Format("150405.000000")
+	fake := coder(2)
+	t.Cleanup(fake.Close)
+	w := worker.New(c.Client, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	events := func(id string, def ir.Definition) int {
+		run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res engine.RunResult
+		if err := run.Get(t.Context(), &res); err != nil {
+			t.Fatal(err)
+		}
+		return len(c.history(id).Events)
+	}
+	implement, review := agentStep("implement", "Implement it."), agentStep("review", "Review ${{ steps.implement.output.data.sha }}.")
+	loop := graph("implement",
+		stage(implement, 2, to("review")),
+		stage(review, 2, when("size(steps.review.output.data.findings) > 0", "implement"), to(ir.End)),
+	)
+	id := "run/" + queue + "/loop"
+	got := events(id, loop)
+	base := events("run/"+queue+"/linear", definition(implement, named("review2", review), named("implement2", implement), named("review3", review)))
+	t.Logf("4 stage visits: %d events, the same 4 steps in a linear run: %d, so %.1f per visit", got, base, float64(got-base)/4)
+	if extra := got - base; extra > 4*2 {
+		t.Errorf("4 stage visits added %d events to the history, more than the 2 per visit #76 budgets", extra)
+	}
+	r := worker.NewWorkflowReplayer()
+	engine.Register(r, &engine.Activities{}, nil)
+	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
+		t.Fatalf("the stage loop can't replay: %v", err)
+	}
+	c.record(id, "workflow_run_stages_v1")
+}

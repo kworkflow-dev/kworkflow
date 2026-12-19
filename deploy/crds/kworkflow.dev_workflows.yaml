@@ -642,8 +642,8 @@ spec:
                       + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 :
                       0) + (has(self.forEach) ? 1 : 0) == 1'
                 description: |-
-                  Stages are the workflow's steps as a graph, keyed by name. The compiler accepts them,
-                  but no worker runs them yet.
+                  Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
+                  runs one stage at a time, then follows the stage's next.
                 minProperties: 1
                 type: object
               start:

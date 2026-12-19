@@ -26,6 +26,9 @@ type waits struct {
 	feeds   map[MailboxKey]*feed
 	subs    map[string]*cursor
 	waiting int
+	// consumed holds the IDs of the events a wait in a graph run ended on. No later wait in
+	// the run takes one (TestARevisitedWaitTakesANewEvent). It is nil in a linear run.
+	consumed map[string]bool
 }
 
 // feed is the run's subscription to one mailbox and the events forwarded to it, in arrival
@@ -54,7 +57,7 @@ func newWaits(ctx workflow.Context) waits {
 func (w *waits) add(e WaitEvent) {
 	id, _ := e.Event["id"].(string)
 	for _, f := range w.feeds {
-		if f.name == e.Step && !f.seen[id] {
+		if f.name == e.Step && !f.seen[id] && !w.consumed[id] {
 			f.seen[id] = true
 			f.events = append(f.events, e.Event)
 		}
@@ -355,9 +358,14 @@ func (r *runner) unsubscribeAll(ctx workflow.Context) {
 func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	path := sc.path(step.Name)
 	if _, ok := r.subs[path]; !ok {
-		bound := r.waitBound(step.Name)
-		if !sc.deadline.IsZero() {
+		var bound time.Duration
+		switch {
+		case !sc.deadline.IsZero():
 			bound = sc.deadline.Sub(workflow.Now(ctx))
+		case sc.visit > 0:
+			bound = step.Timeout
+		default:
+			bound = r.waitBound(step.Name)
 		}
 		if sub := r.subscribe(ctx, step, path, rendered.Value, bound); sub != nil {
 			if err := sub.Get(ctx, nil); err != nil {
@@ -399,6 +407,10 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			return StepResult{}, err
 		}
 		if ev != nil {
+			if r.consumed != nil {
+				id, _ := ev["id"].(string)
+				r.consumed[id] = true
+			}
 			return StepResult{Status: StatusSucceeded, Output: map[string]any{"event": ev}}, nil
 		}
 		// Whichever wait wakes first moves every forward into its mailbox's feed, and the

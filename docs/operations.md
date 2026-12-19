@@ -23,8 +23,9 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
-  After a CRD upgrade that adds `stages`, roll out the controller before you apply a
-  Workflow with stages. An older controller compiles it to a run with no steps.
+  After a CRD upgrade that adds `stages`, roll out the controller and the worker before you
+  apply a Workflow with stages. An older controller compiles it to a run with no steps. A
+  worker without stage support refuses the run's definition version 2.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the

@@ -826,6 +826,56 @@ spec:
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
   outputs, and Temporal fails a payload over 2 MB, so 200 replies of 10 KB reach the limit.
 
+## Loops
+
+To go back to an earlier step, write `start` and `stages` instead of `steps`. A stage is a
+step without `name`, plus `next`, a list of transitions. After the stage, the run takes the
+first transition whose `when` is true, and the last transition leaves `when` out. `to: end`
+ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
+`pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
+it includes the current visit. A transition into a stage that has run `maxVisits` times, 10 unless
+set, fails the run, so put a transition on `visits` first, on a stage every loop passes
+through:
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: fix-until-clean
+  namespace: team-a
+spec:
+  humanPolicies:
+    maintainers:
+      groups: [maintainers]
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef: {name: coder}
+        message: |
+          Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.
+          Review findings: ${{ steps.review.status == 'succeeded' ? steps.review.output.text : 'none yet' }}
+      maxVisits: 4
+      next:
+        - when: steps.implement.visits >= 3
+          to: escalate
+        - to: review
+    review:
+      agent:
+        agentRef: {name: reviewer}
+        message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"findings": [...]}.'
+      next:
+        - when: has(steps.review.output.data.findings) && size(steps.review.output.data.findings) > 0
+          to: implement
+        - to: end
+    escalate:
+      approval:
+        policy: maintainers
+        title: Issue ${{ input.issue }} still has findings after 3 rounds. Take it over?
+      next:
+        - to: end
+```
+
 ## Mistakes the compiler rejects
 
 Each block below fails with the error in its comment.

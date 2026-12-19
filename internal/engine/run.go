@@ -352,20 +352,27 @@ type scope struct {
 	steps    map[string]StepResult
 	item     *item
 	deadline time.Time
+	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
+	visit int
 }
 
 func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	def := in.Definition
-	if len(def.Stages) > 0 {
-		return nil, finalError(ErrExpression, "workflow %s has stages, and this worker can't run stages; upgrade the worker", def.Name)
+	graph := len(def.Stages) > 0
+	want := ir.Version
+	if graph {
+		want = ir.GraphVersion
 	}
-	if def.Version != ir.Version {
+	if def.Version != want {
 		return nil, finalError(ErrExpression, "definition version %d is not supported", def.Version)
 	}
-	if len(def.Steps) == 0 {
+	if !graph && len(def.Steps) == 0 {
 		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
 	}
 	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
+	if graph {
+		r.consumed = map[string]bool{}
+	}
 	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
 	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}
 	// Search attributes set at start are in the started event, so a replay reads the same time.
@@ -377,7 +384,13 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}
-	if err := r.runSteps(ctx, top, def.Steps); err != nil {
+	var err error
+	if graph {
+		err = r.runGraph(ctx, top)
+	} else {
+		err = r.runSteps(ctx, top, def.Steps)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -420,6 +433,7 @@ func (r *runner) vars(sc *scope) map[string]any {
 	for name, sr := range sc.steps {
 		steps[name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
 	}
+	r.stageVars(sc, steps)
 	vars := map[string]any{
 		"input": r.in.Input,
 		"event": r.in.Event,

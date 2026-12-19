@@ -330,8 +330,8 @@ type WorkflowSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +optional
 	Start string `json:"start,omitempty"`
-	// Stages are the workflow's steps as a graph, keyed by name. The compiler accepts them,
-	// but no worker runs them yet.
+	// Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
+	// runs one stage at a time, then follows the stage's next.
 	// +kubebuilder:validation:MinProperties=1
 	// +optional
 	Stages map[string]Stage `json:"stages,omitempty"` //nolint:kubeapilinter // nomaps: stages are keyed by name, as #66 proposes

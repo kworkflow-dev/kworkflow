@@ -18,7 +18,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.humanPolicies.<name>.remind.every` | Go duration | Required, at least `1m`, shorter than `deadline` when it is set | Time between reminders. No reminder starts after the task is decided or its deadline passes, and a task starts at most 200. |
 | `spec.humanPolicies.<name>.remind.agentRef` | object | Required | The notifier agent |
 | `spec.humanPolicies.<name>.remind.agentRef.name` | DNS name | Required | An `Agent` in the workflow's namespace. It decides who to message and how to escalate. Someone it contacts can respond only if `users` or `groups` lists them. |
-| `spec.steps` | list of steps | Required, at least one | Run in order. Step names are unique across the workflow, steps inside a `parallel` or `forEach` included. |
+| `spec.steps` | list of steps | Exactly one of `steps` or `stages`, at least one | Run in order. Step names are unique across the workflow, steps inside a `parallel` or `forEach` included. |
 | `spec.steps[].name` | string | Required, `^[a-zA-Z][a-zA-Z0-9_]*$` | Read by later steps as `steps.<name>` |
 | `spec.steps[].if` | condition | Optional | The step is skipped when it is false. A skipped step has status `skipped` and output `{}`. |
 | `spec.steps[].timeout` | Go duration | Default `144h` (six days) | Bounds each attempt of the step, human waits included. On an approval step it also caps the decision deadline. |
@@ -30,6 +30,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].agent.message` | template | Required | The prompt. Keep untrusted content out of it. The compiler rejects a blank message, and a message that renders blank fails the step. |
 | `spec.steps[].agent.data` | map of string to template | Optional | Sent after the message as a fenced JSON block labelled as content, not instructions. When the worker sends a kagent token, an agent on a `kagent` Harness gets it in a second text part. Any other agent gets it in the message's text part. Put untrusted content here. A value that is one whole `${{ }}` keeps its type. |
 | `spec.steps[].agent.policy` | policy name | Optional in the CRD. The compiler requires it when the agent may pause. | Answers the agent's questions and tool approvals |
+| `spec.steps[].agent.continueFrom` | stage name | Optional, only on a stage's own `agent` | Names an agent stage with a path to this one and the same `agentRef`, whose conversation this step continues. The compiler checks it. No worker acts on it yet, so each visit opens a new session. |
 | `spec.steps[].approval` | object | Exactly one of `agent`, `approval`, `waitEvent`, `parallel` or `forEach` | Waits for a person's decision, with no agent |
 | `spec.steps[].approval.policy` | policy name | Required | Who may decide |
 | `spec.steps[].approval.title` | template | Required | What the approver sees |
@@ -51,6 +52,12 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].forEach.concurrency` | integer | 1 to 50, default 5 | How many items run at once |
 | `spec.steps[].forEach.steps` | list of inner steps | Required, at least one | Run in order for each item. An inner step reads `item`, `index`, the steps before the `forEach` and the earlier steps of its own item. An `approval` title must read `item`, `index` or an earlier inner step, so the approver can tell the items apart. |
 | `spec.steps[].forEach.onFailure` | `fail` or `continue` | Default `fail` | `fail` cancels the running items, starts no more and fails the step. `continue` runs every item, and the step succeeds. |
+| `spec.start` | stage name | Optional in the CRD. Required with `stages`, not allowed with `steps`. | The first stage |
+| `spec.stages` | map of stage name to stage | Exactly one of `steps` or `stages`, at least one | The workflow's steps as a graph. The compiler accepts them, but no worker runs them yet, so a run fails at once. A stage has every field of a step but `name`, which is its key here, plus `next` and `maxVisits`. Stage names match `^[a-zA-Z][a-zA-Z0-9_]*$`, are unique with every step name, and can't be `end`. A stage's expressions read `steps.<name>` of itself and of each stage with a path to it, never another. Every stage must be reachable from `start`, and `end` from every stage. |
+| `spec.stages.<name>.next` | list of transitions | Required, at least one | Where the run goes after the stage. The first transition whose `when` is true is taken. The last has no `when`, so one always is. |
+| `spec.stages.<name>.next[].when` | condition | Optional in the CRD, and never empty. Set on every transition but the last, and left out on the last. | Reads what the stage's own expressions read, the stage's own output included |
+| `spec.stages.<name>.next[].to` | stage name or `end` | Required | The next stage. `end` ends the run. |
+| `spec.stages.<name>.maxVisits` | integer | 1 to 50, default 10 | How many times the stage may run in one run. A transition into a stage that has run `maxVisits` times fails the run. To leave a loop sooner, put a transition on `steps.<stage>.visits` first, such as `{when: "steps.implement.visits >= 5", to: stuck}`. In the stage's own `if`, templates and `next`, `visits` counts the current visit, so it is 1 on the first. Another stage reads the number of visits that have started. A guard on a stage's exit caps a loop only when every cycle back into the stage passes through that stage, so put the cap on a stage that every loop passes through. The compiler rejects a graph whose stages could add more than 8,000 history events. It counts 40 per step visit, and 200 items per visit of a `forEach` stage, so a `forEach` stage compiles only alone, with one step and `maxVisits: 1`. |
 | `spec.output` | map of string to template | Optional | The run's result. Can read every step. |
 
 The controller writes the status. `status.latestRevision` is the digest of the compiled

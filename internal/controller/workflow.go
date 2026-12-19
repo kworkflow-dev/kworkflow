@@ -76,7 +76,7 @@ func (r *WorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // cannot come. readErr is a failure to read a source, which is worth a retry.
 func (r *WorkflowReconciler) checkWaits(ctx context.Context, def *ir.Definition) (missing, readErr error) {
 	var errs []error
-	for s := range ir.Leaves(def.Steps) {
+	for s := range ir.Leaves(def.AllSteps()) {
 		if s.WaitEvent == nil {
 			continue
 		}
@@ -108,7 +108,7 @@ func (r *WorkflowReconciler) waitersOf(ctx context.Context, src client.Object) [
 	var reqs []reconcile.Request
 	for i := range workflows.Items {
 		wf := &workflows.Items[i]
-		if slices.ContainsFunc(wf.Spec.Steps, func(s v1alpha1.Step) bool {
+		if slices.ContainsFunc(wf.Spec.AllSteps(), func(s v1alpha1.Step) bool {
 			return slices.ContainsFunc(s.Leaves(), func(l v1alpha1.LeafStep) bool {
 				return l.WaitEvent != nil && l.WaitEvent.SourceRef.Name == src.GetName()
 			})

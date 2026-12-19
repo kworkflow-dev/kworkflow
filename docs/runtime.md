@@ -1,6 +1,6 @@
 # How runs behave
 
-Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, reminders and the inbox list. The
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders and the inbox list. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
@@ -523,6 +523,70 @@ holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md
 
 Upgrade the worker before using either step. An older worker fails it with `unknown step
 kind`.
+
+## Stages
+
+A Workflow can set `start` and `stages` instead of `steps`, so a run can go back to an
+earlier stage, for example from a review to the implementing agent
+([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)). The compiler accepts stages,
+but no worker runs them yet. A worker of this release fails such a run at once with
+`ExpressionError` and a message that says to upgrade the worker. An older worker fails it
+with `definition version 2 is not supported`. A controller from before stages compiles a
+Workflow with stages to a run with no steps, which a worker of this release fails with `has
+no steps`, so roll out the controller before you apply one. A later release runs stages.
+
+`stages` maps each stage's name to a step without `name`, plus:
+
+- `next`, a list of `{when, to}` transitions. The first whose `when` is true is taken. The
+  last leaves `when` out, and only the last, so a stage always has a next stage. `to` names
+  a stage, or `end` to end the run.
+- `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run. A
+  transition into a stage that has run `maxVisits` times fails the run, with a reason that
+  names the stage.
+
+A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
+`next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
+the number of visits that have started. To leave a loop before `maxVisits` fails the run,
+put a transition on `visits` first. An exit guard caps a loop only when every cycle back
+into the stage passes through that stage, so put the cap on a stage that every loop passes
+through. Here every loop returns to `implement`, and on its fifth visit it goes to `stuck`:
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Implement the issue.}
+  maxVisits: 6
+  next:
+    - when: steps.implement.visits >= 5
+      to: stuck
+    - to: ci
+review:
+  agent: {agentRef: {name: reviewer}, message: Review the change.}
+  next:
+    - when: size(steps.review.output.data.findings) > 0
+      to: implement
+    - to: approve
+```
+
+An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
+same `agentRef`, to continue that stage's conversation. The compiler checks it, and nothing
+acts on it yet.
+
+The compiler checks the graph:
+
+- the workflow sets `steps` or `stages`;
+- every `to` names a stage or `end`, and no stage is named `end`;
+- every stage is reachable from `start`, and `end` is reachable from every stage;
+- only the last transition leaves out `when`. The compiler reads an empty `when` as left
+  out, and the CRD rejects it;
+- a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
+  itself and the stages with a path to it;
+- stage names are unique with every step name inside them;
+- the history a run's stages may write is at most 8,000 events, which keeps it under
+  Temporal's 10,240-event warning. The compiler counts 40 events for each step of a stage
+  on each visit, up to the stage's `maxVisits`. A `forEach` stage counts each step 200
+  times per visit, once for each item it may run. One visit of a one-step `forEach` stage
+  is the whole 8,000, so a `forEach` stage compiles only as the one stage of its
+  workflow, with one step and `maxVisits: 1`.
 
 ## Reminders
 

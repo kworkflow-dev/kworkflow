@@ -5,6 +5,9 @@
 package v1alpha1
 
 import (
+	"maps"
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -102,6 +105,12 @@ type AgentStep struct {
 	// Policy answers the agent's questions and tool approvals. Without one, a pause fails the step.
 	// +optional
 	Policy string `json:"policy,omitempty"`
+	// ContinueFrom names an agent stage that runs before this one, whose conversation this
+	// step would continue. Only a stage's own agent step may set it. The compiler checks it,
+	// and no worker acts on it yet.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +optional
+	ContinueFrom string `json:"continueFrom,omitempty"`
 }
 
 // ApprovalStep waits for a human decision with no agent involved.
@@ -163,7 +172,13 @@ type RetryPolicy struct {
 type LeafStep struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +required
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	LeafBody `json:",inline"`
+}
+
+// LeafBody is a LeafStep without its name. A Stage embeds it, because a stage's name is
+// its key in stages.
+type LeafBody struct {
 	// If is a CEL condition. The step is skipped when it is false.
 	// +optional
 	If string `json:"if,omitempty"`
@@ -257,7 +272,51 @@ func (s *Step) Leaves() []LeafStep {
 	return []LeafStep{s.LeafStep}
 }
 
-// WorkflowSpec defines a workflow.
+// Transition is one way out of a stage.
+type Transition struct {
+	// When is a CEL condition. The first transition whose condition is true is taken. The
+	// last transition leaves it out, and only the last.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	When string `json:"when,omitempty"`
+	// To names the next stage, or is end to end the run.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +required
+	To string `json:"to"`
+}
+
+// Stage is one step of a workflow that runs as a graph, and the transitions after it. Its
+// name is its key in stages. Exactly one of agent, approval, waitEvent, parallel or forEach
+// is set.
+// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, parallel or forEach"
+type Stage struct {
+	LeafBody `json:",inline"`
+	// +optional
+	Parallel *ParallelStep `json:"parallel,omitempty"`
+	// +optional
+	ForEach *ForEachStep `json:"forEach,omitempty"`
+	// Next lists the transitions after the stage, tried in order. The last has no when.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !has(self[size(self)-1].when)",message="the last transition must leave out when"
+	// +required
+	Next []Transition `json:"next"`
+	// MaxVisits is how many times the stage may run in one run. Defaults to 10. A
+	// transition into a stage that has run maxVisits times fails the run.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=50
+	// +optional
+	MaxVisits int `json:"maxVisits,omitempty"`
+}
+
+// Step returns the stage as a step with the given name.
+func (s *Stage) Step(name string) Step {
+	return Step{Name: name, LeafBody: s.LeafBody, Parallel: s.Parallel, ForEach: s.ForEach}
+}
+
+// WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
+// as a graph from start.
+// +kubebuilder:validation:XValidation:rule="(has(self.steps) ? 1 : 0) + (has(self.stages) ? 1 : 0) == 1",message="set exactly one of steps or stages"
+// +kubebuilder:validation:XValidation:rule="has(self.start) == has(self.stages)",message="set start with stages, and only with stages"
 type WorkflowSpec struct {
 	// HumanPolicies names the policies that approval and agent steps refer to.
 	// +optional
@@ -265,11 +324,30 @@ type WorkflowSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map
 	// +listMapKey=name
-	// +required
-	Steps []Step `json:"steps"`
+	// +optional
+	Steps []Step `json:"steps,omitempty"`
+	// Start names the first stage.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +optional
+	Start string `json:"start,omitempty"`
+	// Stages are the workflow's steps as a graph, keyed by name. The compiler accepts them,
+	// but no worker runs them yet.
+	// +kubebuilder:validation:MinProperties=1
+	// +optional
+	Stages map[string]Stage `json:"stages,omitempty"` //nolint:kubeapilinter // nomaps: stages are keyed by name, as #66 proposes
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
+}
+
+// AllSteps returns the steps, then each stage as a step, sorted by name.
+func (s *WorkflowSpec) AllSteps() []Step {
+	out := slices.Clone(s.Steps)
+	for _, name := range slices.Sorted(maps.Keys(s.Stages)) {
+		st := s.Stages[name]
+		out = append(out, st.Step(name))
+	}
+	return out
 }
 
 // WorkflowStatus reports compilation results.

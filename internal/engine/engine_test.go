@@ -725,8 +725,15 @@ func TestBadExpressionFailsTheRunWithoutCallingTheAgent(t *testing.T) {
 	}
 }
 
+// skippedStep is a step that runs nothing, for a run that tests only its output.
+func skippedStep() ir.Step {
+	s := agentStep("skipped", "go")
+	s.If = "false"
+	return s
+}
+
 func TestRunScheduledTimeIsTheFireTimeOfAScheduledRun(t *testing.T) {
-	def := definition()
+	def := definition(skippedStep())
 	def.Output = map[string]string{
 		"scheduled": "${{ has(run.scheduledTime) }}",
 		"window":    "${{ string(run.scheduledTime - duration('30m')) }} to ${{ string(run.scheduledTime) }}",
@@ -839,11 +846,22 @@ func TestApprovalStep(t *testing.T) {
 }
 
 func TestUnknownDefinitionVersionIsRejected(t *testing.T) {
-	env := newEnv(t, nil)
-	def := definition(approvalStep(false))
-	def.Version = 99
-	if _, err := run(t, env, def, nil); err == nil {
-		t.Fatal("expected an error")
+	for _, version := range []int{ir.GraphVersion, 99} {
+		def := definition(approvalStep(false))
+		def.Version = version
+		_, err := run(t, newEnv(t, nil), def, nil)
+		if want := fmt.Sprintf("definition version %d is not supported", version); engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %d: err = %v, want a non-retryable %q", version, err, want)
+		}
+	}
+}
+
+// TestADefinitionWithNoStepsFails covers a stages Workflow that a controller from before
+// stages compiles to version 1 with no steps.
+func TestADefinitionWithNoStepsFails(t *testing.T) {
+	_, err := run(t, newEnv(t, nil), definition(), nil)
+	if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "workflow wf has no steps") {
+		t.Errorf("err = %v, want a non-retryable failure that says the workflow has no steps", err)
 	}
 }
 

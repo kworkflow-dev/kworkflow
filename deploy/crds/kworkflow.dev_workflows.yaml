@@ -375,7 +375,7 @@ spec:
                       type: integer
                     next:
                       description: Next lists the transitions after the stage, tried
-                        in order.
+                        in order. The last has no when.
                       items:
                         description: Transition is one way out of a stage.
                         properties:
@@ -386,14 +386,17 @@ spec:
                             type: string
                           when:
                             description: |-
-                              When is a CEL condition. The first transition whose condition is true is taken. Only
-                              the last transition may leave it out.
+                              When is a CEL condition. The first transition whose condition is true is taken. The
+                              last transition leaves it out, and only the last.
                             type: string
                         required:
                         - to
                         type: object
                       minItems: 1
                       type: array
+                      x-kubernetes-validations:
+                      - message: the last transition must leave out when
+                        rule: '!has(self[size(self)-1].when)'
                     onMaxVisits:
                       description: |-
                         OnMaxVisits names the stage, or end, that a transition into this stage goes to

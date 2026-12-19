@@ -13,8 +13,8 @@ import (
 // Version is bumped for changes the current interpreter can't read.
 const Version = 1
 
-// GraphVersion is the version of a definition with stages, so a worker that predates
-// stages refuses it rather than running no steps (TestUnknownDefinitionVersionIsRejected).
+// GraphVersion is the version of a definition with stages. A worker refuses a version it
+// doesn't know (TestUnknownDefinitionVersionIsRejected).
 const GraphVersion = 2
 
 // DefaultSessionIdleBudget is the longest an agent step waits for a person when the engine

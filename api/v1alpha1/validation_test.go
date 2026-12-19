@@ -78,6 +78,13 @@ spec:
       approval: {policy: p, title: t}
       next: [{to: end}]
 `, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"stage whose last transition has a when", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{when: "true", to: end}]}
+`, "the last transition must leave out when"},
 		{"stage visited too often", `
 kind: Workflow
 spec:

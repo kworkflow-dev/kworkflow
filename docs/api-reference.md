@@ -616,7 +616,7 @@ _Appears in:_
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
-| `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MinItems: 1 <br />Required: \{\} <br /> |
 | `maxVisits` _integer_ | MaxVisits is how many times the stage may run in one run. Defaults to 10. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `onMaxVisits` _string_ | OnMaxVisits names the stage, or end, that a transition into this stage goes to<br />instead once this stage has run maxVisits times. Without it, that transition fails<br />the run. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 
@@ -659,7 +659,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `when` _string_ | When is a CEL condition. The first transition whose condition is true is taken. Only<br />the last transition may leave it out. |  | Optional: \{\} <br /> |
+| `when` _string_ | When is a CEL condition. The first transition whose condition is true is taken. The<br />last transition leaves it out, and only the last. |  | Optional: \{\} <br /> |
 | `to` _string_ | To names the next stage, or is end to end the run. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
 
 

@@ -14,9 +14,9 @@ import (
 )
 
 // shortcut: nothing continues a long run as new, so a run's history holds every visit of
-// every stage. ir.MaxItems assumes eventsPerVisit events per step visit, and at that rate
-// maxGraphEvents keeps the history under Temporal's 10,240-event warning. Upgrade to
-// continue-as-new when a graph needs more visits.
+// every stage. eventsPerVisit is the most one forEach item of the release review's three
+// steps costs, and ir.MaxItems is set from it. Counting it per step overcounts.
+// maxGraphEvents is ir.MaxItems such items, under Temporal's 10,240-event warning. Upgrade to continue-as-new when a graph needs more visits.
 const (
 	eventsPerVisit = 40
 	maxGraphEvents = 8000
@@ -37,20 +37,37 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 	}
 	names := slices.Sorted(maps.Keys(spec.Stages))
 	edges, reverse := map[string][]string{}, map[string][]string{}
+	edge := func(from, field, to string) {
+		if _, ok := spec.Stages[to]; !ok && to != ir.End {
+			errs = append(errs, fmt.Errorf("stage %q: %s %q is not a stage or %s", from, field, to, ir.End))
+		}
+		edges[from] = append(edges[from], to)
+		reverse[to] = append(reverse[to], from)
+	}
 	for _, name := range names {
-		st := spec.Stages[name]
-		edge := func(field, to string) {
-			if _, ok := spec.Stages[to]; !ok && to != ir.End {
-				errs = append(errs, fmt.Errorf("stage %q: %s %q is not a stage or %s", name, field, to, ir.End))
-			}
-			edges[name] = append(edges[name], to)
-			reverse[to] = append(reverse[to], name)
+		for i, t := range spec.Stages[name].Next {
+			edge(name, fmt.Sprintf("next[%d].to", i), t.To)
 		}
-		for i, t := range st.Next {
-			edge(fmt.Sprintf("next[%d].to", i), t.To)
+	}
+	// A redirect fires only on a transition into its stage, so it counts only from a stage
+	// a transition enters.
+	entered := maps.Clone(reverse)
+	redirects := map[string][]string{}
+	for _, name := range names {
+		if to := spec.Stages[name].OnMaxVisits; to != "" {
+			redirects[name] = []string{to}
 		}
-		if st.OnMaxVisits != "" {
-			edge("onMaxVisits", st.OnMaxVisits)
+	}
+	for _, name := range names {
+		to := spec.Stages[name].OnMaxVisits
+		switch {
+		case to == "":
+		case len(entered[name]) == 0:
+			errs = append(errs, fmt.Errorf("stage %q: no transition enters it, so its onMaxVisits never applies", name))
+		case reach(redirects[to], redirects)[name]:
+			errs = append(errs, fmt.Errorf("stage %q: its onMaxVisits leads back to it through onMaxVisits alone", name))
+		default:
+			edge(name, "onMaxVisits", to)
 		}
 	}
 	reached := reach([]string{spec.Start}, edges)
@@ -78,8 +95,14 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		if err != nil {
 			errs = append(errs, fmt.Errorf("stage %q: %w", name, err))
 		}
-		if a := st.Agent; a != nil && a.ContinueFrom != "" && (spec.Stages[a.ContinueFrom].Agent == nil || !before[a.ContinueFrom]) {
-			errs = append(errs, fmt.Errorf("stage %q: continueFrom %q is not an agent stage with a path to this one", name, a.ContinueFrom))
+		if a := st.Agent; a != nil && a.ContinueFrom != "" {
+			from := spec.Stages[a.ContinueFrom].Agent
+			switch {
+			case from == nil || !before[a.ContinueFrom]:
+				errs = append(errs, fmt.Errorf("stage %q: continueFrom %q is not an agent stage with a path to this one", name, a.ContinueFrom))
+			case from.AgentRef.Name != a.AgentRef.Name:
+				errs = append(errs, fmt.Errorf("stage %q: continueFrom %q runs agent %s, and a conversation continues only on the agent that began it, here %s", name, a.ContinueFrom, from.AgentRef.Name, a.AgentRef.Name))
+			}
 		}
 		switch {
 		case name == ir.End:
@@ -91,11 +114,15 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		case !ending[name]:
 			errs = append(errs, fmt.Errorf("stage %q: no path from it reaches %s", name, ir.End))
 		}
-		events += stage.MaxVisits * eventsPerVisit * len(slices.Collect(ir.Leaves([]ir.Step{stage.Step})))
+		perVisit := len(slices.Collect(ir.Leaves([]ir.Step{stage.Step})))
+		if stage.ForEach != nil {
+			perVisit *= ir.MaxItems
+		}
+		events += stage.MaxVisits * eventsPerVisit * perVisit
 		stages = append(stages, stage)
 	}
 	if events > maxGraphEvents {
-		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit, and a run holds at most %d; lower maxVisits", events, eventsPerVisit, maxGraphEvents))
+		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit and %d items per forEach visit, and a run holds at most %d; lower maxVisits", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
 	}
 	return stages, all, errors.Join(errs...)
 }
@@ -114,8 +141,7 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 	}
 	step, err := l.step(st.Step(name), seen)
 	errs := []error{err}
-	// Each visit of a stage waits for a new event, so no wait subscribes when the run
-	// starts (TestAWaitInAStageNeverSubscribesEarly).
+	// No wait in a stage subscribes when the run starts (TestAWaitInAStageNeverSubscribesEarly).
 	for leaf := range ir.Leaves([]ir.Step{step}) {
 		if leaf.WaitEvent != nil {
 			leaf.WaitEvent.Early = false
@@ -131,6 +157,9 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 	for _, s := range inner[name] {
 		seen[s] = true
 	}
+	if n := len(st.Next); n > 0 && st.Next[n-1].When != "" {
+		errs = append(errs, fmt.Errorf("next[%d] has a when; the last transition must leave out when, so the stage always has a next", n-1))
+	}
 	for i, t := range st.Next {
 		if t.When == "" && i < len(st.Next)-1 {
 			errs = append(errs, fmt.Errorf("next[%d] has no when, so the transitions after it never run; only the last may leave out when", i))
@@ -145,7 +174,6 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 	return stage, errors.Join(errs...)
 }
 
-// reach returns the nodes reachable from from along edges, from included.
 func reach(from []string, edges map[string][]string) map[string]bool {
 	seen := map[string]bool{}
 	from = slices.Clone(from)

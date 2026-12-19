@@ -186,6 +186,34 @@ func TestCompileGraphErrors(t *testing.T) {
 			w.Spec.Stages["approve"].Next[0].To = "after-merge"
 			w.Spec.Stages["after-merge"] = notify
 		}, `stage "after-merge": a stage name must match`},
+		{"a last transition with a when", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["ci"].Next[1].When = "true"
+		}, `stage "ci": next[1] has a when; the last transition must leave out when`},
+		{"onMaxVisits names its own stage", func(w *v1alpha1.Workflow) {
+			r := w.Spec.Stages["review"]
+			r.OnMaxVisits = "review"
+			w.Spec.Stages["review"] = r
+		}, `stage "review": its onMaxVisits leads back to it through onMaxVisits alone`},
+		{"onMaxVisits redirects form a cycle", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			a.OnMaxVisits = "review"
+			w.Spec.Stages["approve"] = a
+		}, `stage "approve": its onMaxVisits leads back to it through onMaxVisits alone`},
+		{"onMaxVisits on a stage no transition enters", func(w *v1alpha1.Workflow) {
+			n := notify
+			n.Next = []v1alpha1.Transition{{To: "implement"}}
+			n.OnMaxVisits = "approve"
+			w.Spec.Stages["notify"], w.Spec.Start = n, "notify"
+		}, `stage "notify": no transition enters it, so its onMaxVisits never applies`},
+		{"a stage reached only by the onMaxVisits of a stage no transition enters", func(w *v1alpha1.Workflow) {
+			n := notify
+			n.Next = []v1alpha1.Transition{{To: "implement"}}
+			n.OnMaxVisits = "after"
+			w.Spec.Stages["notify"], w.Spec.Stages["after"], w.Spec.Start = n, notify, "notify"
+		}, `stage "after": no path from start "notify" reaches it`},
+		{"continueFrom names a stage of another agent", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["implement"].Agent.ContinueFrom = "review"
+		}, `stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder`},
 		{"a transition without when before another", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["ci"].Next[0].When = ""
 		}, `stage "ci": next[0] has no when, so the transitions after it never run`},
@@ -193,7 +221,7 @@ func TestCompileGraphErrors(t *testing.T) {
 		{"a stage with no path to end", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["approve"].Next[0].To = "notify"
 			n := notify
-			n.Next = []v1alpha1.Transition{{When: "true", To: "notify"}}
+			n.Next = []v1alpha1.Transition{{To: "notify"}}
 			w.Spec.Stages["notify"] = n
 		}, `stage "notify": no path from it reaches end`},
 		{"continueFrom names a stage that is no agent", func(w *v1alpha1.Workflow) {
@@ -278,6 +306,37 @@ func TestHistoryBudgetCountsEveryStepOfAStage(t *testing.T) {
 	wf.Spec.Stages["review"] = r
 	if _, err := Compile(wf, 0); err == nil || !strings.Contains(err.Error(), "about 10000 events") {
 		t.Errorf("a parallel of two counts twice: %v", err)
+	}
+}
+
+func TestHistoryBudgetCountsEveryItemOfAForEachStage(t *testing.T) {
+	stage := func(maxVisits int) *v1alpha1.Workflow {
+		wf := &v1alpha1.Workflow{}
+		wf.Spec.Start, wf.Spec.Stages = "fan", map[string]v1alpha1.Stage{"fan": {
+			ForEach: &v1alpha1.ForEachStep{Items: "${{ input.prs }}", Steps: []v1alpha1.LeafStep{{Name: "each",
+				Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Review ${{ item }}"}}}},
+			Next:      []v1alpha1.Transition{{When: "true", To: "fan"}, {To: "end"}},
+			MaxVisits: maxVisits,
+		}}
+		return wf
+	}
+	if _, err := Compile(stage(1), 0); err != nil {
+		t.Errorf("one visit of a one-step forEach is %d events, at the limit: %v", ir.MaxItems*eventsPerVisit, err)
+	}
+	if _, err := Compile(stage(50), 0); err == nil || !strings.Contains(err.Error(), "about 400000 events") {
+		t.Errorf("50 visits of 200 items count once per item: %v", err)
+	}
+}
+
+func TestOnMaxVisitsEndsASelfLoop(t *testing.T) {
+	wf := &v1alpha1.Workflow{}
+	wf.Spec.Start, wf.Spec.Stages = "poll", map[string]v1alpha1.Stage{"poll": {
+		LeafBody:    v1alpha1.LeafBody{Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "poller"}, Message: "Check"}},
+		Next:        []v1alpha1.Transition{{To: "poll"}},
+		OnMaxVisits: "end",
+	}}
+	if _, err := Compile(wf, 0); err != nil {
+		t.Error(err)
 	}
 }
 

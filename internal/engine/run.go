@@ -362,6 +362,9 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	if def.Version != ir.Version {
 		return nil, finalError(ErrExpression, "definition version %d is not supported", def.Version)
 	}
+	if len(def.Steps) == 0 {
+		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
+	}
 	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
 	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
 	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}

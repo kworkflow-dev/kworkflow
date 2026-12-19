@@ -274,8 +274,8 @@ func (s *Step) Leaves() []LeafStep {
 
 // Transition is one way out of a stage.
 type Transition struct {
-	// When is a CEL condition. The first transition whose condition is true is taken. Only
-	// the last transition may leave it out.
+	// When is a CEL condition. The first transition whose condition is true is taken. The
+	// last transition leaves it out, and only the last.
 	// +optional
 	When string `json:"when,omitempty"`
 	// To names the next stage, or is end to end the run.
@@ -294,8 +294,9 @@ type Stage struct {
 	Parallel *ParallelStep `json:"parallel,omitempty"`
 	// +optional
 	ForEach *ForEachStep `json:"forEach,omitempty"`
-	// Next lists the transitions after the stage, tried in order.
+	// Next lists the transitions after the stage, tried in order. The last has no when.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:XValidation:rule="!has(self[size(self)-1].when)",message="the last transition must leave out when"
 	// +required
 	Next []Transition `json:"next"`
 	// MaxVisits is how many times the stage may run in one run. Defaults to 10.

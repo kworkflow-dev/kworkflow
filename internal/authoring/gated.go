@@ -49,7 +49,11 @@ func checkAgents(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow)
 			if s.Agent.Policy != "" {
 				fix = ""
 			}
-			check("step "+s.Name, s.Agent.AgentRef.Name, fix)
+			where := "step " + s.Name
+			if _, ok := wf.Spec.Stages[s.Name]; ok && s.Name == step.Name {
+				where = "stage " + s.Name
+			}
+			check(where, s.Agent.AgentRef.Name, fix)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wf.Spec.HumanPolicies)) {

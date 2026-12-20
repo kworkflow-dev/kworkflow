@@ -40,7 +40,7 @@ type keyedPlatform struct {
 func startKeyedPlatform(t *testing.T, ctx context.Context, policy v1alpha1.ConcurrencyPolicy) *keyedPlatform {
 	t.Helper()
 	kube, kubeconfig := testCluster(t)
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-lane-")
+	ns, tc := temporalNamespace(t, "kw-e2e-lane-")
 	p := &keyedPlatform{t: t, ctx: ctx, tc: tc}
 	p.fake = fakea2a.New(func(index int) []fakea2a.Stage {
 		done := fakea2a.Stage{State: string(kagent.StateCompleted), Text: "reviewed"}

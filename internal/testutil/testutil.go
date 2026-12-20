@@ -3,15 +3,22 @@ package testutil
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"go.temporal.io/api/operatorservice/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // Scale multiplies a test's timeout by KW_TEST_TIMEOUT_SCALE, a float that defaults to 1,
@@ -31,8 +38,11 @@ func Scale(d time.Duration) time.Duration {
 
 // Temporal dials Temporal and closes the client when the test ends. An empty HostPort comes
 // from TEMPORAL_ADDRESS, and an empty Namespace from TEMPORAL_NAMESPACE or else kworkflow.
-// With no address, it skips the test. The server gets Scale(30s) to answer the dial, where
-// the SDK gives it 5 s.
+// With no address, it skips the test. It registers the namespace only when DescribeNamespace
+// reports it missing (TestTemporalRegistersAMissingNamespace,
+// TestTemporalDoesNotRegisterAnExistingNamespace), and after a failed registration the next
+// call tries again (TestTemporalRetriesAFailedRegistration).
+// The server gets Scale(30s) to answer the dial, where the SDK gives it 5 s.
 func Temporal(t testing.TB, opts client.Options) client.Client {
 	t.Helper()
 	opts.HostPort = cmp.Or(opts.HostPort, os.Getenv("TEMPORAL_ADDRESS"))
@@ -46,7 +56,55 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 		t.Fatalf("dial temporal: %v", err)
 	}
 	t.Cleanup(c.Close)
+	if err := ensureNamespace(c, opts.HostPort, opts.Namespace); err != nil {
+		t.Fatalf("register namespace %s: %v", opts.Namespace, err)
+	}
 	return c
+}
+
+var (
+	registeredMu sync.Mutex
+	registered   = map[string]bool{}
+)
+
+func ensureNamespace(c client.Client, hostPort, ns string) error {
+	key := hostPort + "/" + ns
+	registeredMu.Lock()
+	defer registeredMu.Unlock()
+	if registered[key] {
+		return nil
+	}
+	if err := register(c, ns); err != nil {
+		return err
+	}
+	registered[key] = true
+	return nil
+}
+
+func register(c client.Client, ns string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), Scale(30*time.Second))
+	defer cancel()
+	_, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: ns})
+	if _, ok := errors.AsType[*serviceerror.NamespaceNotFound](err); !ok {
+		return err
+	}
+	_, err = c.WorkflowService().RegisterNamespace(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: ns, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)})
+	if _, ok := errors.AsType[*serviceerror.NamespaceAlreadyExists](err); err != nil && !ok {
+		return err
+	}
+	// The frontend caches the NotFound that DescribeNamespace saw. On the dev server the entry
+	// lasted 700 ms, and calls that name the namespace fail until it expires.
+	for {
+		_, err := c.OperatorService().ListSearchAttributes(ctx, &operatorservice.ListSearchAttributesRequest{Namespace: ns})
+		if _, ok := errors.AsType[*serviceerror.NamespaceNotFound](err); !ok {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("namespace not usable after registering it: %w", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Queue returns a task queue named after the test, with a random suffix.

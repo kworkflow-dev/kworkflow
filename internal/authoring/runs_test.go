@@ -60,7 +60,7 @@ const secret = "s3cret-token"
 // testListRuns runs real runs on Temporal and reads them through a direct-mode server whose
 // Temporal client is real. It skips without a server at TEMPORAL_ADDRESS.
 func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.ClientSession) {
-	tc := testutil.Temporal(t, temporalclient.Options{})
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)

@@ -39,7 +39,7 @@ import (
 func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	ns, stored := temporalNamespace(t, ctx, "kw-e2e-encryption-")
+	ns, stored := temporalNamespace(t, "kw-e2e-encryption-")
 
 	keys, key := t.TempDir(), make([]byte, 32)
 	rand.Read(key)

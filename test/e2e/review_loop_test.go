@@ -42,7 +42,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	kube, kubeconfig := testCluster(t)
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-review-loop-")
+	ns, tc := temporalNamespace(t, "kw-e2e-review-loop-")
 
 	src, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
 	if err != nil {

@@ -80,7 +80,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 
 	addr := freePort(t)
 	startProxy(t, envoy, dir, proxyCerts, addr, freePort(t), true)
-	ns, direct := temporalNamespace(t, ctx, "proxy")
+	ns, direct := temporalNamespace(t, "proxy")
 	tlsFor := func(cert *tls.Certificate) *tls.Config {
 		conf := &tls.Config{RootCAs: ca.pool, ServerName: proxyName}
 		if cert != nil {

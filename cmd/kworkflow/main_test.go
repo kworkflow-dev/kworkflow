@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -39,6 +40,10 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
+
+// testNamespace is this package's Temporal namespace. Its tests run workers on the product's
+// task queue, which a worker from another package would also poll in a shared namespace.
+var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-cmd")
 
 func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	reply := strings.Repeat("x", 1<<20)
@@ -391,7 +396,7 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	}))
 	t.Cleanup(hook.Close)
 
-	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	id := "notify-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -400,7 +405,7 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	_, keys := inboxkey.Files(t)
 	go func() {
 		stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker",
-			[]string{"--notify-webhook", hook.URL, "--inbox-url", "https://inbox.example/tasks", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
+			[]string{"--temporal-namespace", testNamespace, "--notify-webhook", hook.URL, "--inbox-url", "https://inbox.example/tasks", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -416,9 +421,9 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def}); err != nil {
 		t.Fatal(err)
 	}
-	// The worker polls the shared queue, so it can also post for a run another test left
-	// behind. Wait for this run's own post.
-	timeout := time.After(30 * time.Second)
+	// The worker polls the product's queue, so it can also post for a run another test in this
+	// package left behind. Wait for this run's own post.
+	timeout := time.After(testutil.Scale(30 * time.Second))
 	for {
 		select {
 		case body := <-posts:
@@ -459,7 +464,7 @@ func TestWorkerWithATokenNeedsAKubernetesConfig(t *testing.T) {
 // size of 3 keeps two, and two parked approvals, each a run and its human task, make four.
 // The SDK's default of 10000 would evict none of them.
 func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
-	tc := testutil.Temporal(t, client.Options{Namespace: "kworkflow"})
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	id := "sticky-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -473,13 +478,22 @@ func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
 	l.Close()
 	cmd := exec.Command(os.Args[0])
 	_, keys := inboxkey.Files(t)
-	cmd.Env = append(os.Environ(), "KW_TEST_MAIN_ARGS=worker --metrics-addr "+metricsAddr, "STICKY_CACHE_SIZE=3", "RESPONSE_KEYS_DIR="+keys)
+	cmd.Env = append(os.Environ(), "KW_TEST_MAIN_ARGS=worker --temporal-namespace "+testNamespace+" --metrics-addr "+metricsAddr,
+		"STICKY_CACHE_SIZE=3", "RESPONSE_KEYS_DIR="+keys)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
+		<-exited
 	})
 
 	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{{
@@ -492,14 +506,16 @@ func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if evictions := scrape("http://"+metricsAddr+"/metrics", "temporal_sticky_cache_forced_eviction_total"); evictions > 0 {
-			return
+	deadline := time.After(testutil.Scale(30 * time.Second))
+	for scrape("http://"+metricsAddr+"/metrics", "temporal_sticky_cache_forced_eviction_total") == 0 {
+		select {
+		case <-exited:
+			t.Fatalf("the worker exited (%v):\n%s", exitErr, output.String())
+		case <-deadline:
+			t.Fatal("the worker evicted no open workflow from a sticky cache of 3")
+		case <-time.After(500 * time.Millisecond):
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatal("the worker evicted no open workflow from a sticky cache of 3")
 }
 
 // scrape returns the sum of every sample of metric at url, or 0 when url doesn't answer.

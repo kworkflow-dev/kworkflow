@@ -154,7 +154,7 @@ func TestScheduleFiresThroughTheController(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	kube, kubeconfig := testCluster(t)
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-controller-")
+	ns, tc := temporalNamespace(t, "kw-e2e-controller-")
 	fake := fakea2a.New(func(int) []fakea2a.Stage {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "summary"}}
 	})

@@ -42,7 +42,7 @@ func TestUpgradeWithInFlightRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-upgrade-")
+	ns, tc := temporalNamespace(t, "kw-e2e-upgrade-")
 	// Before the namespace goes, and also when a nondeterministic run never finishes.
 	t.Cleanup(func() { noFailedWorkflowTasks(t, tc, ns) })
 

@@ -355,6 +355,38 @@ type WorkflowSpec struct {
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
+	// Conversation says who may send a run messages, which its next agent step receives in
+	// its data.
+	// +optional
+	Conversation *Conversation `json:"conversation,omitempty"`
+}
+
+// Conversation configures the messages people send to a run.
+type Conversation struct {
+	// AllowedSenders says who may send a run a message. When it is unset, the run's
+	// initiator and the users and groups of every humanPolicy a step uses may.
+	// +optional
+	AllowedSenders *Senders `json:"allowedSenders,omitempty"`
+}
+
+// Senders are the people who may send a run a message. A person may send when any field names them.
+type Senders struct {
+	// Starter lets the run's initiator send, matched by their account in the initiator's
+	// system as separationOfDuties matches it.
+	// +optional
+	Starter bool `json:"starter,omitempty"`
+	// Policies names humanPolicies whose users and groups may send.
+	// +listType=set
+	// +optional
+	Policies []string `json:"policies,omitempty"`
+	// Users who may send.
+	// +listType=set
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// Groups whose members may send.
+	// +listType=set
+	// +optional
+	Groups []string `json:"groups,omitempty"`
 }
 
 // AllSteps returns the steps, then each stage as a step, sorted by name.

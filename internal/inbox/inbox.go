@@ -185,6 +185,9 @@ type Inbox struct {
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
+	// Impersonation, when set, lets a caller send a run a message as someone else. When it is
+	// nil, a request that names someone else is refused (TestImpersonationIsRefusedWithoutAChecker).
+	Impersonation impersonation
 	// DataConverter decodes task memos from the list. It should be the Temporal client's:
 	// with any other, an encrypted memo fails to decode here and each such task costs a
 	// DescribeWorkflow call instead. Nil means Temporal's default.
@@ -210,6 +213,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tasks/respond", b.authed(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.authed(b.getRun))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.authed(b.sendMessage))
 }
 
 // OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.

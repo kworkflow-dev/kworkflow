@@ -348,6 +348,7 @@ type runner struct {
 	top         *scope
 	at          string
 	transitions []Transition
+	messages    queue
 	waits
 }
 
@@ -396,6 +397,9 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	top := &scope{steps: map[string]StepResult{}}
 	r.top = top
 	if err := r.setStatusQuery(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.setMessageUpdate(ctx); err != nil {
 		return nil, err
 	}
 	defer r.unsubscribeAll(ctx)
@@ -551,7 +555,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Step:              step.Name,
 		Agent:             step.Agent.Agent,
 		Message:           rendered.Message,
-		Data:              rendered.Data,
+		Data:              r.takeMessages(rendered.Data),
 		Policy:            step.Agent.Policy,
 		Initiator:         r.in.Initiator,
 		InitiatorSystem:   r.in.InitiatorSystem,

@@ -260,8 +260,8 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 ## The inbox
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
-`POST /v1/tasks/respond`, `GET /v1/runs` and `GET /v1/runs/{namespace}/{id}` each require an
-identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`). Test:
+`POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and
+`POST /v1/runs/{namespace}/{id}/messages` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`). Test:
 `TestRoutesRequireAuthExceptThePage`.
 `Inbox.identify` tries two sources in order:
 
@@ -314,6 +314,87 @@ responder whose username or any account matches the initiator, in any case. Test
 The policy comes from the Workflow's `humanPolicies`, or, for an authoring approval, from the
 authoring server's `--approvers`, which never sets `excludeInitiator`
 (`internal/authoring/approval.go:ParseApprovers`).
+
+### Who may send a run a message
+
+`POST /v1/runs/{namespace}/{id}/messages` takes `{"text": "...", "id": "..."}` and queues the
+text for the run's next agent step (`internal/inbox/messages.go:Inbox.sendMessage`). See
+[messages to a run](runtime.md#messages-to-a-run) for what the agent receives. The checks
+run in this order. Test: `TestSendMessage`.
+
+1. **The sender.** The inbox takes the sender from authentication. The body can't name one.
+2. **Size.** Text over 4 KiB gets 413.
+3. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
+   and repeated `Impersonate-Group` headers, as `kubectl --as` does. The inbox asks a
+   SubjectAccessReview whether the caller may `impersonate` `users` by that name, and
+   `groups` by each name. It refuses with 403 when any answer is no, and when the server
+   has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
+   `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
+   `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
+   impersonated person, and the message records the caller as `via`. Impersonation works
+   on this route only. `POST /v1/tasks/respond` ignores the headers.
+4. **Namespace read.** A person who may not read the run's namespace, by the rule `GET
+   /v1/runs` applies, gets 404, as does a run that doesn't exist. A closed run gets 409.
+5. **Who may send.** The run decides, in the update's validator, from the definition it
+   started with, never the live Workflow (`internal/engine/messages.go:runner.maySend`).
+   `spec.conversation.allowedSenders` lists the starter, policies, users and groups.
+   Without it, the run's initiator and the users and groups of every policy a step uses may
+   send. The starter matches as `excludeInitiator` matches the initiator, by the sender's
+   account in the initiator's system (`internal/engine/humantask.go:isInitiator`). Anyone
+   else gets 403. Test: `TestAllowedSendersFollowTheRunsDefinition`.
+
+The update ID is a hash of the caller, the sender, and the client's `id`, or the text when
+there is no `id`. Temporal applies an update ID once per run, so a retry is delivered once,
+and so is the same text sent twice without an `id`. Test: `TestSendMessage`.
+
+A bridge such as a Slack bridge signs in to the inbox as itself, with a static token whose
+user is its ServiceAccount's name, such as `system:serviceaccount:kworkflow:slack-bridge`.
+The inbox doesn't take a ServiceAccount token itself. Grant the bridge `impersonate` only on
+the users and groups it may speak for, by name:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: slack-bridge-impersonator
+rules:
+  - apiGroups: [""]
+    resources: [users]
+    verbs: [impersonate]
+    resourceNames: [alice@example.com, bob@example.com]
+  - apiGroups: [""]
+    resources: [groups]
+    verbs: [impersonate]
+    resourceNames: [oidc:payments]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: slack-bridge-impersonator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: slack-bridge-impersonator
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: system:serviceaccount:kworkflow:slack-bridge
+```
+
+The API server applies the same grant to the bridge's own requests to it, so a bridge that
+also holds a token for the API server can act there as these people too. Give it no such
+token, or a ServiceAccount that mounts none.
+
+An impersonated person has no accounts in other systems, so `starter` matches them only
+when the run's initiator has no system. A run that GitHub or a Kubernetes token started
+can't take its starter's messages through a bridge.
+
+| Threat | Effect | Control |
+|---|---|---|
+| The bridge's inbox token leaks | The holder sends messages as anyone the bridge may impersonate, to the runs those people may read and whose senders include them | `resourceNames` on the grant. Without them the holder could send as anyone. Messages can't answer gates, which ignore the headers. Rotate the token in the tokens file |
+| A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
+| A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed. The run still checks the named sender against `allowedSenders`. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
+| A sender floods a run | The run's history grows | 4 KiB per message. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
 
 ### Who sees run data
 

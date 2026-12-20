@@ -100,6 +100,22 @@ _Appears in:_
 | `replace` | ConcurrencyReplace cancels the running run and starts the event's run once it has<br />closed.<br /> |
 
 
+#### Conversation
+
+
+
+Conversation configures the messages people send to a run.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
+
+
 #### Correlation
 
 
@@ -594,6 +610,25 @@ _Appears in:_
 | `keys` _string array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
 
 
+#### Senders
+
+
+
+Senders are the people who may send a run a message. A person may send when any field names them.
+
+
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `starter` _boolean_ | Starter lets the run's initiator send, matched by their account in the initiator's<br />system as separationOfDuties matches it. |  | Optional: \{\} <br /> |
+| `policies` _string array_ | Policies names humanPolicies whose users and groups may send. |  | Optional: \{\} <br /> |
+| `users` _string array_ | Users who may send. |  | Optional: \{\} <br /> |
+| `groups` _string array_ | Groups whose members may send. |  | Optional: \{\} <br /> |
+
+
 #### SeparationOfDuties
 
 _Underlying type:_ _string_
@@ -854,6 +889,7 @@ _Appears in:_
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
+| `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
 
 
 #### WorkflowStatus

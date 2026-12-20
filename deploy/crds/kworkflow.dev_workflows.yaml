@@ -49,6 +49,43 @@ spec:
               WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
               as a graph from start.
             properties:
+              conversation:
+                description: |-
+                  Conversation says who may send a run messages, which its next agent step receives in
+                  its data.
+                properties:
+                  allowedSenders:
+                    description: |-
+                      AllowedSenders says who may send a run a message. When it is unset, the run's
+                      initiator and the users and groups of every humanPolicy a step uses may.
+                    properties:
+                      groups:
+                        description: Groups whose members may send.
+                        items:
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: set
+                      policies:
+                        description: Policies names humanPolicies whose users and
+                          groups may send.
+                        items:
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: set
+                      starter:
+                        description: |-
+                          Starter lets the run's initiator send, when a system such as GitHub or Kubernetes
+                          verified them. It matches the sender's account in that system exactly, ignoring case
+                          only for GitHub. An initiator named only in the event's body never matches.
+                        type: boolean
+                      users:
+                        description: Users who may send.
+                        items:
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: set
+                    type: object
+                type: object
               humanPolicies:
                 additionalProperties:
                   description: HumanPolicy says who may answer a human task and what

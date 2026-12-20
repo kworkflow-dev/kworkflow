@@ -123,6 +123,8 @@ const (
 	ErrIneligible      = "Ineligible"
 	ErrAlreadyDecided  = "AlreadyDecided"
 	ErrInvalidResponse = "InvalidResponse"
+	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
+	ErrNoMoreMessages = "NoMoreMessages"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"

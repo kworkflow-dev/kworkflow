@@ -208,3 +208,44 @@ func TestAccessAsksTheAuthorizer(t *testing.T) {
 		assert.Equal(c, map[string]bool{"team-a": false, "team-b": true}, readable(c, Identity{User: "bob@example.com", Groups: []string{"oidc:team-b"}}))
 	}, 10*time.Second, 100*time.Millisecond)
 }
+
+// A bridge may impersonate only the users and groups its ClusterRole names in
+// resourceNames, as docs/auth.md tells an operator to grant it.
+func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = env.Stop() })
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
+		Name: "slack-bridge-impersonator",
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
+			{APIGroups: []string{""}, Resources: []string{"groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
+		},
+	}))
+	bridge := "kworkflow:slack-bridge"
+	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{
+		Name:     "slack-bridge-impersonator",
+		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
+		Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}},
+	}))
+	i := Impersonators{Kube: kube}
+	may := func(c *assert.CollectT, caller, user string, groups ...string) bool {
+		ok, err := i.mayImpersonate(ctx, Identity{User: caller}, user, groups)
+		assert.NoError(c, err)
+		return ok
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.True(c, may(c, bridge, "alice@example.com"))
+		assert.True(c, may(c, bridge, "alice@example.com", "oidc:eng"))
+		assert.False(c, may(c, bridge, "bob@example.com"))
+		assert.False(c, may(c, bridge, "alice@example.com", "oidc:eng", "system:masters"))
+		assert.False(c, may(c, "system:serviceaccount:kw:other", "alice@example.com"))
+	}, 10*time.Second, 100*time.Millisecond)
+}

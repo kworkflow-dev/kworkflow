@@ -45,22 +45,35 @@ func canRespond(in TaskInput, r Response) error {
 // case. A task with no system was opened before systems were recorded, and it refuses a
 // user whose username or any account matches the initiator in any case.
 func InitiatorRefusal(initiator, system, user string, accounts map[string]string) string {
-	const refused = "the run's initiator may not respond"
-	if system == "" {
-		names := append(slices.Collect(maps.Values(accounts)), user)
-		if initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) }) {
-			return refused
-		}
-		return ""
-	}
-	account := accounts[system]
 	switch {
-	case account == "":
+	case isInitiator(initiator, system, user, accounts):
+		return "the run's initiator may not respond"
+	case system != "" && accounts[system] == "":
 		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't cause this run", system, user)
-	case account == initiator, system == SystemGitHub && strings.EqualFold(account, initiator):
-		return refused
 	}
 	return ""
+}
+
+// isInitiator says whether user, with accounts in other systems, is the run's initiator:
+// by their account in system, or with no system, by their username or any account, in any
+// case. GitHub logins ignore case.
+func isInitiator(initiator, system, user string, accounts map[string]string) bool {
+	if initiator == "" {
+		return false
+	}
+	if system == "" {
+		names := append(slices.Collect(maps.Values(accounts)), user)
+		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+	}
+	return verifiedInitiator(initiator, system, accounts)
+}
+
+// verifiedInitiator says whether the account in system is the run's initiator, a name
+// that system verified. With no system, the initiator's name came from the event, so
+// nothing matches it. GitHub logins ignore case.
+func verifiedInitiator(initiator, system string, accounts map[string]string) bool {
+	account := accounts[system]
+	return system != "" && account != "" && (account == initiator || system == SystemGitHub && strings.EqualFold(account, initiator))
 }
 
 // initiatorUnmapped says the inbox can't tell whether a responder is the run's initiator.

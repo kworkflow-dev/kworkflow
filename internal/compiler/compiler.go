@@ -53,6 +53,11 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		}
 		policies[name] = pol
 	}
+	if c := wf.Spec.Conversation; c != nil && c.AllowedSenders != nil {
+		var err error
+		def.Senders, err = lowerSenders(c.AllowedSenders, policies)
+		errs = append(errs, err)
+	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
@@ -313,6 +318,22 @@ func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
 	return pol, nil
 }
 
+func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Senders, error) {
+	if !s.Starter && len(s.Policies) == 0 && len(s.Users) == 0 && len(s.Groups) == 0 {
+		return nil, errors.New("conversation.allowedSenders: name at least one sender, or leave it out for the default")
+	}
+	out := &ir.Senders{Starter: s.Starter, Users: slices.Clone(s.Users), Groups: slices.Clone(s.Groups)}
+	var errs []error
+	for _, name := range s.Policies {
+		pol, ok := policies[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("conversation.allowedSenders: unknown policy %q", name))
+		}
+		out.Users, out.Groups = append(out.Users, pol.Users...), append(out.Groups, pol.Groups...)
+	}
+	return out, errors.Join(errs...)
+}
+
 // lowerer lowers steps and checks that each step name is used once in the workflow, which
 // the CRD checks only within one list.
 type lowerer struct {
@@ -515,6 +536,9 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 		errs = append(errs, fmt.Errorf("message: %w", err))
 	}
 	for k, v := range a.Data {
+		if k == ir.MessagesKey || k == ir.DroppedMessagesKey {
+			errs = append(errs, fmt.Errorf("data.%s: the engine sets this key to the messages people sent the run", k))
+		}
 		if err := expr.CheckTemplate(v, scope); err != nil {
 			errs = append(errs, fmt.Errorf("data.%s: %w", k, err))
 		}

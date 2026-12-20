@@ -37,7 +37,8 @@ import (
 // gateway. Signed GitHub deliveries start each run and report its CI workflow. A failed or
 // timed-out CI run, review changes and a rejection in the inbox each send the run back to
 // implement, which continues one kagent session. Implement's visit cap, an unreadable review
-// and any other CI conclusion each route to stuck. It runs in a Temporal namespace of its own.
+// and any other CI conclusion each route to stuck. A message sent to the run in the inbox
+// reaches implement's next visit. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -310,6 +311,29 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		feedback := "CI run " + runURL(sha(4, 1)) + " concluded timed_out on " + sha(4, 1) + "."
 		if implement := opens("Fix issue 4 "); len(implement) < 2 || !strings.Contains(implement[1]["parts"].([]map[string]any)[0]["text"].(string), feedback) {
 			t.Errorf("implement's second visit didn't send the feedback %q", feedback)
+		}
+	})
+
+	t.Run("a message sent while the run waits in ci reaches implement's next visit", func(t *testing.T) {
+		const message = "use the existing helper in pkg/foo"
+		run := labelled(t, 5)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Stage == "ci"
+		})
+		if status, body := alice.Message(run.GetID(), message); status != http.StatusAccepted {
+			t.Fatalf("send a message: %d %s, want 202", status, body)
+		}
+		ci(t, "YOUR-CI-WORKFLOW", sha(5, 1), "completed", "failure")
+		waitFor(t, time.Minute, "implement's second visit", func() bool { return len(opens("Fix issue 5 ")) == 2 })
+		implement := opens("Fix issue 5 ")
+		text := func(i int) string { return implement[i]["parts"].([]map[string]any)[0]["text"].(string) }
+		if strings.Contains(text(0), message) {
+			t.Errorf("implement's first visit, before the message, sent %q", text(0))
+		}
+		if !strings.Contains(text(1), `"from": "alice"`) || !strings.Contains(text(1), `"text": "`+message+`"`) {
+			t.Errorf("implement's second visit sent %q, want alice's message in its data", text(1))
 		}
 	})
 

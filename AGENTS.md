@@ -152,6 +152,21 @@ describes.
 `hack/coverage.sh` prints coverage per package and fails when the total drops below the
 floor CI sets in `COVERAGE_FLOOR`. Add tests rather than lowering the floor.
 
+A test that runs a worker on the product's task queue, or on another queue with a fixed
+name, uses its package's own Temporal namespace, such as `kworkflow-test-cmd`.
+`testutil.Temporal` registers a namespace the dev server lacks, so you don't need to create
+it.
+
+**Load flakes.** A test that fails under load and passes when rerun is a bug. Don't rerun
+it until it passes and move on. Record the failure in
+[#39](https://github.com/kworkflow-dev/kworkflow/issues/39) with the CI run or command and
+the failing line. Classify it: a missing retry on a transient error, shared work or shared
+fate between callers, a test timing assumption, test isolation, or an upstream bug.
+Reproduce it with `stress` or `-count` at low `GOMAXPROCS` when that's cheap, and say when
+you couldn't. Fix the cause: wait on a signal, not a sleep, take timeouts from
+`testutil.Scale`, and give the test its own task queue or namespace. Never widen a bound
+that is a product promise. Shrink the test's work instead, or fix the product.
+
 Check that `go.mod` is tidy, run the chart's unit tests, and render every Mermaid diagram.
 The Helm tests need the helm-unittest plugin (see [CONTRIBUTING.md](CONTRIBUTING.md) for
 macOS), and the diagram check needs Chrome:

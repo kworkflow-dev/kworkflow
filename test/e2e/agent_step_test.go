@@ -36,7 +36,7 @@ import (
 func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-agent-step-")
+	ns, tc := temporalNamespace(t, "kw-e2e-agent-step-")
 
 	completed := func(text string) fakea2a.Stage {
 		return fakea2a.Stage{State: string(kagent.StateCompleted), Text: text}

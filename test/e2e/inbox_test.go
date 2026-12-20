@@ -77,3 +77,12 @@ func (c inboxClient) Run(id string) (inbox.RunDetail, int) {
 	}
 	return v, status
 }
+
+// Message sends text to the run with workflow ID id.
+func (c inboxClient) Message(id, text string) (int, string) {
+	c.t.Helper()
+	data, _ := json.Marshal(map[string]string{"text": text})
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/messages", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return do(c.t, req)
+}

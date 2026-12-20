@@ -910,6 +910,11 @@ its history has no command for it. A current worker that later replays that clos
 a query makes it do, fails the task as nondeterministic. The run's result is unchanged, and
 the lane finds the close at its next check.
 
+**Messages and rollback.** A worker older than run messages has no handler for the
+`message` update, so it can't replay a run that accepted one. A rollback to such a worker
+fails each workflow task of those runs as nondeterministic. They wait that way until a
+current worker returns. Runs that took no message replay on either worker.
+
 **Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
 kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
 install:

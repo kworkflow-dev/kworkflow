@@ -622,7 +622,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience}}
 	gw.Routes(mux)
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
-	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger}
+	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: inbox.Impersonators{Kube: kube}}
 	if f.tokensFile != "" {
 		if ib.Tokens, err = inbox.WatchTokens(ctx, f.tokensFile, logger); err != nil {
 			return err

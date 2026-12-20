@@ -38,6 +38,16 @@ type Definition struct {
 	// are sorted by name.
 	Start  string  `json:",omitempty"`
 	Stages []Stage `json:",omitempty"`
+	// Senders says who may send the run a message. Nil means the run's initiator and every
+	// step policy's users and groups.
+	Senders *Senders `json:",omitempty"`
+}
+
+// Senders are who may send a run a message. Starter is the run's initiator.
+type Senders struct {
+	Starter bool     `json:",omitempty"`
+	Users   []string `json:",omitempty"`
+	Groups  []string `json:",omitempty"`
 }
 
 // AllSteps returns the steps, then each stage's step.
@@ -257,3 +267,10 @@ func (s Schedule) Key() string {
 	}
 	return ids.Short(s.Cron + "\x00" + s.TimeZone)
 }
+
+// The data keys an agent step receives the run's waiting messages under. The compiler
+// refuses a step that sets either (TestCompileErrors).
+const (
+	MessagesKey        = "messages"
+	DroppedMessagesKey = "droppedMessages"
+)

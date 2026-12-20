@@ -30,7 +30,7 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	kube, kubeconfig := testCluster(t)
-	ns, tc := temporalNamespace(t, ctx, "kw-e2e-initiator-")
+	ns, tc := temporalNamespace(t, "kw-e2e-initiator-")
 
 	const name, sharedToken = "review", "e2e-shared-token"
 	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: testNS, Name: name} }

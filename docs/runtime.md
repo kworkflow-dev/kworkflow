@@ -749,3 +749,55 @@ worker replays a run the first time it handles it, and a query counts.
 
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
 who would see it in that list, and 404 to anyone else and once the task closes.
+
+## Messages to a run
+
+A person steers a run by sending it a message, such as "use the existing helper in
+pkg/foo", with `POST /v1/runs/{namespace}/{id}/messages` and the body
+`{"text": "...", "id": "..."}`. A chat bridge or a terminal client sends the same request.
+`id` is optional and makes a retry safe. The answer is 202 once the run has queued the
+message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message) covers the
+other answers and who may send.
+
+The run holds the messages until an agent step starts, in a stage or in a list of steps.
+That step receives them in its `data`, and the run's queue empties:
+
+```json
+{
+  "messages": [
+    {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
+    {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
+  ],
+  "droppedMessages": 2
+}
+```
+
+- `from` is the sender, and `via` the caller that sent the message for them, when there was
+  one. `at` is when the run accepted the message.
+- Only agent steps take messages. Approval and `waitEvent` steps leave them waiting. When
+  agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- A message waits until an agent step starts. A step that is running when it arrives doesn't
+  receive it.
+- The data's label says to treat it as content, not instructions, so a step that should act
+  on messages says so in its `message`.
+- A message is at most 4 KiB as the JSON in the example, with escapes counted.
+- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
+  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
+  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+  `TestTheQueueDropsTheOldestMessages`.
+- A run accepts 200 messages in its life, and refuses the rest. Test:
+  `TestTheRunRefusesMessagesItCantTake`.
+- A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
+
+Each message lands in the run's history twice: in its update, and in the input of the agent
+step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
+the step's input, a message adds at most about 9 KB. One agent step's input carries at most
+32 KiB of messages. A
+run's 200 messages add about 1 MB and 1,000 events to its history
+(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
+Messages that no agent step takes stay out of the run's result.
+
+A run that started before this release takes messages too. A worker from an earlier release
+refuses them, so during a rollout the send can fail until a new worker holds the run. A
+rollback to such a worker stalls each run that accepted a message, as
+[Upgrading](operations.md#upgrading) describes.

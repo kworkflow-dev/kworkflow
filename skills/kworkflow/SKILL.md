@@ -355,13 +355,18 @@ Each rule prevents a failure that the schema alone does not catch.
     authoring tools require it, and it keeps `kubectl get` output readable.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
     new session for each attempt after `AgentFailed`, `SessionLost`, `SessionLocked`,
-    `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused` or `StepTimedOut`. A
+    `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused`, `OutputTooLarge` or
+    `StepTimedOut`. A
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored.
-13. **Keep replies small.** Step outputs stay in Temporal's history, which warns at
-    512 KB per payload and fails at 2 MB. Ask for a summary, not a dump.
+13. **Keep replies small.** Step outputs stay in Temporal's history. Without external
+    storage, a reply over 256 KiB fails its step with `OutputTooLarge`. The run's result
+    holds every step's latest output, and a result over 1.5 MiB fails the run with
+    `ResultTooLarge`. Ask
+    for a summary, not a dump. Put large artifacts, such as diffs or logs, in storage and
+    reply with a link.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision
@@ -824,7 +829,8 @@ spec:
   waits included. When it expires, everything inside is cancelled and the step fails with
   `StepTimedOut`.
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
-  outputs, and Temporal fails a payload over 2 MB, so 200 replies of 10 KB reach the limit.
+  outputs, so without external storage, 200 replies of 8 KB fail the run with
+  `ResultTooLarge`.
 
 ## Loops
 
@@ -982,9 +988,9 @@ spec:
   the rejection. Test the stages in the order the loop runs them, as `feedback` does above.
 - **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
   earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
-- **Keep replies short.** The run's result holds each stage's latest output. A result over
-  Temporal's 2 MB payload limit never finishes, and copying a reply into a later message
-  adds a copy to the history on every visit.
+- **Keep replies short.** The run's result holds each stage's latest output. Without
+  external storage, a result over 1.5 MiB fails the run with `ResultTooLarge`, and copying
+  a reply into a later message adds a copy to the history on every visit.
 - **A `forEach` stage compiles only alone.** The compiler budgets 8,000 history events. A
   `forEach` stage uses all of them, so it must be the workflow's one stage, with one step
   and `maxVisits: 1`.
@@ -1389,7 +1395,10 @@ in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
-initiator.
+initiator. `OutputTooLarge` means the agent replied with more than 256 KiB, and
+`ResultTooLarge` means the run's outputs together came to more than 1.5 MiB. Ask the agent
+for a shorter reply that links to anything large, or tell the person who runs the worker
+to turn on external storage.
 
 ### Tools
 

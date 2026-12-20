@@ -86,7 +86,18 @@ const (
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
 	// when the inbox can't tell whether a responder is that initiator.
 	ErrInitiatorUnmapped = "InitiatorUnmapped"
+	// ErrOutputTooLarge fails a step whose agent replied with more than MaxReplyBytes.
+	ErrOutputTooLarge = "OutputTooLarge"
+	// ErrResultTooLarge fails a run whose result would exceed maxResultBytes.
+	ErrResultTooLarge = "ResultTooLarge"
 )
+
+// MaxReplyBytes is the longest agent reply a step keeps when payloads stay in history.
+const MaxReplyBytes = 256 << 10
+
+// shortcut: Temporal's default 2 MiB blob limit less room for codecs. The SDK reads the
+// namespace's limit but doesn't expose it; read it here once it does.
+const maxResultBytes = 1536 << 10
 
 const ErrOpeningRefused = "OpeningRefused"
 
@@ -104,6 +115,7 @@ var failures = map[string]struct {
 	ErrTaskEnded:      {retry: true},
 	ErrRequestChanged: {retry: true},
 	ErrOpeningRefused: {retry: true},
+	ErrOutputTooLarge: {retry: true},
 	ErrTimedOut:       {retry: true, status: "timed_out"},
 	ErrHumanDeadline:  {status: "timed_out"},
 	ErrRejected:       {status: "rejected"},

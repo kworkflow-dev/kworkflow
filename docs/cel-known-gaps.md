@@ -23,7 +23,9 @@ cancel also arrives through a workflow task, so only `temporal workflow terminat
 run. The same may happen on main through SideEffect; nobody has checked.
 
 Likely fix: cap the size of a rendered result below the blob limit and fail with
-`ExpressionError`, or move large results to external storage before recording them.
+`ExpressionError`, or move large results to external storage before recording them. The
+size checks from [#77](https://github.com/kworkflow-dev/kworkflow/issues/77) cover agent
+replies and the run's result, not a rendered value, which is recorded before them.
 
 ### Expression size is uncapped and compile time is not charged
 

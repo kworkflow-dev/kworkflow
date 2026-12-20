@@ -459,10 +459,11 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 
 	httpClient := &http.Client{Timeout: 2 * time.Minute, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	activities := &engine.Activities{
-		Kagent:    &kagent.Client{BaseURL: f.kagentURL, UserID: f.userID, HTTP: httpClient},
-		Temporal:  tc,
-		NotifyURL: f.notifyURL,
-		InboxURL:  f.inboxURL,
+		Kagent:          &kagent.Client{BaseURL: f.kagentURL, UserID: f.userID, HTTP: httpClient},
+		Temporal:        tc,
+		NotifyURL:       f.notifyURL,
+		InboxURL:        f.inboxURL,
+		ExternalStorage: f.bucket != "",
 	}
 	var kube ctrlclient.Client
 	if f.tokenFile != "" || f.invoker != "" || f.authoringNamespace != "" {

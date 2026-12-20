@@ -43,6 +43,10 @@ type Activities struct {
 	NotifyURL string
 	// InboxURL is linked from notifications.
 	InboxURL string
+	// ExternalStorage is set when payloads over a threshold go to a bucket instead of
+	// history. Without it, a reply over MaxReplyBytes fails its step with OutputTooLarge,
+	// and a result over maxResultBytes fails its run with ResultTooLarge.
+	ExternalStorage bool
 
 	lanes laneGates
 }
@@ -247,6 +251,8 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 		return nil, err
 	case snap.Outcome == OutcomeEnded:
 		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
+	case snap.Outcome == OutcomeCompleted && !a.ExternalStorage && len(snap.Text) > MaxReplyBytes:
+		return nil, finalError(ErrOutputTooLarge, "the agent replied with %d bytes, more than the %d a step keeps", len(snap.Text), MaxReplyBytes)
 	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:
 		return &snap, nil
 	}

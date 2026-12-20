@@ -1691,9 +1691,21 @@ setting. See [Tenancy](tenancy.md#what-kagent-does-and-does-not-do).
 ## Large payloads
 
 By default every step output, decision and input is a payload in Temporal history, and
-Temporal fails a payload over 2 MB. External storage moves each payload at or over a
-threshold to an S3 bucket and leaves a reference of about 500 bytes in history. That covers
-long agent replies, large events and task memos. It uses Temporal's
+Temporal fails a payload over 2 MB. Without external storage, the worker keeps a run under
+that limit:
+
+- An agent reply over 256 KiB fails its step with `OutputTooLarge`. `retry.maxAttempts`
+  retries it, because the agent may reply with less the next time, and `onFailure:
+  continue` in a `forEach` or `parallel` lets the run go on.
+- The run's result holds every step's latest output. A run whose result would be over
+  1.5 MiB fails with `ResultTooLarge` instead of completing.
+
+The result holds an agent reply once, as `text`. Expressions still read
+`steps.<name>.output.data`, which the worker parses from the text.
+
+External storage moves each payload at or over a threshold to an S3 bucket and leaves a
+reference of about 500 bytes in history, and it turns off both limits. That covers long
+agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with
 the SDK's S3 driver, which Temporal calls Public Preview.
 

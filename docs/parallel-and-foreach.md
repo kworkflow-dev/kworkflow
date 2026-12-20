@@ -250,9 +250,10 @@ warning. The first cap, 256, reached 9,800 to 10,280 events. A
 body with an agent retry or more steps costs more per item.
 
 For agents with long replies, payload size limits the fan-out first. Temporal fails a
-payload over 2 MB. The run's `RunResult` carries every item's outputs, so 200 replies of
-10 KB reach that limit. [External storage](operations.md#large-payloads) moves large
-payloads out of history. Without it, keep agent replies short in a large `forEach`.
+payload over 2 MB. The run's `RunResult` carries every item's outputs, so without
+[external storage](operations.md#large-payloads), 200 replies of 8 KB fail the run with
+`ResultTooLarge`. External storage moves large payloads out of history. Without it, keep
+agent replies short in a large `forEach`.
 
 Temporal also limits one execution to 2,000 pending activities, child workflows, signals
 and cancellation requests. A run has at most 50 children in flight, and at most 200

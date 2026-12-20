@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,10 @@ import (
 // Register adds every workflow and activity to a worker. Human tasks accept responses
 // signed with any of keys.
 func Register(w Registry, a *Activities, keys ResponseKeys) {
-	w.RegisterWorkflowWithOptions(WorkflowRun, workflow.RegisterOptions{Name: RunWorkflowName})
+	external := a != nil && a.ExternalStorage
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in RunInput) (*RunResult, error) {
+		return WorkflowRun(ctx, in, external)
+	}, workflow.RegisterOptions{Name: RunWorkflowName})
 	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
 		return humanTask(ctx, in, keys)
@@ -302,9 +306,10 @@ func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[stri
 // RunClosedSignal carries the workflow ID of a run that closed to its lane.
 const RunClosedSignal = "run-closed"
 
-// WorkflowRun interprets a compiled definition.
-func WorkflowRun(ctx workflow.Context, in RunInput) (*RunResult, error) {
-	result, err := interpret(ctx, in)
+// WorkflowRun interprets a compiled definition. externalStorage lifts the cap on its
+// result's size.
+func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
+	result, err := interpret(ctx, in, externalStorage)
 	status := "completed"
 	switch {
 	case temporal.IsCanceledError(err):
@@ -370,7 +375,7 @@ type scope struct {
 	visit int
 }
 
-func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
+func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
 	def := in.Definition
 	graph := len(def.Stages) > 0
 	want := ir.Version
@@ -423,7 +428,40 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 		}
 		result.Output = out.Values
 	}
+	dropReplyData(def, top.steps)
+	if !externalStorage {
+		if b, _ := json.Marshal(result); len(b) > maxResultBytes {
+			return nil, finalError(ErrResultTooLarge, "the run's result is %d bytes, more than the %d a run keeps", len(b), maxResultBytes)
+		}
+	}
 	return result, nil
+}
+
+// dropReplyData removes each agent step's data, which jsonData parses from its text, from
+// the run's result, forEach items included.
+func dropReplyData(def ir.Definition, steps map[string]StepResult) {
+	all := slices.Clone(def.Steps)
+	for _, st := range def.Stages {
+		all = append(all, st.Step)
+	}
+	agents := map[string]bool{}
+	for s := range ir.Leaves(all) {
+		agents[s.Name] = s.Kind == ir.KindAgent
+	}
+	for name, sr := range steps {
+		if agents[name] {
+			delete(sr.Output, "data")
+		}
+		items, _ := sr.Output["items"].([]any)
+		for _, it := range items {
+			inner, _ := it.(map[string]any)["steps"].(map[string]any)
+			for n, v := range inner {
+				if out, _ := v.(map[string]any)["output"].(map[string]any); agents[n] {
+					delete(out, "data")
+				}
+			}
+		}
+	}
 }
 
 // runSteps runs steps in order and stops at the first that fails, recording how it ended.

@@ -217,7 +217,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	// Its own queue, so a worker sharing the server never takes these tasks.
 	queue := "external-storage-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}

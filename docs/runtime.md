@@ -511,8 +511,9 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   With `continue`, the rest finish, and the failed ones read `failed`.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.
-- The run's result holds every item's outputs, so 200 agent replies of 10 KB reach
-  Temporal's 2 MB payload limit. In a large `forEach`, turn on
+- The run's result holds every item's outputs. Without external storage, a result over
+  1.5 MiB fails the run with `ResultTooLarge`, so 200 agent replies of 8 KB are too many.
+  In a large `forEach`, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`

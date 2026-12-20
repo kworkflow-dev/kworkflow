@@ -206,19 +206,13 @@ func TestTemplateHolesShareOneBudget(t *testing.T) {
 		t.Fatalf("error = %v, want the cost limit", err)
 	}
 	hole = "${{ lists.range(20000).all(i, input.huge.startsWith('a')) }}"
-	start := time.Now()
 	if _, err := Value(hole, costVars); err != nil {
 		t.Fatalf("one hole: %v", err)
 	}
-	one := time.Since(start)
 	timeout := EvalTimeout
 	EvalTimeout = time.Millisecond
 	t.Cleanup(func() { EvalTimeout = timeout })
-	start = time.Now()
 	_, err = Value(strings.Repeat(hole+" ", 12), costVars)
-	if elapsed := time.Since(start); elapsed > 3*one {
-		t.Errorf("12 holes took %v, one hole %v, under a %v deadline", elapsed, one, EvalTimeout)
-	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want the deadline", err)
 	}

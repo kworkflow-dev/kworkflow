@@ -37,8 +37,10 @@ func Scale(d time.Duration) time.Duration {
 
 // Temporal dials Temporal and closes the client when the test ends. An empty HostPort comes
 // from TEMPORAL_ADDRESS, and an empty Namespace from TEMPORAL_NAMESPACE or else kworkflow.
-// With no address, it skips the test. It registers the namespace when the server lacks it
-// (TestTemporalRegistersAMissingNamespace).
+// With no address, it skips the test. It registers the namespace only when DescribeNamespace
+// reports it missing (TestTemporalRegistersAMissingNamespace,
+// TestTemporalDoesNotRegisterAnExistingNamespace), and after a failed registration the next
+// call tries again (TestTemporalRetriesAFailedRegistration).
 // The server gets Scale(30s) to answer the dial, where the SDK gives it 5 s.
 func Temporal(t testing.TB, opts client.Options) client.Client {
 	t.Helper()
@@ -48,8 +50,7 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 	}
 	opts.Namespace = cmp.Or(opts.Namespace, os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")
 	opts.ConnectionOptions.GetSystemInfoTimeout = Scale(30 * time.Second)
-	once, _ := registered.LoadOrStore(opts.HostPort+"/"+opts.Namespace, sync.OnceValue(func() error { return register(opts) }))
-	if err := once.(func() error)(); err != nil {
+	if err := ensureNamespace(opts); err != nil {
 		t.Fatalf("register namespace %s: %v", opts.Namespace, err)
 	}
 	c, err := client.Dial(opts)
@@ -60,7 +61,24 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 	return c
 }
 
-var registered sync.Map
+var (
+	registeredMu sync.Mutex
+	registered   = map[string]bool{}
+)
+
+func ensureNamespace(opts client.Options) error {
+	key := opts.HostPort + "/" + opts.Namespace
+	registeredMu.Lock()
+	defer registeredMu.Unlock()
+	if registered[key] {
+		return nil
+	}
+	if err := register(opts); err != nil {
+		return err
+	}
+	registered[key] = true
+	return nil
+}
 
 func register(opts client.Options) error {
 	nc, err := client.NewNamespaceClient(opts)
@@ -70,6 +88,10 @@ func register(opts client.Options) error {
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), Scale(30*time.Second))
 	defer cancel()
+	_, err = nc.Describe(ctx, opts.Namespace)
+	if _, ok := errors.AsType[*serviceerror.NamespaceNotFound](err); !ok {
+		return err
+	}
 	err = nc.Register(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: opts.Namespace, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)})
 	if _, ok := errors.AsType[*serviceerror.NamespaceAlreadyExists](err); ok {
 		return nil

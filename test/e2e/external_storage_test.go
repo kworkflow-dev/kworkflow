@@ -39,7 +39,7 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	// The namespace's name is unique, so the bucket takes it too.
-	ns, _ := temporalNamespace(t, ctx, "kw-e2e-storage-")
+	ns, _ := temporalNamespace(t, "kw-e2e-storage-")
 	bucket := ns
 
 	// The test's own client and the binaries read the same variables.

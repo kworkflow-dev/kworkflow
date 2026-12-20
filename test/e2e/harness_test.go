@@ -29,12 +29,10 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/history/v1"
 	"go.temporal.io/api/operatorservice/v1"
-	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/types/known/durationpb"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,19 +71,12 @@ func dial(t *testing.T) client.Client {
 	return testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: temporalNS})
 }
 
-// temporalNamespace registers a Temporal namespace for one test and deletes it after. A
-// test that runs the binaries needs one, because their task queue has a fixed name.
-func temporalNamespace(t *testing.T, ctx context.Context, prefix string) (string, client.Client) {
+// temporalNamespace gives one test its own Temporal namespace, registered by
+// testutil.Temporal, and deletes the namespace when the test ends. A test that runs the
+// binaries needs one, because their task queue has a fixed name.
+func temporalNamespace(t *testing.T, prefix string) (string, client.Client) {
 	t.Helper()
 	ns := fmt.Sprint(prefix, time.Now().UnixNano())
-	nsClient, err := client.NewNamespaceClient(client.Options{HostPort: temporalAddr})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nsClient.Close()
-	if err := nsClient.Register(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: ns, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
 	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: ns})
 	t.Cleanup(func() {
 		_, _ = tc.OperatorService().DeleteNamespace(context.Background(), &operatorservice.DeleteNamespaceRequest{Namespace: ns})

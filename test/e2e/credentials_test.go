@@ -44,7 +44,7 @@ func TestASecretIsSentOnlyToASourceItIsSharedWith(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	kube, kubeconfig := testCluster(t)
-	temporalNS, tc := temporalNamespace(t, ctx, "kw-e2e-credentials-")
+	temporalNS, tc := temporalNamespace(t, "kw-e2e-credentials-")
 	srv := natstest.RunServer(&server.Options{
 		Host: "127.0.0.1", Port: server.RANDOM_PORT, JetStream: true, StoreDir: t.TempDir(), NoSigs: true,
 		Users: []*server.User{{Username: "kw", Password: "hunter2"}},

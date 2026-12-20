@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -262,6 +263,18 @@ type Response struct {
 	At time.Time `json:"at,omitzero"`
 	// Signature is the inbox's Ed25519 signature over the task's IDs and every other field.
 	Signature []byte `json:"signature,omitempty"`
+}
+
+// MaxResponseSize bounds a response's JSON. The JSON encoder escapes characters such as
+// "<" to six bytes, so a reason that fits in the inbox's 1 MiB body can encode past
+// Temporal's 2 MiB payload limit. The inbox refuses a larger response
+// (TestRespondRefusesAResponseOverItsEncodedLimit).
+const MaxResponseSize = 64 << 10
+
+// Size is the length of r's JSON, which MaxResponseSize limits.
+func (r Response) Size() int {
+	b, _ := json.Marshal(r)
+	return len(b)
 }
 
 // Decision is the single outcome of a human task.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -228,4 +229,51 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 		}
 	}
 	return s.Client.ListWorkflow(ctx, r)
+}
+
+// TestRespondRefusesAResponseOverItsEncodedLimit sends reasons that fit the 1 MiB body but
+// encode past Temporal's 2 MiB payload limit, on the Temporal dev server. Sent on, they
+// would fail every later workflow task of the task. The inbox refuses them, and a short
+// response still decides it.
+func TestRespondRefusesAResponseOverItsEncodedLimit(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal:   tc,
+		Tokens:     Tokens{"alice-token": {User: "alice"}},
+		SigningKey: inboxkey.Key,
+		Logger:     slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	id := queue + "/h"
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.HumanTaskWorkflowName,
+		engine.TaskInput{Namespace: "team-a", Workflow: "wf", Step: "ok", Kind: engine.KindApproval, Title: "ok?",
+			Policy: ir.Policy{Users: []string{"alice"}}, Deadline: time.Minute})
+	require.NoError(t, err)
+
+	respond := func(reason string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(respondRequest{ID: id, Approved: true, Reason: reason})
+		require.NoError(t, err)
+		return call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", string(body))
+	}
+	for name, reason := range map[string]string{
+		"< escaped to six bytes":      strings.Repeat("<", 350<<10),
+		"U+2028 escaped to six bytes": strings.Repeat("\u2028", (1<<20-100)/3),
+		"just over the limit":         strings.Repeat("<", engine.MaxResponseSize/6),
+		"over the 1 MiB body":         strings.Repeat("x", 1<<20),
+	} {
+		got := respond(reason)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, got.Code, "%s: %s", name, got.Body)
+		assert.Contains(t, got.Body.String(), "the response is over 64 KiB as JSON", name)
+	}
+	got := respond("lgtm")
+	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+	var d engine.Decision
+	require.NoError(t, run.Get(t.Context(), &d))
+	assert.Equal(t, "lgtm", d.Reason)
+	assert.Equal(t, "alice", d.Responder)
 }

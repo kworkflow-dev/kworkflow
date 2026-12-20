@@ -268,7 +268,7 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.tls.ServerName, "temporal-tls-server-name", "", "Name to verify Temporal's certificate against. Empty means the host in --temporal-address")
 	fs.StringVar(&c.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
 	fs.StringVar(&c.bucket, "external-storage-bucket", "", "S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables")
-	fs.IntVar(&c.threshold, "external-storage-threshold", 256*1024, "Size in bytes from which a payload goes to the bucket")
+	fs.IntVar(&c.threshold, "external-storage-threshold", 256*1024, "Size in bytes from which a payload goes to the bucket. At most 262144")
 	fs.BoolVar(&c.pathStyle, "external-storage-path-style", false, "Address the bucket by path, as self-hosted stores such as MinIO need")
 	fs.StringVar(&c.payloadKeys, "payload-keys-dir", "", "Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted")
 }
@@ -314,6 +314,9 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	}
 	if c.bucket == "" {
 		return opts, nil
+	}
+	if c.threshold > engine.MaxReplyBytes {
+		return opts, fmt.Errorf("--external-storage-threshold is %d, more than %d: a payload under it would stay in history, where the engine no longer checks its size", c.threshold, engine.MaxReplyBytes)
 	}
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {

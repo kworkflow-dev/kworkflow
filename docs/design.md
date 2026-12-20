@@ -278,8 +278,9 @@ A real deployment must replace these:
 
 ### Known limits
 
-- Without [external storage](operations.md#large-payloads), an agent reply over 256 KiB
-  fails its step with `OutputTooLarge`, and a run result over 1.5 MiB fails the run with
+- Without [external storage](operations.md#large-payloads), an agent reply or request for
+  input over 256 KiB fails its step with `OutputTooLarge`, a rendered step over 1.5 MiB
+  fails with `InputTooLarge`, and a run whose outputs pass 1.5 MiB fails with
   `ResultTooLarge`.
 - Sessions stay after a step and expire at kagent's `sessions.idleTtl`, 7 days by default.
   If a session expires while a human task is open, the answer fails as `SessionLost`.

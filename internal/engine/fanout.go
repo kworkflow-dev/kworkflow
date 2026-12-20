@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"time"
@@ -66,6 +67,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	for i, branch := range p.Branches {
 		for _, s := range branch {
 			sc.steps[s.Name] = scopes[i].result(s.Name)
+			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
 			// An early wait that its branch never reached is still subscribed.
 			r.unsubscribe(ctx, s.Name)
 		}
@@ -88,8 +90,14 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if err := r.subscribeItems(ctx, step, scopes); err != nil {
 		return StepResult{}, err
 	}
+	size := 0
 	errs, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, func(ctx workflow.Context, i int) error {
-		return r.runSteps(ctx, scopes[i], f.Steps)
+		err := r.runSteps(ctx, scopes[i], f.Steps)
+		size += itemSize(f.Steps, items[i], scopes[i])
+		if ferr := r.fits(ctx, size-r.sizes[step.Name]); ferr != nil {
+			return ferr
+		}
+		return err
 	})
 	// A cancelled or queued item never ended its wait, so its subscription is still open.
 	for _, isc := range scopes {
@@ -100,6 +108,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if err != nil {
 		return StepResult{}, err
 	}
+	r.keep(step.Name, size)
 	out := make([]any, len(items))
 	for i, isc := range scopes {
 		steps := map[string]any{}
@@ -110,6 +119,17 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 		out[i] = map[string]any{"item": items[i], "index": i, "status": string(outcome(errs[i])), "steps": steps}
 	}
 	return StepResult{Status: StatusSucceeded, Output: map[string]any{"items": out}}, nil
+}
+
+// itemSize is the JSON size of an item's value and its steps' outputs, as the run's result
+// keeps them.
+func itemSize(steps []ir.Step, value any, sc *scope) int {
+	b, _ := json.Marshal(value)
+	size := len(b)
+	for _, s := range steps {
+		size += keptSize(s.Kind, sc.result(s.Name).Output)
+	}
+	return size
 }
 
 // outcome is how an item ended. fanOut turns an item cancelled from outside the run into a
@@ -125,9 +145,11 @@ func outcome(err error) StepStatus {
 // fanOut runs body(0) to body(n-1), each in its own coroutine, at most limit at once, and
 // returns once every one has ended. errs[i] is body i's error. Without keepGoing, the first
 // failure cancels the bodies that are running and the ones not yet started, and fails the
-// fan-out. The step's timeout cancels them all, and a cancelled run does too. Either way
-// the fan-out waits for the cancellations to finish, so no agent task outlives it
-// (TestAFanOutTimeoutCancelsEverythingInside, TestCancellingARunCancelsItsFanOut).
+// fan-out. A ResultTooLarge failure does so even with keepGoing
+// (TestAResultFailsAsSoonAsItPassesTheLimit). The step's timeout cancels them all, and a
+// cancelled run does too. Either way the fan-out waits for the cancellations to finish, so
+// no agent task outlives it (TestAFanOutTimeoutCancelsEverythingInside,
+// TestCancellingARunCancelsItsFanOut).
 func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, body func(workflow.Context, int) error) ([]error, error) {
 	errs := make([]error, n)
 	bctx, cancel := workflow.WithCancel(ctx)
@@ -152,11 +174,10 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, bo
 			if temporal.IsCanceledError(errs[i]) && ctx.Err() == nil {
 				errs[i] = finalError(ErrStepFailed, "cancelled from outside the run: %v", errs[i])
 			}
-			if errs[i] != nil && !temporal.IsCanceledError(errs[i]) && failed == nil {
+			stops := !keepGoing || ErrorType(errs[i]) == ErrResultTooLarge
+			if errs[i] != nil && !temporal.IsCanceledError(errs[i]) && failed == nil && stops {
 				failed = errs[i]
-				if !keepGoing {
-					cancel()
-				}
+				cancel()
 			}
 		})
 	}
@@ -176,7 +197,7 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, bo
 		return errs, err
 	case timedOut:
 		return errs, finalError(ErrTimedOut, "%s exceeded its %s timeout", step.Kind, step.Timeout)
-	case failed != nil && !keepGoing:
+	case failed != nil:
 		return errs, failed
 	}
 	return errs, nil

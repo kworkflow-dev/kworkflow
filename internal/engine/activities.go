@@ -43,9 +43,10 @@ type Activities struct {
 	NotifyURL string
 	// InboxURL is linked from notifications.
 	InboxURL string
-	// ExternalStorage is set when payloads over a threshold go to a bucket instead of
-	// history. Without it, a reply over MaxReplyBytes fails its step with OutputTooLarge,
-	// and a result over maxResultBytes fails its run with ResultTooLarge.
+	// ExternalStorage is set when payloads over MaxReplyBytes go to a bucket instead of
+	// history, and turns off every size check. TestExternalStorageThresholdIsAtMostTheReplyCap
+	// proves the worker refuses a larger threshold, and TestAnOversizedReplyGoesToTheBucket
+	// that a reply and a result too large for history complete with storage.
 	ExternalStorage bool
 
 	lanes laneGates
@@ -232,6 +233,25 @@ func classify(task *kagent.Task) (TaskSnapshot, error) {
 	return TaskSnapshot{Outcome: OutcomeRunning}, nil
 }
 
+// checkSnapshotSize fails a reply or a request for input over MaxReplyBytes, which a step
+// can't keep in history.
+func checkSnapshotSize(snap TaskSnapshot) error {
+	if len(snap.Text) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent replied with %d bytes, more than the %d a step keeps", len(snap.Text), MaxReplyBytes)
+	}
+	if snap.Request == nil {
+		return nil
+	}
+	b, err := json.Marshal(snap.Request)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent asked for input with %d bytes of JSON, more than the %d a step keeps", len(b), MaxReplyBytes)
+	}
+	return nil
+}
+
 // errNoChange is AwaitTask's retry signal. AgentStep reads it back as a timeout: when the
 // next poll would pass the deadline, the activity reports its last failure rather than
 // a timeout, so "no change" at the workflow means the step ran out of time.
@@ -246,13 +266,14 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 		return nil, err
 	}
 	snap, err := classify(task)
+	if err == nil && !a.ExternalStorage {
+		err = checkSnapshotSize(snap)
+	}
 	switch {
 	case err != nil:
 		return nil, err
 	case snap.Outcome == OutcomeEnded:
 		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
-	case snap.Outcome == OutcomeCompleted && !a.ExternalStorage && len(snap.Text) > MaxReplyBytes:
-		return nil, finalError(ErrOutputTooLarge, "the agent replied with %d bytes, more than the %d a step keeps", len(snap.Text), MaxReplyBytes)
 	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:
 		return &snap, nil
 	}

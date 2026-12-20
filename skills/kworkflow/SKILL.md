@@ -361,12 +361,13 @@ Each rule prevents a failure that the schema alone does not catch.
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored.
-13. **Keep replies small.** Step outputs stay in Temporal's history. Without external
-    storage, a reply over 256 KiB fails its step with `OutputTooLarge`. The run's result
-    holds every step's latest output, and a result over 1.5 MiB fails the run with
-    `ResultTooLarge`. Ask
-    for a summary, not a dump. Put large artifacts, such as diffs or logs, in storage and
-    reply with a link.
+13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
+    external storage, a reply or request for input over 256 KiB fails its step with
+    `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
+    fails it with `InputTooLarge`. The run's result holds every step's latest output, and
+    the run fails with `ResultTooLarge` as soon as they pass 1.5 MiB. Ask for a summary,
+    not a dump. Put large artifacts, such as diffs or logs, in storage and reply with a
+    link. Don't copy one reply into a message more than once.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision
@@ -830,7 +831,7 @@ spec:
   `StepTimedOut`.
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
   outputs, so without external storage, 200 replies of 8 KB fail the run with
-  `ResultTooLarge`.
+  `ResultTooLarge` at the item that passes 1.5 MiB.
 
 ## Loops
 
@@ -989,8 +990,9 @@ spec:
 - **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
   earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
 - **Keep replies short.** The run's result holds each stage's latest output. Without
-  external storage, a result over 1.5 MiB fails the run with `ResultTooLarge`, and copying
-  a reply into a later message adds a copy to the history on every visit.
+  external storage, outputs over 1.5 MiB fail the run with `ResultTooLarge`. Copying a
+  reply into a later message adds a copy to the history on every visit, and a message
+  over 1.5 MiB fails with `InputTooLarge`.
 - **A `forEach` stage compiles only alone.** The compiler budgets 8,000 history events. A
   `forEach` stage uses all of them, so it must be the workflow's one stage, with one step
   and `maxVisits: 1`.
@@ -1395,10 +1397,12 @@ in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
-initiator. `OutputTooLarge` means the agent replied with more than 256 KiB, and
-`ResultTooLarge` means the run's outputs together came to more than 1.5 MiB. Ask the agent
-for a shorter reply that links to anything large, or tell the person who runs the worker
-to turn on external storage.
+initiator. `OutputTooLarge` means the agent replied, or asked for input, with more than
+256 KiB. `InputTooLarge` means a step's rendered message, title, `data`, correlation value
+or items came to more than 1.5 MiB, usually because a message copies a long reply.
+`ResultTooLarge` means the run's outputs, or its `spec.output`, came to more than 1.5 MiB.
+Ask the agent for a shorter reply that links to anything large, copy less of it into
+later steps, or tell the person who runs the worker to turn on external storage.
 
 ### Tools
 

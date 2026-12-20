@@ -147,23 +147,34 @@ type waitValue struct {
 	Vars map[string]any
 }
 
-func evalWaitValues(ctx context.Context, values []waitValue) ([]renderedStep, error) {
-	out := make([]renderedStep, len(values))
+type waitValues struct {
+	Values []waitValue
+	Limit  int
+}
+
+func evalWaitValues(ctx context.Context, in waitValues) ([]renderedStep, error) {
+	out := make([]renderedStep, len(in.Values))
 	b := expr.NewBudget(ctx)
-	for i, v := range values {
+	for i, v := range in.Values {
 		out[i] = renderWaitValue(b, v.Wait, v.Vars)
 		if err := out[i].attemptError(); err != nil {
 			return out, err
+		}
+	}
+	if f, ok := tooLarge(ErrInputTooLarge, "the correlation values", out, in.Limit); ok {
+		for i := range out {
+			out[i] = renderedStep{failure: f}
 		}
 	}
 	return out, nil
 }
 
 // earlyValues renders the values of waits that subscribe before their steps start. A batch
-// whose evaluation gave up is logged and left out, and each of its waits subscribes when
-// its step starts, which renders the value again and reports the error or skips the step.
+// whose evaluation gave up, or whose values are too large, is left out, and each of its
+// waits subscribes when its step starts, which renders the value again and reports the
+// error or skips the step.
 func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]renderedStep, error) {
-	rendered, err := evaluate(ctx, r, evalWaitValues, values)
+	rendered, err := evaluate(ctx, r, evalWaitValues, waitValues{Values: values, Limit: r.limit})
 	if err != nil {
 		if temporal.IsCanceledError(err) {
 			return nil, err

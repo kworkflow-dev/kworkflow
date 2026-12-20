@@ -11,21 +11,14 @@ sender to post an unusual payload. None of them corrupts a run's data.
 
 ## Open findings
 
+The first finding of that round is fixed. A rendered result over Temporal's payload limit
+used to fail every workflow task, so the run retried without end. Since
+[#77](https://github.com/kworkflow-dev/kworkflow/issues/77), a rendered step over 1.5 MiB
+of JSON fails with `InputTooLarge`, and a rendered `spec.output` fails the run with
+`ResultTooLarge`. [Large payloads](operations.md#large-payloads) lists every limit.
+
 The numbers come from the last round's runs on a laptop. "Admitted"
 means the compiler accepted the expression and it finished under the cost limit.
-
-### A rendered result over Temporal's payload limit wedges the run
-
-An output of `${{ input.s + input.s + input.s + input.s }}` with a 600,000-character
-`input.s` renders 2.4 MB, which the cost model admits. Recording the result fails with
-`PayloadsTooLarge` on every workflow task, so the run retries the task without end. A
-cancel also arrives through a workflow task, so only `temporal workflow terminate` ends the
-run. The same may happen on main through SideEffect; nobody has checked.
-
-Likely fix: cap the size of a rendered result below the blob limit and fail with
-`ExpressionError`, or move large results to external storage before recording them. The
-size checks from [#77](https://github.com/kworkflow-dev/kworkflow/issues/77) cover agent
-replies and the run's result, not a rendered value, which is recorded before them.
 
 ### Expression size is uncapped and compile time is not charged
 
@@ -122,6 +115,7 @@ expressions authors write today.
 
 - A workflow author or agent outside the operator's control can apply Workflows to a
   shared gateway, so one tenant's expression can delay another's events.
-- A run wedges on `PayloadsTooLarge`, or the gateway returns 503 because of slow filters.
+- A run retries a workflow task without end on `PayloadsTooLarge` despite the size
+  checks, or the gateway returns 503 because of slow filters.
 - A use case needs functions the allowlist excludes, and adding them through
   [the process](cel-functions.md#adding-a-function) keeps failing review.

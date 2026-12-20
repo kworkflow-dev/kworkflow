@@ -511,8 +511,9 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   With `continue`, the rest finish, and the failed ones read `failed`.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.
-- The run's result holds every item's outputs. Without external storage, a result over
-  1.5 MiB fails the run with `ResultTooLarge`, so 200 agent replies of 8 KB are too many.
+- The run's result holds every item's outputs. Without external storage, the run fails
+  with `ResultTooLarge` at the item that takes its outputs past 1.5 MiB, so 200 agent
+  replies of 8 KB are too many. A list of items over 1.5 MiB fails with `InputTooLarge`.
   In a large `forEach`, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
 

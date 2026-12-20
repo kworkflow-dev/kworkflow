@@ -86,18 +86,25 @@ const (
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
 	// when the inbox can't tell whether a responder is that initiator.
 	ErrInitiatorUnmapped = "InitiatorUnmapped"
-	// ErrOutputTooLarge fails a step whose agent replied with more than MaxReplyBytes.
+	// ErrOutputTooLarge fails a step whose agent replied, or asked for input, with more
+	// than MaxReplyBytes.
 	ErrOutputTooLarge = "OutputTooLarge"
-	// ErrResultTooLarge fails a run whose result would exceed maxResultBytes.
+	// ErrInputTooLarge fails a step whose rendered message, title, data, correlation value
+	// or forEach items exceed maxValueBytes.
+	ErrInputTooLarge = "InputTooLarge"
+	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
 	ErrResultTooLarge = "ResultTooLarge"
 )
 
-// MaxReplyBytes is the longest agent reply a step keeps when payloads stay in history.
+// MaxReplyBytes is the longest agent reply or request a step keeps when payloads stay in
+// history.
 const MaxReplyBytes = 256 << 10
 
+// maxValueBytes bounds the JSON of every value a run makes and keeps in history: a rendered
+// step, the declared output and the result.
 // shortcut: Temporal's default 2 MiB blob limit less room for codecs. The SDK reads the
 // namespace's limit but doesn't expose it; read it here once it does.
-const maxResultBytes = 1536 << 10
+const maxValueBytes = 1536 << 10
 
 const ErrOpeningRefused = "OpeningRefused"
 

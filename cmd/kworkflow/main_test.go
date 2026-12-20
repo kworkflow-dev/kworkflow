@@ -75,6 +75,43 @@ func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	}
 }
 
+// With external storage, a reply and a result too large for history complete: the engine
+// checks no size, and the bucket holds them.
+func TestAnOversizedReplyGoesToTheBucket(t *testing.T) {
+	reply := fmt.Sprintf(`{"n": %q}`, strings.Repeat("x", 3<<20))
+	c, tc, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: reply})
+	var res engine.RunResult
+	if err := run.Get(t.Context(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+		t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
+	}
+	h := storedHistory(t, tc, c.namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})
+	if n := proto.Size(h.Events[len(h.Events)-1].GetWorkflowExecutionCompletedEventAttributes().GetResult()); n > 1<<10 {
+		t.Errorf("the run's result is %d bytes in history, want a reference", n)
+	}
+}
+
+// A threshold over the reply cap would keep a payload in history that the engine, with
+// storage on, no longer checks.
+func TestExternalStorageThresholdIsAtMostTheReplyCap(t *testing.T) {
+	t.Setenv("EXTERNAL_STORAGE_BUCKET", "payloads")
+	t.Setenv("AWS_REGION", "us-east-1")
+	for threshold, want := range map[int]bool{engine.MaxReplyBytes: true, engine.MaxReplyBytes + 1: false} {
+		t.Setenv("EXTERNAL_STORAGE_THRESHOLD", strconv.Itoa(threshold))
+		var c commonFlags
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		c.register(fs)
+		if err := parse(fs, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.temporal(t.Context(), slog.New(slog.DiscardHandler)); (err == nil) != want {
+			t.Errorf("threshold %d: error = %v, want accepted %t", threshold, err, want)
+		}
+	}
+}
+
 // A task's memo over the threshold is stored too, and the inbox still lists the task.
 func TestLargeTaskStaysInTheInbox(t *testing.T) {
 	question := strings.Repeat("?", 300<<10)
@@ -222,7 +259,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	// Its own queue, so a worker sharing the server never takes these tasks.
 	queue := "external-storage-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}

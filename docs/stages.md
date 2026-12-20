@@ -313,12 +313,14 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
   whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with
   one step and `maxVisits: 1`.
 - **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
-  it. One round's outputs still count against Temporal's 2 MB payload limit, and a run
-  whose result is larger never finishes
-  ([#77](https://github.com/kworkflow-dev/kworkflow/issues/77)). A step that copies an
+  it. One round's outputs still count against Temporal's 2 MB payload limit. Without
+  external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run
+  whose outputs pass 1.5 MiB fails with `ResultTooLarge`
+  (see [Large payloads](operations.md#large-payloads)). A step that copies an
   earlier reply into its message or `data`, as the feedback above does, adds another copy
-  to the history on each visit. Ask agents for short replies, and put large artifacts,
-  such as diffs or logs, somewhere else and pass a link.
+  to the history on each visit, and a message over 1.5 MiB fails with `InputTooLarge`.
+  Ask agents for short replies, and put large artifacts, such as diffs or logs, somewhere
+  else and pass a link.
 
 ## Mistakes the compiler rejects
 

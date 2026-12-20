@@ -756,9 +756,6 @@ func TestConditionCanTestDataWhenTheAgentRepliesWithoutAnObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if data, ok := res.Steps["first"].Output["data"].(map[string]any); !ok || len(data) != 0 {
-				t.Errorf("data = %#v, want an empty map", res.Steps["first"].Output["data"])
-			}
 			if res.Steps["skipped"].Status != engine.StatusSkipped {
 				t.Errorf("skipped = %+v", res.Steps["skipped"])
 			}

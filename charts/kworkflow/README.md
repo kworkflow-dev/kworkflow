@@ -58,7 +58,7 @@ from the repository root.
 | `externalStorage.endpoint` | string | `""` | An S3-compatible store, such as https://s3.example.com. Empty means AWS S3. |
 | `externalStorage.region` | string | `"us-east-1"` | The bucket's region, which the processes get as AWS_REGION. |
 | `externalStorage.pathStyle` | bool | `false` | Self-hosted stores such as MinIO need path-style addressing unless their DNS serves bucket subdomains. |
-| `externalStorage.threshold` | int | `262144` | Size in bytes from which a payload goes to the bucket. |
+| `externalStorage.threshold` | int | `262144` | Size in bytes from which a payload goes to the bucket. At most 262144, or kworkflow won't start. |
 | `externalStorage.credentials` | object | `{"accessKeyIdKey":"AWS_ACCESS_KEY_ID","secret":"","secretAccessKeyKey":"AWS_SECRET_ACCESS_KEY"}` | A Secret in the release namespace with the access key. Empty leaves credentials to the AWS SDK's other sources, such as IRSA. |
 | `payloadEncryption` | object | `{"keysSecret":""}` | Encrypts every payload Temporal stores, such as prompts, agent replies, answers and events, with AES-256-GCM before it leaves the process, so Temporal's database, its UI and the external storage bucket hold ciphertext. Workflow IDs and search attributes stay readable. See "Payload encryption" in docs/operations.md. |
 | `payloadEncryption.keysSecret` | string | `""` | A Secret in the release namespace that holds the key ring: one key per key ID, each 32 random bytes in base64, and key current naming the ID that encrypts. Every key decrypts. Without current, payloads are decrypted but not encrypted, which is how encryption is turned on and off. Empty leaves payloads unencrypted, and encrypted ones unreadable. |

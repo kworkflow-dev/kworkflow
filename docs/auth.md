@@ -291,7 +291,12 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
 - **Answering.** The inbox takes the responder and groups from authentication, stamps when
   it received the response, and signs it for the task's current run with the server's key
-  (`inbox.go:respond`, `internal/engine/signature.go:SignResponse`). Test: `TestRespond`. The
+  (`inbox.go:respond`, `internal/engine/signature.go:SignResponse`). Test: `TestRespond`. It
+  refuses with 413 a response over 64 KiB as JSON, with escapes counted, before it signs or
+  sends it. Go's encoder writes `<` and U+2028 as six bytes each, so a reason that fits the
+  1 MiB request body could otherwise encode past Temporal's 2 MiB payload limit. Every
+  later workflow task of the task would then fail until its deadline. Test:
+  `TestRespondRefusesAResponseOverItsEncodedLimit`. The
   task's update validator first refuses a response that no key the worker trusts signed for
   this run (`internal/engine/humantask.go:humanTask`). Tests:
   `TestAnUnsignedResponseIsRefused`, `TestAChangedSignedResponseIsRefused`,
@@ -407,6 +412,7 @@ policy.
 | The bridge's inbox token leaks | The holder sends messages as anyone the bridge may impersonate, to the runs those people may read and whose senders include them | `resourceNames` on the grant. Without them the holder could send as anyone. Messages can't answer gates, which ignore the headers. Rotate the token in the tokens file |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
+| A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A sender floods a run's queue | The agent misses older messages | 4 KiB per message as JSON. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |

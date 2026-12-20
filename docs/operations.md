@@ -1696,9 +1696,29 @@ setting. See [Tenancy](tenancy.md#what-kagent-does-and-does-not-do).
 ## Large payloads
 
 By default every step output, decision and input is a payload in Temporal history, and
-Temporal fails a payload over 2 MB. External storage moves each payload at or over a
-threshold to an S3 bucket and leaves a reference of about 500 bytes in history. That covers
-long agent replies, large events and task memos. It uses Temporal's
+Temporal fails a payload over 2 MB. Without external storage, the worker keeps a run under
+that limit:
+
+- An agent reply over 256 KiB, or a request for input whose JSON is over 256 KiB, fails
+  its step with `OutputTooLarge`. `retry.maxAttempts` retries it, because the agent may
+  reply with less the next time, and `onFailure: continue` in a `forEach` or `parallel`
+  lets the run go on.
+- A step whose rendered message, title, `data`, correlation value or `forEach` items come
+  to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
+  reply several times is the usual cause.
+- The run's result holds every step's latest output. The worker adds up each step's
+  output as the step ends, and each `forEach` item's as the item ends. When the total
+  passes 1.5 MiB, the run fails with `ResultTooLarge` and starts nothing more, even under
+  `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
+
+The result holds an agent reply once, as `text`. Expressions still read
+`steps.<name>.output.data`, which the worker parses from the text.
+
+External storage moves each payload at or over a threshold to an S3 bucket and leaves a
+reference of about 500 bytes in history, and it turns off all these limits. The threshold
+can be at most 262144, the reply cap, so every payload too large for the limits goes to
+the bucket. With a larger threshold, every process that reads payloads refuses to start.
+External storage covers long agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with
 the SDK's S3 driver, which Temporal calls Public Preview.
 
@@ -1710,7 +1730,7 @@ reads only run metadata and failure messages. Without the chart, set these:
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `-external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` | empty | The bucket. Empty keeps every payload in history. |
-| `-external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | Size in bytes from which a payload goes to the bucket. |
+| `-external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | Size in bytes from which a payload goes to the bucket. At most 262144. |
 | `-external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | Address the bucket by path, as self-hosted stores such as MinIO need unless their DNS serves bucket subdomains. |
 
 The AWS SDK reads `AWS_REGION`, `AWS_ENDPOINT_URL_S3` for an S3-compatible store, and
@@ -1722,6 +1742,11 @@ because the driver checks whether an object exists before it uploads.
   longest a run can stay open plus the namespace's retention. A schedule reads its stored
   input on every tick for its whole life, so keep the expiry longer than any trigger lives,
   or keep definitions under the threshold.
+- **Runs from before the limits.** A run that completed before this release with a result
+  between 1.5 MiB and 2 MiB fails an offline replay, such as `temporal workflow replay`,
+  under this release's worker. A run still open at the upgrade runs to its end, and fails
+  there with `ResultTooLarge` if its result is over 1.5 MiB. That includes a run stuck
+  retrying its last workflow task because its result was over 2 MB.
 - **Once on, keep it on.** A process without the bucket fails with `TMPRL1105` on a stored
   payload, so open runs that stored payloads stall and the inbox can't show their tasks. Keep
   the bucket name, because each reference names its bucket.
@@ -1970,7 +1995,7 @@ generates the table from the code. After you change a flag, run
 | `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
 | `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | all | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
 | `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | all | Address the bucket by path, as self-hosted stores such as MinIO need |
-| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | all | Size in bytes from which a payload goes to the bucket |
+| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | all | Size in bytes from which a payload goes to the bucket. At most 262144 |
 | `--github-api` | `GITHUB_API_URL` | `https://api.github.com/` | authoring-gitops | GitHub REST API base URL |
 | `--github-branch` | `GITHUB_BRANCH` | `main` | authoring-gitops | Branch the pull requests target |
 | `--github-dir` | `GITHUB_DIR` |  | authoring-gitops | Directory in the repository that holds one file per watch, and tools/ under it one per tool |

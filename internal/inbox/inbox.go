@@ -438,7 +438,22 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 	}()
 	var req respondRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ID == "" {
+		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+			return errResponseTooBig
+		}
 		return httpx.Error(http.StatusBadRequest, "id is required")
+	}
+	response := engine.Response{
+		Responder: id.User,
+		Groups:    id.Groups,
+		Accounts:  id.Accounts,
+		Approved:  req.Approved,
+		Answers:   req.Answers,
+		Reason:    req.Reason,
+		At:        time.Now(),
+	}
+	if response.Size() > engine.MaxResponseSize {
+		return errResponseTooBig
 	}
 	// Identity comes from authentication, not the request body, as TestRespond shows. An
 	// identical retry reuses the update ID and gets the same result. A different response
@@ -456,15 +471,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 			UpdateID:     ids.Short(id.User + "\x00" + string(content)),
 			UpdateName:   engine.RespondUpdate,
 			WaitForStage: client.WorkflowUpdateStageCompleted,
-			Args: []any{engine.SignResponse(b.SigningKey, task.WorkflowExecution, engine.Response{
-				Responder: id.User,
-				Groups:    id.Groups,
-				Accounts:  id.Accounts,
-				Approved:  req.Approved,
-				Answers:   req.Answers,
-				Reason:    req.Reason,
-				At:        time.Now(),
-			})},
+			Args:         []any{engine.SignResponse(b.SigningKey, task.WorkflowExecution, response)},
 		})
 	}
 	var decision engine.Decision
@@ -481,6 +488,8 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 	httpx.WriteJSON(w, http.StatusOK, decision)
 	return nil
 }
+
+var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))
 
 // classify maps a Temporal failure to what the responder is told.
 func classify(err error) *httpx.StatusError {

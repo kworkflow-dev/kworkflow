@@ -189,8 +189,9 @@ type Inbox struct {
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
-	// Impersonation, when set, lets a caller send a run a message as someone else. When it is
-	// nil, a request that names someone else is refused (TestImpersonationIsRefusedWithoutAChecker).
+	// Impersonation, when set, lets a caller act as someone else on the routes that use
+	// actingFor. When it is nil, a request that names someone else is refused
+	// (TestImpersonationIsRefusedWithoutAChecker).
 	Impersonation impersonation
 	// DataConverter decodes task memos from the list. It should be the Temporal client's:
 	// with any other, an encrypted memo fails to decode here and each such task costs a
@@ -222,7 +223,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor(b.getTask))
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
-	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.authed(b.getRun))
+	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
 }
 
@@ -660,7 +661,7 @@ type RunDetail struct {
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
 // the caller may not read are both 404, as TestGetRun shows.
-func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity) error {
+func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	ns := r.PathValue("namespace")
 	if b.Access != nil {
 		readable, err := b.Access.readable(r.Context(), id)

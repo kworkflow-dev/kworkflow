@@ -305,9 +305,10 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
 - **Listing.** `GET /v1/tasks` lists open tasks whose assignees include the caller's user or
   one of their groups (`inbox.go:tasksQuery`). It hides a task from its run's initiator when
   the policy sets `excludeInitiator` (`inbox.go:listTasks`). Test:
-  `TestListTasksHidesATaskFromItsExcludedInitiator`. `GET /v1/tasks/{id}` shows one task by
-  its ID under the same rules, and returns 404 for any task the list wouldn't show, including
-  a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
+  `TestListTasksHidesATaskFromItsExcludedInitiator`. A bridge's list leaves out every
+  `excludeInitiator` task, for the reason "Answering for someone" gives below.
+  `GET /v1/tasks/{id}` shows one task by its ID under the same rules, and returns 404 for any
+  task the list wouldn't show, including a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
 - **Answering.** The inbox takes the responder and groups from authentication, or from
   [impersonation](#who-may-send-a-run-a-message), and stamps when
   it received the response, and signs it for the task's current run with the server's key
@@ -327,10 +328,11 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `Impersonate-Group`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as
   `via`. The audit line logs both. An impersonated person carries no accounts, so a task that
-  sets `excludeInitiator` refuses every answer through a bridge
-  ([#93](https://github.com/kworkflow-dev/kworkflow/issues/93)). A worker older than this
-  change can't verify a response with `via`, so upgrade the workers before a bridge answers.
-  Test: `TestRespondForAPerson`.
+  sets `excludeInitiator` refuses every answer through a bridge, and a bridge can't list it
+  for anyone. Item 2 of [#93](https://github.com/kworkflow-dev/kworkflow/issues/93) tracks
+  carrying accounts. A worker from before `via` refuses a response that carries it, so
+  [upgrade the workers](operations.md#upgrading) before a bridge answers. Test:
+  `TestRespondForAPerson`.
 - **Namespace.** Neither listing nor answering checks the task's namespace or the caller's
   RBAC there. Assignment alone decides. Reading only.
 
@@ -358,16 +360,16 @@ run in this order. Test: `TestSendMessage`.
 1. **The sender.** The inbox takes the sender from authentication. The body can't name one.
 2. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
    and repeated `Impersonate-Group` headers, as `kubectl --as` does. The inbox asks a
-   SubjectAccessReview whether the caller may `impersonate` `users` by that name, and
-   `groups` by each name. It refuses with 403 when any answer is no, and when the server
+   SubjectAccessReview whether the caller may `impersonate` `people` in the API group
+   `kworkflow.dev` by that name, and `peoplegroups` there by each name. It refuses with 403
+   when any answer is no, and when the server
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
    `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
-   impersonated person, and the message records the caller as `via`. Four routes honour
-   the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks` and `GET /v1/tasks/{id}`.
-   A bridge needs the last two to show a person their tasks before they answer. The runs
-   routes and `/codec/` ignore the headers, because a bridge has no need to read runs for
-   someone.
+   impersonated person, and the message records the caller as `via`. Five routes honour
+   the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`
+   and `GET /v1/runs/{namespace}/{id}`. A bridge uses the others to show a person their
+   tasks and runs. `GET /v1/runs` and `/codec/` ignore the headers. Test: `TestGetRun`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
    time and the text as the run stores them, with JSON's escapes, so a control character
    counts six bytes.
@@ -409,7 +411,7 @@ volumes:
             path: token
 ```
 
-Grant the bridge's ServiceAccount `impersonate` only on the users and groups it may speak
+Grant the bridge's ServiceAccount `impersonate` only on the people and groups it may speak
 for, by name:
 
 ```yaml
@@ -418,12 +420,12 @@ kind: ClusterRole
 metadata:
   name: slack-bridge-impersonator
 rules:
-  - apiGroups: [""]
-    resources: [users]
+  - apiGroups: [kworkflow.dev]
+    resources: [people]
     verbs: [impersonate]
     resourceNames: [alice@example.com, bob@example.com]
-  - apiGroups: [""]
-    resources: [groups]
+  - apiGroups: [kworkflow.dev]
+    resources: [peoplegroups]
     verbs: [impersonate]
     resourceNames: [oidc:payments]
 ---
@@ -441,18 +443,13 @@ subjects:
     namespace: slack-bridge
 ```
 
-The API server honours this grant too. With its token, the bridge's pod can send
-`kubectl --as alice@example.com` and gets alice's RBAC in the cluster. Name only people whose
-cluster access the bridge may hold. A bridge that must not reach the cluster as anyone can
-sign in with a static token instead, whose user is a name no ServiceAccount has, such as
-`kworkflow:slack-bridge`. Bind the ClusterRole to that user, and issue no client certificate
-or OIDC identity with that name.
-
-The inbox asks a SubjectAccessReview about `users` by the exact name. A rule on `users`
-matches a ServiceAccount's name such as `system:serviceaccount:ci:deployer` like any other
-name, while the API server's own impersonation asks about `serviceaccounts` for such a name.
-The inbox refuses to act for a ServiceAccount before it asks, so the difference doesn't
-apply. Tests: `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestRespondForAPerson`.
+The grant gives the bridge nothing in the cluster. No API serves `people` or
+`peoplegroups`, and RBAC accepts a rule that names them anyway. The API server's own
+impersonation checks only core `users`, `groups`, `serviceaccounts` and `userextras`, so the
+bridge's pod can't use `kubectl --as alice@example.com`. A grant on core `users` or `groups`
+doesn't let a bridge act for anyone in the inbox either. Tests:
+`TestServiceAccountTokensActOnlyForAPerson`, `TestImpersonatorsAskTheAuthorizerByName`
+(envtest).
 
 An impersonated person has no accounts in other systems, so `starter` never matches them.
 To let a bridge send for the person who started a run, list that person in `users` or in a
@@ -460,7 +457,7 @@ policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. With a ServiceAccount token, the holder also has those people's RBAC in the cluster | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. It gains no one's RBAC in the cluster, because the grant is on `kworkflow.dev` resources | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
@@ -474,7 +471,7 @@ policy.
 |---|---|---|
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
 | `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
-| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
 | Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. Test: `TestDirectMode` (envtest) |

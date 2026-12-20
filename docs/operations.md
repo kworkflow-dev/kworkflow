@@ -915,6 +915,11 @@ the lane finds the close at its next check.
 fails each workflow task of those runs as nondeterministic. They wait that way until a
 current worker returns. Runs that took no message replay on either worker.
 
+**Answers through a bridge.** The inbox signs a response that a bridge sends for a person
+with the bridge as `via`. A worker from before `via` drops the field and refuses the
+response, because the signature no longer verifies. Upgrade the workers before a bridge
+answers. Test: `TestRespond`.
+
 **Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
 kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
 install:

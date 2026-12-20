@@ -21,6 +21,10 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -230,9 +234,9 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
 		Name: "slack-bridge-impersonator",
 		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
-			{APIGroups: []string{""}, Resources: []string{"groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
-			{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"system:serviceaccount:kw:ci"}},
+			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
+			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"peoplegroups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
+			{APIGroups: []string{""}, Resources: []string{"users", "groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"bob@example.com", "oidc:ops"}},
 		},
 	}))
 	bridge := "kworkflow:slack-bridge"
@@ -250,13 +254,10 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.True(c, may(c, bridge, "alice@example.com"))
 		assert.True(c, may(c, bridge, "alice@example.com", "oidc:eng"))
-		assert.False(c, may(c, bridge, "bob@example.com"))
+		assert.False(c, may(c, bridge, "bob@example.com"), "a grant on core users")
+		assert.False(c, may(c, bridge, "alice@example.com", "oidc:ops"), "a grant on core groups")
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:eng", "system:masters"))
 		assert.False(c, may(c, "system:serviceaccount:kw:other", "alice@example.com"))
-		// A SubjectAccessReview matches a ServiceAccount's name on users like any other name,
-		// where the API server's own impersonation asks about serviceaccounts. The inbox
-		// refuses to act for a ServiceAccount before it asks (TestRespondForAPerson).
-		assert.True(c, may(c, bridge, "system:serviceaccount:kw:ci"))
 	}, 10*time.Second, 100*time.Millisecond)
 }
 
@@ -278,16 +279,17 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 	require.NoError(t, kube.Create(ctx, bridgeSA))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
 		Name:  "slack-bridge-impersonator",
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}}},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}}},
 	}))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{
 		Name:     "slack-bridge-impersonator",
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
 		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "kw", Name: "slack-bridge"}},
 	}))
-	token := func(audience string) string {
+	// token mints a token for audiences, or for the API server's own audience without any.
+	token := func(audiences ...string) string {
 		seconds := int64(600)
-		req := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}, ExpirationSeconds: &seconds}}
+		req := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: audiences, ExpirationSeconds: &seconds}}
 		require.NoError(t, kube.SubResource("token").Create(ctx, bridgeSA, req))
 		return req.Status.Token
 	}
@@ -342,4 +344,21 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 		w := tasks(inbox(tt.review), tt.token, tt.as)
 		require.Equal(t, tt.want, w.Code, "%s: %s", tt.name, w.Body.String())
 	}
+
+	// The same grant lets the ServiceAccount impersonate no one at the API server.
+	whoAmI := func(as string) (string, error) {
+		sa := rest.AnonymousClientConfig(cfg)
+		sa.BearerToken = token()
+		sa.Impersonate = rest.ImpersonationConfig{UserName: as}
+		review, err := kubernetes.NewForConfigOrDie(sa).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+		if err != nil {
+			return "", err
+		}
+		return review.Status.UserInfo.Username, nil
+	}
+	user, err := whoAmI("")
+	require.NoError(t, err)
+	require.Equal(t, "system:serviceaccount:kw:slack-bridge", user)
+	_, err = whoAmI("alice@example.com")
+	require.True(t, apierrors.IsForbidden(err), "impersonating alice at the API server: %v", err)
 }

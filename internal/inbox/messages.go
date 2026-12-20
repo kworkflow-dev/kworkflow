@@ -16,6 +16,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -26,9 +27,10 @@ type impersonation interface {
 	mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
 }
 
-// Impersonators asks the API server, as Kubernetes does for its own Impersonate-User and
-// Impersonate-Group headers: the caller needs the verb impersonate on users, and on groups,
-// by name.
+// Impersonators asks the API server whether the caller may impersonate kworkflow.dev
+// people and peoplegroups by name. The API server's own impersonation checks only core
+// users, groups, serviceaccounts and userextras, so the grant gives nothing in the cluster
+// (TestServiceAccountTokensActOnlyForAPerson).
 type Impersonators struct {
 	Kube ctrlclient.Client
 }
@@ -37,18 +39,18 @@ func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user
 	check := func(resource, name string) (bool, error) {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: caller.User, Groups: caller.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: resource, Name: name},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: v1alpha1.GroupVersion.Group, Resource: resource, Name: name},
 		}}
 		if err := i.Kube.Create(ctx, review); err != nil {
 			return false, err
 		}
 		return review.Status.Allowed, nil
 	}
-	if ok, err := check("users", user); !ok || err != nil {
+	if ok, err := check("people", user); !ok || err != nil {
 		return false, err
 	}
 	for _, g := range groups {
-		if ok, err := check("groups", g); !ok || err != nil {
+		if ok, err := check("peoplegroups", g); !ok || err != nil {
 			return false, err
 		}
 	}

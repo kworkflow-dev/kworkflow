@@ -28,7 +28,8 @@ import (
 // send to a source is ordinary RBAC in the source's namespace. Callers keeps each answer
 // for answerTTL, so a revoked token or a removed binding still works until it ends
 // (TestAKeptAnswerExpires). Tokens without a kept answer share one budget of reviews
-// (TestNewTokensShareOneReviewBudget).
+// (TestNewTokensShareOneReviewBudget). Review checks a token the same way without a source,
+// for the inbox.
 type Callers struct {
 	Kube     ctrlclient.Client
 	Audience string
@@ -53,7 +54,7 @@ const (
 var errReviewsSpent = httpx.Error(http.StatusServiceUnavailable, "too many new tokens")
 
 type answer struct {
-	user string
+	user authenticationv1.UserInfo
 	err  error
 }
 
@@ -63,8 +64,24 @@ type callerCheck interface {
 }
 
 func (c *Callers) authorize(ctx context.Context, token string, src *v1alpha1.EventSource) (string, error) {
+	user, err := c.cached(ctx, token, src.Namespace+"/"+src.Name, func(ctx context.Context) (authenticationv1.UserInfo, error) {
+		return c.review(ctx, token, src)
+	})
+	return user.Username, err
+}
+
+// Review returns who token authenticates as, for Audience, or errBadToken.
+func (c *Callers) Review(ctx context.Context, token string) (authenticationv1.UserInfo, error) {
+	return c.cached(ctx, token, "", func(ctx context.Context) (authenticationv1.UserInfo, error) {
+		return c.authenticate(ctx, token)
+	})
+}
+
+// cached answers check for token and scope from a kept answer, or runs it once for every
+// caller waiting on it.
+func (c *Callers) cached(ctx context.Context, token, scope string, check func(context.Context) (authenticationv1.UserInfo, error)) (authenticationv1.UserInfo, error) {
 	if token == "" {
-		return "", errBadToken
+		return authenticationv1.UserInfo{}, errBadToken
 	}
 	c.once.Do(func() {
 		if c.clock == nil {
@@ -74,7 +91,7 @@ func (c *Callers) authorize(ctx context.Context, token string, src *v1alpha1.Eve
 		c.reviews = rate.NewLimiter(reviewsPerSec, reviewBurst)
 	})
 	hash := sha256.Sum256([]byte(token))
-	key := string(hash[:]) + src.Namespace + "/" + src.Name
+	key := string(hash[:]) + scope
 	if v, ok := c.answers.Get(key); ok {
 		a := v.(answer)
 		return a.user, a.err
@@ -90,7 +107,7 @@ func (c *Callers) authorize(ctx context.Context, token string, src *v1alpha1.Eve
 		// The review outlives a caller that hangs up, because other callers wait on it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acceptTimeout)
 		defer cancel()
-		user, err := c.review(ctx, token, src)
+		user, err := check(ctx)
 		// Refusals are kept too, so a repeated bad token costs no API calls
 		// (TestRefusedSendersDontSpendAPICalls). A failed review isn't (TestAFailedReviewIsNotKept).
 		// The answer's TTL counts from the start of the review (TestAKeptAllowCountsFromTheReview).
@@ -104,17 +121,25 @@ func (c *Callers) authorize(ctx context.Context, token string, src *v1alpha1.Eve
 	return a.user, a.err
 }
 
-func (c *Callers) review(ctx context.Context, token string, src *v1alpha1.EventSource) (string, error) {
+// authenticate asks the API server who token belongs to.
+func (c *Callers) authenticate(ctx context.Context, token string) (authenticationv1.UserInfo, error) {
 	review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{c.Audience}}}
 	if err := c.Kube.Create(ctx, review); err != nil {
-		return "", err
+		return authenticationv1.UserInfo{}, err
 	}
 	// An authenticator that ignores audiences answers with none, or with the API server's
 	// own, so a token counts only when the review names ours.
 	if !review.Status.Authenticated || !slices.Contains(review.Status.Audiences, c.Audience) {
-		return "", errBadToken
+		return authenticationv1.UserInfo{}, errBadToken
 	}
-	user := review.Status.User
+	return review.Status.User, nil
+}
+
+func (c *Callers) review(ctx context.Context, token string, src *v1alpha1.EventSource) (authenticationv1.UserInfo, error) {
+	user, err := c.authenticate(ctx, token)
+	if err != nil {
+		return user, err
+	}
 	extra := map[string]authorizationv1.ExtraValue{}
 	for k, v := range user.Extra {
 		extra[k] = authorizationv1.ExtraValue(v)
@@ -127,10 +152,10 @@ func (c *Callers) review(ctx context.Context, token string, src *v1alpha1.EventS
 		},
 	}}
 	if err := c.Kube.Create(ctx, access); err != nil {
-		return "", err
+		return authenticationv1.UserInfo{}, err
 	}
 	if !access.Status.Allowed {
-		return "", httpx.Error(http.StatusForbidden, "not allowed to send to this source")
+		return authenticationv1.UserInfo{}, httpx.Error(http.StatusForbidden, "not allowed to send to this source")
 	}
-	return user.Username, nil
+	return user, nil
 }

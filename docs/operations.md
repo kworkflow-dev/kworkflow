@@ -310,9 +310,9 @@ The worker decides a task only on an answer that one of its public keys verifies
 that Temporal accepts can't answer a task in someone's name, whether or not
 [Temporal TLS](#temporal-tls) is on. It can still decide a task by polling the worker's task
 queue, as [Who can decide tasks through Temporal](#who-can-decide-tasks-through-temporal)
-describes. The signature covers the task's workflow ID and run ID,
-the responder, their groups and accounts, the decision, the answers, the reason and the time
-the inbox received the answer. Tests: `TestAnUnsignedResponseIsRefused`,
+describes. The signature covers the task's workflow ID and run ID, the responder, the
+bridge that answered for them, their groups and accounts, the decision, the answers, the
+reason and the time the inbox received the answer. Tests: `TestAnUnsignedResponseIsRefused`,
 `TestAChangedSignedResponseIsRefused`, `TestASignatureForAnotherTaskIsRefused` and, through
 the binaries, `TestOnlyTheServersSignedResponsesDecideATask`.
 
@@ -914,6 +914,12 @@ the lane finds the close at its next check.
 `message` update, so it can't replay a run that accepted one. A rollback to such a worker
 fails each workflow task of those runs as nondeterministic. They wait that way until a
 current worker returns. Runs that took no message replay on either worker.
+
+**Answers through a bridge.** The inbox signs a response that a bridge sends for a person
+with the bridge as `via`. A worker from before `via` drops the field and refuses the
+response, because the signature no longer verifies. Upgrade the workers before a bridge
+answers. `TestRespond` shows that the signature doesn't verify once `via` is cleared, as an
+older worker reads it.
 
 **Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
 kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
@@ -2001,6 +2007,7 @@ generates the table from the code. After you change a flag, run
 | `--github-dir` | `GITHUB_DIR` |  | authoring-gitops | Directory in the repository that holds one file per watch, and tools/ under it one per tool |
 | `--github-repo` | `GITHUB_REPO` |  | authoring-gitops | Repository the pull requests go to, as owner/name |
 | `--github-token-file` | `GITHUB_TOKEN_FILE` |  | authoring-gitops | File holding the GitHub token, read on every request |
+| `--inbox-token-audience` | `INBOX_TOKEN_AUDIENCE` |  | server | Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token |
 | `--inbox-tokens` | `INBOX_TOKENS_FILE` |  | server | JSON file mapping inbox tokens to identities |
 | `--inbox-url` | `INBOX_URL` |  | worker | Inbox link for notifications |
 | `--invoker-service-account` | `INVOKER_SERVICE_ACCOUNT` |  | worker | ServiceAccount in each run's namespace to call kagent as, through the TokenRequest API. Empty calls every namespace's agents as the worker |

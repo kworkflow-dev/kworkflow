@@ -47,11 +47,12 @@ func TestGetRun(t *testing.T) {
 
 	mux := http.NewServeMux()
 	(&Inbox{
-		Temporal:   tc,
-		Tokens:     Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}},
-		Access:     readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
-		SigningKey: inboxkey.Key,
-		Logger:     slog.New(slog.DiscardHandler),
+		Temporal:      tc,
+		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}, "bridge-token": {User: "bridge"}},
+		Access:        readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
+		Impersonation: impersonates{"bridge": {"user:alice", "user:eve", "user:carol"}},
+		SigningKey:    inboxkey.Key,
+		Logger:        slog.New(slog.DiscardHandler),
 	}).Routes(mux)
 
 	first, ok := approve("first"), approve("ok")
@@ -110,6 +111,29 @@ func TestGetRun(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, "ok", v.Stage)
 		require.Empty(t, v.Tasks)
+	})
+
+	t.Run("a bridge reads the run as the person it names", func(t *testing.T) {
+		as := func(person string) (int, RunDetail) {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Header.Set("Authorization", "Bearer bridge-token")
+			r.Header.Set("Impersonate-User", person)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			var v RunDetail
+			if w.Code == http.StatusOK {
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &v))
+			}
+			return w.Code, v
+		}
+		code, v := as("alice")
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, []TaskItem{task}, v.Tasks)
+		code, v = as("eve")
+		require.Equal(t, http.StatusOK, code)
+		require.Empty(t, v.Tasks)
+		code, _ = as("carol")
+		require.Equal(t, http.StatusNotFound, code, "carol may not read team-a")
 	})
 
 	t.Run("a task's detail is the assignee's alone", func(t *testing.T) {

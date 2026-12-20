@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,29 +26,34 @@ type impersonation interface {
 	mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
 }
 
-// Impersonators asks the API server, as Kubernetes does for its own Impersonate-User and
-// Impersonate-Group headers: the caller needs the verb impersonate on users, and on groups,
-// by name.
+// Impersonators asks the API server whether the caller may impersonate people and
+// peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
+// core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
+// cluster (TestServiceAccountTokensActOnlyForAPerson).
 type Impersonators struct {
 	Kube ctrlclient.Client
 }
+
+// impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
+// match it (TestImpersonatorsAskTheAuthorizerByName).
+const impersonationGroup = "inbox.kworkflow.dev"
 
 func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
 	check := func(resource, name string) (bool, error) {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: caller.User, Groups: caller.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: resource, Name: name},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
 		}}
 		if err := i.Kube.Create(ctx, review); err != nil {
 			return false, err
 		}
 		return review.Status.Allowed, nil
 	}
-	if ok, err := check("users", user); !ok || err != nil {
+	if ok, err := check("people", user); !ok || err != nil {
 		return false, err
 	}
 	for _, g := range groups {
-		if ok, err := check("groups", g); !ok || err != nil {
+		if ok, err := check("peoplegroups", g); !ok || err != nil {
 			return false, err
 		}
 	}
@@ -67,12 +73,21 @@ type messageRequest struct {
 // and Impersonate-Group headers name when the caller may impersonate them. via names the
 // caller when it acts for someone else.
 func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via string, err error) {
-	user, groups := r.Header.Get("Impersonate-User"), r.Header.Values("Impersonate-Group")
-	if user == "" {
+	users, groups := r.Header.Values("Impersonate-User"), r.Header.Values("Impersonate-Group")
+	if len(users) == 0 {
 		if len(groups) > 0 {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, "Impersonate-Group needs Impersonate-User")
 		}
+		if isServiceAccount(caller.User) {
+			return Identity{}, "", errServiceAccount
+		}
 		return caller, "", nil
+	}
+	user := users[0]
+	for _, name := range append([]string{user}, groups...) {
+		if name == "" || strings.HasPrefix(name, "system:") {
+			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")
+		}
 	}
 	if b.Impersonation == nil {
 		return Identity{}, "", httpx.Error(http.StatusForbidden, "impersonation is not allowed")
@@ -90,7 +105,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 
 // sendMessage queues a message on an open run for its next agent step. The run decides
 // from its own definition whether the sender may send, as TestSendMessage shows.
-func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Identity) error {
+func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	path, ok := strings.CutSuffix(r.PathValue("id"), "/messages")
 	if !ok {
 		return httpx.Error(http.StatusNotFound, "not found")
@@ -101,10 +116,6 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 			return httpx.Error(http.StatusRequestEntityTooLarge, "the message is too long")
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
-	}
-	person, via, err := b.actAs(r, caller)
-	if err != nil {
-		return err
 	}
 	msg := engine.Message{From: person.User, Via: via, Text: req.Text}
 	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
@@ -150,7 +161,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 	// message.
 	id := uuid.NewString()
 	if req.ID != "" {
-		id = ids.Short(caller.User + "\x00" + person.User + "\x00" + req.ID)
+		id = ids.Short(cmp.Or(via, person.User) + "\x00" + person.User + "\x00" + req.ID)
 	}
 	handle, err := b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
 		WorkflowID:   runID,

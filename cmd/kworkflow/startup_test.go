@@ -168,6 +168,7 @@ func TestStartupRefusesAnIncompleteConfiguration(t *testing.T) {
 		{"namespace that isn't a label", "server", []string{"--inbox-tokens", agentTokens, "--event-namespaces", "team-a,x' OR '1'='1"}, `--event-namespaces: "x' OR '1'='1"`},
 		{"account claims without an issuer", "server", []string{"--inbox-tokens", agentTokens, "--oidc-account-claims", "github=login"}, "--oidc-account-claims needs --oidc-issuer"},
 		{"account claim without a claim", "server", []string{"--inbox-tokens", agentTokens, "--oidc-account-claims", "github=login,gitlab"}, `--oidc-account-claims: "gitlab" is not key=value`},
+		{"inbox tokens for the events audience", "server", []string{"--inbox-tokens", agentTokens, "--inbox-token-audience", "kworkflow"}, "--inbox-token-audience must differ"},
 		{"server without a signing key", "server", []string{"--inbox-tokens", agentTokens, "--response-signing-key", ""}, "--response-signing-key is required"},
 		{"server with a public key to sign with", "server", []string{"--inbox-tokens", agentTokens, "--response-signing-key", filepath.Join(publicKeys, "inbox.pem")}, "no PEM PRIVATE KEY"},
 		{"unreadable key ring", "worker", []string{"--payload-keys-dir", noKeys}, noKeys},

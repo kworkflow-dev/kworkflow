@@ -188,6 +188,7 @@ var flagEnv = map[string]string{
 	"github-dir":                  "GITHUB_DIR",
 	"github-repo":                 "GITHUB_REPO",
 	"github-token-file":           "GITHUB_TOKEN_FILE",
+	"inbox-token-audience":        "INBOX_TOKEN_AUDIENCE",
 	"inbox-tokens":                "INBOX_TOKENS_FILE",
 	"inbox-url":                   "INBOX_URL",
 	"invoker-service-account":     "INVOKER_SERVICE_ACCOUNT",
@@ -541,6 +542,7 @@ type serverFlags struct {
 	codecAccess     string
 	tenancy         bool
 	eventAudience   string
+	inboxAudience   string
 	signingKey      string
 	idleBudget      time.Duration
 }
@@ -562,6 +564,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")
 	fs.StringVar(&f.eventAudience, "event-token-audience", "kworkflow", "Audience a Kubernetes token must carry to send to a direct or alertmanager source")
+	fs.StringVar(&f.inboxAudience, "inbox-token-audience", "", "Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token")
 	fs.StringVar(&f.signingKey, "response-signing-key", "", "PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start")
 	idleBudgetFlag(fs, &f.idleBudget)
 }
@@ -572,6 +575,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if f.signingKey == "" {
 		return errors.New("--response-signing-key is required: human tasks accept only responses the inbox signed")
+	}
+	if f.inboxAudience != "" && f.inboxAudience == f.eventAudience {
+		return errors.New("--inbox-token-audience must differ from --event-token-audience, or a token minted to send events also signs in to the inbox")
 	}
 	key, err := engine.LoadSigningKey(f.signingKey)
 	if err != nil {
@@ -635,6 +641,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 		ib.OIDC = &inbox.OIDC{Verifier: verifier, UserClaim: f.userClaim,
 			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer), GroupsClaim: f.groupsClaim, GroupsPrefix: inbox.GroupsPrefix(f.groupsPrefix), AccountClaims: claims}
+	}
+	if f.inboxAudience != "" {
+		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience}
 	}
 	gw.Maps = ib.Maps
 	if f.tenancy {

@@ -122,6 +122,10 @@ spec:
             {{- end }}
             - name: EVENT_TOKEN_AUDIENCE
               value: {{ include "kworkflow.eventTokenAudience" . | quote }}
+            {{- if .Values.server.inboxTokenReview.enabled }}
+            - name: INBOX_TOKEN_AUDIENCE
+              value: {{ required "server.inboxTokenReview.audience is required when it is enabled" .Values.server.inboxTokenReview.audience | quote }}
+            {{- end }}
             - name: EVENT_NAMESPACES
               value: {{ join "," .Values.server.namespaces | quote }}
             {{- with .Values.server.oidc }}

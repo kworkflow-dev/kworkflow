@@ -109,7 +109,8 @@ shows the run's history, with each step once.
 kubectl -n kworkflow logs deploy/kworkflow-worker | grep '"audit":true'
 ```
 
-Each line names the task, the responder, the decision and when.
+Each line names the task, the responder, the bridge that answered for them (`via`) if any, the
+decision and when.
 
 ## Clean up
 

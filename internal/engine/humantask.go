@@ -225,6 +225,7 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 			if decision == nil {
 				decision = &Decision{
 					Responder: r.Responder,
+					Via:       r.Via,
 					Approved:  r.Approved,
 					Answers:   r.Answers,
 					Reason:    r.Reason,

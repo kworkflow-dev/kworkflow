@@ -19,8 +19,10 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -181,6 +183,61 @@ func TestImpersonationIsRefusedWithoutAChecker(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 }
 
+// anyone lets every caller impersonate every user and group, as a rule on all resources of
+// inbox.kworkflow.dev would.
+type anyone struct{}
+
+func (anyone) mayImpersonate(context.Context, Identity, string, []string) (bool, error) {
+	return true, nil
+}
+
+func TestImpersonationRefusesSystemAndEmptyNames(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"bridge-token": {User: "bridge"}}, Impersonation: anyone{}, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	tasks := func(user string, groups ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set("Impersonate-User", user)
+		for _, g := range groups {
+			r.Header.Add("Impersonate-Group", g)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	w := tasks("alice", "eng")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"system:admin":             tasks("system:admin"),
+		"the group system:masters": tasks("alice", "system:masters"),
+		"an empty group":           tasks("alice", ""),
+		"an empty user":            tasks(""),
+		"a ServiceAccount":         tasks("system:serviceaccount:kw:other"),
+	} {
+		require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", name, w.Body.String())
+	}
+}
+
+// reviews counts the tokens it is asked to review, and refuses each.
+type reviews struct{ n int }
+
+func (r *reviews) Review(context.Context, string) (authenticationv1.UserInfo, error) {
+	r.n++
+	return authenticationv1.UserInfo{}, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+}
+
+func TestOnlyAJWTCostsATokenReview(t *testing.T) {
+	review := &reviews{}
+	mux := http.NewServeMux()
+	(&Inbox{Tokens: Tokens{}, TokenReview: review, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	for _, token := range []string{"garbage", "a.b", "a.b.c.d"} {
+		require.Equal(t, http.StatusUnauthorized, call(mux, http.MethodGet, "/v1/tasks", token, "").Code)
+	}
+	require.Zero(t, review.n)
+	require.Equal(t, http.StatusUnauthorized, call(mux, http.MethodGet, "/v1/tasks", "a.b.c", "").Code)
+	require.Equal(t, 1, review.n)
+}
+
 // limitedUpdates answers every update as Temporal does past its limit on a run's updates.
 type limitedUpdates struct{ temporalAPI }
 
@@ -250,4 +307,103 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 	data := openingData(t, fake.Opens()[0])
 	kept := len(data["messages"].([]any))
 	require.Equal(t, float64(engine.MaxMessages-kept), data["droppedMessages"])
+}
+
+// TestRespondForAPerson answers approvals through a bridge, on the Temporal dev server.
+// Every check the task makes runs as the person the bridge names, and the decision records
+// the bridge as via.
+func TestRespondForAPerson(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	const bridge = "system:serviceaccount:kw:slack-bridge"
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal: tc,
+		Tokens: Tokens{
+			"alice-token":  {User: "alice", Accounts: map[string]string{engine.SystemKubernetes: "alice"}},
+			"bridge-token": {User: bridge},
+			"other-token":  {User: "kworkflow:other-bridge"},
+		},
+		Impersonation: impersonates{bridge: {"user:alice", "user:dave", "user:eve"}},
+		SigningKey:    inboxkey.Key,
+		Logger:        slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+
+	ship := approve("ship")
+	ship.Next = []ir.Transition{{To: "separated"}}
+	separated := approve("separated")
+	separated.Approval.Policy = ir.Policy{Users: []string{"alice", "dave"}, ExcludeInitiator: true}
+	separated.Next = []ir.Transition{{To: ir.End}}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Start: "ship", Stages: []ir.Stage{ship, separated}}
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", strings.ToLower(queue), "1"), TaskQueue: queue}, engine.RunWorkflowName,
+		engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
+	require.NoError(t, err)
+
+	respond := func(token, task, as string) (int, string) {
+		r := httptest.NewRequest(http.MethodPost, "/v1/tasks/respond", strings.NewReader(fmt.Sprintf(`{"id": %q, "approved": true}`, task)))
+		r.Header.Set("Authorization", "Bearer "+token)
+		if as != "" {
+			r.Header.Set("Impersonate-User", as)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	// open waits for the stage's task, as token lists it for alice.
+	open := func(stage, token, as string) string {
+		var id string
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			if as != "" {
+				r.Header.Set("Impersonate-User", as)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			var list struct{ Tasks []TaskItem }
+			assert.NoError(c, json.Unmarshal(w.Body.Bytes(), &list))
+			for _, task := range list.Tasks {
+				if task.Step == stage && strings.HasPrefix(task.ID, run.GetID()+"/") {
+					id = task.ID
+				}
+			}
+			assert.NotEmpty(c, id)
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+		return id
+	}
+
+	task := open("ship", "bridge-token", "alice")
+	for _, tt := range []struct{ name, token, as string }{
+		{"a person not assigned", "bridge-token", "eve"},
+		{"the bridge as itself", "bridge-token", ""},
+		{"a bridge without the grant", "other-token", "alice"},
+		{"a ServiceAccount, which isn't a person", "bridge-token", "system:serviceaccount:kw:slack-bridge"},
+	} {
+		code, body := respond(tt.token, task, tt.as)
+		require.Equal(t, http.StatusForbidden, code, "%s: %s", tt.name, body)
+	}
+	code, body := respond("bridge-token", task, "alice")
+	require.Equal(t, http.StatusOK, code, body)
+	var d engine.Decision
+	require.NoError(t, json.Unmarshal([]byte(body), &d))
+	require.Equal(t, [2]string{"alice", bridge}, [2]string{d.Responder, d.Via})
+
+	// The bridge can't list this task for alice, for the same reason it can't answer it below.
+	task = open("separated", "alice-token", "")
+	code, body = respond("bridge-token", task, "dave")
+	require.Equal(t, http.StatusForbidden, code, "the initiator, through a bridge: %s", body)
+	// An impersonated person carries no accounts, so excludeInitiator can't tell them from
+	// the initiator (#93).
+	code, body = respond("bridge-token", task, "alice")
+	require.Equal(t, http.StatusForbidden, code, body)
+	require.Contains(t, body, "knows no kubernetes account for alice")
+	code, body = respond("alice-token", task, "")
+	require.Equal(t, http.StatusOK, code, body)
+	require.NoError(t, run.Get(t.Context(), nil))
 }

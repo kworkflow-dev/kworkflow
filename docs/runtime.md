@@ -722,9 +722,11 @@ sets the deadline, so keep both synced with NTP.
 
 A client such as a chat bridge reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
 is the run's workflow ID without `run/<namespace>/`. The inbox authenticates the caller and
-checks namespace access as it does for `GET /v1/runs`. It returns 404 both for a run that
-doesn't exist and for one the caller may not read, so the answer doesn't reveal which runs
-exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+checks namespace access as it does for `GET /v1/runs`. A bridge can read the run for a
+person with `Impersonate-User`, and the inbox then checks access and lists tasks as that
+person ([impersonation](auth.md#who-may-send-a-run-a-message)). It returns 404 both for a
+run that doesn't exist and for one the caller may not read, so the answer doesn't reveal
+which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
 
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
   run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports

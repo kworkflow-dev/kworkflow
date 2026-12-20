@@ -1,0 +1,212 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	failurepb "go.temporal.io/api/failure/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/workflow"
+)
+
+// StatusQuery is the query a run answers with its RunStatus.
+const StatusQuery = "kw-status"
+
+// MaxTransitions is how many of a graph run's latest transitions RunStatus holds.
+const MaxTransitions = 20
+
+// maxTasks is how many of a run's open human tasks OpenTasks lists.
+const maxTasks = 20
+
+// ReadTimeout is how long a caller gives ReadRun and its task listing together. A query
+// waits for a worker, and none may be running.
+const ReadTimeout = 10 * time.Second
+
+// RunStatus is where an open run is.
+type RunStatus struct {
+	// Stage is the stage a graph run is in, and Step the top-level step a linear run is in.
+	Stage string `json:"stage,omitempty"`
+	Step  string `json:"step,omitempty"`
+	// Visits counts each stage's visits. A stage not yet visited is left out.
+	Visits map[string]int `json:"visits,omitempty"`
+	// Transitions are the latest MaxTransitions transitions, oldest first.
+	Transitions []Transition `json:"transitions,omitempty"`
+}
+
+// Transition is one move from a stage to the next stage, or to end.
+type Transition struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// setStatusQuery answers StatusQuery from r. A query handler issues no command, so it adds
+// no history event and replays the same on runs that started without it
+// (TestTheStatusQueryAddsNoHistoryEvents, TestReplayRecordedHistories).
+func (r *runner) setStatusQuery(ctx workflow.Context) error {
+	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
+		if len(r.in.Definition.Stages) == 0 {
+			return RunStatus{Step: r.at}, nil
+		}
+		s := RunStatus{Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions)}
+		for name, sr := range r.top.steps {
+			if sr.Visits > 0 {
+				s.Visits[name] = sr.Visits
+			}
+		}
+		return s, nil
+	})
+}
+
+func (r *runner) moved(from, to string) {
+	r.transitions = append(r.transitions, Transition{From: from, To: to})
+	if len(r.transitions) > MaxTransitions {
+		r.transitions = slices.Delete(r.transitions, 0, 1)
+	}
+}
+
+// RunClient is the part of the Temporal client ReadRun uses.
+type RunClient interface {
+	DescribeWorkflow(ctx context.Context, workflowID, runID string) (*client.WorkflowExecutionDescription, error)
+	QueryWorkflow(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error)
+	GetWorkflow(ctx context.Context, workflowID, runID string) client.WorkflowRun
+	GetWorkflowHistory(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator
+	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
+}
+
+// RunView is where a run stands: an open run's RunStatus, a completed run's visits, or how a
+// failed run failed. It holds no step input or output.
+type RunView struct {
+	ID     string     `json:"id"`
+	Status string     `json:"status"`
+	Start  time.Time  `json:"start"`
+	Close  *time.Time `json:"close,omitempty"`
+	RunStatus
+	FailedStep  string `json:"failedStep,omitempty"`
+	FailureType string `json:"failureType,omitempty"`
+	Failure     string `json:"failure,omitempty"`
+}
+
+// OpenTask is a human task waiting in a run, from an approval step or an agent's question.
+type OpenTask struct {
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	Step       string     `json:"step"`
+	Item       *int       `json:"item,omitempty"`
+	DeadlineAt *time.Time `json:"deadlineAt,omitempty"`
+	// Assignees are the policy's users and groups, as user:<name> and group:<name>.
+	Assignees []string `json:"assignees"`
+}
+
+// ReadRun reads the run with workflow ID id. It returns a *serviceerror.NotFound when no run
+// has that ID, when the ID names one of a run's child workflows (TestGetRun), and when the
+// run started before since, which it decides before it asks the run anything
+// (TestDirectMode).
+func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunView, error) {
+	d, err := c.DescribeWorkflow(ctx, id, "")
+	if err != nil {
+		return RunView{}, err
+	}
+	if d.WorkflowType.Name != RunWorkflowName || d.WorkflowStartTime.Before(since) {
+		return RunView{}, serviceerror.NewNotFound("no run " + id)
+	}
+	run := d.WorkflowExecution.RunID
+	v := RunView{ID: id, Status: strings.TrimPrefix(d.Status.String(), "WORKFLOW_EXECUTION_STATUS_"), Start: d.WorkflowStartTime, Close: d.WorkflowCloseTime}
+	switch d.Status {
+	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
+		q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)
+		if err != nil {
+			return RunView{}, err
+		}
+		if err := q.Get(&v.RunStatus); err != nil {
+			return RunView{}, err
+		}
+	case enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED:
+		var res RunResult
+		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
+			return RunView{}, err
+		}
+		v.Visits = map[string]int{}
+		for name, sr := range res.Steps {
+			if sr.Visits > 0 {
+				v.Visits[name] = sr.Visits
+			}
+		}
+	case enumspb.WORKFLOW_EXECUTION_STATUS_FAILED:
+		f, err := CloseFailure(ctx, c, id, run)
+		if err != nil {
+			return RunView{}, err
+		}
+		v.FailedStep, v.FailureType, v.Failure = FailedStep(f), f.GetApplicationFailureInfo().GetType(), FailureMessage(f)
+	}
+	return v, nil
+}
+
+// OpenTasks lists up to 20 open human tasks under a run, whoever they are assigned to. Each
+// task's ID starts with its run's.
+func OpenTasks(ctx context.Context, c RunClient, run string) ([]OpenTask, error) {
+	query := fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", HumanTaskWorkflowName, Quote(run+"/"))
+	resp, err := c.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{PageSize: maxTasks, Query: query})
+	if err != nil {
+		return nil, err
+	}
+	var tasks []OpenTask
+	for _, e := range resp.GetExecutions() {
+		// Describe resolves a memo kept in external storage, which a list leaves as a reference.
+		d, err := c.DescribeWorkflow(ctx, e.GetExecution().GetWorkflowId(), e.GetExecution().GetRunId())
+		if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var m TaskMemo
+		if err := d.GetMemoValue(TaskMemoField, &m); err != nil {
+			return nil, err
+		}
+		assignees, _ := d.TypedSearchAttributes.GetKeywordList(AssigneesKey)
+		tasks = append(tasks, OpenTask{
+			ID: e.GetExecution().GetWorkflowId(), Kind: m.Kind, Step: m.Step, Item: m.Item,
+			DeadlineAt: m.DeadlineAt, Assignees: assignees,
+		})
+	}
+	slices.SortFunc(tasks, func(a, b OpenTask) int { return strings.Compare(a.ID, b.ID) })
+	return tasks, nil
+}
+
+// CloseFailure reads a failed run's close event, and nothing else of its history.
+func CloseFailure(ctx context.Context, c RunClient, workflowID, runID string) (*failurepb.Failure, error) {
+	events := c.GetWorkflowHistory(ctx, workflowID, runID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
+	if !events.HasNext() {
+		return nil, nil
+	}
+	ev, err := events.Next()
+	if err != nil {
+		return nil, err
+	}
+	return ev.GetWorkflowExecutionFailedEventAttributes().GetFailure(), nil
+}
+
+// FailureMessage joins the messages down a failure's causes. A failure's details are
+// payloads, so they stay out.
+func FailureMessage(f *failurepb.Failure) string {
+	var messages []string
+	for ; f != nil; f = f.GetCause() {
+		if f.GetMessage() != "" {
+			messages = append(messages, f.GetMessage())
+		}
+	}
+	return strings.Join(messages, ": ")
+}
+
+// Quote quotes s as a string in a visibility query, as the SQL visibility stores read it.
+func Quote(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}

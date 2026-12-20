@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
@@ -32,7 +33,7 @@ type Server struct {
 	// toolHosts are the hosts an authored tool may reach.
 	toolHosts []string
 	mode      mode
-	runs      RunReader
+	runs      engine.RunClient
 	land      *mcp.Tool
 	landTool  *mcp.Tool
 	logger    *slog.Logger
@@ -87,6 +88,7 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	mcp.AddTool(srv, s.land, tool(s, s.land.Name, s.submit))
 	mcp.AddTool(srv, &mcp.Tool{Name: "listMine", Description: "List the workflows and tools you authored and where each one stands."}, tool(s, "listMine", s.listMine))
 	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored: when each started and ended, its status, and for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
+	mcp.AddTool(srv, &mcp.Tool{Name: "runStatus", Description: "Read where one run of a workflow you authored stands: the stage or step it is in, each stage's visits and latest transitions, and its open human tasks while it runs, or for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "runStatus", s.runStatus))
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteWorkflow", Description: "Delete a Workflow and WorkflowTrigger you authored. The receipt says whether they are gone or a pull request deletes them."}, tool(s, "deleteWorkflow", s.remove))
 	mcp.AddTool(srv, s.landTool, tool(s, s.landTool.Name, s.submitTool))
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteTool", Description: "Delete a RemoteMCPServer you authored, or withdraw your request for one. The receipt says whether it is gone or a pull request deletes it."}, tool(s, "deleteTool", s.removeTool))

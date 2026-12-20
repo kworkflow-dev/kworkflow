@@ -55,6 +55,8 @@ const (
 )
 
 type starts struct {
+	// Client panics on a call starts doesn't fake.
+	temporalclient.Client
 	started    []authoring.ApprovalRequest
 	tools      []authoring.ToolRequest
 	open       map[string]bool
@@ -831,7 +833,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.Equal(t, "https://evil.example.com/mcp", url)
 		require.Empty(t, got.GetLabels()[authoring.AuthoredBy])
 	})
-	t.Run("listRuns reads the author's runs and nobody else's", func(t *testing.T) { testListRuns(t, admin, kube, assistant) })
+	t.Run("listRuns and runStatus read the author's runs and nobody else's", func(t *testing.T) { testListRuns(t, admin, kube, assistant) })
 	t.Run("the authoring ServiceAccount can't write an unlabelled tool, write outside its namespace, or read Secrets", func(t *testing.T) {
 		allowed := "spec:\n  description: x\n  url: https://mcp.example.com/mcp"
 		require.ErrorContains(t, kube.Create(ctx, remoteMCPServer(t, "unlabelled", allowed)), "write only objects labelled")

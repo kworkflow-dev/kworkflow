@@ -88,6 +88,13 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 
 	// A run from before the agent's Workflow existed belongs to whoever held the name then.
 	run("earlier", []any{})
+	// A run no worker answers, so a query sent to it would wait out runStatus's timeout.
+	_, err = tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: engine.RunID(testNS, name, "earlier-stuck"), TaskQueue: "nobody-polls-" + queue, WorkflowExecutionTimeout: time.Hour},
+		engine.RunWorkflowName, engine.RunInput{Definition: *def, Input: map[string]any{"items": []any{}}})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = tc.TerminateWorkflow(context.Background(), engine.RunID(testNS, name, "earlier-stuck"), "", "test over")
+	})
 	time.Sleep(1100 * time.Millisecond) // creationTimestamp has whole seconds
 	_, msg := call(t, assistant, "applyWorkflow", map[string]any{"yaml": yaml})
 	require.Empty(t, msg)
@@ -122,6 +129,44 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.Equal(t, engine.ErrExpression, bad.FailureType)
 	require.Equal(t, "step each failed: step diff: message: ${{ item.missing }}: no such key: missing", bad.Failure)
 
+	v, raw, msg := statusOf(t, reader, ok.ID)
+	require.Empty(t, msg)
+	require.Equal(t, authoring.RunDetail{ID: ok.ID, Status: "completed", Start: v.Start, Close: v.Close}, v)
+	v, raw, msg = statusOf(t, reader, bad.ID)
+	require.Empty(t, msg)
+	require.Equal(t, [4]string{"failed", "diff", engine.ErrExpression, bad.Failure}, [4]string{v.Status, v.FailedStep, v.FailureType, v.Failure})
+	require.NotContains(t, raw, secret, "no step input or output")
+	// A run from before the agent's Workflow reads as no run at all, decided before any
+	// query, so it answers as fast as a missing run does.
+	for _, suffix := range []string{"earlier", "earlier-stuck", "never-existed"} {
+		id := engine.RunID(testNS, name, suffix)
+		start := time.Now()
+		_, _, msg = statusOf(t, reader, id)
+		require.Equal(t, "no run "+id, msg)
+		require.Less(t, time.Since(start), 5*time.Second, suffix)
+	}
+	_, _, msg = statusOf(t, reader, engine.RunID("other", name, "ok"))
+	require.Contains(t, msg, "is not a run of a workflow in "+testNS)
+	_, _, msg = statusOf(t, intruder, ok.ID)
+	require.Contains(t, msg, "was not authored by you")
+
+	t.Run("a task listing past the read's deadline fails the call", func(t *testing.T) {
+		approval := ir.Stage{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}
+		id := engine.RunID(testNS, name, "open")
+		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName,
+			engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: name, Digest: "sha256:test", Start: "s", Stages: []ir.Stage{approval}}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		slow := httptest.NewServer(authoring.NewDirect(kube, slowTasks{tc}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
+			Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+		t.Cleanup(slow.Close)
+		began := time.Now()
+		_, _, msg := statusOf(t, connect(t, slow.URL, "assistant-token"), id)
+		require.Contains(t, msg, "deadline exceeded")
+		require.Less(t, time.Since(began), engine.ReadTimeout+testutil.Scale(5*time.Second))
+	})
+
 	got, _, _ = listRuns(t, reader, map[string]any{"name": name, "limit": 1})
 	require.Len(t, got.Runs, 1)
 
@@ -151,8 +196,24 @@ func listRuns(t *testing.T, cs *mcp.ClientSession, args map[string]any) (authori
 	return runs, string(data), ""
 }
 
+// statusOf calls runStatus and returns the run, the JSON the agent reads, and the error
+// text it would read instead.
+func statusOf(t *testing.T, cs *mcp.ClientSession, id string) (authoring.RunDetail, string, string) {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "runStatus", Arguments: map[string]any{"id": id}})
+	require.NoError(t, err)
+	if res.IsError {
+		return authoring.RunDetail{}, "", res.Content[0].(*mcp.TextContent).Text
+	}
+	data, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var v authoring.RunDetail
+	require.NoError(t, json.Unmarshal(data, &v))
+	return v, string(data), ""
+}
+
 // noRuns is a Temporal server with no runs.
-type noRuns struct{}
+type noRuns struct{ temporalclient.Client }
 
 func (noRuns) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
 	return &workflowservice.ListWorkflowExecutionsResponse{}, nil
@@ -160,4 +221,19 @@ func (noRuns) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecuti
 
 func (noRuns) GetWorkflowHistory(context.Context, string, string, bool, enumspb.HistoryEventFilterType) temporalclient.HistoryEventIterator {
 	panic("no runs")
+}
+
+// slowTasks is a Temporal client whose human task listing answers only after the caller's
+// deadline, or after a minute when the caller has none.
+type slowTasks struct{ temporalclient.Client }
+
+func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	if strings.Contains(r.Query, engine.HumanTaskWorkflowName) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Minute):
+		}
+	}
+	return s.Client.ListWorkflow(ctx, r)
 }

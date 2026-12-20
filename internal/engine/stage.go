@@ -48,6 +48,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if next.Err != "" {
 			return finalError(ErrExpression, "step %s: %s", name, next.Err)
 		}
+		r.moved(name, next.To)
 		name = next.To
 	}
 	return nil

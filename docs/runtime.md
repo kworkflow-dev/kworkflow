@@ -715,3 +715,35 @@ One case can still refuse a response the inbox received in time. When the timer 
 task while the response is on its way from the inbox to Temporal, the response is refused.
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
 sets the deadline, so keep both synced with NTP.
+
+## Where a run is
+
+A client such as a chat bridge reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
+is the run's workflow ID without `run/<namespace>/`. The inbox authenticates the caller and
+checks namespace access as it does for `GET /v1/runs`. It returns 404 both for a run that
+doesn't exist and for one the caller may not read, so the answer doesn't reveal which runs
+exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+
+- **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
+  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
+  `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
+  with `from` and `to`. A linear run reports the top-level `step` it is in. `tasks` lists up
+  to 20 of the run's open human tasks, from approval steps and agents' questions, in the
+  shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
+  caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
+  run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
+  reading the run and its tasks takes over 10 seconds, for example when no worker answers
+  the query (test `TestGetRun`).
+- **A completed run.** It adds each stage's `visits`.
+- **A failed run.** It adds `failedStep` and `failureType`.
+
+The response never holds a run's output, a step's input or output, or a failure message,
+because any of them can carry step data. Only the users in `server.codecAccess` read
+payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
+
+During a rollout, a worker from an earlier release can't answer the `kw-status` query. The
+call returns 503 for each run that worker holds, until a new worker replays the run. A new
+worker replays a run the first time it handles it, and a query counts.
+
+`GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
+who would see it in that list, and 404 to anyone else and once the task closes.

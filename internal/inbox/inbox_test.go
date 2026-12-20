@@ -303,6 +303,8 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/tasks"},
 		{http.MethodGet, "/v1/runs"},
+		{http.MethodGet, "/v1/runs/team-a/t/abc"},
+		{http.MethodGet, "/v1/tasks/run/team-a/t/abc/ship/h"},
 		{http.MethodPost, "/v1/tasks/respond"},
 	} {
 		w := httptest.NewRecorder()
@@ -314,6 +316,8 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 }
 
 type fakeTemporal struct {
+	// Client panics on a call fakeTemporal doesn't fake.
+	client.Client
 	executions  []*workflowpb.WorkflowExecutionInfo
 	pageSize    int
 	listErr     error

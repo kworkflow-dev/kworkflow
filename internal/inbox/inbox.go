@@ -170,9 +170,8 @@ func (t Tokens) identify(r *http.Request) (Identity, bool) {
 
 // temporalAPI is the part of the Temporal client the inbox needs.
 type temporalAPI interface {
+	engine.RunClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
-	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
-	DescribeWorkflow(ctx context.Context, workflowID, runID string) (*client.WorkflowExecutionDescription, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
 }
 
@@ -207,8 +206,10 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 		_, _ = w.Write(page)
 	})
 	mux.HandleFunc("GET /v1/tasks", b.authed(b.listTasks))
+	mux.HandleFunc("GET /v1/tasks/{id...}", b.authed(b.getTask))
 	mux.HandleFunc("POST /v1/tasks/respond", b.authed(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
+	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.authed(b.getRun))
 }
 
 // OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
@@ -351,7 +352,7 @@ type TaskItem struct {
 func tasksQuery(id Identity) string {
 	terms := engine.Assignees([]string{id.User}, id.Groups)
 	for i, term := range terms {
-		terms[i] = "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(term) + "'"
+		terms[i] = engine.Quote(term)
 	}
 	return fmt.Sprintf("%s AND %s IN (%s)", openTasks, engine.AssigneesKey.GetName(), strings.Join(terms, ", "))
 }
@@ -359,16 +360,42 @@ func tasksQuery(id Identity) string {
 // listTasks answers from one list call. It is a view: respond's validator decides who may
 // answer, and a task decided a moment ago stays listed until its workflow closes.
 func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity) error {
-	running, err := b.executions(r.Context(), tasksQuery(id))
+	items, err := b.tasks(r.Context(), id, tasksQuery(id))
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "list tasks", "error", err)
-		return errUnavailable
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": id, "tasks": items})
+	return nil
+}
+
+// getTask shows one task that listTasks would list, and 404 for any other.
+func (b *Inbox) getTask(w http.ResponseWriter, r *http.Request, id Identity) error {
+	items, err := b.tasks(r.Context(), id, tasksQuery(id)+" AND WorkflowId = "+engine.Quote(r.PathValue("id")))
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return httpx.Error(http.StatusNotFound, "no such open task assigned to you")
+	}
+	httpx.WriteJSON(w, http.StatusOK, items[0])
+	return nil
+}
+
+// tasks lists the open tasks query matches, less any that excludes id as the initiator.
+func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskItem, error) {
+	running, err := b.executions(ctx, query)
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "list tasks", "error", err)
+		return nil, errUnavailable
 	}
 	items := []TaskItem{}
 	for _, exec := range running {
-		m, err := b.memo(r.Context(), exec)
+		m, err := b.memo(ctx, exec)
+		if ctx.Err() != nil {
+			return nil, errUnavailable
+		}
 		if err != nil {
-			b.Logger.WarnContext(r.Context(), "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
+			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
 		}
 		if m.ExcludeInitiator && engine.InitiatorRefusal(m.Initiator, m.InitiatorSystem, id.User, id.Accounts) != "" {
@@ -376,8 +403,7 @@ func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity) e
 		}
 		items = append(items, TaskItem{ID: exec.Execution.WorkflowId, TaskSummary: m.TaskSummary})
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": id, "tasks": items})
-	return nil
+	return items, nil
 }
 
 // memo decodes a task's memo. A memo over the external storage threshold is listed as a
@@ -537,5 +563,59 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity) er
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})
+	return nil
+}
+
+var errNoRun = httpx.Error(http.StatusNotFound, "no such run")
+
+// maxRunTasks is how many of a run's open tasks getRun lists.
+const maxRunTasks = 20
+
+// RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
+// tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
+type RunDetail struct {
+	engine.RunView
+	Tasks     []TaskItem `json:"tasks,omitempty"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
+
+// getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
+// the caller may not read are both 404, as TestGetRun shows.
+func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity) error {
+	ns := r.PathValue("namespace")
+	if b.Access != nil {
+		readable, err := b.Access.readable(r.Context(), id)
+		if err != nil {
+			b.Logger.ErrorContext(r.Context(), "check namespace access", "user", id.User, "error", err)
+			return errUnavailable
+		}
+		if !readable[ns] {
+			return errNoRun
+		}
+	}
+	runID := "run/" + ns + "/" + r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
+	defer cancel()
+	v, err := engine.ReadRun(ctx, b.Temporal, runID, time.Time{})
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return errNoRun
+	}
+	if err != nil {
+		b.Logger.ErrorContext(r.Context(), "read run", "namespace", ns, "run", r.PathValue("id"), "error", err)
+		return errUnavailable
+	}
+	// Failure messages can quote step data, which only server.codecAccess may read decrypted.
+	v.Failure = ""
+	run := RunDetail{RunView: v}
+	if v.Close == nil {
+		tasks, err := b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(runID+"/"))
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
+		run.Truncated = len(tasks) > maxRunTasks
+		run.Tasks = tasks[:min(len(tasks), maxRunTasks)]
+	}
+	httpx.WriteJSON(w, http.StatusOK, run)
 	return nil
 }

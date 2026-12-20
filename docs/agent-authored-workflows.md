@@ -2,7 +2,8 @@
 
 Status: phase 4 design, implemented. The `authoring` process serves direct mode and the
 `authoring-gitops` process serves GitOps mode. Each serves `compileWorkflow`, `listMine`,
-`listRuns`, `deleteWorkflow` and `deleteTool`, plus its own mode's propose or apply calls.
+`listRuns`, `runStatus`, `deleteWorkflow` and `deleteTool`, plus its own mode's propose or
+apply calls.
 
 ## The agent writes declarations
 
@@ -25,6 +26,7 @@ Agents reach the platform through an authoring server, registered in kagent as a
 | `applyWorkflow(yaml)` | Direct mode. Applies the objects with the server's own ServiceAccount. | Objects in one namespace. The trigger starts suspended until a person approves it, or, with `authoring.autoApprove`, starts live. |
 | `listMine()` | Lists the objects this agent authored. Direct mode reads the cluster and reports each trigger's `Compiled` condition and approval state. GitOps mode reads the repository's files and the agent's open pull requests. | None. |
 | `listRuns(name, limit)` | Lists up to `limit` recent runs of one workflow this agent authored, 10 by default and at most 50. The runs come in the order Temporal's visibility store returns them, which nothing here sorts. Each run has its ID, start and close time and status. A failed run also has the step that failed, its error type and the error message. It reads Temporal's visibility store and each failed run's close event, never a step's input or output. Direct mode reads only runs that started after the `Workflow` was created, so an earlier holder's runs of the name stay hidden. | None. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by its ID. An open run has the stage or step it is in, each stage's visits, its latest 20 transitions and up to 20 of its open human tasks, each with its kind, step, item, deadline and assignees but not its title. A completed run has its visits. A failed run has the same failure fields as in `listRuns`. It reads the run through Temporal's describe call, the run's `kw-status` query, visibility and the close event, never a step's input or output. Direct mode answers `no run` for a run that started before the `Workflow` was created, as it does for a run that doesn't exist. It decides this before it queries the run. The call fails when reading the run and its tasks takes over 10 seconds. | None. The query adds no event to the run's history. |
 | `deleteWorkflow(name)` | Removes an object this agent authored. | Direct mode deletes objects with the agent's label. GitOps mode opens a pull request that removes the file, or, for a name that was never merged, closes the agent's pull request and deletes its branch. |
 | `proposeTool(yaml)`, `applyTool(yaml)` | The same two modes for a kagent `RemoteMCPServer` that a new workflow needs. | GitOps mode opens a pull request. Direct mode creates the object only after a person approves it. See [Tools](#tools). |
 | `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting approval. | As `deleteWorkflow`. |
@@ -441,6 +443,7 @@ These constructs exist:
 | `authoring.autoApprove` | Land a change live with no approval when the admission policy allows every agent, event source and assignee it names, within limits on live triggers and on how often a schedule fires. See [Landing a change without approval](#landing-a-change-without-approval) |
 | `listMine` | See what it authored, whether each object compiled, and whether it is live |
 | `listRuns` | See how its workflow ran: which runs failed, at which step and why |
+| `runStatus` | See where one of its runs is now, and who it waits on |
 | `deleteWorkflow` | Remove a workflow, or withdraw one still waiting for approval |
 | `applyTool` and `proposeTool` | Ask for a new MCP server, always behind a person |
 | The `kworkflow.dev/authored-by` label | Lets the policy, `listMine` and cleanup tell its objects from everyone else's |

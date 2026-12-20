@@ -2,24 +2,17 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
-	failurepb "go.temporal.io/api/failure/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
-	temporalclient "go.temporal.io/sdk/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
-
-// RunReader is the part of the Temporal client listRuns uses. Neither call changes a run.
-type RunReader interface {
-	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
-	GetWorkflowHistory(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) temporalclient.HistoryEventIterator
-}
 
 // Run is one run as listRuns reports it. It holds no step input or output, which can carry
 // data the agent's prompt should not see again.
@@ -82,38 +75,51 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 			r.Close = &at
 		}
 		if e.GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
-			f, err := s.failure(ctx, e.GetExecution())
+			f, err := engine.CloseFailure(ctx, s.runs, e.GetExecution().GetWorkflowId(), e.GetExecution().GetRunId())
 			if err != nil {
 				return Runs{}, err
 			}
-			r.FailedStep, r.FailureType, r.Failure = engine.FailedStep(f), f.GetApplicationFailureInfo().GetType(), reason(f)
+			r.FailedStep, r.FailureType, r.Failure = engine.FailedStep(f), f.GetApplicationFailureInfo().GetType(), engine.FailureMessage(f)
 		}
 		runs.Runs = append(runs.Runs, r)
 	}
 	return runs, nil
 }
 
-// failure reads a failed run's close event, and nothing else of its history.
-func (s *Server) failure(ctx context.Context, run *commonpb.WorkflowExecution) (*failurepb.Failure, error) {
-	events := s.runs.GetWorkflowHistory(ctx, run.GetWorkflowId(), run.GetRunId(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_CLOSE_EVENT)
-	if !events.HasNext() {
-		return nil, nil
-	}
-	ev, err := events.Next()
-	if err != nil {
-		return nil, err
-	}
-	return ev.GetWorkflowExecutionFailedEventAttributes().GetFailure(), nil
+type runInput struct {
+	ID string `json:"id" jsonschema:"The run's ID, as listRuns returns it"`
 }
 
-// reason joins the messages down a failure's causes. A failure's details are payloads, so
-// they stay out.
-func reason(f *failurepb.Failure) string {
-	var messages []string
-	for ; f != nil; f = f.GetCause() {
-		if f.GetMessage() != "" {
-			messages = append(messages, f.GetMessage())
-		}
+// RunDetail is one run as runStatus reports it. An open run adds its open tasks.
+type RunDetail struct {
+	engine.RunView
+	Tasks []engine.OpenTask `json:"tasks,omitempty"`
+}
+
+// runStatus reads one run that listRuns would list.
+func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunDetail, error) {
+	rest, ok := strings.CutPrefix(in.ID, "run/"+s.namespace+"/")
+	name, _, _ := strings.Cut(rest, "/")
+	if !ok || checkName(name) != nil {
+		return RunDetail{}, fmt.Errorf("%q is not a run of a workflow in %s", in.ID, s.namespace)
 	}
-	return strings.Join(messages, ": ")
+	since, err := s.mode.Authored(ctx, agent, name)
+	if err != nil {
+		return RunDetail{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, engine.ReadTimeout)
+	defer cancel()
+	v, err := engine.ReadRun(ctx, s.runs, in.ID, since)
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return RunDetail{}, fmt.Errorf("no run %s", in.ID)
+	}
+	if err != nil {
+		return RunDetail{}, err
+	}
+	v.Status = strings.ToLower(v.Status)
+	d := RunDetail{RunView: v}
+	if v.Close == nil {
+		d.Tasks, err = engine.OpenTasks(ctx, s.runs, in.ID)
+	}
+	return d, err
 }

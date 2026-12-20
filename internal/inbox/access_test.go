@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -234,9 +236,10 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
 		Name: "slack-bridge-impersonator",
 		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
-			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"peoplegroups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
+			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
+			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"peoplegroups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
 			{APIGroups: []string{""}, Resources: []string{"users", "groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"bob@example.com", "oidc:ops"}},
+			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		},
 	}))
 	bridge := "kworkflow:slack-bridge"
@@ -256,6 +259,8 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		assert.True(c, may(c, bridge, "alice@example.com", "oidc:eng"))
 		assert.False(c, may(c, bridge, "bob@example.com"), "a grant on core users")
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:ops"), "a grant on core groups")
+		assert.False(c, may(c, bridge, "carol@example.com"), "a rule on all of kworkflow.dev")
+		assert.False(c, may(c, bridge, "alice@example.com", "oidc:payments"), "a rule on all of kworkflow.dev")
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:eng", "system:masters"))
 		assert.False(c, may(c, "system:serviceaccount:kw:other", "alice@example.com"))
 	}, 10*time.Second, 100*time.Millisecond)
@@ -278,8 +283,12 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 	bridgeSA := &corev1.ServiceAccount{Namespace: "kw", Name: "slack-bridge"}
 	require.NoError(t, kube.Create(ctx, bridgeSA))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
-		Name:  "slack-bridge-impersonator",
-		Rules: []rbacv1.PolicyRule{{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}}},
+		Name: "slack-bridge-impersonator",
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"inbox.kworkflow.dev"}, Resources: []string{"people"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
+			// A workflow author's or a GitOps controller's rule.
+			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"*"}, Verbs: []string{"*"}},
+		},
 	}))
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{
 		Name:     "slack-bridge-impersonator",
@@ -303,8 +312,8 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 		b.Routes(mux)
 		return mux
 	}
-	tasks := func(h http.Handler, token, as string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+	get := func(h http.Handler, path, token, as string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+token)
 		if as != "" {
 			r.Header.Set("Impersonate-User", as)
@@ -322,28 +331,38 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 
 	// The authorizer reads bindings from an informer cache that lags their create.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		w := tasks(inbox(true), valid, "alice@example.com")
+		w := get(inbox(true), "/v1/tasks", valid, "alice@example.com")
 		var list struct{ User Identity }
 		if assert.Equal(c, http.StatusOK, w.Code, w.Body.String()) && assert.NoError(c, json.Unmarshal(w.Body.Bytes(), &list)) {
 			assert.Equal(c, "alice@example.com", list.User.User)
 		}
 	}, 10*time.Second, 100*time.Millisecond)
 	for _, tt := range []struct {
-		name      string
-		review    bool
-		token, as string
-		want      int
+		name            string
+		review          bool
+		path, token, as string
+		want            int
 	}{
-		{"the ServiceAccount as itself", true, valid, "", http.StatusForbidden},
-		{"a person it may not impersonate", true, valid, "bob@example.com", http.StatusForbidden},
-		{"a token for another audience", true, token("kworkflow"), "alice@example.com", http.StatusUnauthorized},
-		{"a token that isn't one", true, "garbage", "alice@example.com", http.StatusUnauthorized},
-		{"a token whose signature doesn't verify", true, tampered, "alice@example.com", http.StatusUnauthorized},
-		{"with TokenReview off", false, valid, "alice@example.com", http.StatusUnauthorized},
+		{"the ServiceAccount as itself", true, "/v1/tasks", valid, "", http.StatusForbidden},
+		{"a person only the kworkflow.dev rule covers", true, "/v1/tasks", valid, "bob@example.com", http.StatusForbidden},
+		{"the runs list, which ignores the headers", true, "/v1/runs", valid, "alice@example.com", http.StatusForbidden},
+		{"a token for another audience", true, "/v1/tasks", token("kworkflow"), "alice@example.com", http.StatusUnauthorized},
+		{"a token that isn't one", true, "/v1/tasks", "garbage", "alice@example.com", http.StatusUnauthorized},
+		{"a token whose signature doesn't verify", true, "/v1/tasks", tampered, "alice@example.com", http.StatusUnauthorized},
+		{"with TokenReview off", false, "/v1/tasks", valid, "alice@example.com", http.StatusUnauthorized},
 	} {
-		w := tasks(inbox(tt.review), tt.token, tt.as)
+		w := get(inbox(tt.review), tt.path, tt.token, tt.as)
 		require.Equal(t, tt.want, w.Code, "%s: %s", tt.name, w.Body.String())
 	}
+	// Authorize guards /codec/ and ignores the headers too.
+	r := httptest.NewRequest(http.MethodPost, "/codec/decode", nil)
+	r.Header.Set("Authorization", "Bearer "+valid)
+	r.Header.Set("Impersonate-User", "alice@example.com")
+	codec := &Inbox{Tokens: Tokens{}, TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox"}, Logger: slog.New(slog.DiscardHandler)}
+	_, err = codec.Authorize(r, ir.Policy{Users: []string{"alice@example.com"}})
+	se, ok := errors.AsType[*httpx.StatusError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, http.StatusForbidden, se.Status)
 
 	// The same grant lets the ServiceAccount impersonate no one at the API server.
 	whoAmI := func(as string) (string, error) {

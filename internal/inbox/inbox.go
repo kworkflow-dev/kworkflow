@@ -339,10 +339,13 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 			return id, nil
 		}
 	}
-	if b.TokenReview == nil {
+	token := httpx.BearerToken(r.Header)
+	// A ServiceAccount token is a JWT, so a token of any other shape costs no review
+	// (TestOnlyAJWTCostsATokenReview).
+	if b.TokenReview == nil || strings.Count(token, ".") != 2 {
 		return Identity{}, errUnauthenticated
 	}
-	user, err := b.TokenReview.Review(r.Context(), httpx.BearerToken(r.Header))
+	user, err := b.TokenReview.Review(r.Context(), token)
 	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
 		if se.Status == http.StatusUnauthorized {
 			return Identity{}, errUnauthenticated

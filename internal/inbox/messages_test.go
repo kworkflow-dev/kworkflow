@@ -19,8 +19,10 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -179,6 +181,61 @@ func TestImpersonationIsRefusedWithoutAChecker(t *testing.T) {
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+}
+
+// anyone lets every caller impersonate every user and group, as a rule on all resources of
+// inbox.kworkflow.dev would.
+type anyone struct{}
+
+func (anyone) mayImpersonate(context.Context, Identity, string, []string) (bool, error) {
+	return true, nil
+}
+
+func TestImpersonationRefusesSystemAndEmptyNames(t *testing.T) {
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"bridge-token": {User: "bridge"}}, Impersonation: anyone{}, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	tasks := func(user string, groups ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set("Impersonate-User", user)
+		for _, g := range groups {
+			r.Header.Add("Impersonate-Group", g)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	w := tasks("alice", "eng")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"system:admin":             tasks("system:admin"),
+		"the group system:masters": tasks("alice", "system:masters"),
+		"an empty group":           tasks("alice", ""),
+		"an empty user":            tasks(""),
+		"a ServiceAccount":         tasks("system:serviceaccount:kw:other"),
+	} {
+		require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", name, w.Body.String())
+	}
+}
+
+// reviews counts the tokens it is asked to review, and refuses each.
+type reviews struct{ n int }
+
+func (r *reviews) Review(context.Context, string) (authenticationv1.UserInfo, error) {
+	r.n++
+	return authenticationv1.UserInfo{}, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+}
+
+func TestOnlyAJWTCostsATokenReview(t *testing.T) {
+	review := &reviews{}
+	mux := http.NewServeMux()
+	(&Inbox{Tokens: Tokens{}, TokenReview: review, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	for _, token := range []string{"garbage", "a.b", "a.b.c.d"} {
+		require.Equal(t, http.StatusUnauthorized, call(mux, http.MethodGet, "/v1/tasks", token, "").Code)
+	}
+	require.Zero(t, review.n)
+	require.Equal(t, http.StatusUnauthorized, call(mux, http.MethodGet, "/v1/tasks", "a.b.c", "").Code)
+	require.Equal(t, 1, review.n)
 }
 
 // limitedUpdates answers every update as Temporal does past its limit on a run's updates.

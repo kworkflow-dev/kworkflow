@@ -16,7 +16,6 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -27,19 +26,23 @@ type impersonation interface {
 	mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error)
 }
 
-// Impersonators asks the API server whether the caller may impersonate kworkflow.dev
-// people and peoplegroups by name. The API server's own impersonation checks only core
-// users, groups, serviceaccounts and userextras, so the grant gives nothing in the cluster
-// (TestServiceAccountTokensActOnlyForAPerson).
+// Impersonators asks the API server whether the caller may impersonate people and
+// peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
+// core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
+// cluster (TestServiceAccountTokensActOnlyForAPerson).
 type Impersonators struct {
 	Kube ctrlclient.Client
 }
+
+// impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
+// match it (TestImpersonatorsAskTheAuthorizerByName).
+const impersonationGroup = "inbox.kworkflow.dev"
 
 func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
 	check := func(resource, name string) (bool, error) {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: caller.User, Groups: caller.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: v1alpha1.GroupVersion.Group, Resource: resource, Name: name},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
 		}}
 		if err := i.Kube.Create(ctx, review); err != nil {
 			return false, err
@@ -70,8 +73,8 @@ type messageRequest struct {
 // and Impersonate-Group headers name when the caller may impersonate them. via names the
 // caller when it acts for someone else.
 func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via string, err error) {
-	user, groups := r.Header.Get("Impersonate-User"), r.Header.Values("Impersonate-Group")
-	if user == "" {
+	users, groups := r.Header.Values("Impersonate-User"), r.Header.Values("Impersonate-Group")
+	if len(users) == 0 {
 		if len(groups) > 0 {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, "Impersonate-Group needs Impersonate-User")
 		}
@@ -80,8 +83,11 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		}
 		return caller, "", nil
 	}
-	if isServiceAccount(user) {
-		return Identity{}, "", httpx.Error(http.StatusForbidden, "a ServiceAccount isn't a person to act for")
+	user := users[0]
+	for _, name := range append([]string{user}, groups...) {
+		if name == "" || strings.HasPrefix(name, "system:") {
+			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")
+		}
 	}
 	if b.Impersonation == nil {
 		return Identity{}, "", httpx.Error(http.StatusForbidden, "impersonation is not allowed")

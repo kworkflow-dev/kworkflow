@@ -262,7 +262,8 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and
-`POST /v1/runs/{namespace}/{id}/messages` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`). Test:
+`POST /v1/runs/{namespace}/{id}/messages` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`).
+`GET /v1/runs` takes it from `Inbox.authed`, and the other five from `Inbox.actingFor`. Test:
 `TestRoutesRequireAuthExceptThePage`.
 `Inbox.identify` tries three sources in order:
 
@@ -284,16 +285,22 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
    audience. So a token minted for another service, or for event ingress, doesn't sign in.
    The identity is the ServiceAccount's username, `system:serviceaccount:<namespace>:<name>`,
    with its groups. The inbox refuses any other username a review returns, such as a person's
-   from the API server's own OIDC issuer. It keeps each answer for 10 seconds, and new tokens
-   share one budget of reviews, as at [event ingress](#event-ingress)
-   (`internal/gateway/callers.go:Callers.Review`). The server needs `create` on
+   from the API server's own OIDC issuer. It keeps each answer for 10 seconds. New tokens
+   draw on the inbox's own budget of 50 reviews a second, with bursts of 100, separate from
+   [event ingress](#event-ingress)'s (`internal/gateway/callers.go:Callers.Review`). A
+   flood of unknown tokens can spend it, and a bridge whose kept answer expires during the
+   flood then gets 503 until it stops. A token that isn't shaped as a JWT costs no review
+   (`inbox.go:Inbox.identify`, test `TestOnlyAJWTCostsATokenReview`), but JWT-shaped
+   garbage does. The server needs `create` on
    `tokenreviews`, which its `system:auth-delegator` binding grants. Test:
    `TestServiceAccountTokensActOnlyForAPerson` (envtest).
 
 A ServiceAccount may only act for a person. It must name one with `Impersonate-User`, on a
 route that honours it, or it gets 403. It can't see tasks, answer, send messages, read runs or
 use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:Inbox.actAs`). An
-`Impersonate-User` that names a ServiceAccount also gets 403. The same rule
+`Impersonate-User` or `Impersonate-Group` that is empty or starts with `system:` also gets
+403, as the inbox refuses such names from OIDC, even when the grant would allow them
+(`messages.go:Inbox.actAs`, test `TestImpersonationRefusesSystemAndEmptyNames`). The same rule
 holds for a static token whose user has the `system:serviceaccount:` form. Tests:
 `TestServiceAccountTokensActOnlyForAPerson`, `TestRespondForAPerson`.
 
@@ -361,7 +368,7 @@ run in this order. Test: `TestSendMessage`.
 2. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
    and repeated `Impersonate-Group` headers, as `kubectl --as` does. The inbox asks a
    SubjectAccessReview whether the caller may `impersonate` `people` in the API group
-   `kworkflow.dev` by that name, and `peoplegroups` there by each name. It refuses with 403
+   `inbox.kworkflow.dev` by that name, and `peoplegroups` there by each name. It refuses with 403
    when any answer is no, and when the server
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
@@ -369,7 +376,8 @@ run in this order. Test: `TestSendMessage`.
    impersonated person, and the message records the caller as `via`. Five routes honour
    the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`
    and `GET /v1/runs/{namespace}/{id}`. A bridge uses the others to show a person their
-   tasks and runs. `GET /v1/runs` and `/codec/` ignore the headers. Test: `TestGetRun`.
+   tasks and runs. `GET /v1/runs` and `/codec/` ignore the headers, so a ServiceAccount
+   gets 403 there with them too. Test: `TestServiceAccountTokensActOnlyForAPerson`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
    time and the text as the run stores them, with JSON's escapes, so a control character
    counts six bytes.
@@ -420,11 +428,11 @@ kind: ClusterRole
 metadata:
   name: slack-bridge-impersonator
 rules:
-  - apiGroups: [kworkflow.dev]
+  - apiGroups: [inbox.kworkflow.dev]
     resources: [people]
     verbs: [impersonate]
     resourceNames: [alice@example.com, bob@example.com]
-  - apiGroups: [kworkflow.dev]
+  - apiGroups: [inbox.kworkflow.dev]
     resources: [peoplegroups]
     verbs: [impersonate]
     resourceNames: [oidc:payments]
@@ -451,13 +459,20 @@ doesn't let a bridge act for anyone in the inbox either. Tests:
 `TestServiceAccountTokensActOnlyForAPerson`, `TestImpersonatorsAskTheAuthorizerByName`
 (envtest).
 
+No CRD uses `inbox.kworkflow.dev`, and RBAC matches `apiGroups` exactly. So a rule on all
+of `kworkflow.dev`, such as a Workflow author's role or a GitOps controller's, grants no
+impersonation in the inbox. The same tests show it. A rule with `apiGroups: ["*"]` grants
+it when its resources and verbs match too. With `resources: ["*"]` and `verbs: ["*"]`, the
+holder can act for anyone. Keep such rules to cluster admins, who can already act as anyone.
+
 An impersonated person has no accounts in other systems, so `starter` never matches them.
 To let a bridge send for the person who started a run, list that person in `users` or in a
 policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. It gains no one's RBAC in the cluster, because the grant is on `kworkflow.dev` resources | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |

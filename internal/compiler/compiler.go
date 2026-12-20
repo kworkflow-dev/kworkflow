@@ -58,6 +58,11 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		def.Senders, err = lowerSenders(c.AllowedSenders, policies)
 		errs = append(errs, err)
 	}
+	if s := wf.Spec.AllowedStarters; s != nil {
+		var err error
+		def.Starters, err = lowerPeople("allowedStarters", &ir.Senders{Users: s.Users, Groups: s.Groups}, s.Policies, policies)
+		errs = append(errs, err)
+	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
@@ -319,15 +324,20 @@ func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
 }
 
 func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Senders, error) {
-	if !s.Starter && len(s.Policies) == 0 && len(s.Users) == 0 && len(s.Groups) == 0 {
-		return nil, errors.New("conversation.allowedSenders: name at least one sender, or leave it out for the default")
+	return lowerPeople("conversation.allowedSenders", &ir.Senders{Starter: s.Starter, Users: s.Users, Groups: s.Groups}, s.Policies, policies)
+}
+
+// lowerPeople adds the users and groups of each named policy to people, the field at path.
+func lowerPeople(path string, people *ir.Senders, names []string, policies map[string]ir.Policy) (*ir.Senders, error) {
+	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 {
+		return nil, fmt.Errorf("%s: name at least one person, or leave it out", path)
 	}
-	out := &ir.Senders{Starter: s.Starter, Users: slices.Clone(s.Users), Groups: slices.Clone(s.Groups)}
+	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups)}
 	var errs []error
-	for _, name := range s.Policies {
+	for _, name := range names {
 		pol, ok := policies[name]
 		if !ok {
-			errs = append(errs, fmt.Errorf("conversation.allowedSenders: unknown policy %q", name))
+			errs = append(errs, fmt.Errorf("%s: unknown policy %q", path, name))
 		}
 		out.Users, out.Groups = append(out.Users, pol.Users...), append(out.Groups, pol.Groups...)
 	}

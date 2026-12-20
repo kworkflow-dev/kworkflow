@@ -367,6 +367,40 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
+	t.Run("a maintainer, and a bridge for one, start the workflow by API with the trigger in place", func(t *testing.T) {
+		input := map[string]any{"issue": 6, "repo": "o/r", "title": "Issue 6"}
+		status, id := alice.Start(testNS, "review-loop", input, "")
+		if status != http.StatusCreated {
+			t.Fatalf("start the workflow: %d %s, want 201", status, id)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
+			v, status := alice.Run(id)
+			return status == http.StatusOK && v.Stage == "ci"
+		})
+		if n := len(opens("Fix issue 6 in o/r.")); n != 1 {
+			t.Errorf("implement opened %d tasks for the run's input, want 1", n)
+		}
+		viaBridge := inboxClient{t, serverURL, bridgeToken}
+		status, id = viaBridge.Start(testNS, "review-loop", input, "alice")
+		if status != http.StatusCreated {
+			t.Fatalf("a bridge starts the workflow for alice: %d %s, want 201", status, id)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		var in engine.RunInput
+		iter := tc.GetWorkflowHistory(ctx, id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		event, err := iter.Next()
+		if err == nil {
+			err = engine.DataConverter().FromPayloads(event.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in)
+		}
+		if err != nil || in.Initiator != "alice" || in.InitiatorSystem != engine.SystemInbox || in.Via != "system:serviceaccount:"+testNS+":slack-bridge" {
+			t.Errorf("the bridge's run started with initiator %q in %q via %q (%v), want alice in the inbox via the bridge", in.Initiator, in.InitiatorSystem, in.Via, err)
+		}
+		if status, body := viaBridge.Start(testNS, "review-loop", input, ""); status != http.StatusForbidden {
+			t.Errorf("a bridge starts the workflow as itself: %d %s, want 403", status, body)
+		}
+	})
+
 	t.Run("the EventSource keeps pr-review's commit key and adds workflowRun", func(t *testing.T) {
 		var applied v1alpha1.EventSource
 		if err := kube.Get(ctx, ctrlclient.ObjectKey{Namespace: testNS, Name: "github"}, &applied); err != nil {

@@ -150,10 +150,13 @@ const (
 	ErrUnsigned = "Unsigned"
 )
 
-// The systems the gateway verifies an initiator in, as RunInput.InitiatorSystem names them.
+// The systems that verify an initiator, as RunInput.InitiatorSystem names them. The
+// gateway verifies github and kubernetes names. SystemInbox marks a run that a person the
+// inbox authenticated started by API, and the initiator is their inbox user name.
 const (
 	SystemGitHub     = "github"
 	SystemKubernetes = "kubernetes"
+	SystemInbox      = "inbox"
 )
 
 // RunInput starts a workflow run. It carries the whole definition, so history is the
@@ -169,6 +172,8 @@ type RunInput struct {
 	// is not them. Both are zero on a run nobody caused, and on runs from before they existed.
 	InitiatorSystem   string `json:",omitempty"`
 	InitiatorUnmapped bool   `json:",omitempty"`
+	// Via is the caller that started the run for Initiator through the inbox, or "".
+	Via string `json:",omitempty"`
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
 	// closes. It is empty on a run no lane started, and on every run from before lanes.
 	Lane string `json:",omitempty"`

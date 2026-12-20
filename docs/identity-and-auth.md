@@ -111,7 +111,8 @@ signed-in person starts.
 |---|---|---|---|
 | GitHub profile | `github` | `sender.login` | Yes |
 | Direct source, Kubernetes token | `kubernetes` | The TokenReview username | Yes |
-| A run started by a person through the inbox, our MCP server or the Slack bridge | The OIDC issuer | `sub` | No. No such run exists yet |
+| A run started by a person through the inbox, or by a bridge for them | `inbox` | The inbox user name | Yes, through `POST /v1/runs/{namespace}/{workflow}`. This design wanted the OIDC issuer and `sub` here |
+| A run started by a person through our MCP server | The OIDC issuer | `sub` | No. No such run exists yet |
 | `genericHMAC` profile, shared-token direct source, JetStream, Kafka | Empty | What the sender wrote, or empty | Yes |
 | `alertmanager` profile | Empty | Empty | Yes |
 | Schedule | Empty | Empty | Yes |

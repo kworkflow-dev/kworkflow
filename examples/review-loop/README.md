@@ -23,6 +23,10 @@ flowchart LR
   stuck --> done
 ```
 
+A maintainer can also start a run without the trigger, through the inbox, as
+[starting a run](../../docs/runtime.md#starting-a-run) describes. The body carries the input
+the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
+
 [Stages](../../docs/stages.md) explains each part of this workflow.
 `TestReviewLoopThroughTheBinaries` in `test/e2e` applies `workflow.yaml` unchanged and runs
 it through the worker and server binaries with signed GitHub deliveries.

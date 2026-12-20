@@ -31,6 +31,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -174,6 +175,7 @@ type temporalAPI interface {
 	engine.RunClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
+	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
 }
 
 // Inbox serves the task API and UI.
@@ -193,6 +195,11 @@ type Inbox struct {
 	// actingFor. When it is nil, a request that names someone else is refused
 	// (TestImpersonationIsRefusedWithoutAChecker).
 	Impersonation impersonation
+	// Workflows reads the Workflows that POST /v1/runs/{namespace}/{workflow} starts.
+	Workflows ctrlclient.Reader
+	// SessionIdleBudget is the engine's limit on a human wait in an agent step, compiled into
+	// each run the inbox starts.
+	SessionIdleBudget time.Duration
 	// DataConverter decodes task memos from the list. It should be the Temporal client's:
 	// with any other, an encrypted memo fails to decode here and each such task costs a
 	// DescribeWorkflow call instead. Nil means Temporal's default.
@@ -224,6 +231,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
 }
 

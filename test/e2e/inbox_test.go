@@ -86,3 +86,22 @@ func (c inboxClient) Message(id, text string) (int, string) {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	return do(c.t, req)
 }
+
+// Start starts a run of the Workflow ns/name with input, and returns the status and the run's
+// workflow ID, or the body when the status isn't 200 or 201. impersonate names the person
+// the caller starts it for.
+func (c inboxClient) Start(ns, name string, input map[string]any, impersonate string) (int, string) {
+	c.t.Helper()
+	data, _ := json.Marshal(map[string]any{"input": input})
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+ns+"/"+name, bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if impersonate != "" {
+		req.Header.Set("Impersonate-User", impersonate)
+	}
+	status, body := do(c.t, req)
+	var out struct{ ID string }
+	if json.Unmarshal([]byte(body), &out) == nil && out.ID != "" {
+		return status, out.ID
+	}
+	return status, body
+}

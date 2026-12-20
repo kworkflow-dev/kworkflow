@@ -196,6 +196,9 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 		{"the starter's name in another system", byDefault, "dave", engine.SystemKubernetes, engine.Sender{User: "dave", Accounts: map[string]string{engine.SystemGitHub: "dave"}}, false},
 		{"the starter's Kubernetes name in another case", byDefault, "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "DAVE"}}, false},
 		{"the starter's GitHub login in another case", byDefault, "Dave", engine.SystemGitHub, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemGitHub: "dave"}}, true},
+		{"a starter through the inbox, by user name", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "alice"}, true},
+		{"someone else on a run started through the inbox", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "bob", Accounts: map[string]string{engine.SystemInbox: "alice"}}, false},
+		{"a starter through the inbox, in another case", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "Alice"}, false},
 		{"a verified starter when the list leaves them out", only(ir.Senders{Users: []string{"carol"}}), "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

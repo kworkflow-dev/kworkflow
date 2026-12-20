@@ -718,6 +718,42 @@ task while the response is on its way from the inbox to Temporal, the response i
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
 sets the deadline, so keep both synced with NTP.
 
+## Starting a run
+
+A person, or a bridge acting for one, starts a run of a Workflow with
+`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. A
+trigger isn't needed, and a Workflow's triggers keep working beside it. The inbox answers
+`{"id": "run/<namespace>/<workflow>/api<hash>"}`, the run's workflow ID, which
+[`GET /v1/runs/{namespace}/{id}`](#where-a-run-is) and the messages route take without
+`run/<namespace>/`.
+
+- **Who may start.** The Workflow's `spec.allowedStarters` lists users, groups and
+  `humanPolicies`. Without it, nobody may start a run this way. The inbox compiles the
+  Workflow as it is when the request arrives, because no run exists yet to hold a
+  definition. [Who may start a run](auth.md#who-may-start-a-run-in-the-inbox) lists every
+  answer.
+- **Who started it.** `run.initiator` is the person's inbox user name, and
+  `run.initiatorSystem` is `inbox`. A bridge that starts a run for a person is recorded as
+  the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
+  match the person by inbox user name, exactly.
+- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does, and is at
+  most 64 KiB as JSON, with escapes counted. Workflows don't declare their inputs yet
+  ([#83](https://github.com/kworkflow-dev/kworkflow/issues/83)), so nothing checks the
+  input against what the Workflow reads. Send the keys the Workflow's expressions read. A
+  missing key fails the expression that reads it, as it would with a trigger. Text in the
+  input is data, so put what a person writes in an agent step's `data`, as for an event.
+- **Retries.** With an `id`, the run ID is a hash of the caller, the person and the `id`,
+  so a retry answers 200 with the same run, whatever its input, while Temporal keeps the
+  run. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
+  each request starts a new run and answers 201.
+- **Concurrency.** A run started this way joins no [concurrency lane](#concurrency-keys),
+  even when the Workflow's triggers set `concurrency`, and no schedule's overlap policy
+  applies to it.
+- **Approval-gated Workflows.** A Workflow that direct-mode authoring applied runs only at
+  a version a person approved for a trigger, so the inbox answers 409 for it.
+
+Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries`.
+
 ## Where a run is
 
 A client such as a chat bridge reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`

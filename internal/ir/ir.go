@@ -41,6 +41,9 @@ type Definition struct {
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
+	// Starters says who may start a run through the inbox. Nil means nobody. Starter is
+	// never set.
+	Starters *Senders `json:",omitempty"`
 }
 
 // Senders are who may send a run a message. Starter is the run's initiator.

@@ -49,6 +49,31 @@ spec:
               WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
               as a graph from start.
             properties:
+              allowedStarters:
+                description: |-
+                  AllowedStarters says who may start a run through the inbox, with POST
+                  /v1/runs/{namespace}/{workflow}. When it is unset, nobody may.
+                properties:
+                  groups:
+                    description: Groups whose members may start a run.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  policies:
+                    description: Policies names humanPolicies whose users and groups
+                      may start a run.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  users:
+                    description: Users who may start a run.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               conversation:
                 description: |-
                   Conversation says who may send a run messages, which its next agent step receives in

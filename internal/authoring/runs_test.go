@@ -88,6 +88,13 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 
 	// A run from before the agent's Workflow existed belongs to whoever held the name then.
 	run("earlier", []any{})
+	// A run no worker answers, so a query sent to it would wait out runStatus's timeout.
+	_, err = tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: engine.RunID(testNS, name, "earlier-stuck"), TaskQueue: "nobody-polls-" + queue, WorkflowExecutionTimeout: time.Hour},
+		engine.RunWorkflowName, engine.RunInput{Definition: *def, Input: map[string]any{"items": []any{}}})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = tc.TerminateWorkflow(context.Background(), engine.RunID(testNS, name, "earlier-stuck"), "", "test over")
+	})
 	time.Sleep(1100 * time.Millisecond) // creationTimestamp has whole seconds
 	_, msg := call(t, assistant, "applyWorkflow", map[string]any{"yaml": yaml})
 	require.Empty(t, msg)
@@ -124,13 +131,20 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 
 	v, raw, msg := statusOf(t, reader, ok.ID)
 	require.Empty(t, msg)
-	require.Equal(t, engine.RunView{ID: ok.ID, Status: "completed", Start: v.Start, Close: v.Close}, v)
+	require.Equal(t, authoring.RunDetail{ID: ok.ID, Status: "completed", Start: v.Start, Close: v.Close}, v)
 	v, raw, msg = statusOf(t, reader, bad.ID)
 	require.Empty(t, msg)
 	require.Equal(t, [4]string{"failed", "diff", engine.ErrExpression, bad.Failure}, [4]string{v.Status, v.FailedStep, v.FailureType, v.Failure})
 	require.NotContains(t, raw, secret, "no step input or output")
-	_, _, msg = statusOf(t, reader, engine.RunID(testNS, name, "earlier"))
-	require.Contains(t, msg, "no run", "a run from before the agent's Workflow")
+	// A run from before the agent's Workflow reads as no run at all, decided before any
+	// query, so it answers as fast as a missing run does.
+	for _, suffix := range []string{"earlier", "earlier-stuck", "never-existed"} {
+		id := engine.RunID(testNS, name, suffix)
+		start := time.Now()
+		_, _, msg = statusOf(t, reader, id)
+		require.Equal(t, "no run "+id, msg)
+		require.Less(t, time.Since(start), 5*time.Second, suffix)
+	}
 	_, _, msg = statusOf(t, reader, engine.RunID("other", name, "ok"))
 	require.Contains(t, msg, "is not a run of a workflow in "+testNS)
 	_, _, msg = statusOf(t, intruder, ok.ID)
@@ -167,16 +181,16 @@ func listRuns(t *testing.T, cs *mcp.ClientSession, args map[string]any) (authori
 
 // statusOf calls runStatus and returns the run, the JSON the agent reads, and the error
 // text it would read instead.
-func statusOf(t *testing.T, cs *mcp.ClientSession, id string) (engine.RunView, string, string) {
+func statusOf(t *testing.T, cs *mcp.ClientSession, id string) (authoring.RunDetail, string, string) {
 	t.Helper()
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "runStatus", Arguments: map[string]any{"id": id}})
 	require.NoError(t, err)
 	if res.IsError {
-		return engine.RunView{}, "", res.Content[0].(*mcp.TextContent).Text
+		return authoring.RunDetail{}, "", res.Content[0].(*mcp.TextContent).Text
 	}
 	data, err := json.Marshal(res.StructuredContent)
 	require.NoError(t, err)
-	var v engine.RunView
+	var v authoring.RunDetail
 	require.NoError(t, json.Unmarshal(data, &v))
 	return v, string(data), ""
 }

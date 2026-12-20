@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
@@ -32,7 +33,7 @@ type Server struct {
 	// toolHosts are the hosts an authored tool may reach.
 	toolHosts []string
 	mode      mode
-	runs      RunReader
+	runs      engine.RunClient
 	land      *mcp.Tool
 	landTool  *mcp.Tool
 	logger    *slog.Logger

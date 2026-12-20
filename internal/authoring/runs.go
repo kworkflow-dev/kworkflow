@@ -14,9 +14,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
-// RunReader is the part of the Temporal client listRuns and runStatus use.
-type RunReader = engine.RunClient
-
 // Run is one run as listRuns reports it. It holds no step input or output, which can carry
 // data the agent's prompt should not see again.
 type Run struct {
@@ -93,24 +90,34 @@ type runInput struct {
 	ID string `json:"id" jsonschema:"The run's ID, as listRuns returns it"`
 }
 
-// runStatus reads one run that listRuns would list, without its output.
-func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (engine.RunView, error) {
+// RunDetail is one run as runStatus reports it. An open run adds its open tasks.
+type RunDetail struct {
+	engine.RunView
+	Tasks []engine.OpenTask `json:"tasks,omitempty"`
+}
+
+// runStatus reads one run that listRuns would list.
+func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunDetail, error) {
 	rest, ok := strings.CutPrefix(in.ID, "run/"+s.namespace+"/")
 	name, _, _ := strings.Cut(rest, "/")
 	if !ok || checkName(name) != nil {
-		return engine.RunView{}, fmt.Errorf("%q is not a run of a workflow in %s", in.ID, s.namespace)
+		return RunDetail{}, fmt.Errorf("%q is not a run of a workflow in %s", in.ID, s.namespace)
 	}
 	since, err := s.mode.Authored(ctx, agent, name)
 	if err != nil {
-		return engine.RunView{}, err
+		return RunDetail{}, err
 	}
-	v, err := engine.ReadRun(ctx, s.runs, in.ID)
-	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && v.Start.Before(since) {
-		return engine.RunView{}, fmt.Errorf("no run %s", in.ID)
+	v, err := engine.ReadRun(ctx, s.runs, in.ID, since)
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return RunDetail{}, fmt.Errorf("no run %s", in.ID)
 	}
 	if err != nil {
-		return engine.RunView{}, err
+		return RunDetail{}, err
 	}
-	v.Status, v.Output = strings.ToLower(v.Status), nil
-	return v, nil
+	v.Status = strings.ToLower(v.Status)
+	d := RunDetail{RunView: v}
+	if v.Close == nil {
+		d.Tasks, err = engine.OpenTasks(ctx, s.runs, in.ID)
+	}
+	return d, err
 }

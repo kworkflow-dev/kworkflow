@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -65,12 +64,12 @@ func (c inboxClient) Respond(id string, body map[string]any) (int, string) {
 }
 
 // Run reads the run with workflow ID id, and reports the status when it isn't 200.
-func (c inboxClient) Run(id string) (engine.RunView, int) {
+func (c inboxClient) Run(id string) (inbox.RunDetail, int) {
 	c.t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/"), nil)
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	status, body := do(c.t, req)
-	var v engine.RunView
+	var v inbox.RunDetail
 	if status == http.StatusOK {
 		if err := json.Unmarshal([]byte(body), &v); err != nil {
 			c.t.Fatal(err)

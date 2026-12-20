@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -44,8 +47,8 @@ func TestGetRun(t *testing.T) {
 	mux := http.NewServeMux()
 	(&Inbox{
 		Temporal:   tc,
-		Tokens:     Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}},
-		Access:     readableBy{"alice": {"team-a"}},
+		Tokens:     Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "carol-token": {User: "carol"}},
+		Access:     readableBy{"alice": {"team-a"}, "eve": {"team-a"}},
 		SigningKey: inboxkey.Key,
 		Logger:     slog.New(slog.DiscardHandler),
 	}).Routes(mux)
@@ -61,20 +64,22 @@ func TestGetRun(t *testing.T) {
 		require.NoError(t, err)
 		return "/v1/runs/team-a/" + trigger + "/" + suffix, r
 	}
-	get := func(path, token string) (int, engine.RunView) {
+	// get returns the status, the run, and the JSON the client reads.
+	get := func(path, token string) (int, RunDetail, string) {
 		w := call(mux, http.MethodGet, path, token, "")
-		var v engine.RunView
+		var v RunDetail
 		if w.Code == http.StatusOK {
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &v))
 		}
-		return w.Code, v
+		return w.Code, v, w.Body.String()
 	}
-	// await reads path until the run waits on the task for stage, and returns what it read.
-	await := func(path, stage string) engine.RunView {
-		var v engine.RunView
+	// await reads path as alice until the run waits on the task for stage, and returns what
+	// she read.
+	await := func(path, stage string) RunDetail {
+		var v RunDetail
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			var code int
-			code, v = get(path, "alice-token")
+			code, v, _ = get(path, "alice-token")
 			assert.Equal(c, http.StatusOK, code)
 			assert.Equal(c, stage, v.Stage)
 			assert.Len(c, v.Tasks, 1)
@@ -93,11 +98,18 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, "Running", v.Status)
 	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
 	require.Equal(t, []engine.Transition{{From: "first", To: "ok"}}, v.Transitions)
+	require.False(t, v.Truncated)
 	task := v.Tasks[0]
 	require.NotNil(t, task.DeadlineAt, "the step's timeout")
-	task.DeadlineAt = nil
-	require.Equal(t, engine.OpenTask{ID: engine.RunID("team-a", trigger, "1") + "/s/ok/v1/h", Kind: engine.KindApproval, Title: "ok?", Step: "ok",
-		Assignees: []string{"user:alice"}}, task)
+	require.Equal(t, [4]string{engine.RunID("team-a", trigger, "1") + "/s/ok/v1/h", engine.KindApproval, "ok?", "ok"},
+		[4]string{task.ID, task.Kind, task.Title, task.Step})
+
+	t.Run("a reader who isn't assigned sees where the run is but none of its tasks", func(t *testing.T) {
+		code, v, _ := get(path, "eve-token")
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, "ok", v.Stage)
+		require.Empty(t, v.Tasks)
+	})
 
 	t.Run("a task's detail is the assignee's alone", func(t *testing.T) {
 		w := call(mux, http.MethodGet, "/v1/tasks/"+task.ID, "alice-token", "")
@@ -111,36 +123,83 @@ func TestGetRun(t *testing.T) {
 	})
 	t.Run("another namespace's run, an unknown run and a run's child are all 404", func(t *testing.T) {
 		for _, tt := range []struct{ path, token string }{
-			{path, "eve-token"},
+			{path, "carol-token"},
 			{"/v1/runs/team-a/" + trigger + "/unknown", "alice-token"},
 			{"/v1/runs/team-b/" + trigger + "/1", "alice-token"},
 			{path + "/s/ok/v1/h", "alice-token"},
 		} {
-			code, _ := get(tt.path, tt.token)
+			code, _, _ := get(tt.path, tt.token)
 			require.Equal(t, http.StatusNotFound, code, "%s as %s", tt.path, tt.token)
 		}
 	})
 
 	respond(task.ID, true)
 	require.NoError(t, run.Get(t.Context(), nil))
-	code, v := get(path, "alice-token")
+	code, v, raw := get(path, "alice-token")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "Completed", v.Status)
 	require.NotNil(t, v.Close)
-	require.Equal(t, map[string]any{"approved": true}, v.Output)
 	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
 	require.Empty(t, v.Tasks)
+	require.NotContains(t, raw, "output", "a completed run's output is a payload")
 
-	t.Run("a failed run says which step failed and why", func(t *testing.T) {
+	t.Run("a failed run says which step failed, but not the message", func(t *testing.T) {
 		path, run := start("2")
 		respond(await(path, "first").Tasks[0].ID, false)
 		require.Error(t, run.Get(t.Context(), nil))
-		code, v := get(path, "alice-token")
+		code, v, raw := get(path, "alice-token")
 		require.Equal(t, http.StatusOK, code)
 		require.Equal(t, "Failed", v.Status)
 		require.Equal(t, "first", v.FailedStep)
 		require.Equal(t, engine.ErrRejected, v.FailureType)
-		require.Equal(t, "step first failed: rejected by alice", v.Failure)
-		require.Nil(t, v.Output)
+		require.Empty(t, v.Failure)
+		require.NotContains(t, raw, "rejected by alice")
+	})
+
+	t.Run("a run's tasks follow the rules of GET /v1/tasks", func(t *testing.T) {
+		path, run := start("3")
+		await(path, "first")
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		// Each task workflow waits on a queue no worker polls, so only its memo and
+		// assignees matter.
+		addTask := func(name string, memo any) string {
+			id := run.GetID() + "/" + name
+			_, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{
+				ID: id, TaskQueue: "nobody-polls-" + queue, WorkflowExecutionTimeout: time.Hour, Memo: map[string]any{engine.TaskMemoField: memo},
+				TypedSearchAttributes: temporal.NewSearchAttributes(engine.AssigneesKey.ValueSet([]string{"user:alice"})),
+			}, engine.HumanTaskWorkflowName)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+			return id
+		}
+		question := addTask("question", engine.TaskMemo{Kind: engine.KindQuestion, Title: "Which one?", Step: "first"})
+		addTask("excluded", engine.TaskMemo{Kind: engine.KindApproval, Step: "first", Initiator: "alice", ExcludeInitiator: true})
+		addTask("unreadable", "not a task memo")
+		// indexed waits until visibility lists n open tasks under the run, so a task the
+		// inbox leaves out is left out by its rules and not because it isn't indexed yet.
+		indexed := func(n int) {
+			query := fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", engine.HumanTaskWorkflowName, engine.Quote(run.GetID()+"/"))
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				resp, err := tc.CountWorkflow(t.Context(), &workflowservice.CountWorkflowExecutionsRequest{Query: query})
+				assert.NoError(c, err)
+				assert.Equal(c, int64(n), resp.GetCount())
+			}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+		}
+		indexed(4)
+		_, v, _ := get(path, "alice-token")
+		var ids []string
+		for _, task := range v.Tasks {
+			ids = append(ids, task.ID)
+		}
+		require.Equal(t, []string{question, run.GetID() + "/s/first/v1/h"}, ids)
+		require.False(t, v.Truncated)
+
+		for i := range maxRunTasks {
+			addTask(fmt.Sprintf("more-%02d", i), engine.TaskMemo{Kind: engine.KindApproval, Step: "first"})
+		}
+		indexed(4 + maxRunTasks)
+		_, v, _ = get(path, "alice-token")
+		require.Len(t, v.Tasks, maxRunTasks)
+		require.True(t, v.Truncated)
 	})
 }

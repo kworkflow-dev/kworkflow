@@ -23,8 +23,11 @@ const StatusQuery = "kw-status"
 // MaxTransitions is how many of a graph run's latest transitions RunStatus holds.
 const MaxTransitions = 20
 
-// maxTasks is how many of a run's open human tasks ReadRun lists.
+// maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
+
+// readTimeout bounds ReadRun. A query waits for a worker, and none may be running.
+const readTimeout = 10 * time.Second
 
 // RunStatus is where an open run is.
 type RunStatus struct {
@@ -77,26 +80,23 @@ type RunClient interface {
 	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
 }
 
-// RunView is where a run stands: an open run's RunStatus and open tasks, a completed run's
-// output and visits, or how a failed run failed.
+// RunView is where a run stands: an open run's RunStatus, a completed run's visits, or how a
+// failed run failed. It holds no step input or output.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
 	Start  time.Time  `json:"start"`
 	Close  *time.Time `json:"close,omitempty"`
 	RunStatus
-	Tasks       []OpenTask     `json:"tasks,omitempty"`
-	Output      map[string]any `json:"output,omitempty"`
-	FailedStep  string         `json:"failedStep,omitempty"`
-	FailureType string         `json:"failureType,omitempty"`
-	Failure     string         `json:"failure,omitempty"`
+	FailedStep  string `json:"failedStep,omitempty"`
+	FailureType string `json:"failureType,omitempty"`
+	Failure     string `json:"failure,omitempty"`
 }
 
 // OpenTask is a human task waiting in a run, from an approval step or an agent's question.
 type OpenTask struct {
 	ID         string     `json:"id"`
 	Kind       string     `json:"kind"`
-	Title      string     `json:"title"`
 	Step       string     `json:"step"`
 	Item       *int       `json:"item,omitempty"`
 	DeadlineAt *time.Time `json:"deadlineAt,omitempty"`
@@ -104,14 +104,18 @@ type OpenTask struct {
 	Assignees []string `json:"assignees"`
 }
 
-// ReadRun reads the run with workflow ID id. It returns a *serviceerror.NotFound when no
-// run has that ID, including when the ID names one of a run's child workflows.
-func ReadRun(ctx context.Context, c RunClient, id string) (RunView, error) {
+// ReadRun reads the run with workflow ID id. It returns a *serviceerror.NotFound when no run
+// has that ID, when the ID names one of a run's child workflows (TestGetRun), and when the
+// run started before since, which it decides before it asks the run anything
+// (TestDirectMode).
+func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunView, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
 	d, err := c.DescribeWorkflow(ctx, id, "")
 	if err != nil {
 		return RunView{}, err
 	}
-	if d.WorkflowType.Name != RunWorkflowName {
+	if d.WorkflowType.Name != RunWorkflowName || d.WorkflowStartTime.Before(since) {
 		return RunView{}, serviceerror.NewNotFound("no run " + id)
 	}
 	run := d.WorkflowExecution.RunID
@@ -125,16 +129,12 @@ func ReadRun(ctx context.Context, c RunClient, id string) (RunView, error) {
 		if err := q.Get(&v.RunStatus); err != nil {
 			return RunView{}, err
 		}
-		v.Tasks, err = openTasks(ctx, c, id)
-		if err != nil {
-			return RunView{}, err
-		}
 	case enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED:
 		var res RunResult
 		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
 			return RunView{}, err
 		}
-		v.Output, v.Visits = res.Output, map[string]int{}
+		v.Visits = map[string]int{}
 		for name, sr := range res.Steps {
 			if sr.Visits > 0 {
 				v.Visits[name] = sr.Visits
@@ -150,8 +150,9 @@ func ReadRun(ctx context.Context, c RunClient, id string) (RunView, error) {
 	return v, nil
 }
 
-// openTasks lists the open human tasks under a run. Each task's ID starts with its run's.
-func openTasks(ctx context.Context, c RunClient, run string) ([]OpenTask, error) {
+// OpenTasks lists up to 20 open human tasks under a run, whoever they are assigned to. Each
+// task's ID starts with its run's.
+func OpenTasks(ctx context.Context, c RunClient, run string) ([]OpenTask, error) {
 	query := fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", HumanTaskWorkflowName, Quote(run+"/"))
 	resp, err := c.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{PageSize: maxTasks, Query: query})
 	if err != nil {
@@ -173,7 +174,7 @@ func openTasks(ctx context.Context, c RunClient, run string) ([]OpenTask, error)
 		}
 		assignees, _ := d.TypedSearchAttributes.GetKeywordList(AssigneesKey)
 		tasks = append(tasks, OpenTask{
-			ID: e.GetExecution().GetWorkflowId(), Kind: m.Kind, Title: m.Title, Step: m.Step, Item: m.Item,
+			ID: e.GetExecution().GetWorkflowId(), Kind: m.Kind, Step: m.Step, Item: m.Item,
 			DeadlineAt: m.DeadlineAt, Assignees: assignees,
 		})
 	}

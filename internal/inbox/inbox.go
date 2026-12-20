@@ -563,10 +563,18 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity) er
 	return nil
 }
 
-// runReadTimeout bounds getRun. A query waits for a worker, and none may be running.
-const runReadTimeout = 10 * time.Second
-
 var errNoRun = httpx.Error(http.StatusNotFound, "no such run")
+
+// maxRunTasks is how many of a run's open tasks getRun lists.
+const maxRunTasks = 20
+
+// RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
+// tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
+type RunDetail struct {
+	engine.RunView
+	Tasks     []TaskItem `json:"tasks,omitempty"`
+	Truncated bool       `json:"truncated,omitempty"`
+}
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
 // the caller may not read are both 404, as TestGetRun shows.
@@ -582,15 +590,26 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity) erro
 			return errNoRun
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), runReadTimeout)
-	defer cancel()
-	run, err := engine.ReadRun(ctx, b.Temporal, "run/"+ns+"/"+r.PathValue("id"))
+	runID := "run/" + ns + "/" + r.PathValue("id")
+	v, err := engine.ReadRun(r.Context(), b.Temporal, runID, time.Time{})
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
 		return errNoRun
 	}
 	if err != nil {
 		b.Logger.ErrorContext(r.Context(), "read run", "namespace", ns, "run", r.PathValue("id"), "error", err)
 		return errUnavailable
+	}
+	// Failure messages can quote step data, which only server.codecAccess may read decrypted.
+	v.Failure = ""
+	run := RunDetail{RunView: v}
+	if v.Close == nil {
+		tasks, err := b.tasks(r.Context(), id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(runID+"/"))
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
+		run.Truncated = len(tasks) > maxRunTasks
+		run.Tasks = tasks[:min(len(tasks), maxRunTasks)]
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)
 	return nil

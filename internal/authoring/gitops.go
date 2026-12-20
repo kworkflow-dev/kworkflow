@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // GitHub is the repository GitOps mode proposes changes to.
@@ -37,7 +38,7 @@ type GitHub struct {
 
 // NewGitOps returns a server that proposes bundles as pull requests on repo. It holds no
 // cluster credential: the pull request's review is the gate, and git is the record.
-func NewGitOps(repo GitHub, runs RunReader, namespace string, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) (*Server, error) {
+func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) (*Server, error) {
 	api, err := url.Parse(repo.API)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub API URL: %w", err)

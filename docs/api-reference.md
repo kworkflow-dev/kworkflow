@@ -614,7 +614,8 @@ _Appears in:_
 
 
 
-Senders are the people who may send a run a message. A person may send when any field names them.
+Senders are the people who may send a run a message. A person may send when any field
+names them. The compiler refuses a Senders with no field set.
 
 
 
@@ -623,7 +624,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `starter` _boolean_ | Starter lets the run's initiator send, matched by their account in the initiator's<br />system as separationOfDuties matches it. |  | Optional: \{\} <br /> |
+| `starter` _boolean_ | Starter lets the run's initiator send, when a system such as GitHub or Kubernetes<br />verified them. It matches the sender's account in that system exactly, ignoring case<br />only for GitHub. An initiator named only in the event's body never matches. |  | Optional: \{\} <br /> |
 | `policies` _string array_ | Policies names humanPolicies whose users and groups may send. |  | Optional: \{\} <br /> |
 | `users` _string array_ | Users who may send. |  | Optional: \{\} <br /> |
 | `groups` _string array_ | Groups whose members may send. |  | Optional: \{\} <br /> |

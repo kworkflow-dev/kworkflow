@@ -229,7 +229,7 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 			{APIGroups: []string{""}, Resources: []string{"groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
 		},
 	}))
-	bridge := "system:serviceaccount:kw:slack-bridge"
+	bridge := "kworkflow:slack-bridge"
 	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{
 		Name:     "slack-bridge-impersonator",
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},

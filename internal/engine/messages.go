@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 	"time"
@@ -14,20 +15,36 @@ import (
 // MessageUpdate is the Temporal update that sends a run a message.
 const MessageUpdate = "message"
 
-// Limits on a run's messages. Each message's text is in the run's history twice: in its
-// update, and in the input of the agent step that receives it.
+// MaySendQuery asks a run whether a Sender may send it messages. A query isn't recorded,
+// so the sender's groups and accounts stay out of the run's history.
+const MaySendQuery = "maySend"
+
+// Limits on a run's messages, in bytes of the JSON a QueuedMessage encodes to. Each message
+// is in the run's history twice: in its update, and in the input of the agent step that
+// receives it.
 const (
-	MaxMessageText = 4 << 10
+	MaxMessageSize = 4 << 10
 	maxQueued      = 50
-	maxQueuedText  = 32 << 10
+	maxQueuedSize  = 32 << 10
+	// MaxMessages is how many messages a run accepts in its life. Each costs about five
+	// history events, so 200 add about 1,000, and a stage graph at its 8,000-event budget
+	// stays under Temporal's 10,240-event warning. shortcut: a run that needs more must
+	// continue-as-new to reset its history; raise this then.
+	MaxMessages = 200
 )
 
-// Message is what a person sends a run, with the sender set by the inbox.
-type Message struct {
-	From   string   `json:"from"`
+// Sender is who asks MaySendQuery whether they may send, as the inbox knows them.
+type Sender struct {
+	User   string   `json:"user"`
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the sender in other systems, to match the run's initiator.
 	Accounts map[string]string `json:"accounts,omitempty"`
+}
+
+// Message is what a person sends a run, with the sender set by the inbox. It is recorded
+// in the run's history, so it carries no groups or accounts.
+type Message struct {
+	From string `json:"from"`
 	// Via is the caller that sent the message on From's behalf, or "" when From sent it.
 	Via  string `json:"via,omitempty"`
 	Text string `json:"text"`
@@ -41,50 +58,67 @@ type QueuedMessage struct {
 	Text string    `json:"text"`
 }
 
-// queue holds a run's messages until its next agent step takes them.
-type queue struct {
-	queued  []QueuedMessage
-	text    int
-	dropped int
+// Size is the length of m's JSON, which MaxMessageSize limits.
+func (m QueuedMessage) Size() int {
+	b, _ := json.Marshal(m)
+	return len(b)
 }
 
-// setMessageUpdate accepts messages from the senders the definition allows. Registering a
-// handler issues no command, so runs that get no message replay as before
-// (TestReplayRecordedHistories).
-func (r *runner) setMessageUpdate(ctx workflow.Context) error {
+// queue holds a run's messages until its next agent step takes them.
+type queue struct {
+	queued   []QueuedMessage
+	size     int
+	dropped  int
+	accepted int
+}
+
+// setMessageHandlers answers MaySendQuery and accepts MessageUpdate. The inbox asks the
+// query before it sends the update. Registering a handler issues no command, so runs that
+// get no message replay as before (TestReplayRecordedHistories).
+func (r *runner) setMessageHandlers(ctx workflow.Context) error {
+	if err := workflow.SetQueryHandler(ctx, MaySendQuery, func(s Sender) (bool, error) { return r.maySend(s), nil }); err != nil {
+		return err
+	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,
 		func(ctx workflow.Context, m Message) error {
-			r.messages.queued = append(r.messages.queued, QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text})
-			r.messages.text += len(m.Text)
-			for len(r.messages.queued) > maxQueued || r.messages.text > maxQueuedText {
-				r.messages.text -= len(r.messages.queued[0].Text)
+			q := QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
+			r.messages.queued = append(r.messages.queued, q)
+			r.messages.size += q.Size()
+			r.messages.accepted++
+			for len(r.messages.queued) > maxQueued || r.messages.size > maxQueuedSize {
+				r.messages.size -= r.messages.queued[0].Size()
 				r.messages.queued = r.messages.queued[1:]
 				r.messages.dropped++
 			}
 			return nil
 		},
-		workflow.UpdateHandlerOptions{Validator: func(m Message) error {
+		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, m Message) error {
 			switch {
+			case m.From == "":
+				return rejection(ErrIneligible, "the message has no sender")
 			case m.Text == "":
 				return rejection(ErrInvalidResponse, "the message has no text")
-			case len(m.Text) > MaxMessageText || !utf8.ValidString(m.Text):
-				return rejection(ErrInvalidResponse, "the text must be valid UTF-8 of at most %d bytes", MaxMessageText)
-			case !r.maySend(m):
-				return rejection(ErrIneligible, "%s may not send this run messages", m.From)
+			case !utf8.ValidString(m.Text):
+				return rejection(ErrInvalidResponse, "the text must be valid UTF-8")
+			case QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}.Size() > MaxMessageSize:
+				return rejection(ErrInvalidResponse, "the message is over %d bytes as JSON", MaxMessageSize)
+			case r.messages.accepted >= MaxMessages:
+				return rejection(ErrNoMoreMessages, "the run takes no more messages: it has accepted %d", MaxMessages)
 			}
 			return nil
 		}},
 	)
 }
 
-// maySend checks m's sender against the run's own definition, never the live Workflow.
-func (r *runner) maySend(m Message) bool {
-	if m.From == "" {
+// maySend checks s against the run's own definition, never the live Workflow
+// (TestAllowedSendersFollowTheRunsDefinition).
+func (r *runner) maySend(s Sender) bool {
+	if s.User == "" {
 		return false
 	}
-	s := r.in.Definition.Senders
-	if s == nil {
-		s = &ir.Senders{Starter: true}
+	allowed := r.in.Definition.Senders
+	if allowed == nil {
+		allowed = &ir.Senders{Starter: true}
 		for leaf := range ir.Leaves(r.in.Definition.AllSteps()) {
 			var p *ir.Policy
 			switch {
@@ -94,13 +128,13 @@ func (r *runner) maySend(m Message) bool {
 				p = leaf.Agent.Policy
 			}
 			if p != nil {
-				s.Users, s.Groups = append(s.Users, p.Users...), append(s.Groups, p.Groups...)
+				allowed.Users, allowed.Groups = append(allowed.Users, p.Users...), append(allowed.Groups, p.Groups...)
 			}
 		}
 	}
-	return s.Starter && isInitiator(r.in.Initiator, r.in.InitiatorSystem, m.From, m.Accounts) ||
-		slices.Contains(s.Users, m.From) ||
-		slices.ContainsFunc(m.Groups, func(g string) bool { return slices.Contains(s.Groups, g) })
+	return allowed.Starter && verifiedInitiator(r.in.Initiator, r.in.InitiatorSystem, s.Accounts) ||
+		slices.Contains(allowed.Users, s.User) ||
+		slices.ContainsFunc(s.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) })
 }
 
 // takeMessages adds the waiting messages to an agent step's data and empties the queue.
@@ -113,6 +147,6 @@ func (r *runner) takeMessages(data map[string]any) map[string]any {
 	if r.messages.dropped > 0 {
 		out[ir.DroppedMessagesKey] = r.messages.dropped
 	}
-	r.messages = queue{}
+	r.messages = queue{accepted: r.messages.accepted}
 	return out
 }

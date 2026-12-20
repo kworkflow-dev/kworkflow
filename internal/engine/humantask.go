@@ -65,8 +65,15 @@ func isInitiator(initiator, system, user string, accounts map[string]string) boo
 		names := append(slices.Collect(maps.Values(accounts)), user)
 		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
 	}
+	return verifiedInitiator(initiator, system, accounts)
+}
+
+// verifiedInitiator says whether the account in system is the run's initiator, a name
+// that system verified. With no system, the initiator's name came from the event, so
+// nothing matches it. GitHub logins ignore case.
+func verifiedInitiator(initiator, system string, accounts map[string]string) bool {
 	account := accounts[system]
-	return account == initiator || system == SystemGitHub && account != "" && strings.EqualFold(account, initiator)
+	return system != "" && account != "" && (account == initiator || system == SystemGitHub && strings.EqualFold(account, initiator))
 }
 
 // initiatorUnmapped says the inbox can't tell whether a responder is the run's initiator.

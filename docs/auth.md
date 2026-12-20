@@ -323,8 +323,7 @@ text for the run's next agent step (`internal/inbox/messages.go:Inbox.sendMessag
 run in this order. Test: `TestSendMessage`.
 
 1. **The sender.** The inbox takes the sender from authentication. The body can't name one.
-2. **Size.** Text over 4 KiB gets 413.
-3. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
+2. **Impersonation.** A caller can send for someone else with an `Impersonate-User` header
    and repeated `Impersonate-Group` headers, as `kubectl --as` does. The inbox asks a
    SubjectAccessReview whether the caller may `impersonate` `users` by that name, and
    `groups` by each name. It refuses with 403 when any answer is no, and when the server
@@ -333,24 +332,37 @@ run in this order. Test: `TestSendMessage`.
    `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Impersonation works
    on this route only. `POST /v1/tasks/respond` ignores the headers.
+3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
+   time and the text as the run stores them, with JSON's escapes, so a control character
+   counts six bytes.
 4. **Namespace read.** A person who may not read the run's namespace, by the rule `GET
    /v1/runs` applies, gets 404, as does a run that doesn't exist. A closed run gets 409.
-5. **Who may send.** The run decides, in the update's validator, from the definition it
-   started with, never the live Workflow (`internal/engine/messages.go:runner.maySend`).
-   `spec.conversation.allowedSenders` lists the starter, policies, users and groups.
-   Without it, the run's initiator and the users and groups of every policy a step uses may
-   send. The starter matches as `excludeInitiator` matches the initiator, by the sender's
-   account in the initiator's system (`internal/engine/humantask.go:isInitiator`). Anyone
-   else gets 403. Test: `TestAllowedSendersFollowTheRunsDefinition`.
+5. **Who may send.** The inbox asks the run with the `maySend` query, which checks the
+   sender against the definition the run started with, never the live Workflow
+   (`internal/engine/messages.go:runner.maySend`). A query isn't recorded, so the sender's
+   groups and accounts stay out of the run's history. The update that follows carries only
+   the sender, `via` and the text. `spec.conversation.allowedSenders` lists the starter,
+   policies, users and groups. Without it, the run's initiator and the users and groups of
+   every policy a step uses may send. `starter` matches only an initiator that a system
+   verified, such as a GitHub delivery or a Kubernetes token. The sender's account in that
+   same system must equal the initiator's name, ignoring case only for GitHub
+   (`internal/engine/humantask.go:verifiedInitiator`). An initiator with no system is a
+   name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
+   `TestAllowedSendersFollowTheRunsDefinition`.
+6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past
+   Temporal's own limit on a run's updates, the inbox answers 409 with "the run takes no
+   more messages". A retry gets the same answer. 503 means a failure that a retry may
+   clear. Tests: `TestTheRunRefusesMessagesItCantTake`, `TestAFloodCantEndTheRun`.
 
-The update ID is a hash of the caller, the sender, and the client's `id`, or the text when
-there is no `id`. Temporal applies an update ID once per run, so a retry is delivered once,
-and so is the same text sent twice without an `id`. Test: `TestSendMessage`.
+With an `id`, the update ID is a hash of the caller, the sender and the `id`. Temporal
+applies an update ID once per run, so a retry with the same `id` is delivered once. Without
+an `id`, each send is a new message. Test: `TestSendMessage`.
 
 A bridge such as a Slack bridge signs in to the inbox as itself, with a static token whose
-user is its ServiceAccount's name, such as `system:serviceaccount:kworkflow:slack-bridge`.
-The inbox doesn't take a ServiceAccount token itself. Grant the bridge `impersonate` only on
-the users and groups it may speak for, by name:
+user is a name no ServiceAccount has, such as `kworkflow:slack-bridge`. The inbox doesn't
+take a ServiceAccount token itself. Don't name the user after the bridge's ServiceAccount,
+or the grant below lets that ServiceAccount impersonate too. Grant the bridge `impersonate`
+only on the users and groups it may speak for, by name:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -378,23 +390,26 @@ roleRef:
 subjects:
   - kind: User
     apiGroup: rbac.authorization.k8s.io
-    name: system:serviceaccount:kworkflow:slack-bridge
+    name: kworkflow:slack-bridge
 ```
 
-The API server applies the same grant to the bridge's own requests to it, so a bridge that
-also holds a token for the API server can act there as these people too. Give it no such
-token, or a ServiceAccount that mounts none.
+The API server applies the same grant to any request it authenticates as
+`kworkflow:slack-bridge`. No ServiceAccount token authenticates as that name, so the
+bridge's pod can't impersonate these people in the cluster. Don't issue a client
+certificate or an OIDC identity with that name.
 
-An impersonated person has no accounts in other systems, so `starter` matches them only
-when the run's initiator has no system. A run that GitHub or a Kubernetes token started
-can't take its starter's messages through a bridge.
+An impersonated person has no accounts in other systems, so `starter` never matches them.
+To let a bridge send for the person who started a run, list that person in `users` or in a
+policy.
 
 | Threat | Effect | Control |
 |---|---|---|
 | The bridge's inbox token leaks | The holder sends messages as anyone the bridge may impersonate, to the runs those people may read and whose senders include them | `resourceNames` on the grant. Without them the holder could send as anyone. Messages can't answer gates, which ignore the headers. Rotate the token in the tokens file |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
-| A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed. The run still checks the named sender against `allowedSenders`. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
-| A sender floods a run | The run's history grows | 4 KiB per message. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
+| A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
+| A sender floods a run's queue | The agent misses older messages | 4 KiB per message as JSON. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
+| A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
+| A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
 
 ### Who sees run data
 

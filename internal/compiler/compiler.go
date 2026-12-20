@@ -319,6 +319,9 @@ func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
 }
 
 func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Senders, error) {
+	if !s.Starter && len(s.Policies) == 0 && len(s.Users) == 0 && len(s.Groups) == 0 {
+		return nil, errors.New("conversation.allowedSenders: name at least one sender, or leave it out for the default")
+	}
 	out := &ir.Senders{Starter: s.Starter, Users: slices.Clone(s.Users), Groups: slices.Clone(s.Groups)}
 	var errs []error
 	for _, name := range s.Policies {

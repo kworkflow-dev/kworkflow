@@ -492,6 +492,8 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusForbidden, app.Message())
 		case engine.ErrInvalidResponse:
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
+		case engine.ErrNoMoreMessages:
+			return errNoMoreMessages
 		}
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {

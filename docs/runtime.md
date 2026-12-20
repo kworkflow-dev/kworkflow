@@ -764,7 +764,7 @@ That step receives them in its `data`, and the run's queue empties:
 {
   "messages": [
     {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
-    {"from": "bob@example.com", "via": "system:serviceaccount:kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
+    {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
   ],
   "droppedMessages": 2
 }
@@ -778,16 +778,24 @@ That step receives them in its `data`, and the run's queue empties:
   receive it.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
-- The run keeps at most 50 messages and 32 KiB of text waiting. A new message past either
-  limit drops the oldest, and `droppedMessages` counts them. It is left out when none were
-  dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+- A message is at most 4 KiB as the JSON in the example, with escapes counted.
+- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
+  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
+  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
   `TestTheQueueDropsTheOldestMessages`.
+- A run accepts 200 messages in its life, and refuses the rest. Test:
+  `TestTheRunRefusesMessagesItCantTake`.
 - A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
 
-Each message's text lands in the run's history twice: in its update, and in the input of
-the agent step that receives it. So a message adds about 8 KiB at most to the history, and one agent
-step's input carries at most 32 KiB of messages. Large text belongs in storage, sent as a
-link. Messages that no agent step takes stay out of the run's result.
+Each message lands in the run's history twice: in its update, and in the input of the agent
+step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
+the step's input, a message adds at most about 9 KB. One agent step's input carries at most
+32 KiB of messages. A
+run's 200 messages add about 1 MB and 1,000 events to its history
+(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
+Messages that no agent step takes stay out of the run's result.
 
 A run that started before this release takes messages too. A worker from an earlier release
-refuses them, so during a rollout the send can fail until a new worker holds the run.
+refuses them, so during a rollout the send can fail until a new worker holds the run. A
+rollback to such a worker stalls each run that accepted a message, as
+[Upgrading](operations.md#upgrading) describes.

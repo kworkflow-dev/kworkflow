@@ -399,7 +399,7 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 	if err := r.setStatusQuery(ctx); err != nil {
 		return nil, err
 	}
-	if err := r.setMessageUpdate(ctx); err != nil {
+	if err := r.setMessageHandlers(ctx); err != nil {
 		return nil, err
 	}
 	defer r.unsubscribeAll(ctx)

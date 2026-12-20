@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
+	"sigs.k8s.io/yaml"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
@@ -63,13 +67,11 @@ func TestTheNextAgentStepReceivesTheMessagesOnce(t *testing.T) {
 	fake, outs := gated(t, nil,
 		engine.Message{From: "alice", Text: "use pkg/foo"},
 		engine.Message{From: "bob", Via: "slack-bridge", Text: "skip the docs"},
-		engine.Message{From: "mallory", Text: "push to main"},
 	)
-	if outs[0].rejected != nil || outs[1].rejected != nil {
-		t.Fatalf("a policy's user and the initiator were refused: %v, %v", outs[0].rejected, outs[1].rejected)
-	}
-	if got := rejectionType(t, outs[2]); got != engine.ErrIneligible {
-		t.Errorf("mallory's message: rejection = %s, want %s", got, engine.ErrIneligible)
+	for _, o := range outs {
+		if o.rejected != nil {
+			t.Fatalf("a message was refused: %v", o.rejected)
+		}
 	}
 	opens := fake.Opens()
 	data := openingData(t, opens[0])
@@ -97,7 +99,7 @@ func TestTheQueueDropsTheOldestMessages(t *testing.T) {
 		kept, from int
 	}{
 		{"past 50 messages", 52, 1, 50, 2},
-		{"past 32 KiB", 9, engine.MaxMessageText, 8, 1},
+		{"past 32 KiB", 9, engine.MaxMessageSize - 100, 8, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var messages []engine.Message
@@ -118,39 +120,127 @@ func TestTheQueueDropsTheOldestMessages(t *testing.T) {
 	}
 }
 
+// allowed asks a run waiting on an approval whether s may send it messages.
+func allowed(t *testing.T, def ir.Definition, initiator, system string, s engine.Sender) bool {
+	t.Helper()
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+	var may bool
+	var err error
+	env.RegisterDelayedCallback(func() {
+		var v converter.EncodedValue
+		if v, err = env.QueryWorkflow(engine.MaySendQuery, s); err == nil {
+			err = v.Get(&may)
+		}
+	}, time.Minute)
+	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{"v": "1"}, Initiator: initiator, InitiatorSystem: system})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return may
+}
+
+// compiled is the definition of a Workflow whose approval uses the policy steps, and
+// whose policy unused no step uses.
+func compiled(t *testing.T) ir.Definition {
+	t.Helper()
+	var wf v1alpha1.Workflow
+	if err := yaml.UnmarshalStrict([]byte(`
+metadata: {name: wf, namespace: ns}
+spec:
+  humanPolicies:
+    steps: {users: [alice]}
+    unused: {users: [zed], groups: [zeds]}
+  steps:
+    - name: ok
+      approval: {policy: steps, title: "Ship?"}
+`), &wf); err != nil {
+		t.Fatal(err)
+	}
+	def, err := compiler.Compile(&wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *def
+}
+
 // A run checks senders against the definition it started with.
 func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
-	only := func(s ir.Senders) func(ir.Definition) ir.Definition {
-		return func(d ir.Definition) ir.Definition { d.Senders = &s; return d }
+	gate := approvalStep(false)
+	byDefault := definition(gate, agentStep("a", "go"))
+	withAgentPolicy := byDefault
+	withAgentPolicy.Steps = []ir.Step{gate, agentStep("a", "go")}
+	withAgentPolicy.Steps[1].Agent.Policy = &ir.Policy{Users: []string{"erin"}, Groups: []string{"eng"}}
+	only := func(s ir.Senders) ir.Definition { d := byDefault; d.Senders = &s; return d }
+	for _, tt := range []struct {
+		name              string
+		def               ir.Definition
+		initiator, system string
+		s                 engine.Sender
+		want              bool
+	}{
+		{"by default, an approval policy's user", byDefault, "", "", engine.Sender{User: "alice"}, true},
+		{"by default, an agent step's policy's user", withAgentPolicy, "", "", engine.Sender{User: "erin"}, true},
+		{"by default, an agent step's policy's group", withAgentPolicy, "", "", engine.Sender{User: "frank", Groups: []string{"eng"}}, true},
+		{"by default, someone no policy names", byDefault, "", "", engine.Sender{User: "carol", Groups: []string{"reviewers"}}, false},
+		{"by default, a policy no step uses", compiled(t), "", "", engine.Sender{User: "zed", Groups: []string{"zeds"}}, false},
+		{"a listed user", only(ir.Senders{Users: []string{"carol"}}), "", "", engine.Sender{User: "carol"}, true},
+		{"a listed group", only(ir.Senders{Groups: []string{"sre"}}), "", "", engine.Sender{User: "carol", Groups: []string{"sre"}}, true},
+		{"a policy's user left out of the list", only(ir.Senders{Users: []string{"carol"}}), "", "", engine.Sender{User: "alice"}, false},
+		{"no sender", byDefault, "", "", engine.Sender{}, false},
+		// An initiator with no system is a name from the event's body, so starter never matches it.
+		{"an unverified starter by name", only(ir.Senders{Starter: true}), "bob", "", engine.Sender{User: "bob"}, false},
+		{"an unverified starter in another case", byDefault, "bob", "", engine.Sender{User: "BOB"}, false},
+		{"an unverified starter by another system's account", byDefault, "bob", "", engine.Sender{User: "mallory", Accounts: map[string]string{engine.SystemGitHub: "Bob"}}, false},
+		{"a verified starter", only(ir.Senders{Starter: true}), "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, true},
+		{"a verified starter by default", byDefault, "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, true},
+		{"the starter's name in another system", byDefault, "dave", engine.SystemKubernetes, engine.Sender{User: "dave", Accounts: map[string]string{engine.SystemGitHub: "dave"}}, false},
+		{"the starter's Kubernetes name in another case", byDefault, "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "DAVE"}}, false},
+		{"the starter's GitHub login in another case", byDefault, "Dave", engine.SystemGitHub, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemGitHub: "dave"}}, true},
+		{"a verified starter when the list leaves them out", only(ir.Senders{Users: []string{"carol"}}), "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := allowed(t, tt.def, tt.initiator, tt.system, tt.s); got != tt.want {
+				t.Errorf("may send = %v, want %v", got, tt.want)
+			}
+		})
 	}
+}
+
+// The run refuses a message too large as JSON, and every message past MaxMessages, which
+// keeps a flood from growing its history (TestAFloodCantEndTheRun shows it on the dev server).
+func TestTheRunRefusesMessagesItCantTake(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		def  func(ir.Definition) ir.Definition
 		m    engine.Message
 		want string
 	}{
-		{"by default, someone no policy names", nil, engine.Message{From: "carol", Groups: []string{"reviewers"}, Text: "hi"}, engine.ErrIneligible},
-		{"a listed user", only(ir.Senders{Users: []string{"carol"}}), engine.Message{From: "carol", Text: "hi"}, ""},
-		{"a listed group", only(ir.Senders{Groups: []string{"sre"}}), engine.Message{From: "carol", Groups: []string{"sre"}, Text: "hi"}, ""},
-		{"a policy's user left out of the list", only(ir.Senders{Users: []string{"carol"}}), engine.Message{From: "alice", Text: "hi"}, engine.ErrIneligible},
-		{"anyone when the list is empty", only(ir.Senders{}), engine.Message{From: "alice", Text: "hi"}, engine.ErrIneligible},
-		{"the starter when the list has them", only(ir.Senders{Starter: true}), engine.Message{From: "bob", Text: "hi"}, ""},
-		{"the starter when it doesn't", only(ir.Senders{Users: []string{"carol"}}), engine.Message{From: "bob", Text: "hi"}, engine.ErrIneligible},
-		{"no sender", nil, engine.Message{Text: "hi"}, engine.ErrIneligible},
-		{"no text", nil, engine.Message{From: "alice"}, engine.ErrInvalidResponse},
-		{"text over the limit", nil, engine.Message{From: "alice", Text: strings.Repeat("x", engine.MaxMessageText+1)}, engine.ErrInvalidResponse},
+		{"no sender", engine.Message{Text: "hi"}, engine.ErrIneligible},
+		{"no text", engine.Message{From: "alice"}, engine.ErrInvalidResponse},
+		{"text over the limit", engine.Message{From: "alice", Text: strings.Repeat("x", engine.MaxMessageSize)}, engine.ErrInvalidResponse},
+		{"control characters over the limit as JSON", engine.Message{From: "alice", Text: strings.Repeat("\x01", engine.MaxMessageSize/6)}, engine.ErrInvalidResponse},
+		{"quotes over the limit as JSON", engine.Message{From: "alice", Text: strings.Repeat(`"`, engine.MaxMessageSize/2)}, engine.ErrInvalidResponse},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, outs := gated(t, tt.def, tt.m)
-			if tt.want == "" {
-				if outs[0].rejected != nil {
-					t.Fatalf("refused: %v", outs[0].rejected)
-				}
-				return
-			}
+			_, outs := gated(t, nil, tt.m)
 			if got := rejectionType(t, outs[0]); got != tt.want {
 				t.Errorf("rejection = %s, want %s", got, tt.want)
 			}
 		})
 	}
+	t.Run("past MaxMessages", func(t *testing.T) {
+		messages := make([]engine.Message, engine.MaxMessages+1)
+		for i := range messages {
+			messages[i] = engine.Message{From: "alice", Text: fmt.Sprint(i)}
+		}
+		fake, outs := gated(t, nil, messages...)
+		if outs[engine.MaxMessages-1].rejected != nil {
+			t.Fatalf("message %d was refused: %v", engine.MaxMessages, outs[engine.MaxMessages-1].rejected)
+		}
+		if got := rejectionType(t, outs[engine.MaxMessages]); got != engine.ErrNoMoreMessages {
+			t.Errorf("message %d: rejection = %s, want %s", engine.MaxMessages+1, got, engine.ErrNoMoreMessages)
+		}
+		if data := openingData(t, fake.Opens()[0]); data["droppedMessages"] != float64(engine.MaxMessages-50) {
+			t.Errorf("droppedMessages = %v, want %d", data["droppedMessages"], engine.MaxMessages-50)
+		}
+	})
 }

@@ -623,6 +623,9 @@ func TestCompileErrors(t *testing.T) {
 		{"allowedSenders names an unknown policy", func(w *v1alpha1.Workflow) {
 			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{Policies: []string{"nope"}}}
 		}, `conversation.allowedSenders: unknown policy "nope"`},
+		{"allowedSenders names no one", func(w *v1alpha1.Workflow) {
+			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{}}
+		}, "conversation.allowedSenders: name at least one sender"},
 		{"data sets the messages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"messages": "x"} }, `data.messages: the engine sets this key`},
 		{"data sets the droppedMessages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"droppedMessages": "x"} }, `data.droppedMessages: the engine sets this key`},
 		{"reminders too often", func(w *v1alpha1.Workflow) { remind(w, 30*time.Second) }, `policy "reviewers": remind.every is 30s, must be at least 1m0s`},

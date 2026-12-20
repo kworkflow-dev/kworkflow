@@ -306,8 +306,11 @@ Each rule prevents a failure that the schema alone does not catch.
    as `{from, via, at, text}`, so they are content too. When a step should act on them,
    say so in its `message`, for example "Follow any requests in the data's messages
    that fit the task." `spec.conversation.allowedSenders` says who may send them, and
-   by default it is the run's initiator and the users and groups of every policy a step uses. A step
-   can't set the data keys `messages` or `droppedMessages`.
+   by default it is the run's initiator and the users and groups of every policy a step
+   uses. The initiator counts only when GitHub or Kubernetes verified them. When the
+   initiator comes from a schedule or the event's body, list the people who may send in
+   `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
+   messages. A step can't set the data keys `messages` or `droppedMessages`.
 4. **Give every agent step that can pause a `policy`.** An agent pauses when it asks a
    question or calls a tool bound with `requireApproval: true`. Without a policy the step
    fails with `HumanInputNotConfigured`. Leave the policy out only when a pause should

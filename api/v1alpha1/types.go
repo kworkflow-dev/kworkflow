@@ -369,10 +369,12 @@ type Conversation struct {
 	AllowedSenders *Senders `json:"allowedSenders,omitempty"`
 }
 
-// Senders are the people who may send a run a message. A person may send when any field names them.
+// Senders are the people who may send a run a message. A person may send when any field
+// names them. The compiler refuses a Senders with no field set.
 type Senders struct {
-	// Starter lets the run's initiator send, matched by their account in the initiator's
-	// system as separationOfDuties matches it.
+	// Starter lets the run's initiator send, when a system such as GitHub or Kubernetes
+	// verified them. It matches the sender's account in that system exactly, ignoring case
+	// only for GitHub. An initiator named only in the event's body never matches.
 	// +optional
 	Starter bool `json:"starter,omitempty"`
 	// Policies names humanPolicies whose users and groups may send.

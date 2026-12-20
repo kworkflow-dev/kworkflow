@@ -74,8 +74,9 @@ spec:
                         x-kubernetes-list-type: set
                       starter:
                         description: |-
-                          Starter lets the run's initiator send, matched by their account in the initiator's
-                          system as separationOfDuties matches it.
+                          Starter lets the run's initiator send, when a system such as GitHub or Kubernetes
+                          verified them. It matches the sender's account in that system exactly, ignoring case
+                          only for GitHub. An initiator named only in the event's body never matches.
                         type: boolean
                       users:
                         description: Users who may send.

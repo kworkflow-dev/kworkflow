@@ -1,13 +1,14 @@
 package inbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -53,6 +54,10 @@ func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user
 	return true, nil
 }
 
+// errNoMoreMessages answers a run that has taken all the messages it will take. It is 409,
+// like a closed run, because a retry gets the same answer.
+var errNoMoreMessages = httpx.Error(http.StatusConflict, "the run takes no more messages")
+
 type messageRequest struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
@@ -97,12 +102,13 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
 	}
-	if len(req.Text) > engine.MaxMessageText {
-		return httpx.Error(http.StatusRequestEntityTooLarge, "the text is longer than 4 KiB")
-	}
 	person, via, err := b.actAs(r, caller)
 	if err != nil {
 		return err
+	}
+	msg := engine.Message{From: person.User, Via: via, Text: req.Text}
+	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
+		return httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
 	}
 	ns := r.PathValue("namespace")
 	if b.Access != nil {
@@ -127,19 +133,39 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
 		return httpx.Error(http.StatusConflict, "the run is closed")
 	}
-	// The caller chooses the ID, so it is scoped to them. Without one, the same text from
-	// the same person is one message.
-	id := ids.Short(caller.User + "\x00" + person.User + "\x00" + cmp.Or(req.ID, "text\x00"+req.Text))
+	value, err := b.Temporal.QueryWorkflow(r.Context(), runID, d.WorkflowExecution.RunID, engine.MaySendQuery,
+		engine.Sender{User: person.User, Groups: person.Groups, Accounts: person.Accounts})
+	var may bool
+	if err == nil {
+		err = value.Get(&may)
+	}
+	if err != nil {
+		b.Logger.ErrorContext(r.Context(), "ask the run who may send", "run", runID, "error", err)
+		return errUnavailable
+	}
+	if !may {
+		return httpx.Error(http.StatusForbidden, person.User+" may not send this run messages")
+	}
+	// The caller chooses the ID, so it is scoped to them. Without one, every send is a new
+	// message.
+	id := uuid.NewString()
+	if req.ID != "" {
+		id = ids.Short(caller.User + "\x00" + person.User + "\x00" + req.ID)
+	}
 	handle, err := b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
 		WorkflowID:   runID,
 		RunID:        d.WorkflowExecution.RunID,
 		UpdateID:     id,
 		UpdateName:   engine.MessageUpdate,
 		WaitForStage: client.WorkflowUpdateStageCompleted,
-		Args:         []any{engine.Message{From: person.User, Groups: person.Groups, Accounts: person.Accounts, Via: via, Text: req.Text}},
+		Args:         []any{msg},
 	})
 	if err == nil {
 		err = handle.Get(r.Context(), nil)
+	}
+	if _, limited := errors.AsType[*serviceerror.FailedPrecondition](err); limited {
+		// Temporal's limit on a run's updates.
+		return errNoMoreMessages
 	}
 	if err != nil {
 		se := classify(err)

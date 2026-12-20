@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.25.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.24.0...v0.25.0) (2026-12-20)
+
+
+### Features
+
+* **inbox:** a run's status and current stage ([4aeeef4](https://github.com/kworkflow-dev/kworkflow/commit/4aeeef4eed612228930a536dc4ae09ddbdc8d719))
+* **inbox:** a run's status and current stage ([6d82bac](https://github.com/kworkflow-dev/kworkflow/commit/6d82bacbd7ad3663354a7b88ddb9850e13e422af))
+* **inbox:** send a message to a run, delivered at the agent's next visit ([eaf6295](https://github.com/kworkflow-dev/kworkflow/commit/eaf62957c5d49dbce65c1a024d5837499b892916))
+* **inbox:** send a message to a run, delivered at the agent's next visit ([621c4f0](https://github.com/kworkflow-dev/kworkflow/commit/621c4f0507dcac23a92e669e5c6ad93d55b00b45))
+
+
+### Bug Fixes
+
+* **engine:** check sizes where values are made, so no oversized value hangs a run ([36eebb9](https://github.com/kworkflow-dev/kworkflow/commit/36eebb9a0eae52f35fe54d38291061c479eb209c))
+* **engine:** fail a step or run whose output is too large, instead of hanging ([ba56256](https://github.com/kworkflow-dev/kworkflow/commit/ba56256d58560854c5473e059c28881126a90bed))
+* **engine:** fail a step or run whose output is too large, instead of hanging ([c5aaab5](https://github.com/kworkflow-dev/kworkflow/commit/c5aaab5870ea6c23f63ab39c4d36a81abf00a437)), refs [#77](https://github.com/kworkflow-dev/kworkflow/issues/77)
+* **inbox:** bound a run's task listing by the same 10 seconds ([37083c2](https://github.com/kworkflow-dev/kworkflow/commit/37083c21e65a84bf30592c1425d156e9ae5b936b))
+* **inbox:** refuse a response whose encoded size could wedge its task ([e7f4b5b](https://github.com/kworkflow-dev/kworkflow/commit/e7f4b5b4652fa6a6f3c6bb29250101acf36c57ff))
+* **inbox:** show a run only what the caller could already see ([d223f3c](https://github.com/kworkflow-dev/kworkflow/commit/d223f3cefeb7af2e87f057441920e332ee0fe69b))
+* **inbox:** trust only a verified starter and cap what messages cost a run ([4574d6c](https://github.com/kworkflow-dev/kworkflow/commit/4574d6c576e75bb914f1545d1f7a9c4b14ec5bd4))
+
 ## [0.24.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.23.0...v0.24.0) (2026-12-19)
 
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	workflowpb "go.temporal.io/api/workflow/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -23,6 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 // readableBy is a namespaceAccess that maps users to the namespaces they may read.
@@ -227,6 +232,7 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}},
 			{APIGroups: []string{""}, Resources: []string{"groups"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"oidc:eng"}},
+			{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"system:serviceaccount:kw:ci"}},
 		},
 	}))
 	bridge := "kworkflow:slack-bridge"
@@ -247,5 +253,93 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		assert.False(c, may(c, bridge, "bob@example.com"))
 		assert.False(c, may(c, bridge, "alice@example.com", "oidc:eng", "system:masters"))
 		assert.False(c, may(c, "system:serviceaccount:kw:other", "alice@example.com"))
+		// A SubjectAccessReview matches a ServiceAccount's name on users like any other name,
+		// where the API server's own impersonation asks about serviceaccounts. The inbox
+		// refuses to act for a ServiceAccount before it asks (TestRespondForAPerson).
+		assert.True(c, may(c, bridge, "system:serviceaccount:kw:ci"))
 	}, 10*time.Second, 100*time.Millisecond)
+}
+
+// TestServiceAccountTokensActOnlyForAPerson signs a bridge in with a ServiceAccount token,
+// which the inbox checks with a TokenReview for its own audience.
+func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = env.Stop() })
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, kube.Create(ctx, &corev1.Namespace{Name: "kw"}))
+	bridgeSA := &corev1.ServiceAccount{Namespace: "kw", Name: "slack-bridge"}
+	require.NoError(t, kube.Create(ctx, bridgeSA))
+	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRole{
+		Name:  "slack-bridge-impersonator",
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice@example.com"}}},
+	}))
+	require.NoError(t, kube.Create(ctx, &rbacv1.ClusterRoleBinding{
+		Name:     "slack-bridge-impersonator",
+		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
+		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "kw", Name: "slack-bridge"}},
+	}))
+	token := func(audience string) string {
+		seconds := int64(600)
+		req := &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}, ExpirationSeconds: &seconds}}
+		require.NoError(t, kube.SubResource("token").Create(ctx, bridgeSA, req))
+		return req.Status.Token
+	}
+	// inbox is a fresh inbox, so no answer is kept from an earlier review.
+	inbox := func(review bool) http.Handler {
+		b := &Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{}, Impersonation: Impersonators{Kube: kube}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
+		if review {
+			b.TokenReview = &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox"}
+		}
+		mux := http.NewServeMux()
+		b.Routes(mux)
+		return mux
+	}
+	tasks := func(h http.Handler, token, as string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if as != "" {
+			r.Header.Set("Impersonate-User", as)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	valid := token("kworkflow-inbox")
+	sig, flipped := len(valid)-10, "A"
+	if valid[len(valid)-10] == 'A' {
+		flipped = "B"
+	}
+	tampered := valid[:sig] + flipped + valid[sig+1:]
+
+	// The authorizer reads bindings from an informer cache that lags their create.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		w := tasks(inbox(true), valid, "alice@example.com")
+		var list struct{ User Identity }
+		if assert.Equal(c, http.StatusOK, w.Code, w.Body.String()) && assert.NoError(c, json.Unmarshal(w.Body.Bytes(), &list)) {
+			assert.Equal(c, "alice@example.com", list.User.User)
+		}
+	}, 10*time.Second, 100*time.Millisecond)
+	for _, tt := range []struct {
+		name      string
+		review    bool
+		token, as string
+		want      int
+	}{
+		{"the ServiceAccount as itself", true, valid, "", http.StatusForbidden},
+		{"a person it may not impersonate", true, valid, "bob@example.com", http.StatusForbidden},
+		{"a token for another audience", true, token("kworkflow"), "alice@example.com", http.StatusUnauthorized},
+		{"a token that isn't one", true, "garbage", "alice@example.com", http.StatusUnauthorized},
+		{"a token whose signature doesn't verify", true, tampered, "alice@example.com", http.StatusUnauthorized},
+		{"with TokenReview off", false, valid, "alice@example.com", http.StatusUnauthorized},
+	} {
+		w := tasks(inbox(tt.review), tt.token, tt.as)
+		require.Equal(t, tt.want, w.Code, "%s: %s", tt.name, w.Body.String())
+	}
 }

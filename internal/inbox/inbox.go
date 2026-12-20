@@ -30,6 +30,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
+	authenticationv1 "k8s.io/api/authentication/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -182,6 +183,9 @@ type Inbox struct {
 	Tokens tokenSource
 	// OIDC, when set, also accepts ID tokens from an OIDC issuer.
 	OIDC *OIDC
+	// TokenReview, when set, also accepts Kubernetes ServiceAccount tokens. A ServiceAccount
+	// may only act for a person it may impersonate (TestServiceAccountTokensActOnlyForAPerson).
+	TokenReview tokenReview
 	// Access, when set, limits the runs list to namespaces the caller may read. Tasks are
 	// listed by assignment either way.
 	Access namespaceAccess
@@ -197,6 +201,12 @@ type Inbox struct {
 	Logger     *slog.Logger
 }
 
+// tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError
+// that refuses it.
+type tokenReview interface {
+	Review(ctx context.Context, token string) (authenticationv1.UserInfo, error)
+}
+
 // namespaceAccess says which namespaces a person may read.
 type namespaceAccess interface {
 	readable(ctx context.Context, id Identity) (map[string]bool, error)
@@ -208,12 +218,12 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(page)
 	})
-	mux.HandleFunc("GET /v1/tasks", b.authed(b.listTasks))
-	mux.HandleFunc("GET /v1/tasks/{id...}", b.authed(b.getTask))
-	mux.HandleFunc("POST /v1/tasks/respond", b.authed(b.respond))
+	mux.HandleFunc("GET /v1/tasks", b.actingFor(b.listTasks))
+	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor(b.getTask))
+	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.authed(b.getRun))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.authed(b.sendMessage))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
 }
 
 // OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
@@ -273,11 +283,16 @@ func responseOutcome(err error) string {
 	return "unavailable"
 }
 
-var errUnavailable = httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
+var (
+	errUnavailable     = httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
+	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
+	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
+)
 
+// authed passes next the caller.
 func (b *Inbox) authed(next func(http.ResponseWriter, *http.Request, Identity) error) http.HandlerFunc {
 	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := b.identify(r)
+		id, err := b.person(r)
 		if err != nil {
 			return err
 		}
@@ -285,19 +300,63 @@ func (b *Inbox) authed(next func(http.ResponseWriter, *http.Request, Identity) e
 	})
 }
 
+// actingFor passes next the person the caller acts for, and via, the caller when that is
+// someone else.
+func (b *Inbox) actingFor(next func(http.ResponseWriter, *http.Request, Identity, string) error) http.HandlerFunc {
+	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
+		caller, err := b.identify(r)
+		if err != nil {
+			return err
+		}
+		person, via, err := b.actAs(r, caller)
+		if err != nil {
+			return err
+		}
+		return next(w, r, person, via)
+	})
+}
+
+// person is the caller, refused when it is a ServiceAccount.
+func (b *Inbox) person(r *http.Request) (Identity, error) {
+	id, err := b.identify(r)
+	if err == nil && isServiceAccount(id.User) {
+		return Identity{}, errServiceAccount
+	}
+	return id, err
+}
+
+func isServiceAccount(user string) bool { return strings.HasPrefix(user, "system:serviceaccount:") }
+
 func (b *Inbox) identify(r *http.Request) (Identity, error) {
-	var id Identity
-	var ok bool
 	if b.Tokens != nil {
-		id, ok = b.Tokens.current().identify(r)
+		if id, ok := b.Tokens.current().identify(r); ok {
+			return id, nil
+		}
 	}
-	if !ok && b.OIDC != nil {
-		id, ok = b.OIDC.identify(r)
+	if b.OIDC != nil {
+		if id, ok := b.OIDC.identify(r); ok {
+			return id, nil
+		}
 	}
-	if !ok {
-		return id, httpx.Error(http.StatusUnauthorized, "unauthenticated")
+	if b.TokenReview == nil {
+		return Identity{}, errUnauthenticated
 	}
-	return id, nil
+	user, err := b.TokenReview.Review(r.Context(), httpx.BearerToken(r.Header))
+	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
+		if se.Status == http.StatusUnauthorized {
+			return Identity{}, errUnauthenticated
+		}
+		return Identity{}, se
+	}
+	if err != nil {
+		b.Logger.ErrorContext(r.Context(), "review a Kubernetes token", "error", err)
+		return Identity{}, errUnavailable
+	}
+	// A TokenReview can also pass a person's token from the API server's own OIDC issuer.
+	if !isServiceAccount(user.Username) {
+		return Identity{}, errUnauthenticated
+	}
+	return Identity{User: user.Username, Groups: user.Groups}, nil
 }
 
 // Maps says whether the inbox knows people's accounts in system: an OIDC claim holds them,
@@ -319,7 +378,7 @@ func (b *Inbox) Maps(system string) bool {
 // Authorize returns the user calling r when the inbox accepts them and allow names them or
 // one of their groups. For anyone else it returns the error to send.
 func (b *Inbox) Authorize(r *http.Request, allow ir.Policy) (string, error) {
-	id, err := b.identify(r)
+	id, err := b.person(r)
 	if err != nil {
 		return "", err
 	}
@@ -363,7 +422,7 @@ func tasksQuery(id Identity) string {
 
 // listTasks answers from one list call. It is a view: respond's validator decides who may
 // answer, and a task decided a moment ago stays listed until its workflow closes.
-func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity) error {
+func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	items, err := b.tasks(r.Context(), id, tasksQuery(id))
 	if err != nil {
 		return err
@@ -373,7 +432,7 @@ func (b *Inbox) listTasks(w http.ResponseWriter, r *http.Request, id Identity) e
 }
 
 // getTask shows one task that listTasks would list, and 404 for any other.
-func (b *Inbox) getTask(w http.ResponseWriter, r *http.Request, id Identity) error {
+func (b *Inbox) getTask(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	items, err := b.tasks(r.Context(), id, tasksQuery(id)+" AND WorkflowId = "+engine.Quote(r.PathValue("id")))
 	if err != nil {
 		return err
@@ -432,7 +491,7 @@ type respondRequest struct {
 	Reason   string     `json:"reason"`
 }
 
-func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (err error) {
+func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via string) (err error) {
 	defer func() {
 		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", responseOutcome(err))))
 	}()
@@ -445,6 +504,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 	}
 	response := engine.Response{
 		Responder: id.User,
+		Via:       via,
 		Groups:    id.Groups,
 		Accounts:  id.Accounts,
 		Approved:  req.Approved,
@@ -460,6 +520,10 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 	// gets a new ID, so on a decided task it is refused rather than told the first decision
 	// succeeded.
 	content, _ := json.Marshal(req)
+	key := id.User
+	if via != "" {
+		key = via + "\x00" + key
+	}
 	// The signature names the run, so a later task with the same ID refuses it, as
 	// engine's TestASignatureForAnotherTaskIsRefused shows.
 	task, err := b.Temporal.DescribeWorkflow(r.Context(), req.ID, "")
@@ -468,7 +532,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 		handle, err = b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
 			WorkflowID:   req.ID,
 			RunID:        task.WorkflowExecution.RunID,
-			UpdateID:     ids.Short(id.User + "\x00" + string(content)),
+			UpdateID:     ids.Short(key + "\x00" + string(content)),
 			UpdateName:   engine.RespondUpdate,
 			WaitForStage: client.WorkflowUpdateStageCompleted,
 			Args:         []any{engine.SignResponse(b.SigningKey, task.WorkflowExecution, response)},
@@ -481,7 +545,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity) (er
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
-			b.Logger.ErrorContext(r.Context(), "respond", "task", req.ID, "responder", id.User, "error", err)
+			b.Logger.ErrorContext(r.Context(), "respond", "task", req.ID, "responder", id.User, "via", via, "error", err)
 		}
 		return se
 	}

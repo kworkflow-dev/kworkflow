@@ -21,6 +21,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -38,7 +39,8 @@ import (
 // timed-out CI run, review changes and a rejection in the inbox each send the run back to
 // implement, which continues one kagent session. Implement's visit cap, an unreadable review
 // and any other CI conclusion each route to stuck. A message sent to the run in the inbox
-// reaches implement's next visit. It runs in a Temporal namespace of its own.
+// reaches implement's next visit. A bridge signed in with its ServiceAccount token answers
+// a gate for a maintainer. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -52,6 +54,13 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	objects := []ctrlclient.Object{
 		&corev1.Namespace{Name: testNS},
 		&corev1.Secret{ObjectMeta: sharedWith(metav1.ObjectMeta{Namespace: testNS, Name: "github-hook"}, "github"), StringData: map[string]string{"current": webhookKey}},
+		&corev1.ServiceAccount{Namespace: testNS, Name: "slack-bridge"},
+		&rbacv1.ClusterRole{Name: "slack-bridge-impersonator", Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{""}, Resources: []string{"users"}, Verbs: []string{"impersonate"}, ResourceNames: []string{"alice"},
+		}}},
+		&rbacv1.ClusterRoleBinding{Name: "slack-bridge-impersonator",
+			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
+			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "slack-bridge", Namespace: testNS}}},
 	}
 	for doc := range bytes.SplitSeq(src, []byte("\n---\n")) {
 		var obj ctrlclient.Object
@@ -113,7 +122,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "review-loop-worker.log"), env: []string{temporal},
 		args: []string{"--kagent-url", fake.URL}}
 	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "review-loop-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile}}
+		args: []string{"--inbox-tokens", tokensFile, "--inbox-token-audience", "kworkflow-inbox"}}
 	for _, p := range []*process{worker, server} {
 		p.start()
 		t.Cleanup(p.crash)
@@ -121,6 +130,23 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")
 	alice := inboxClient{t, serverURL, aliceToken}
+	// bridge answers for alice, as a Slack bridge does for the person who clicked.
+	bridgeToken := serviceAccountToken(t, ctx, kube, testNS, "slack-bridge", "kworkflow-inbox")
+	bridge := func(id string, decision map[string]any) (int, string) {
+		t.Helper()
+		withID := maps.Clone(decision)
+		withID["id"] = id
+		data, _ := json.Marshal(withID)
+		req, _ := http.NewRequest(http.MethodPost, serverURL+"/v1/tasks/respond", bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+bridgeToken)
+		req.Header.Set("Impersonate-User", "alice")
+		status, body := do(t, req)
+		var d engine.Decision
+		if status == http.StatusOK && (json.Unmarshal([]byte(body), &d) != nil || d.Responder != "alice" || d.Via != "system:serviceaccount:"+testNS+":slack-bridge") {
+			t.Errorf("a bridge's decision = %s, want alice's via the bridge", body)
+		}
+		return status, body
+	}
 
 	deliver := func(t *testing.T, event, body string) gateway.Result {
 		t.Helper()
@@ -160,7 +186,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		deliver(t, "workflow_run", string(body))
 	}
-	decide := func(t *testing.T, title string, decision map[string]any) {
+	decideAs := func(t *testing.T, respond func(string, map[string]any) (int, string), title string, decision map[string]any) {
 		t.Helper()
 		var id string
 		waitFor(t, time.Minute, "the task "+title, func() bool {
@@ -172,9 +198,13 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			}
 			return false
 		})
-		if status, body := alice.Respond(id, decision); status != http.StatusOK {
+		if status, body := respond(id, decision); status != http.StatusOK {
 			t.Fatalf("respond to %s: %d %s", title, status, body)
 		}
+	}
+	decide := func(t *testing.T, title string, decision map[string]any) {
+		t.Helper()
+		decideAs(t, alice.Respond, title, decision)
 	}
 	// opens is each task the fake opened whose text starts with prefix, in order.
 	opens := func(prefix string) []map[string]any {
@@ -212,7 +242,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		ci(t, "YOUR-CI-WORKFLOW", sha(1, 3), "completed", "success")
 		ci(t, "YOUR-CI-WORKFLOW", sha(1, 4), "completed", "success")
 		decide(t, "Merge the fix for issue 1 at "+sha(1, 3)+"?", map[string]any{"approved": false, "reason": reason})
-		decide(t, "Merge the fix for issue 1 at "+sha(1, 4)+"?", map[string]any{"approved": true})
+		decideAs(t, bridge, "Merge the fix for issue 1 at "+sha(1, 4)+"?", map[string]any{"approved": true})
 		res := finish(t, run)
 
 		if got, want := visits(res), map[string]int{"implement": 4, "ci": 4, "review": 3, "approve": 2}; !maps.Equal(got, want) {

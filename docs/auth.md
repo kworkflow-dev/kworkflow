@@ -129,6 +129,7 @@ flowchart LR
 	kagent -- "session owner" --> memory["Sessions and agent memory"]
 	kagent -- "RemoteMCPServer credentials" --> mcp["MCP tools"]
 	responder["Inbox user"] -- "static token or OIDC ID token" --> inbox["Inbox"]
+	bridge["Bridge"] -- "ServiceAccount token,<br/>Impersonate-User" --> inbox
 	inbox -- "Responder" --> task
 	author["Authoring agent"] -- "actor JWT" --> authoring["Authoring server"]
 	authoring -- "authored-by label,<br/>approval initiator" --> task
@@ -263,7 +264,7 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and
 `POST /v1/runs/{namespace}/{id}/messages` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`, `Inbox.authed`). Test:
 `TestRoutesRequireAuthExceptThePage`.
-`Inbox.identify` tries two sources in order:
+`Inbox.identify` tries three sources in order:
 
 1. **A static token.** The token file maps each token to a user and groups, and the server
    reloads it when the Secret changes (`inbox.go:Tokens.identify`, `TokensFile.watch`).
@@ -277,6 +278,24 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
    `system:` user or group (`oidc.go:OIDC.identify`, `UsernamePrefix`, `GroupsPrefix`). Tests:
    `TestOIDCIdentifiesFromTheConfiguredClaims`, `TestOIDCPrefixesUsernamesAsTheAPIServerDoes`,
    `TestOIDCRefusesSystemIdentities`.
+3. **A Kubernetes ServiceAccount token**, when `server.inboxTokenReview.enabled` is set. The
+   inbox sends a TokenReview for the audience in `server.inboxTokenReview.audience`,
+   `kworkflow-inbox` by default, and accepts the token only when the review names that
+   audience. So a token minted for another service, or for event ingress, doesn't sign in.
+   The identity is the ServiceAccount's username, `system:serviceaccount:<namespace>:<name>`,
+   with its groups. The inbox refuses any other username a review returns, such as a person's
+   from the API server's own OIDC issuer. It keeps each answer for 10 seconds, and new tokens
+   share one budget of reviews, as at [event ingress](#event-ingress)
+   (`internal/gateway/callers.go:Callers.Review`). The server needs `create` on
+   `tokenreviews`, which its `system:auth-delegator` binding grants. Test:
+   `TestServiceAccountTokensActOnlyForAPerson` (envtest).
+
+A ServiceAccount may only act for a person. It must name one with `Impersonate-User`, on a
+route that honours it, or it gets 403. It can't see tasks, answer, send messages, read runs or
+use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:Inbox.actAs`). An
+`Impersonate-User` that names a ServiceAccount also gets 403. The same rule
+holds for a static token whose user has the `system:serviceaccount:` form. Tests:
+`TestServiceAccountTokensActOnlyForAPerson`, `TestRespondForAPerson`.
 
 A browser reaches the inbox through a proxy such as oauth2-proxy, which forwards the ID
 token. The inbox trusts no forwarded user header. It accepts one issuer.
@@ -289,7 +308,8 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `TestListTasksHidesATaskFromItsExcludedInitiator`. `GET /v1/tasks/{id}` shows one task by
   its ID under the same rules, and returns 404 for any task the list wouldn't show, including
   a closed one (`inbox.go:getTask`). Test: `TestGetRun`.
-- **Answering.** The inbox takes the responder and groups from authentication, stamps when
+- **Answering.** The inbox takes the responder and groups from authentication, or from
+  [impersonation](#who-may-send-a-run-a-message), and stamps when
   it received the response, and signs it for the task's current run with the server's key
   (`inbox.go:respond`, `internal/engine/signature.go:SignResponse`). Test: `TestRespond`. It
   refuses with 413 a response over 64 KiB as JSON, with escapes counted, before it signs or
@@ -303,6 +323,14 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `TestASignatureForAnotherTaskIsRefused`. Then `canRespond` refuses an empty user, refuses
   the initiator under `excludeInitiator`, and accepts a listed user or a member of a listed
   group (`humantask.go:canRespond`). Test: `TestResponseValidation`.
+- **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
+  `Impersonate-Group`, under the same check as messages. The response, its signature and every
+  check the task makes name the person, and the response and the decision record the bridge as
+  `via`. The audit line logs both. An impersonated person carries no accounts, so a task that
+  sets `excludeInitiator` refuses every answer through a bridge
+  ([#93](https://github.com/kworkflow-dev/kworkflow/issues/93)). A worker older than this
+  change can't verify a response with `via`, so upgrade the workers before a bridge answers.
+  Test: `TestRespondForAPerson`.
 - **Namespace.** Neither listing nor answering checks the task's namespace or the caller's
   RBAC there. Assignment alone decides. Reading only.
 
@@ -335,8 +363,11 @@ run in this order. Test: `TestSendMessage`.
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
    `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
-   impersonated person, and the message records the caller as `via`. Impersonation works
-   on this route only. `POST /v1/tasks/respond` ignores the headers.
+   impersonated person, and the message records the caller as `via`. Four routes honour
+   the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks` and `GET /v1/tasks/{id}`.
+   A bridge needs the last two to show a person their tasks before they answer. The runs
+   routes and `/codec/` ignore the headers, because a bridge has no need to read runs for
+   someone.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
    time and the text as the run stores them, with JSON's escapes, so a control character
    counts six bytes.
@@ -363,11 +394,23 @@ With an `id`, the update ID is a hash of the caller, the sender and the `id`. Te
 applies an update ID once per run, so a retry with the same `id` is delivered once. Without
 an `id`, each send is a new message. Test: `TestSendMessage`.
 
-A bridge such as a Slack bridge signs in to the inbox as itself, with a static token whose
-user is a name no ServiceAccount has, such as `kworkflow:slack-bridge`. The inbox doesn't
-take a ServiceAccount token itself. Don't name the user after the bridge's ServiceAccount,
-or the grant below lets that ServiceAccount impersonate too. Grant the bridge `impersonate`
-only on the users and groups it may speak for, by name:
+A bridge such as a Slack bridge signs in to the inbox with a projected token for its
+ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and
+mount the token with the inbox's audience:
+
+```yaml
+volumes:
+  - name: inbox-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: kworkflow-inbox
+            expirationSeconds: 3600
+            path: token
+```
+
+Grant the bridge's ServiceAccount `impersonate` only on the users and groups it may speak
+for, by name:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -393,15 +436,23 @@ roleRef:
   kind: ClusterRole
   name: slack-bridge-impersonator
 subjects:
-  - kind: User
-    apiGroup: rbac.authorization.k8s.io
-    name: kworkflow:slack-bridge
+  - kind: ServiceAccount
+    name: slack-bridge
+    namespace: slack-bridge
 ```
 
-The API server applies the same grant to any request it authenticates as
-`kworkflow:slack-bridge`. No ServiceAccount token authenticates as that name, so the
-bridge's pod can't impersonate these people in the cluster. Don't issue a client
-certificate or an OIDC identity with that name.
+The API server honours this grant too. With its token, the bridge's pod can send
+`kubectl --as alice@example.com` and gets alice's RBAC in the cluster. Name only people whose
+cluster access the bridge may hold. A bridge that must not reach the cluster as anyone can
+sign in with a static token instead, whose user is a name no ServiceAccount has, such as
+`kworkflow:slack-bridge`. Bind the ClusterRole to that user, and issue no client certificate
+or OIDC identity with that name.
+
+The inbox asks a SubjectAccessReview about `users` by the exact name. A rule on `users`
+matches a ServiceAccount's name such as `system:serviceaccount:ci:deployer` like any other
+name, while the API server's own impersonation asks about `serviceaccounts` for such a name.
+The inbox refuses to act for a ServiceAccount before it asks, so the difference doesn't
+apply. Tests: `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestRespondForAPerson`.
 
 An impersonated person has no accounts in other systems, so `starter` never matches them.
 To let a bridge send for the person who started a run, list that person in `users` or in a
@@ -409,7 +460,7 @@ policy.
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | The holder sends messages as anyone the bridge may impersonate, to the runs those people may read and whose senders include them | `resourceNames` on the grant. Without them the holder could send as anyone. Messages can't answer gates, which ignore the headers. Rotate the token in the tokens file |
+| The bridge's token leaks | The holder sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. With a ServiceAccount token, the holder also has those people's RBAC in the cluster | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
@@ -701,7 +752,7 @@ so the worker can't mint a token for a run in any other namespace
 | ServiceAccount | Grants |
 |---|---|
 | `<release>-controller` | ClusterRole: read Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace (`templates/controller.yaml`) |
-| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, and `get` any Secret (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
+| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, and `get` any Secret (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |

@@ -249,8 +249,10 @@ type TaskInput struct {
 // Response is a human's submission, with identity set by the inbox after authentication.
 // A task refuses one without the inbox's signature, made by SignResponse.
 type Response struct {
-	Responder string   `json:"responder"`
-	Groups    []string `json:"groups,omitempty"`
+	Responder string `json:"responder"`
+	// Via is the caller that answered for Responder, or "" when Responder answered.
+	Via    string   `json:"via,omitempty"`
+	Groups []string `json:"groups,omitempty"`
 	// Accounts names the responder in other systems, by system, as the inbox knows them.
 	Accounts map[string]string `json:"accounts,omitempty"`
 	// Approved answers an approval or tool approval.
@@ -280,6 +282,7 @@ func (r Response) Size() int {
 // Decision is the single outcome of a human task.
 type Decision struct {
 	Responder string     `json:"responder,omitempty"`
+	Via       string     `json:"via,omitempty"`
 	Approved  bool       `json:"approved"`
 	Answers   [][]string `json:"answers,omitempty"`
 	Reason    string     `json:"reason,omitempty"`

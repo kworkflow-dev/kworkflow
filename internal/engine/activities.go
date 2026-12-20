@@ -473,6 +473,7 @@ func (a *Activities) Audit(ctx context.Context, in TaskInput, d Decision) error 
 		"step", in.Step,
 		"kind", in.Kind,
 		"responder", d.Responder,
+		"via", d.Via,
 		"approved", d.Approved,
 		"timedOut", d.TimedOut,
 		"decidedAt", d.DecidedAt,

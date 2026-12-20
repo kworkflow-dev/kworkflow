@@ -240,6 +240,15 @@ server:
   inboxTokensSecret: inbox-tokens
   # -- The audience a Kubernetes token must carry to send to a direct or alertmanager source.
   eventTokenAudience: kworkflow
+  # -- Kubernetes ServiceAccount tokens for the inbox, checked with a TokenReview, so a bridge
+  # such as a Slack bridge signs in with a projected token that rotates. A ServiceAccount may
+  # only act for a person it may impersonate. It can't use the inbox as itself.
+  inboxTokenReview:
+    # -- Accepts ServiceAccount tokens.
+    enabled: false
+    # -- The audience a ServiceAccount token must carry. It must differ from
+    # eventTokenAudience, so a token minted to send events can't sign in.
+    audience: kworkflow-inbox
   # -- OIDC for the inbox. A browser reaches the inbox through a proxy such as oauth2-proxy,
   # which logs the person in and forwards their ID token as a bearer token; the inbox
   # verifies it against this issuer. Claims work as the Kubernetes API server's flags: the

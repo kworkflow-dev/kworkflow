@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,13 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		if len(groups) > 0 {
 			return Identity{}, "", httpx.Error(http.StatusBadRequest, "Impersonate-Group needs Impersonate-User")
 		}
+		if isServiceAccount(caller.User) {
+			return Identity{}, "", errServiceAccount
+		}
 		return caller, "", nil
+	}
+	if isServiceAccount(user) {
+		return Identity{}, "", httpx.Error(http.StatusForbidden, "a ServiceAccount isn't a person to act for")
 	}
 	if b.Impersonation == nil {
 		return Identity{}, "", httpx.Error(http.StatusForbidden, "impersonation is not allowed")
@@ -90,7 +97,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 
 // sendMessage queues a message on an open run for its next agent step. The run decides
 // from its own definition whether the sender may send, as TestSendMessage shows.
-func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Identity) error {
+func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	path, ok := strings.CutSuffix(r.PathValue("id"), "/messages")
 	if !ok {
 		return httpx.Error(http.StatusNotFound, "not found")
@@ -101,10 +108,6 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 			return httpx.Error(http.StatusRequestEntityTooLarge, "the message is too long")
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
-	}
-	person, via, err := b.actAs(r, caller)
-	if err != nil {
-		return err
 	}
 	msg := engine.Message{From: person.User, Via: via, Text: req.Text}
 	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
@@ -150,7 +153,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, caller Ident
 	// message.
 	id := uuid.NewString()
 	if req.ID != "" {
-		id = ids.Short(caller.User + "\x00" + person.User + "\x00" + req.ID)
+		id = ids.Short(cmp.Or(via, person.User) + "\x00" + person.User + "\x00" + req.ID)
 	}
 	handle, err := b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
 		WorkflowID:   runID,

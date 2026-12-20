@@ -49,7 +49,7 @@ func TestQueueIsUniqueToTheTest(t *testing.T) {
 
 func TestTemporalRegistersAMissingNamespace(t *testing.T) {
 	ns := newNamespace()
-	describe(t, testutil.Temporal(t, client.Options{Namespace: ns}), ns)
+	usable(t, testutil.Temporal(t, client.Options{Namespace: ns}), ns)
 }
 
 // A real Temporal may refuse RegisterNamespace to a test's credentials.
@@ -68,7 +68,7 @@ func TestTemporalDoesNotRegisterAnExistingNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	deny := failRegister(func() error { return status.Error(codes.PermissionDenied, "register refused") })
-	describe(t, testutil.Temporal(t, client.Options{Namespace: ns, ConnectionOptions: deny}), ns)
+	usable(t, testutil.Temporal(t, client.Options{Namespace: ns, ConnectionOptions: deny}), ns)
 }
 
 func TestTemporalRetriesAFailedRegistration(t *testing.T) {
@@ -89,18 +89,18 @@ func TestTemporalRetriesAFailedRegistration(t *testing.T) {
 	if !strings.Contains(first.fatal, "register timed out") {
 		t.Fatalf("first call: fatal = %q, want the registration error", first.fatal)
 	}
-	describe(t, testutil.Temporal(t, client.Options{Namespace: ns, ConnectionOptions: failOnce}), ns)
+	usable(t, testutil.Temporal(t, client.Options{Namespace: ns, ConnectionOptions: failOnce}), ns)
 }
 
 func newNamespace() string { return "kworkflow-test-" + strings.ToLower(rand.Text()[:8]) }
 
-// describe fails the test unless ns exists, and deletes ns when the test ends.
-func describe(t *testing.T, c client.Client, ns string) {
+// usable fails the test unless a call that names ns succeeds, and deletes ns when the test ends.
+func usable(t *testing.T, c client.Client, ns string) {
 	t.Helper()
 	t.Cleanup(func() {
 		_, _ = c.OperatorService().DeleteNamespace(context.Background(), &operatorservice.DeleteNamespaceRequest{Namespace: ns})
 	})
-	if _, err := c.WorkflowService().DescribeNamespace(t.Context(), &workflowservice.DescribeNamespaceRequest{Namespace: ns}); err != nil {
+	if _, err := c.OperatorService().ListSearchAttributes(t.Context(), &operatorservice.ListSearchAttributesRequest{Namespace: ns}); err != nil {
 		t.Fatal(err)
 	}
 }

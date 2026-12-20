@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
@@ -50,14 +51,14 @@ func Temporal(t testing.TB, opts client.Options) client.Client {
 	}
 	opts.Namespace = cmp.Or(opts.Namespace, os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")
 	opts.ConnectionOptions.GetSystemInfoTimeout = Scale(30 * time.Second)
-	if err := ensureNamespace(opts); err != nil {
-		t.Fatalf("register namespace %s: %v", opts.Namespace, err)
-	}
 	c, err := client.Dial(opts)
 	if err != nil {
 		t.Fatalf("dial temporal: %v", err)
 	}
 	t.Cleanup(c.Close)
+	if err := ensureNamespace(c, opts.HostPort, opts.Namespace); err != nil {
+		t.Fatalf("register namespace %s: %v", opts.Namespace, err)
+	}
 	return c
 }
 
@@ -66,37 +67,44 @@ var (
 	registered   = map[string]bool{}
 )
 
-func ensureNamespace(opts client.Options) error {
-	key := opts.HostPort + "/" + opts.Namespace
+func ensureNamespace(c client.Client, hostPort, ns string) error {
+	key := hostPort + "/" + ns
 	registeredMu.Lock()
 	defer registeredMu.Unlock()
 	if registered[key] {
 		return nil
 	}
-	if err := register(opts); err != nil {
+	if err := register(c, ns); err != nil {
 		return err
 	}
 	registered[key] = true
 	return nil
 }
 
-func register(opts client.Options) error {
-	nc, err := client.NewNamespaceClient(opts)
-	if err != nil {
-		return err
-	}
-	defer nc.Close()
+func register(c client.Client, ns string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), Scale(30*time.Second))
 	defer cancel()
-	_, err = nc.Describe(ctx, opts.Namespace)
+	_, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: ns})
 	if _, ok := errors.AsType[*serviceerror.NamespaceNotFound](err); !ok {
 		return err
 	}
-	err = nc.Register(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: opts.Namespace, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)})
-	if _, ok := errors.AsType[*serviceerror.NamespaceAlreadyExists](err); ok {
-		return nil
+	_, err = c.WorkflowService().RegisterNamespace(ctx, &workflowservice.RegisterNamespaceRequest{Namespace: ns, WorkflowExecutionRetentionPeriod: durationpb.New(24 * time.Hour)})
+	if _, ok := errors.AsType[*serviceerror.NamespaceAlreadyExists](err); err != nil && !ok {
+		return err
 	}
-	return err
+	// The frontend caches the NotFound that DescribeNamespace saw. On the dev server the entry
+	// lasted 700 ms, and calls that name the namespace fail until it expires.
+	for {
+		_, err := c.OperatorService().ListSearchAttributes(ctx, &operatorservice.ListSearchAttributesRequest{Namespace: ns})
+		if _, ok := errors.AsType[*serviceerror.NamespaceNotFound](err); !ok {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("namespace not usable after registering it: %w", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Queue returns a task queue named after the test, with a random suffix.

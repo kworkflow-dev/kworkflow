@@ -107,6 +107,8 @@ func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunD
 	if err != nil {
 		return RunDetail{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, engine.ReadTimeout)
+	defer cancel()
 	v, err := engine.ReadRun(ctx, s.runs, in.ID, since)
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
 		return RunDetail{}, fmt.Errorf("no run %s", in.ID)

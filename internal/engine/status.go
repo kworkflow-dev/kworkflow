@@ -26,8 +26,9 @@ const MaxTransitions = 20
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
 
-// readTimeout bounds ReadRun. A query waits for a worker, and none may be running.
-const readTimeout = 10 * time.Second
+// ReadTimeout is how long a caller gives ReadRun and its task listing together. A query
+// waits for a worker, and none may be running.
+const ReadTimeout = 10 * time.Second
 
 // RunStatus is where an open run is.
 type RunStatus struct {
@@ -109,8 +110,6 @@ type OpenTask struct {
 // run started before since, which it decides before it asks the run anything
 // (TestDirectMode).
 func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunView, error) {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
-	defer cancel()
 	d, err := c.DescribeWorkflow(ctx, id, "")
 	if err != nil {
 		return RunView{}, err

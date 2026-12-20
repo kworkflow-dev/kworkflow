@@ -202,4 +202,30 @@ func TestGetRun(t *testing.T) {
 		require.Len(t, v.Tasks, maxRunTasks)
 		require.True(t, v.Truncated)
 	})
+
+	t.Run("a task listing past the read's deadline is 503", func(t *testing.T) {
+		path, run := start("4")
+		await(path, "first")
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		slow := http.NewServeMux()
+		(&Inbox{Temporal: slowTasks{tc}, Tokens: Tokens{"alice-token": {User: "alice"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}).Routes(slow)
+		began := time.Now()
+		require.Equal(t, http.StatusServiceUnavailable, call(slow, http.MethodGet, path, "alice-token", "").Code)
+		require.Less(t, time.Since(began), engine.ReadTimeout+testutil.Scale(5*time.Second))
+	})
+}
+
+// slowTasks is a Temporal client whose human task listing answers only after the caller's
+// deadline, or after a minute when the caller has none.
+type slowTasks struct{ client.Client }
+
+func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	if strings.Contains(r.Query, engine.HumanTaskWorkflowName) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Minute):
+		}
+	}
+	return s.Client.ListWorkflow(ctx, r)
 }

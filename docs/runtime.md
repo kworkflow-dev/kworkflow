@@ -731,8 +731,9 @@ exist. Each response has `id`, `status`, `start` and, once the run closes, `clos
   to 20 of the run's open human tasks, from approval steps and agents' questions, in the
   shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
   caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
-  run's initiator. `truncated` is true when more than 20 match. A worker answers the query, so the call
-  returns 503 when no worker answers within 10 seconds.
+  run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
+  reading the run and its tasks takes over 10 seconds, for example when no worker answers
+  the query (test `TestGetRun`).
 - **A completed run.** It adds each stage's `visits`.
 - **A failed run.** It adds `failedStep` and `failureType`.
 

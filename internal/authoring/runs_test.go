@@ -150,6 +150,23 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	_, _, msg = statusOf(t, intruder, ok.ID)
 	require.Contains(t, msg, "was not authored by you")
 
+	t.Run("a task listing past the read's deadline fails the call", func(t *testing.T) {
+		approval := ir.Stage{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}
+		id := engine.RunID(testNS, name, "open")
+		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName,
+			engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: name, Digest: "sha256:test", Start: "s", Stages: []ir.Stage{approval}}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		slow := httptest.NewServer(authoring.NewDirect(kube, slowTasks{tc}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
+			Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+		t.Cleanup(slow.Close)
+		began := time.Now()
+		_, _, msg := statusOf(t, connect(t, slow.URL, "assistant-token"), id)
+		require.Contains(t, msg, "deadline exceeded")
+		require.Less(t, time.Since(began), engine.ReadTimeout+testutil.Scale(5*time.Second))
+	})
+
 	got, _, _ = listRuns(t, reader, map[string]any{"name": name, "limit": 1})
 	require.Len(t, got.Runs, 1)
 
@@ -204,4 +221,19 @@ func (noRuns) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecuti
 
 func (noRuns) GetWorkflowHistory(context.Context, string, string, bool, enumspb.HistoryEventFilterType) temporalclient.HistoryEventIterator {
 	panic("no runs")
+}
+
+// slowTasks is a Temporal client whose human task listing answers only after the caller's
+// deadline, or after a minute when the caller has none.
+type slowTasks struct{ temporalclient.Client }
+
+func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	if strings.Contains(r.Query, engine.HumanTaskWorkflowName) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Minute):
+		}
+	}
+	return s.Client.ListWorkflow(ctx, r)
 }

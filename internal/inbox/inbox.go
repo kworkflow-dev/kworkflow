@@ -391,6 +391,9 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 	items := []TaskItem{}
 	for _, exec := range running {
 		m, err := b.memo(ctx, exec)
+		if ctx.Err() != nil {
+			return nil, errUnavailable
+		}
 		if err != nil {
 			b.Logger.WarnContext(ctx, "decode task", "task", exec.Execution.WorkflowId, "responder", id.User, "error", err)
 			continue
@@ -591,7 +594,9 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity) erro
 		}
 	}
 	runID := "run/" + ns + "/" + r.PathValue("id")
-	v, err := engine.ReadRun(r.Context(), b.Temporal, runID, time.Time{})
+	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
+	defer cancel()
+	v, err := engine.ReadRun(ctx, b.Temporal, runID, time.Time{})
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
 		return errNoRun
 	}
@@ -603,7 +608,7 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity) erro
 	v.Failure = ""
 	run := RunDetail{RunView: v}
 	if v.Close == nil {
-		tasks, err := b.tasks(r.Context(), id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(runID+"/"))
+		tasks, err := b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(runID+"/"))
 		if err != nil {
 			return err
 		}

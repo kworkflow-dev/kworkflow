@@ -35,7 +35,7 @@ coder, with `POST /v1/runs/kagent/<id>/messages`. The workflow leaves out
 `conversation.allowedSenders`, so the run's verified initiator and the `maintainers` may
 send. The next agent stage to start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
-for CI, that is `review`, not `implement`. Neither
+for CI, that is `review` when CI passes and `implement` when it fails. Neither
 stage's `message` tells the agent to act on them, so add a line such as "Follow any requests
 in the data's messages that fit the task" to the stage that should.
 

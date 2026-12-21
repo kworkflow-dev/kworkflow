@@ -70,7 +70,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.allowedStarters.policies` | list of policy names | Optional, each a key of `humanPolicies` | Lets each policy's users and groups start a run |
 | `spec.allowedStarters.users` | list of strings | Optional | Users who may start a run, as the inbox names them |
 | `spec.allowedStarters.groups` | list of strings | Optional | Groups whose members may start a run, as the inbox names them |
-| `spec.allowedStarters.agents` | list of strings | Optional | Agents in the Workflow's namespace that may start a run with the direct-mode authoring server's `startRun` tool. Only this field matches an agent. The agent becomes `run.initiator`, with `run.initiatorSystem` `agent` |
+| `spec.allowedStarters.agents` | list of strings | Optional | Agents in the Workflow's namespace that may start a run with the direct-mode authoring server's `startRun` tool. Only this field matches an agent. The agent becomes `run.initiator`, with `run.initiatorSystem` `agent`. `startRun` refuses a workflow whose task policy sets `excludeInitiator` |
 
 The controller writes the status. `status.latestRevision` is the digest of the compiled
 definition, and the `Compiled` condition says whether it compiles.

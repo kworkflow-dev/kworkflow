@@ -41,7 +41,7 @@ func tools(t *testing.T, srv *authoring.Server) []string {
 
 func TestEachModeOffersOnlyItsLandingTool(t *testing.T) {
 	direct := authoring.NewDirect(nil, nil, testNS, ir.Policy{}, nil, nil, 0, slog.Default())
-	require.Equal(t, []string{"applyTool", "applyWorkflow", "compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "runStatus"}, tools(t, direct))
+	require.Equal(t, []string{"applyTool", "applyWorkflow", "compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "runStatus", "sendToRun", "startRun"}, tools(t, direct))
 	gitops, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.Default())
 	require.NoError(t, err)
 	require.Equal(t, []string{"compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "proposeTool", "proposeWorkflow", "runStatus"}, tools(t, gitops))

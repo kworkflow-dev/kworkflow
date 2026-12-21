@@ -761,7 +761,15 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   a version a person approved for a trigger, so the inbox answers 409 for one that sets
   `allowedStarters`, and 403 for one that doesn't.
 
-Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries`.
+- **Agents.** An agent that `allowedStarters.agents` names starts a run with the
+  direct-mode authoring server's `startRun` tool, which runs the same checks and returns
+  the same run ID. `run.initiator` is the agent's name and `run.initiatorSystem` is
+  `agent`. The agent follows the run with `runStatus` and sends it messages with
+  `sendToRun`. The tool refuses a Workflow whose task policy sets `excludeInitiator`,
+  because the run can't name the person who asked the agent. See [the run tools](auth.md#who-may-start-and-message-a-run-through-the-run-tools).
+
+Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries` and
+`TestAnAgentStartsAndMessagesARun`.
 
 ## Where a run is
 

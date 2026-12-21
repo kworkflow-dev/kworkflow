@@ -152,7 +152,7 @@ The variables hold these values:
 |---|---|
 | `input.<name>` | The values the trigger's `input` produced |
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
-| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
+| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
@@ -319,6 +319,11 @@ Each rule prevents a failure that the schema alone does not catch.
    Such a run has no event, so the compiler refuses `allowedStarters` on a workflow whose
    expressions read `event` outside a `waitEvent` filter. Read `input` instead. The person
    becomes a verified initiator, so `starter` and `excludeInitiator` match them.
+   To let an agent start runs with the `startRun` tool, list it in `allowedStarters.agents`.
+   A name in `users` never matches an agent. The agent becomes the initiator in the system
+   `agent`, so `starter` lets it message the run with `sendToRun`. The run can't name the
+   person who asked the agent, so `startRun` refuses a workflow whose task policy sets
+   `excludeInitiator`. No tool lets an agent answer a human task.
 4. **Give every agent step that can pause a `policy`.** An agent pauses when it asks a
    question or calls a tool bound with `requireApproval: true`. Without a policy the step
    fails with `HumanInputNotConfigured`. Leave the policy out only when a pause should
@@ -1327,8 +1332,9 @@ spec:
 ## Authoring tools
 
 An agent bound to an authoring MCP server has these tools. A direct-mode server offers
-`applyWorkflow` and `applyTool`. A GitOps-mode server offers `proposeWorkflow` and
-`proposeTool`. An agent never has both modes.
+`applyWorkflow` and `applyTool`, and the run tools `startRun` and `sendToRun`. A
+GitOps-mode server offers `proposeWorkflow` and `proposeTool`. An agent never has both
+modes.
 
 | Tool | Does |
 |---|---|
@@ -1336,8 +1342,10 @@ An agent bound to an authoring MCP server has these tools. A direct-mode server 
 | `applyWorkflow(yaml)` | Direct mode. Compiles and applies them under the calling agent's name, in the server's namespace. The receipt's `state` is `pendingApproval` when the trigger is suspended until a person approves it in the inbox, or `live` when the server landed the change without approval and it runs now. |
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
-| `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. |
-| `runStatus(id)` | Reads one run of a workflow this agent authored, by the `id` that `listRuns` returns. An open run has `stage` (or `step` in a linear workflow), `visits` per stage, the latest 20 `transitions` (`from`, `to`) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits`. A failed run has `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the agent's workflow existed, as for a run that doesn't exist. |
+| `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs the inbox and `startRun` started of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has `stage` (or `step` in a linear workflow), `visits` per stage, the latest 20 `transitions` (`from`, `to`) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits`. A failed run has `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the agent's workflow existed, as for a run that doesn't exist. |
+| `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. |
+| `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses when the workflow's `conversation.allowedSenders` leaves out `starter`, and past the run's 200 messages. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
 | `proposeTool(yaml)` | GitOps mode. Opens a pull request that adds a `RemoteMCPServer` under the calling agent's name. It exists once a person merges it. |

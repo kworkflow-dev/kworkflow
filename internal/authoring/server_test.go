@@ -834,6 +834,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.Empty(t, got.GetLabels()[authoring.AuthoredBy])
 	})
 	t.Run("listRuns and runStatus read the author's runs and nobody else's", func(t *testing.T) { testListRuns(t, admin, kube, assistant) })
+	t.Run("the run tools start, follow and message runs as the agent", func(t *testing.T) { testRunTools(t, admin, kube) })
 	t.Run("the authoring ServiceAccount can't write an unlabelled tool, write outside its namespace, or read Secrets", func(t *testing.T) {
 		allowed := "spec:\n  description: x\n  url: https://mcp.example.com/mcp"
 		require.ErrorContains(t, kube.Create(ctx, remoteMCPServer(t, "unlabelled", allowed)), "write only objects labelled")

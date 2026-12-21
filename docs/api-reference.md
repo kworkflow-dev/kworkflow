@@ -679,8 +679,10 @@ _Appears in:_
 
 
 
-Starters are the people who may start a run through the inbox. A person may start one
-when any field names them. The compiler refuses a Starters with no field set.
+Starters are the people and agents who may start a run. A person may start one through
+the inbox when policies, users or groups name them. An agent may start one through the
+authoring server's startRun tool only when agents names it. The compiler refuses a
+Starters with no field set.
 
 
 
@@ -692,6 +694,7 @@ _Appears in:_
 | `policies` _string array_ | Policies names humanPolicies whose users and groups may start a run. |  | Optional: \{\} <br /> |
 | `users` _string array_ | Users who may start a run. |  | Optional: \{\} <br /> |
 | `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
+| `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
 
 
 #### Step
@@ -910,7 +913,7 @@ _Appears in:_
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
 | `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
-| `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run through the inbox, with POST<br />/v1/runs/\{namespace\}/\{workflow\}. When it is unset, nobody may. Such a run has no<br />event, so with this set, expressions may read event only in a waitEvent's filter. |  | Optional: \{\} <br /> |
+| `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,<br />expressions may read event only in a waitEvent's filter. |  | Optional: \{\} <br /> |
 
 
 #### WorkflowStatus

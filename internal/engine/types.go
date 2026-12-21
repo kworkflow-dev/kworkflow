@@ -153,10 +153,16 @@ const (
 // The systems that verify an initiator, as RunInput.InitiatorSystem names them. The
 // gateway verifies github and kubernetes names. SystemInbox marks a run that a person the
 // inbox authenticated started by API, and the initiator is their inbox user name.
+// SystemAgent marks a run an agent started with the authoring server's startRun tool, and
+// the initiator is the agent's name. No person matches an agent initiator, and a task that
+// excludes the initiator refuses everyone on such a run, as
+// TestAllowedSendersFollowTheRunsDefinition and
+// TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem show.
 const (
 	SystemGitHub     = "github"
 	SystemKubernetes = "kubernetes"
 	SystemInbox      = "inbox"
+	SystemAgent      = "agent"
 )
 
 // RunInput starts a workflow run. It carries the whole definition, so history is the

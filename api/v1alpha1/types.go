@@ -359,9 +359,10 @@ type WorkflowSpec struct {
 	// its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
-	// AllowedStarters says who may start a run through the inbox, with POST
-	// /v1/runs/{namespace}/{workflow}. When it is unset, nobody may. Such a run has no
-	// event, so with this set, expressions may read event only in a waitEvent's filter.
+	// AllowedStarters says who may start a run. People start one through the inbox, with
+	// POST /v1/runs/{namespace}/{workflow}, and agents through the authoring server's
+	// startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,
+	// expressions may read event only in a waitEvent's filter.
 	// +optional
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }
@@ -396,8 +397,10 @@ type Senders struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// Starters are the people who may start a run through the inbox. A person may start one
-// when any field names them. The compiler refuses a Starters with no field set.
+// Starters are the people and agents who may start a run. A person may start one through
+// the inbox when policies, users or groups name them. An agent may start one through the
+// authoring server's startRun tool only when agents names it. The compiler refuses a
+// Starters with no field set.
 type Starters struct {
 	// Policies names humanPolicies whose users and groups may start a run.
 	// +listType=set
@@ -411,6 +414,11 @@ type Starters struct {
 	// +listType=set
 	// +optional
 	Groups []string `json:"groups,omitempty"`
+	// Agents in the Workflow's namespace that may start a run with the authoring server's
+	// startRun tool.
+	// +listType=set
+	// +optional
+	Agents []string `json:"agents,omitempty"`
 }
 
 // AllSteps returns the steps, then each stage as a step, sorted by name.

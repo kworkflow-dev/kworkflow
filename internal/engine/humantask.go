@@ -76,11 +76,14 @@ func verifiedInitiator(initiator, system, user string, accounts map[string]strin
 	return system != "" && name != "" && (name == initiator || system == SystemGitHub && strings.EqualFold(name, initiator))
 }
 
-// account is user's name in system: their inbox user name in SystemInbox, and otherwise
-// their account there, or "" when the inbox knows none.
+// account is user's name in system: their inbox user name in SystemInbox, none in
+// SystemAgent, and otherwise their account there, or "" when the inbox knows none.
 func account(system, user string, accounts map[string]string) string {
-	if system == SystemInbox {
+	switch system {
+	case SystemInbox:
 		return user
+	case SystemAgent:
+		return ""
 	}
 	return accounts[system]
 }

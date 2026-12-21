@@ -113,6 +113,13 @@ func TestCompileAllowedStarters(t *testing.T) {
 	if want := (ir.Senders{Users: []string{"alice"}, Groups: []string{"sre", "team-a"}}); !reflect.DeepEqual(*def.Starters, want) {
 		t.Errorf("starters = %+v, want %+v", *def.Starters, want)
 	}
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Agents: []string{"factory"}}
+	if def, err = Compile(wf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if want := (ir.Senders{Agents: []string{"factory"}}); !reflect.DeepEqual(*def.Starters, want) {
+		t.Errorf("starters = %+v, want %+v, so only the agent may start a run", *def.Starters, want)
+	}
 }
 
 func TestCompiledDefinitionSharesNoStorageWithTheCR(t *testing.T) {

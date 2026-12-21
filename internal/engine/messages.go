@@ -35,6 +35,9 @@ const (
 
 // Sender is who asks MaySendQuery whether they may send, as the inbox knows them.
 type Sender struct {
+	// Agent names an agent the authoring server authenticated. It matches only a run that
+	// agent started, when the run lets its starter send (TestAllowedSendersFollowTheRunsDefinition).
+	Agent  string   `json:"agent,omitempty"`
 	User   string   `json:"user"`
 	Groups []string `json:"groups,omitempty"`
 	// Accounts names the sender in other systems, to match the run's initiator.
@@ -113,7 +116,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 // maySend checks s against the run's own definition, never the live Workflow
 // (TestAllowedSendersFollowTheRunsDefinition).
 func (r *runner) maySend(s Sender) bool {
-	if s.User == "" {
+	if s.User == "" && s.Agent == "" {
 		return false
 	}
 	allowed := r.in.Definition.Senders
@@ -131,6 +134,9 @@ func (r *runner) maySend(s Sender) bool {
 				allowed.Users, allowed.Groups = append(allowed.Users, p.Users...), append(allowed.Groups, p.Groups...)
 			}
 		}
+	}
+	if s.Agent != "" {
+		return allowed.Starter && r.in.InitiatorSystem == SystemAgent && r.in.Initiator == s.Agent
 	}
 	return allowed.Starter && verifiedInitiator(r.in.Initiator, r.in.InitiatorSystem, s.User, s.Accounts) ||
 		slices.Contains(allowed.Users, s.User) ||

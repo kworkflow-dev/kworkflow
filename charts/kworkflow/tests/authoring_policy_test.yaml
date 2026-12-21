@@ -81,6 +81,37 @@ tests:
                 (!has(object.spec.allowedStarters.groups) || object.spec.allowedStarters.groups.all(g, g in ["oidc:platform"])))
             message: "an authored Workflow's allowedStarters may name only these users: alice; and these groups: oidc:platform"
 
+  - it: renders a percent sign in an assignee's name as written
+    set:
+      authoring.policy.assignees.users: ["al%ice"]
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.humanPolicies) ||
+              object.spec.humanPolicies.all(p,
+                (!has(object.spec.humanPolicies[p].users) || object.spec.humanPolicies[p].users.all(u, u in ["al%ice"])) &&
+                (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in [])))
+            message: "an authored Workflow's humanPolicies may name only these users: al%ice; and these groups: "
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.conversation) || !has(object.spec.conversation.allowedSenders) ||
+              ((!has(object.spec.conversation.allowedSenders.users) || object.spec.conversation.allowedSenders.users.all(u, u in ["al%ice"])) &&
+                (!has(object.spec.conversation.allowedSenders.groups) || object.spec.conversation.allowedSenders.groups.all(g, g in [])))
+            message: "an authored Workflow's conversation.allowedSenders may name only these users: al%ice; and these groups: "
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.allowedStarters) ||
+              ((!has(object.spec.allowedStarters.users) || object.spec.allowedStarters.users.all(u, u in ["al%ice"])) &&
+                (!has(object.spec.allowedStarters.groups) || object.spec.allowedStarters.groups.all(g, g in [])))
+            message: "an authored Workflow's allowedStarters may name only these users: al%ice; and these groups: "
+
   - it: lets an authored Workflow's senders and starters name no one by default
     documentIndex: 0
     asserts:

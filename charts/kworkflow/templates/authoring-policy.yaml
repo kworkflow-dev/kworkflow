@@ -68,14 +68,13 @@ spec:
       {{- else }}
       message: the operator allows no users or groups in an authored Workflow's humanPolicies
       {{- end }}
-    {{- $peopleOK := printf `(!has(%%[1]s.users) || %%[1]s.users.all(u, u in %s)) &&
-          (!has(%%[1]s.groups) || %%[1]s.groups.all(g, g in %s))` ($users | toJson) ($groups | toJson) }}
     {{- range $field, $unset := dict
           "conversation.allowedSenders" "!has(object.spec.conversation) || !has(object.spec.conversation.allowedSenders)"
           "allowedStarters" "!has(object.spec.allowedStarters)" }}
     - expression: >-
         request.kind.kind != 'Workflow' || {{ $unset }} ||
-        ({{ printf $peopleOK (printf "object.spec.%s" $field) }})
+        ({{ printf `(!has(object.spec.%[1]s.users) || object.spec.%[1]s.users.all(u, u in %[2]s)) &&
+          (!has(object.spec.%[1]s.groups) || object.spec.%[1]s.groups.all(g, g in %[3]s))` $field ($users | toJson) ($groups | toJson) }})
       {{- if or $users $groups }}
       message: {{ printf "an authored Workflow's %s may name only these users: %s; and these groups: %s" $field (join ", " $users) (join ", " $groups) | quote }}
       {{- else }}

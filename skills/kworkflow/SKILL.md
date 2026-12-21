@@ -1378,9 +1378,10 @@ authored workflow may reference, a policy's `remind` agent included, and which u
 groups its `humanPolicies`, `conversation.allowedSenders` and `allowedStarters` may name.
 The policy may allow nobody. Then it refuses any workflow with `humanPolicies`, and any
 `allowedSenders` or `allowedStarters` that names a user or group. When a tool reports a
-denial, choose an allowed agent, source, user or group instead of retrying. The server sets `suspend`, so setting it yourself has no
-effect. It also sets the `kworkflow.dev/` annotations and refuses YAML that carries one,
-and it refuses annotations that total more than 64 KiB on one object. While a workflow is
+denial, choose an allowed agent, source, user or group instead of retrying. The server sets
+`suspend`, so setting it yourself has no effect. It also sets the `kworkflow.dev/`
+annotations and refuses YAML that carries one, and it refuses annotations that total more
+than 64 KiB on one object. While a workflow is
 `pendingApproval`, wait for the person. Applying it again
 replaces their open approval. If its `detail` says the worker has failed to run the
 approval, the person may have nothing in the inbox yet. A worker that is being upgraded

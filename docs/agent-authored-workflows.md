@@ -198,9 +198,10 @@ event sources and assignees once, in advance, so a change that uses only them le
 do nothing it could not already do. An authored Workflow's `humanPolicies`,
 `conversation.allowedSenders` and `allowedStarters` may name only users and groups in
 `authoring.policy.assignees`. So the agent cannot send its tool approvals or `approval`
-steps to someone the operator did not choose, or let such a person message or start its
-runs. Admission refuses a change that names anything else, as it does without
-`autoApprove`. A workflow cannot add a tool, and `applyTool` still waits for a person.
+steps to someone the operator did not choose, or let such a person message its runs.
+Admission refuses a change that names anything else, as it does without `autoApprove`.
+The inbox and `startRun` start no Workflow that direct mode applied, so the
+`allowedStarters` rule matters for a Workflow merged through GitOps. A workflow cannot add a tool, and `applyTool` still waits for a person.
 GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.

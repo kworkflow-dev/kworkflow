@@ -360,7 +360,8 @@ type WorkflowSpec struct {
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run through the inbox, with POST
-	// /v1/runs/{namespace}/{workflow}. When it is unset, nobody may.
+	// /v1/runs/{namespace}/{workflow}. When it is unset, nobody may. Such a run has no
+	// event, so with this set, expressions may read event only in a waitEvent's filter.
 	// +optional
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }

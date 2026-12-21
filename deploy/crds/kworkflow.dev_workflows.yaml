@@ -52,7 +52,8 @@ spec:
               allowedStarters:
                 description: |-
                   AllowedStarters says who may start a run through the inbox, with POST
-                  /v1/runs/{namespace}/{workflow}. When it is unset, nobody may.
+                  /v1/runs/{namespace}/{workflow}. When it is unset, nobody may. Such a run has no
+                  event, so with this set, expressions may read event only in a waitEvent's filter.
                 properties:
                   groups:
                     description: Groups whose members may start a run.

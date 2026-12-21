@@ -340,7 +340,7 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   check the task makes name the person, and the response and the decision record the bridge as
   `via`. The audit line logs both. An impersonated person carries no accounts, so a task that
   sets `excludeInitiator` refuses every answer through a bridge, and a bridge can't list it
-  for anyone, unless the run was started through the inbox. Then the inbox user name is
+  for anyone, unless a person started the run through the inbox. Then the inbox user name is
   enough to tell the initiator apart. Item 2 of [#93](https://github.com/kworkflow-dev/kworkflow/issues/93) tracks
   carrying accounts. A worker from before `via` refuses a response that carries it, so
   [upgrade the workers](operations.md#upgrading) before a bridge answers. Test:
@@ -497,18 +497,24 @@ order. Test: `TestStartRun`.
 1. **The person.** The inbox takes the person from authentication, or from
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
    ServiceAccount can't start a run as itself.
-2. **Size.** An `input` over 64 KiB as JSON, with escapes counted, gets 413. A body that
-   isn't JSON with an `input` object gets 400.
+2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
+   object and an optional `id`, and nothing else. A missing or `null` `input`, an unknown
+   field, or data after the object gets 400. An `input` over 64 KiB gets 413. The inbox
+   measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
+   bytes.
 3. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
-   applies, gets 404, as does a Workflow that doesn't exist or that the server can't read.
-4. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
+   applies, gets 404, as does a Workflow that doesn't exist or that the server can't read,
+   and a name that isn't a valid Kubernetes name.
+4. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
+   opt-in per Workflow. The inbox checks this before the approval gate and the compile, so
+   the answer says nothing more about such a Workflow.
+5. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
    such a Workflow only at a version a person approved, and a start by API has no trigger to
    carry the approval.
-5. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
+6. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
    gets 409.
-6. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
-   of a group it lists, or a user or group of a policy it names. When the field is unset,
-   nobody may, so starting by API is opt-in per Workflow. Anyone else gets 403.
+7. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
+   of a group it lists, or a user or group of a policy it names. Anyone else gets 403.
 
 The run's initiator is the person's inbox user name, in the system `inbox`, and the run
 records the bridge, if any, as `via` in its start input. The server logs each start with the
@@ -518,11 +524,11 @@ Without one, every request starts a run and gets 201.
 
 | Threat | Effect | Control |
 |---|---|---|
-| A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via` | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grant bound whom it acts for. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
+| A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
 | An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. Concurrency lanes don't apply to these runs |
 | A starter writes instructions into the input | An agent step may follow them | The input is data, as an event is. Put it in a step's `data`, which is labelled as content. Approval gates and least-privilege tools bound what the agent can do |
-| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 4). In GitOps mode, the pull request's review covers the field |
-| A person learns which Workflows exist | A 403 or 409 says the Workflow exists | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
+| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
+| A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
 ### Who sees run data
 

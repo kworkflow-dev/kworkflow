@@ -733,15 +733,23 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   definition. [Who may start a run](auth.md#who-may-start-a-run-in-the-inbox) lists every
   answer.
 - **Who started it.** `run.initiator` is the person's inbox user name, and
-  `run.initiatorSystem` is `inbox`. A bridge that starts a run for a person is recorded as
-  the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
+  `run.initiatorSystem` is `inbox`. When a bridge starts a run for a person, the inbox
+  records the bridge as the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
   match the person by inbox user name, exactly.
-- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does, and is at
-  most 64 KiB as JSON, with escapes counted. Workflows don't declare their inputs yet
+- **Body.** The body is one JSON object with an `input` object and an optional `id`, at
+  most 1 MiB. A missing or `null` `input`, an unknown field, or data after the object gets
+  400.
+- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
+  most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
+  bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
+  passes a message through reaches the limit sooner than its length suggests. Workflows don't declare their inputs yet
   ([#83](https://github.com/kworkflow-dev/kworkflow/issues/83)), so nothing checks the
   input against what the Workflow reads. Send the keys the Workflow's expressions read. A
   missing key fails the expression that reads it, as it would with a trigger. Text in the
   input is data, so put what a person writes in an agent step's `data`, as for an event.
+- **No event.** A run started this way has no event, so the compiler refuses
+  `allowedStarters` on a Workflow whose expressions read `event`. Read `input` instead. A
+  `waitEvent` filter may still read `event`, the event the step waits for.
 - **Retries.** With an `id`, the run ID is a hash of the caller, the person and the `id`,
   so a retry answers 200 with the same run, whatever its input, while Temporal keeps the
   run. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
@@ -750,7 +758,8 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   even when the Workflow's triggers set `concurrency`, and no schedule's overlap policy
   applies to it.
 - **Approval-gated Workflows.** A Workflow that direct-mode authoring applied runs only at
-  a version a person approved for a trigger, so the inbox answers 409 for it.
+  a version a person approved for a trigger, so the inbox answers 409 for one that sets
+  `allowedStarters`, and 403 for one that doesn't.
 
 Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries`.
 

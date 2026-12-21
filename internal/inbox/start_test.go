@@ -18,7 +18,9 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -73,13 +75,24 @@ func TestStartRun(t *testing.T) {
 	// The workflow's name is unique to the test, because Temporal keeps run IDs.
 	name := strings.ToLower(queue)
 	allowed := "  allowedStarters: {policies: [maintainers]}\n"
+	broken := "  output: {x: '${{ nope.a }}'}\n"
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(
 		startable(t, "team-a", name, allowed),
 		startable(t, "team-a", name+"-closed", ""),
-		startable(t, "team-a", name+"-broken", allowed+"  output: {x: '${{ nope.a }}'}\n"),
+		startable(t, "team-a", name+"-closed-broken", broken),
+		startable(t, "team-a", name+"-closed-gated", "", v1alpha1.ApprovalGatedAnnotation),
+		startable(t, "team-a", name+"-broken", allowed+broken),
 		startable(t, "team-a", name+"-gated", allowed, v1alpha1.ApprovalGatedAnnotation),
 		startable(t, "team-b", name, allowed),
-	).Build()
+	).WithInterceptorFuncs(interceptor.Funcs{
+		// client-go refuses a name with a / before it sends the request.
+		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+			if strings.Contains(key.Name, "/") {
+				return fmt.Errorf("invalid resource name %q", key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
 	const bridge = "kworkflow:slack-bridge"
 	mux := http.NewServeMux()
 	(&Inbox{
@@ -149,30 +162,43 @@ func TestStartRun(t *testing.T) {
 	})
 
 	t.Run("without an id, each start is a new run", func(t *testing.T) {
-		_, first := start(path, "alice-token", `{}`, "")
-		code, second := start(path, "alice-token", `{}`, "")
+		_, first := start(path, "alice-token", `{"input": {}}`, "")
+		code, second := start(path, "alice-token", `{"input": {}}`, "")
 		require.Equal(t, http.StatusCreated, code, second)
 		require.NotEqual(t, first, second)
 		require.Equal(t, map[string]any{}, started(second).Input)
 	})
 
+	const empty = `{"input": {}}`
 	for _, tt := range []struct {
 		name, path, token, body, impersonate string
 		want                                 int
+		message                              string
 	}{
-		{"a reader the workflow doesn't list", path, "eve-token", `{}`, "", http.StatusForbidden},
-		{"a bridge for a person the workflow doesn't list", path, "bridge-token", `{}`, "eve", http.StatusForbidden},
-		{"a workflow without allowedStarters", path + "-closed", "alice-token", `{}`, "", http.StatusForbidden},
-		{"a namespace the caller can't read", "/v1/runs/team-b/" + name, "alice-token", `{}`, "", http.StatusNotFound},
-		{"a workflow that doesn't exist", path + "-none", "alice-token", `{}`, "", http.StatusNotFound},
-		{"a workflow that doesn't compile", path + "-broken", "alice-token", `{}`, "", http.StatusConflict},
-		{"a workflow an agent applied", path + "-gated", "alice-token", `{}`, "", http.StatusConflict},
-		{"input over 64 KiB as JSON", path, "alice-token", fmt.Sprintf(`{"input": {"x": %q}}`, strings.Repeat("<", MaxStartInput/5)), "", http.StatusRequestEntityTooLarge},
-		{"input that isn't an object", path, "alice-token", `{"input": [1]}`, "", http.StatusBadRequest},
+		{"a reader the workflow doesn't list", path, "eve-token", empty, "", http.StatusForbidden, ""},
+		{"a bridge for a person the workflow doesn't list", path, "bridge-token", empty, "eve", http.StatusForbidden, ""},
+		{"a workflow without allowedStarters", path + "-closed", "alice-token", empty, "", http.StatusForbidden, ""},
+		{"a workflow without allowedStarters that doesn't compile", path + "-closed-broken", "alice-token", empty, "", http.StatusForbidden, ""},
+		{"a workflow without allowedStarters that an agent applied", path + "-closed-gated", "alice-token", empty, "", http.StatusForbidden, ""},
+		{"a namespace the caller can't read", "/v1/runs/team-b/" + name, "alice-token", empty, "", http.StatusNotFound, ""},
+		{"a workflow that doesn't exist", path + "-none", "alice-token", empty, "", http.StatusNotFound, ""},
+		{"a workflow name with an escaped /", path + "%2Fstatus", "alice-token", empty, "", http.StatusNotFound, ""},
+		{"a workflow that doesn't compile", path + "-broken", "alice-token", empty, "", http.StatusConflict, ""},
+		{"a workflow an agent applied", path + "-gated", "alice-token", empty, "", http.StatusConflict, ""},
+		{"input over 64 KiB as stored JSON, where < counts 6 bytes", path, "alice-token", fmt.Sprintf(`{"input": {"x": %q}}`, strings.Repeat("<", MaxStartInput/5)), "", http.StatusRequestEntityTooLarge, "as stored JSON"},
+		{"a body over 1 MiB", path, "alice-token", fmt.Sprintf(`{"input": {"x": %q}}`, strings.Repeat("a", 1<<20)), "", http.StatusRequestEntityTooLarge, "the body is over 1 MiB"},
+		{"input that isn't an object", path, "alice-token", `{"input": [1]}`, "", http.StatusBadRequest, ""},
+		{"no input", path, "alice-token", `{"id": "k2"}`, "", http.StatusBadRequest, ""},
+		{"a null input", path, "alice-token", `{"input": null}`, "", http.StatusBadRequest, ""},
+		{"a body that isn't an object", path, "alice-token", `[]`, "", http.StatusBadRequest, ""},
+		{"an unknown field", path, "alice-token", `{"input": {}, "inputs": {}}`, "", http.StatusBadRequest, ""},
+		{"a second value after the object", path, "alice-token", empty + ` {}`, "", http.StatusBadRequest, ""},
+		{"a brace after the object", path, "alice-token", empty + `}`, "", http.StatusBadRequest, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			code, body := start(tt.path, tt.token, tt.body, tt.impersonate)
 			require.Equal(t, tt.want, code, body)
+			require.Contains(t, body, tt.message)
 		})
 	}
 }

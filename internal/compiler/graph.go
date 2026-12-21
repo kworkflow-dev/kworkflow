@@ -141,7 +141,7 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 			errs = append(errs, fmt.Errorf("next[%d] has no when, so the transitions after it never run; only the last may leave out when", i))
 		}
 		if t.When != "" {
-			if err := expr.Check(t.When, expr.StepScope(seen)); err != nil {
+			if err := expr.Check(t.When, l.hide(expr.StepScope(seen))); err != nil {
 				errs = append(errs, fmt.Errorf("next[%d].when: %w", i, err))
 			}
 		}

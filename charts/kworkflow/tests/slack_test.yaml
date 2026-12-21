@@ -116,3 +116,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: set slack.channels
+
+  - it: refuses a channel without a reader
+    set:
+      slack.enabled: true
+      slack.channels:
+        - {namespace: team-a, channel: C1}
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.channels each need reader.user
+
+  - it: refuses a person without a user
+    set:
+      slack.enabled: true
+      slack.people:
+        slack:T1/U1: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "slack.people.slack:T1/U1 needs a user"

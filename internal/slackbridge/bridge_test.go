@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -134,10 +136,10 @@ spec:
 		require.EventuallyWithT(t, cond, testutil.Scale(30*time.Second), 50*time.Millisecond, what)
 	}
 
-	command := func(user, text string) string {
+	commandIn := func(teamID, user, text, trigger string) string {
 		before := len(slackFake.commandReplies())
-		id := slackFake.send("slash_commands", map[string]any{"command": "/kw", "text": text, "team_id": team, "user_id": user,
-			"channel_id": "CREVIEW", "response_url": slackFake.server.URL + "/response", "trigger_id": text + user + time.Now().String()})
+		id := slackFake.send("slash_commands", map[string]any{"command": "/kw", "text": text, "team_id": teamID, "user_id": user,
+			"channel_id": "CREVIEW", "response_url": slackFake.server.URL + "/response", "trigger_id": trigger})
 		var reply string
 		eventually("a reply to "+text, func(c *assert.CollectT) {
 			assert.True(c, slackFake.acked(id), "acknowledged")
@@ -148,9 +150,10 @@ spec:
 		})
 		return reply
 	}
+	command := func(user, text string) string { return commandIn(team, user, text, text+user+time.Now().String()) }
 	runID := regexp.MustCompile("`(run/[^`]+)`")
 	start := func(issue string) string {
-		reply := command(alice, "start team-a/"+name+` {"issue": "`+issue+`"}`)
+		reply := commandIn(team, alice, "start team-a/"+name+` {"issue": "`+issue+`"}`, "trigger-"+issue)
 		m := runID.FindStringSubmatch(reply)
 		require.NotNil(t, m, reply)
 		return m[1]
@@ -192,18 +195,20 @@ spec:
 		})
 		return buttons
 	}
-	click := func(teamID, user, ts string, button *slack.ButtonBlockElement) {
-		id := slackFake.send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": teamID},
-			"user": map[string]string{"id": user}, "container": map[string]string{"channel_id": "CREVIEW", "thread_ts": ts},
+	// click is user, of the workspace userTeam, clicking button in a channel of team.
+	// The container names the thread at ts.
+	click := func(userTeam, user, ts string, button *slack.ButtonBlockElement) {
+		id := slackFake.send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": team},
+			"user": map[string]string{"id": user, "team_id": userTeam}, "container": map[string]string{"channel_id": "CREVIEW", "thread_ts": ts},
 			"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": button.ActionID, "value": button.Value}}})
 		eventually("acknowledged", func(c *assert.CollectT) { assert.True(c, slackFake.acked(id)) })
 	}
 	sentMessages := 0
-	reply := func(teamID, user, ts, text string) string {
+	reply := func(teamID, user, ts, text, subtype string) string {
 		sentMessages++
 		msgTS := fmt.Sprintf("1700000001.%06d", sentMessages)
 		slackFake.send("events_api", map[string]any{"type": "event_callback", "team_id": teamID, "event": map[string]any{
-			"type": "message", "channel": "CREVIEW", "user": user, "text": text, "ts": msgTS, "thread_ts": ts}})
+			"type": "message", "subtype": subtype, "channel": "CREVIEW", "user": user, "text": text, "ts": msgTS, "thread_ts": ts}})
 		return msgTS
 	}
 	// toldOnly waits for a message in the thread at ts that only user sees, containing want.
@@ -218,6 +223,7 @@ spec:
 
 	first, second := start("one"), start("two")
 	require.NotEqual(t, first, second)
+	require.Equal(t, first, start("one"), "a retry with the same trigger ID starts no second run")
 	firstTS, secondTS := thread(first), thread(second)
 
 	for _, ts := range []string{firstTS, secondTS} {
@@ -234,18 +240,30 @@ spec:
 	require.Contains(t, listed, first)
 	require.Contains(t, listed, second)
 	require.Contains(t, command(eve, "runs"), "isn't mapped")
+	// Only the workspace's own users can run a command, so team_id is the user's workspace.
+	require.Contains(t, commandIn("T9", alice, "runs", "runs-T9"), "isn't mapped")
+	require.Contains(t, command(alice, "start team-a/"+name+"/runs"), "Usage")
+	require.Contains(t, command(alice, "start ../runs"), "Usage")
 
-	msgTS := reply(team, alice, firstTS, "please check &lt;the tests&gt;")
-	eventually("a reaction", func(c *assert.CollectT) {
-		reacted := slackFake.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })
-		assert.Len(c, reacted, 1)
-	})
-	require.Equal(t, []engine.Message{{From: "alice", Via: bridgeUser, Text: "please check <the tests>"}}, messages(t, tc, first))
+	for _, r := range [][2]string{{"please check &lt;the tests&gt;", ""}, {"to the channel too", "thread_broadcast"}, {"with a file", "file_share"}} {
+		msgTS := reply(team, alice, firstTS, r[0], r[1])
+		eventually("a reaction", func(c *assert.CollectT) {
+			reacted := slackFake.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })
+			assert.Len(c, reacted, 1)
+		})
+	}
+	require.Equal(t, []engine.Message{
+		{From: "alice", Via: bridgeUser, Text: "please check <the tests>"},
+		{From: "alice", Via: bridgeUser, Text: "to the channel too"},
+		{From: "alice", Via: bridgeUser, Text: "with a file"},
+	}, messages(t, tc, first))
+	reply(team, alice, firstTS, "", "file_share")
+	toldOnly(firstTS, alice, "only text")
 
-	reply(team, eve, secondTS, "let me in")
+	reply(team, eve, secondTS, "let me in", "")
 	toldOnly(secondTS, eve, "isn't mapped")
 	// Alice's user ID, but in another workspace.
-	reply("T9", alice, secondTS, "let me in")
+	reply("T9", alice, secondTS, "let me in", "")
 	toldOnly(secondTS, alice, "isn't mapped")
 	require.Empty(t, messages(t, tc, second))
 
@@ -256,15 +274,21 @@ spec:
 	toldOnly(firstTS, bob, "The inbox didn't take your answer")
 	click(team, mallory, firstTS, approve)
 	toldOnly(firstTS, mallory, "not allowed to impersonate mallory")
+	// Alice's user ID, but in another workspace, through Slack Connect.
+	click("T9", alice, firstTS, approve)
+	toldOnly(firstTS, alice, "isn't mapped")
 	require.NotContains(t, strings.Join(texts(firstTS), "\n"), "approved")
 
-	click(team, alice, firstTS, task(firstTS, "Review one?")[0])
+	// The container names the other run's thread, but the answer goes to the task's own.
+	click(team, alice, secondTS, approve)
 	eventually("the answer and the next stage", func(c *assert.CollectT) {
 		got := texts(firstTS)
 		assert.Contains(c, got, "<@UALICE> approved.")
 		assert.Contains(c, got, "Stage *ship*, visit 1.")
 	})
 	task(firstTS, "Ship &lt;!channel&gt;?")
+	click(team, alice, firstTS, approve)
+	toldOnly(firstTS, alice, "already decided")
 	// The second run still waits on its own review.
 	require.NotContains(t, texts(secondTS), "Stage *ship*, visit 1.")
 
@@ -303,4 +327,46 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 		out = append(out, msg)
 	}
 	return out
+}
+
+// TestPollForgetsClosedRuns drops a closed run's thread once the inbox stops listing it, and
+// keeps it while the list is cut short, because the run may be past the end of the page.
+func TestPollForgetsClosedRuns(t *testing.T) {
+	const run = "run/team-a/w/1"
+	var list atomic.Value
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(list.Load().(string))) })
+	mux.HandleFunc("GET /v1/runs/team-a/w/1", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"id": run, "status": "COMPLETED", "start": "2999-01-01T00:00:00Z", "close": "2999-01-01T00:01:00Z"})
+	})
+	inboxServer := httptest.NewServer(mux)
+	t.Cleanup(inboxServer.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
+	slackFake := newFakeSlack(t)
+	var logs bytes.Buffer
+	bridge := New(slack.New("xoxb-test", slack.OptionAPIURL(slackFake.server.URL+"/api/")),
+		&Inbox{URL: inboxServer.URL, TokenFile: tokenFile, HTTP: inboxServer.Client()},
+		Config{Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
+		time.Second, slog.New(slog.NewTextHandler(&logs, nil)))
+	tracked := func() (int, int) {
+		bridge.mu.Lock()
+		defer bridge.mu.Unlock()
+		return len(bridge.threads), len(bridge.runs)
+	}
+
+	list.Store(`{"runs":[{"id":"` + run + `","status":"COMPLETED","start":"2999-01-01 00:00:00Z"}],"truncated":true}`)
+	bridge.pollOnce(t.Context())
+	require.Len(t, slackFake.sent(func(p post) bool { return p.text == "Run completed." }), 1)
+	require.Contains(t, logs.String(), "listed only some runs")
+
+	list.Store(`{"runs":[],"truncated":true}`)
+	bridge.pollOnce(t.Context())
+	threads, runs := tracked()
+	require.Equal(t, [2]int{1, 1}, [2]int{threads, runs}, "a cut-short list forgets nothing")
+
+	list.Store(`{"runs":[],"truncated":false}`)
+	bridge.pollOnce(t.Context())
+	threads, runs = tracked()
+	require.Equal(t, [2]int{0, 0}, [2]int{threads, runs})
 }

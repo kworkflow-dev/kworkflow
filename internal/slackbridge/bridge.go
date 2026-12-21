@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -37,10 +38,11 @@ type Bridge struct {
 	runs    map[string]string
 }
 
-// thread is a run's thread, and the keys of what it has posted there.
+// thread is a run's thread, and the keys of what it has posted there. posted is guarded by
+// Bridge.mu.
 type thread struct {
-	ts     string
-	posted map[string]bool
+	channel, ts string
+	posted      map[string]bool
 }
 
 // New returns a bridge that polls the inbox every interval.
@@ -64,22 +66,33 @@ func (b *Bridge) poll(ctx context.Context) error {
 }
 
 func (b *Bridge) pollOnce(ctx context.Context) {
+	listed, complete := map[string]bool{}, true
 	for _, ch := range b.config.Channels {
-		var list struct{ Runs []inbox.RunItem }
+		var list struct {
+			Runs      []inbox.RunItem
+			Truncated bool
+		}
 		if err := b.inbox.call(ctx, http.MethodGet, "/v1/runs", ch.Reader, nil, &list); err != nil {
 			b.logger.ErrorContext(ctx, "list runs", "reader", ch.Reader.User, "error", err)
+			complete = false
 			continue
 		}
+		if list.Truncated {
+			b.logger.WarnContext(ctx, "the inbox listed only some runs, so the bridge misses the others", "reader", ch.Reader.User)
+			complete = false
+		}
 		for _, run := range list.Runs {
+			listed[run.ID] = true
 			if owner, _ := b.config.channel(run.ID); owner.Namespace != ch.Namespace || owner.Name != ch.Name || owner.Channel != ch.Channel {
 				continue
 			}
 			b.mu.Lock()
 			t := b.threads[run.ID]
+			closed := t != nil && t.posted[closedKey]
 			b.mu.Unlock()
 			// Runs that closed before the bridge started get no thread, so a restart doesn't
 			// post a day of finished runs.
-			if t == nil && run.Status != "RUNNING" && !b.startedSince(run.Start) || t != nil && t.posted[closedKey] {
+			if t == nil && run.Status != "RUNNING" && !b.startedSince(run.Start) || closed {
 				continue
 			}
 			var detail inbox.RunDetail
@@ -88,6 +101,19 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 				continue
 			}
 			b.sync(ctx, ch.Channel, run.ID, t, detail)
+		}
+	}
+	if !complete {
+		return
+	}
+	// The inbox lists a closed run for a day, as its TestListRunsReadsRunningAndRecentlyClosedRuns
+	// shows, so a closed run it stops listing has been closed that long.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for run, t := range b.threads {
+		if t.posted[closedKey] && !listed[run] {
+			delete(b.threads, run)
+			delete(b.runs, t.channel+"/"+t.ts)
 		}
 	}
 }
@@ -108,7 +134,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 			return
 		}
-		t = &thread{ts: ts, posted: map[string]bool{}}
+		t = &thread{channel: channel, ts: ts, posted: map[string]bool{}}
 		b.mu.Lock()
 		b.threads[run], b.runs[channel+"/"+ts] = t, run
 		b.mu.Unlock()
@@ -139,14 +165,19 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		posts = append(posts, post{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}})
 	}
 	for _, p := range posts {
-		if t.posted[p.key] {
+		b.mu.Lock()
+		posted := t.posted[p.key]
+		b.mu.Unlock()
+		if posted {
 			continue
 		}
 		if _, _, err := b.slack.PostMessageContext(ctx, channel, append(p.opts, slack.MsgOptionTS(t.ts))...); err != nil {
 			b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
 			continue
 		}
+		b.mu.Lock()
 		t.posted[p.key] = true
+		b.mu.Unlock()
 	}
 }
 
@@ -210,7 +241,9 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 // HandleEvent takes a reply in a run's thread to the run, as the person who wrote it.
 func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
 	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
-	if !ok || msg.BotID != "" || msg.SubType != "" || msg.ThreadTimeStamp == "" {
+	// A reply also sent to the channel, or one with a file, is still a reply. Other subtypes
+	// are edits, deletions and messages from bots.
+	if !ok || msg.BotID != "" || msg.ThreadTimeStamp == "" || msg.SubType != "" && msg.SubType != "thread_broadcast" && msg.SubType != "file_share" {
 		return
 	}
 	b.mu.Lock()
@@ -223,6 +256,10 @@ func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEve
 	person, ok := b.config.person(cmp.Or(msg.UserTeam, event.TeamID), msg.User)
 	if !ok {
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, unmapped)
+		return
+	}
+	if msg.Text == "" {
+		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run takes only text, so it didn't get your file.")
 		return
 	}
 	body := map[string]string{"text": unescape(msg.Text), "id": msg.Channel + "/" + msg.TimeStamp}
@@ -244,7 +281,8 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		return
 	}
 	channel, thread := cmp.Or(cb.Container.ChannelID, cb.Channel.ID), cmp.Or(cb.Container.ThreadTs, cb.Message.ThreadTimestamp)
-	person, ok := b.config.person(cb.Team.ID, cb.User.ID)
+	// A Slack Connect user's own workspace is user.team_id.
+	person, ok := b.config.person(cmp.Or(cb.User.TeamID, cb.Team.ID), cb.User.ID)
 	if !ok {
 		b.tell(ctx, channel, thread, cb.User.ID, unmapped)
 		return
@@ -270,7 +308,34 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	case decision.Approved:
 		verb = "approved"
 	}
-	b.say(ctx, channel, thread, fmt.Sprintf("<@%s> %s.", cb.User.ID, verb))
+	note := fmt.Sprintf("<@%s> %s.", cb.User.ID, verb)
+	// The inbox answers an identical retry as it answered the first, so the bridge says who
+	// decided once, in the thread it posted the task to, as TestBridge shows.
+	b.mu.Lock()
+	t := b.taskThread(a.ID)
+	repeat := t != nil && t.posted["answer/"+a.ID]
+	if t != nil {
+		t.posted["answer/"+a.ID] = true
+	}
+	b.mu.Unlock()
+	switch {
+	case repeat:
+		b.tell(ctx, channel, thread, cb.User.ID, "This task is already decided.")
+	case t == nil:
+		b.tell(ctx, channel, thread, cb.User.ID, note)
+	default:
+		b.say(ctx, t.channel, t.ts, note)
+	}
+}
+
+// taskThread is the thread the bridge posted task to, or nil. The caller holds b.mu.
+func (b *Bridge) taskThread(task string) *thread {
+	for _, t := range b.threads {
+		if t.posted["task/"+task] {
+			return t
+		}
+	}
+	return nil
 }
 
 // HandleCommand runs /kw: runs lists the caller's runs, and start starts one.
@@ -308,11 +373,12 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	}
 	target, input, _ := strings.Cut(strings.TrimSpace(rest), " ")
 	ns, workflow, ok := strings.Cut(target, "/")
-	if !ok || ns == "" || workflow == "" {
+	// A name of dots would leave the path; Kubernetes names have letters or digits.
+	if !ok || strings.Contains(workflow, "/") || strings.Trim(ns, ".") == "" || strings.Trim(workflow, ".") == "" {
 		reply(fmt.Sprintf("Usage: `%s start <namespace>/<workflow> [JSON input]`.", cmd.Command))
 		return
 	}
-	// The trigger ID is new for each use of the command, so a retry starts no second run.
+	// A retry with the same trigger ID starts no second run, as TestBridge shows.
 	body := map[string]any{"input": map[string]any{}, "id": cmd.TriggerID}
 	if input = strings.TrimSpace(unescape(input)); input != "" {
 		var in map[string]any
@@ -323,7 +389,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		body["input"] = in
 	}
 	var started struct{ ID string }
-	if err := b.inbox.call(ctx, http.MethodPost, "/v1/runs/"+ns+"/"+workflow, person, body, &started); err != nil {
+	if err := b.inbox.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(ns)+"/"+url.PathEscape(workflow), person, body, &started); err != nil {
 		reply(refusal("The inbox didn't start the run", err))
 		return
 	}

@@ -30,7 +30,7 @@ type Channel struct {
 // Config is the bridge's identity map and channels.
 type Config struct {
 	// People maps slack:<team ID>/<user ID> to a person. Anyone else can read threads but
-	// not act.
+	// not act, as TestBridge's unmapped replies, clicks and commands show.
 	People   map[string]Person `json:"people"`
 	Channels []Channel         `json:"channels"`
 }

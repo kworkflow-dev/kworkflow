@@ -12,12 +12,15 @@ What the bridge does:
   and ends between two reads.
 - **Replies.** A reply in a run's thread goes to the run as a
   [message](runtime.md#messages-to-a-run) from the person who wrote it. The bridge adds a
-  check mark to a reply the run accepted, and tells the person when the run refuses it.
+  check mark to a reply the run accepted, and tells the person when the run refuses it. A
+  reply also sent to the channel counts, and so does the text of a reply with a file. The
+  run takes only text, so the bridge tells the person when a reply has a file and no text.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
-  inbox. A task that one click can't answer, such as a free-text question or several
-  questions, says to answer it in the inbox.
+  inbox. The bridge says who answered once, in the task's own thread. A task that one click
+  can't answer, such as a free-text question or several questions, says to answer it in
+  the inbox.
 - **`/kw runs`** lists the runs the person may read.
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
@@ -95,10 +98,16 @@ with `Impersonate-User` and `Impersonate-Group`
   `reader`. So the channel shows the runs in namespaces the reader may read, and only the
   tasks assigned to the reader or one of the reader's groups. Put the reader in the groups
   your Workflows' `humanPolicies` assign, or no buttons appear. Everyone in the channel sees
-  what the reader sees.
+  what the reader sees. With tenancy on (`tenancy.invokerServiceAccount` set), the inbox
+  shows a person only the runs in namespaces where Kubernetes RBAC lets them `get`
+  Workflows, so give each channel's reader that permission in the namespace it reads
+  ([who sees runs](auth.md#who-sees-run-data)).
 - **Acting.** A reply, a click or a `/kw` command runs as the person that `slack.people`
-  maps the Slack user to, with that person's groups. The key includes the workspace, so a
-  Slack Connect user from another workspace is unmapped.
+  maps the Slack user to, with that person's groups. The key's team is the user's own
+  workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
+  Only members of the workspace that installed the app can run a command, so a command's
+  `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless
+  `slack.people` names them under their own workspace.
 - **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
   `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
   in `slack.people` and the channels' readers. It grants nothing in the cluster. A person who
@@ -120,7 +129,14 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   transport, and the Socket Mode client acknowledges each one before it hands it over. An
   HTTP mode that verifies Slack's signing secret could feed the same handlers. It isn't built.
 - **Answered buttons stay.** After a task is answered, its buttons stay in the thread. A
-  second click gets the inbox's answer that the task is already decided.
+  second click on the same button by the same person gets a note, which only they see, that
+  the task is already decided. Any other click gets the inbox's refusal.
+- **One page of runs.** For each channel, the bridge reads one page of runs from the inbox,
+  as [`GET /v1/runs`](auth.md#who-sees-run-data) describes. When the inbox says the list is
+  cut short, the bridge logs a warning and opens no thread for a run past the end of the
+  page.
+- **Memory.** The bridge forgets a run's thread once the run has closed and the inbox no
+  longer lists it, a day after it closed. After that it ignores replies in the thread.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

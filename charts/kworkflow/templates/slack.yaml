@@ -12,18 +12,21 @@
 {{- $users := list }}
 {{- $groups := list }}
 {{- range $key, $person := $slack.people }}
+{{- if not ($person | default dict).user }}
+{{- fail (printf "slack.people.%s needs a user" $key) }}
+{{- end }}
 {{- $users = append $users $person.user }}
 {{- $groups = concat $groups ($person.groups | default list) }}
 {{- end }}
 {{- range $slack.channels }}
+{{- if not (.reader | default dict).user }}
+{{- fail "slack.channels each need reader.user" }}
+{{- end }}
 {{- $users = append $users .reader.user }}
 {{- $groups = concat $groups (.reader.groups | default list) }}
 {{- end }}
 {{- $users = $users | compact | uniq | sortAlpha }}
 {{- $groups = $groups | compact | uniq | sortAlpha }}
-{{- if not $users }}
-{{- fail "slack.channels each need reader.user" }}
-{{- end }}
 {{- $config := dict "people" ($slack.people | default dict) "channels" $slack.channels | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
@@ -38,10 +41,10 @@ data:
   config.json: |
     {{- $config | nindent 4 }}
 ---
-# The bridge may act in the inbox only for the people and groups its config names. The
-# inbox asks for impersonate on these resources, which no API serves, so the grant gives
-# nothing in the cluster. An empty resourceNames would grant every name, so a rule with no
-# names is left out.
+# The bridge may act in the inbox only for the people and groups its config names, as the
+# chart test "grants impersonate only on the people and groups the config names" shows. An
+# empty resourceNames would grant every name, so the chart leaves out a rule with no names,
+# as "grants no groups when the config names none" shows.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -1196,3 +1196,28 @@ func list(t *testing.T, cs *mcp.ClientSession) authoring.Mine {
 	require.NoError(t, json.Unmarshal(data, &m))
 	return m
 }
+
+// An agent that holds a watch's Workflow already knows the name, so deleting it while a person
+// holds the trigger says an object with the name isn't the agent's, and leaves the Workflow.
+func TestDeletingAWatchWhoseTriggerAPersonHoldsSaysSo(t *testing.T) {
+	admin, kube := cluster(t)
+	ctx := t.Context()
+	srv := authoring.NewDirect(kube, &starts{}, testNS, ir.Policy{Users: []string{"alice"}}, nil, toolHosts, 0, slog.Default())
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+	assistant := connect(t, web.URL, "assistant-token")
+	_, msg := call(t, assistant, "applyWorkflow", map[string]any{"yaml": watch})
+	require.Empty(t, msg)
+	key := client.ObjectKey{Namespace: testNS, Name: "jira-dashboard-watch"}
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, admin.Get(ctx, key, &trig))
+	trig.Finalizers = nil
+	require.NoError(t, admin.Update(ctx, &trig))
+	require.NoError(t, admin.Delete(ctx, &trig))
+	require.Eventually(t, func() bool { return apierrors.IsNotFound(admin.Get(ctx, key, &v1alpha1.WorkflowTrigger{})) }, 10*time.Second, 50*time.Millisecond)
+	require.NoError(t, admin.Create(ctx, &v1alpha1.WorkflowTrigger{Name: key.Name, Namespace: testNS, Spec: trig.Spec}))
+
+	_, msg = call(t, assistant, "deleteWorkflow", map[string]any{"name": key.Name})
+	require.Contains(t, msg, authoring.ErrNotYours.Error())
+	require.NoError(t, admin.Get(ctx, key, &v1alpha1.Workflow{}))
+}

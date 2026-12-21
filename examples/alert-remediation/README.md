@@ -8,11 +8,19 @@ inbox, which shows the tool name and its arguments, such as `action: restart` on
 `deployment/checkout`. Someone in the `oncall` policy approves that exact call. If they
 reject it, the agent finishes without it.
 
+A person can also report a broken workload to the `coordinator` agent in chat. The
+workflow's `allowedStarters.agents` names `coordinator`, so it starts a run with the
+authoring server's `startRun` tool and follows it with `runStatus`, as
+[starting a run](../../docs/runtime.md#starting-a-run) describes. The run's initiator is
+`coordinator`, and the restart still waits for the `oncall` policy.
+
 ## Files
 
-1. `agent.yaml`. The `Harness` and the `Agent`, with two bindings to `kagent-tool-server`.
-   `requireApproval` applies to every tool in its binding, so the read tools and the write
-   tool are in separate bindings to the same server.
+1. `agent.yaml`. The `Harness` and two agents. `sre` has two bindings to
+   `kagent-tool-server`. `requireApproval` applies to every tool in its binding, so the
+   read tools and the write tool are in separate bindings to the same server.
+   `coordinator` is bound to the `authoring` server and holds only `startRun` and
+   `runStatus`.
 2. `workflow.yaml`. The `direct` `EventSource`, the `Workflow` and the `WorkflowTrigger`.
 
 ## Fill in
@@ -26,6 +34,10 @@ reject it, the agent finishes without it.
   ```
 
 - In `agent.yaml`, the Harness's `workerPoolRef` and `snapshotPolicy.location`.
+- For `coordinator`, the authoring server in direct mode with `authoring.namespace=kagent`,
+  and the `authoring` `RemoteMCPServer` from `agent-authoring/authoring-server.yaml`.
+  [`agent-authoring`](../agent-authoring/README.md#fill-in) shows the chart settings. If you
+  don't run direct mode, leave the `coordinator` agent out of `agent.yaml`.
 - In `workflow.yaml`, the `oncall` policy. Its `sre` group must appear in the inbox tokens
   of the people who approve. For people who sign in with OIDC, the inbox names the issuer's
   `sre` group `oidc:sre`, so list that instead, or set `server.oidc.groupsPrefix: "-"`.
@@ -52,6 +64,11 @@ curl -sS -X POST "$server/v1/events/kagent/alerts" \
     }
   }'
 ```
+
+Or ask `coordinator` something like "checkout in shop keeps crash looping, can you look?".
+It starts a run with an input such as
+`{"alertname": "ManualReport", "namespace": "shop", "workload": "deployment/checkout", "summary": "checkout keeps crash looping"}`
+and replies with the run's ID.
 
 If nobody decides before the policy's deadline, the engine answers the tool approval with
 no, and the agent carries on without the tool. This works only when the policy deadline is

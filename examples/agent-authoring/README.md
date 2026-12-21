@@ -31,7 +31,7 @@ server, not the YAML, sets `suspend` and the label.
    `proposeWorkflow` and `proposeTool`. Apply only the agents for the modes you enable.
    Neither holds `startRun` or `sendToRun`. A direct-mode agent can use them only on a
    Workflow whose `allowedStarters.agents` names it, and `jira-dashboard-watch.yaml` names
-   none.
+   none. [`alert-remediation`](../alert-remediation/) has an agent that starts runs.
 3. `jira-dashboard-watch.yaml`. The two objects the agent writes for the prompt above.
    Don't apply it. Paste it into `compileWorkflow` to see a good result compile.
 

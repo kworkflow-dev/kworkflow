@@ -311,6 +311,11 @@ Each rule prevents a failure that the schema alone does not catch.
    initiator comes from a schedule or the event's body, list the people who may send in
    `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
    messages. A step can't set the data keys `messages` or `droppedMessages`.
+   To let people start a run on request, without an event, set `spec.allowedStarters` to
+   the users, groups or policies who may. Without it, nobody may. The person, or a bridge
+   for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the
+   input becomes `input`, so send every key the expressions read. The person becomes a
+   verified initiator, so `starter` and `excludeInitiator` match them.
 4. **Give every agent step that can pause a `policy`.** An agent pauses when it asks a
    question or calls a tool bound with `requireApproval: true`. Without a policy the step
    fails with `HumanInputNotConfigured`. Leave the policy out only when a pause should

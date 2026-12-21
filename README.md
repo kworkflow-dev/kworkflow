@@ -38,21 +38,41 @@ signed webhook, CloudEvent, JetStream or Kafka message
 To try kworkflow on a test cluster such as kind, first install kagent 1.1 with its CLI. The
 CLI also installs Agent Substrate, a development PostgreSQL and the example agent
 `platform-agent`. The kagent Helm charts alone need a PostgreSQL and Agent Substrate that you
-provide. kworkflow's worker calls kagent with a ServiceAccount token, so turn that on:
+provide. Download the CLI from kagent's v1.1.0 release:
 
 ```sh
-printf 'config:\n  server:\n    auth:\n      serviceAccount:\n        authority: kubernetes\n' > kagent-config.yaml
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+curl -fsSL -o kagent "https://github.com/kagent-dev/kagent/releases/download/v1.1.0/kagent-$os-$arch"
+chmod +x kagent
+```
+
+kworkflow's worker calls kagent with a ServiceAccount token, so turn that on. The CLI's
+config file takes kagent's Helm values under `install.kagent.values`:
+
+```sh
+cat > kagent-config.yaml <<'YAML'
+install:
+  kagent:
+    values:
+      config:
+        server:
+          auth:
+            serviceAccount:
+              authority: kubernetes
+YAML
 export OPENAI_API_KEY=<your key>
-kagent --config kagent-config.yaml install
+./kagent --config kagent-config.yaml install
 ```
 
 Then install kworkflow with `quickstart.enabled`. It runs a Temporal dev server, makes the
-inbox's signing key and an inbox token for the user `admin`, and adds a demo Workflow in the
-`kagent` namespace:
+inbox's signing key and an inbox token for the user `admin`, and adds the demo Workflow
+`kworkflow-quickstart` in the `kagent` namespace. The quickstart needs a chart release newer
+than 0.25.0, and Helm 3.5.0 or later:
 
 ```sh
-helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow -n kworkflow --create-namespace \
-  --set quickstart.enabled=true
+helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version> \
+  -n kworkflow --create-namespace --set quickstart.enabled=true
 ```
 
 In a second terminal, forward the inbox:
@@ -65,14 +85,16 @@ Start a run. `platform-agent` lists the namespaces, then the run waits for `admi
 
 ```sh
 TOKEN=$(kubectl -n kworkflow get secret inbox-tokens -o jsonpath='{.data.token}' | base64 -d)
-curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/kagent/quickstart
+curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart
 ```
 
 Open <http://localhost:8080>, enter the token, and approve the task. To skip the agent, send
 `{"input": {"skipAgent": true}}`.
 
-The quickstart keeps every run in memory, so a restart of the Temporal pod loses them. Don't
-use it in production. [Quickstart](docs/operations.md#quickstart) lists what to change.
+The quickstart keeps every run in memory, so a restart of the Temporal pod loses them, open
+runs too. Install and upgrade it with `helm install` and `helm upgrade`, not `helm template`
+or Argo CD, which make a new signing key and inbox token on every render. Don't use it in
+production. [Quickstart](docs/operations.md#quickstart) says why and lists what to change.
 
 ## Install
 

@@ -1,6 +1,11 @@
 {{- if .Values.quickstart.enabled }}
 This is the quickstart, for trying kworkflow, not for production. Temporal keeps its state in
-memory, so when its pod restarts, every run is lost.
+memory, so a restart of its pod loses every run, including open ones.
+
+Install and upgrade the quickstart only with helm install and helm upgrade, or Flux's
+helm-controller, as a user who may get Secrets in {{ .Release.Namespace }}. The chart reads the
+signing key and the inbox token back from their Secrets. A render that can't read them, such
+as helm template or Argo CD, makes a new key and token each time.
 
 1. Read admin's inbox token:
 
@@ -10,10 +15,11 @@ memory, so when its pod restarts, every run is lost.
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-server 8080:8080
 
-3. Start a run of the demo. kagent's platform-agent lists the namespaces, then the run waits
-for admin to approve. To skip the agent, send {"input": {"skipAgent": true}} instead.
+3. Start a run of the demo Workflow {{ .Release.Name }}-quickstart. kagent's platform-agent
+lists the namespaces, then the run waits for admin to approve. To skip the agent, send
+{"input": {"skipAgent": true}} instead.
 
-  curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/{{ .Values.quickstart.namespace }}/quickstart
+  curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/{{ .Values.quickstart.namespace }}/{{ .Release.Name }}-quickstart
 
 4. Open http://localhost:8080, enter the token, and approve the task.
 {{- end }}

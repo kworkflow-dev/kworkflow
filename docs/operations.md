@@ -44,23 +44,35 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
 
 - Runs a Temporal dev server, `temporal server start-dev` from `quickstart.temporalImage`,
   as the Deployment and Service `<release>-temporal`, and points every process at it in place
-  of `temporal.address`. The dev server keeps its state in memory, so when its pod restarts,
-  every run, schedule and open task is lost.
+  of `temporal.address`. The dev server keeps its state in memory, so a restart of its pod
+  loses every run, open or finished, and every schedule and open task. It registers
+  kworkflow's search attributes at start, so after it restarts, new runs and the inbox work
+  without a restart of the worker.
 - Writes a new Ed25519 key to the Secret `responseSigning.secret`, and gives the worker its
-  public key along with any in `responseSigning.publicKeys`.
+  public key along with any in `responseSigning.publicKeys`. A new key restarts the server
+  and the worker, because both read the key only at start.
 - Writes the Secret `server.inboxTokensSecret` with a random token in key `token`, and
   `tokens.json`, which maps that token to the user `admin` in the group `admins`.
-- Adds the Workflow `quickstart` in `quickstart.namespace`, `kagent` by default, which must
-  be in `server.namespaces`. `admin` may start it through the inbox. It asks kagent's
-  `platform-agent` to list the namespaces, then waits for `admin` to approve. Input
-  `{"skipAgent": true}` skips the agent step.
+- Adds the Workflow `<release>-quickstart` in `quickstart.namespace`, `kagent` by default,
+  which must be in `server.namespaces`. `admin` may start it through the inbox. It asks
+  kagent's `platform-agent` to list the namespaces, then waits for `admin` to approve. Input
+  `{"skipAgent": true}` skips the agent step. Any other value of `skipAgent` runs it.
 
 `helm upgrade` keeps the key and the token, because the chart reads them back from the
-Secrets with `lookup`. `helm template` and a dry run can't read the cluster, so they show a
-new key and token each time. Helm owns both Secrets and writes `tokens.json` again from
+Secrets with `lookup`. So install and upgrade the quickstart only with `helm install` and
+`helm upgrade`, or Flux's helm-controller, as a user who may `get` Secrets in the release
+namespace. A render that can't read the cluster makes a new key and token each time: `helm
+template`, `helm template | kubectl apply`, a client-side dry run, Argo CD, and Helm run by
+a user without `get` on Secrets, where `lookup` returns nothing and Helm doesn't say so.
+Each new key restarts the server and the worker, and each new token replaces `admin`'s. The
+quickstart has no way to keep them in those flows, so don't use it with them. Helm owns both Secrets and writes `tokens.json` again from
 `token` on every upgrade, so an edit to `tokens.json` is lost. Install into a namespace that
 doesn't have Secrets with these names, or Helm refuses to take them over. The chart refuses
-`quickstart.enabled` with `temporal.proxy.enabled`.
+`quickstart.enabled` with `temporal.address`, `temporal.proxy`, `temporal.tls` or
+`temporal.apiKey` set, because the dev server takes only plaintext.
+
+The quickstart needs Helm 3.5.0 or later, the first with sprig 3.2.0, which added Ed25519 to
+`genPrivateKey` and `genSelfSignedCertWithKey`.
 
 When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
 The step retries its first message for up to 15 minutes, whatever its `timeout`, and then

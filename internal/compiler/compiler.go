@@ -37,9 +37,8 @@ const minRemindEvery = time.Minute
 // its own namespace (TestCompile). idleBudget is the engine's sessionIdleBudget, and zero
 // means ir.DefaultSessionIdleBudget.
 func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, error) {
-	// Checked first, because the graph checks take time quadratic in the stages.
-	if n := len(wf.Spec.Stages); n > maxStages {
-		return nil, fmt.Errorf("the workflow has %d stages, and at most %d fit in a run's history; each stage adds at least %d events, and a run holds at most %d", n, maxStages, eventsPerVisit, maxGraphEvents)
+	if err := budget(wf.Spec.Stages); err != nil {
+		return nil, err
 	}
 	def := &ir.Definition{
 		Version:           ir.Version,

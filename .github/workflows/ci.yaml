@@ -404,7 +404,7 @@ jobs:
           timeout 30 bash -c 'until curl -sf localhost:8080/ >/dev/null; do sleep 1; done'
           api() { curl -sS --fail-with-body -H "Authorization: Bearer $inbox" "$@"; }
           export inbox && export -f api
-          run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/quickstart | jq -r .id)
+          run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
           task=$(timeout 60 bash -c "until api localhost:8080/v1/tasks | jq -er '.tasks[0].id // empty'; do sleep 2; done")
           api -d "$(jq -n --arg id "$task" '{id: $id, approved: true}')" localhost:8080/v1/tasks/respond
           timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"

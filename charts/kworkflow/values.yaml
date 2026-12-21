@@ -11,9 +11,11 @@ nodeSelector: {}
 quickstart:
   # -- Runs a Temporal dev server that keeps its state in memory, so a restart of its pod
   # loses every run. Puts a new response signing key in responseSigning.secret and an inbox
-  # token for the user admin in server.inboxTokensSecret, and keeps both across upgrades. Adds
-  # a demo Workflow named quickstart. Overrides temporal.address, and can't be used with
-  # temporal.proxy.
+  # token for the user admin in server.inboxTokensSecret, and keeps both across helm upgrade.
+  # Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm
+  # template and Argo CD make a new key and token on every render. Adds a demo Workflow named
+  # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls or
+  # temporal.apiKey.
   enabled: false
   # -- The demo Workflow's namespace, where kagent's platform-agent runs. It must be in
   # server.namespaces.

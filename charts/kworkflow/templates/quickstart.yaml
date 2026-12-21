@@ -1,6 +1,7 @@
 {{- if .Values.quickstart.enabled }}
-{{- if .Values.temporal.proxy.enabled }}
-{{- fail "quickstart.enabled can't be used with temporal.proxy.enabled" }}
+{{- $t := .Values.temporal }}
+{{- if or $t.proxy.enabled $t.tls.enabled $t.tls.serverName $t.tls.caSecret $t.tls.clientSecret (join "" (values $t.tls.clientSecrets)) $t.tls.certManager.issuerRef.name $t.apiKey.secret (ne $t.address "temporal-frontend.temporal.svc:7233") }}
+{{- fail "quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them" }}
 {{- end }}
 {{- $namespace := .Values.quickstart.namespace }}
 {{- if and .Values.server.namespaces (not (has $namespace .Values.server.namespaces)) }}
@@ -28,12 +29,30 @@ spec:
       containers:
         - name: temporal
           image: {{ .Values.quickstart.temporalImage }}
-          args: [server, start-dev, --headless, --ip, 0.0.0.0, --namespace, {{ include "kworkflow.temporalNamespace" . | quote }}]
+          # Registers engine.SearchAttributes at start, so a restart of this pod needs no restart
+          # of the worker. TestQuickstartSearchAttributes checks the list.
+          args:
+            - server
+            - start-dev
+            - --headless
+            - --ip=0.0.0.0
+            - {{ printf "--namespace=%s" (include "kworkflow.temporalNamespace" .) | quote }}
+            - --search-attribute=KwNamespace=Keyword
+            - --search-attribute=KwWorkflow=Keyword
+            - --search-attribute=KwStep=Keyword
+            - --search-attribute=KwKind=Keyword
+            - --search-attribute=KwAssignees=KeywordList
+            - --search-attribute=KwDeadline=Datetime
+            - --search-attribute=KwWaitKey=Keyword
           ports:
             - name: grpc
               containerPort: 7233
           readinessProbe:
             tcpSocket: {port: grpc}
+          livenessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 20
+            failureThreshold: 6
           securityContext:
             runAsUser: 1000
             allowPrivilegeEscalation: false
@@ -82,7 +101,7 @@ data:
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:
-  name: quickstart
+  name: {{ .Release.Name }}-quickstart
   namespace: {{ $namespace }}
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}

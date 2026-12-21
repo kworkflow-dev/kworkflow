@@ -1,6 +1,7 @@
-# The quickstart's demo, which the chart installs in quickstart.namespace. admin starts a run
-# through the inbox. kagent's platform-agent lists the namespaces, then admin approves. Start
-# it with {"input": {"skipAgent": true}} to go straight to the approval.
+# The quickstart's demo. The chart installs this spec as <release>-quickstart in
+# quickstart.namespace. admin starts a run through the inbox. kagent's platform-agent lists the
+# namespaces, then admin approves. Start it with {"input": {"skipAgent": true}} to go straight
+# to the approval.
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:
@@ -14,7 +15,7 @@ spec:
     policies: [admins]
   steps:
     - name: agent
-      if: "!has(input.skipAgent)"
+      if: "!(has(input.skipAgent) && input.skipAgent == true)"
       agent:
         agentRef:
           name: platform-agent

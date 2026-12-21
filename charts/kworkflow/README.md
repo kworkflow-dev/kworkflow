@@ -16,7 +16,7 @@ from the repository root.
 | `imagePullSecrets` | list | `[]` | Set on each ServiceAccount, as [{name: &lt;secret>}]. |
 | `nodeSelector` | object | `{}` |  |
 | `quickstart` | object | `{"enabled":false,"namespace":"kagent","temporalImage":"temporalio/temporal:1.10.0"}` | For trying kworkflow, not for production. See "Quickstart" in docs/operations.md. |
-| `quickstart.enabled` | bool | `false` | Runs a Temporal dev server that keeps its state in memory, so a restart of its pod loses every run. Puts a new response signing key in responseSigning.secret and an inbox token for the user admin in server.inboxTokensSecret, and keeps both across upgrades. Adds a demo Workflow named quickstart. Overrides temporal.address, and can't be used with temporal.proxy. |
+| `quickstart.enabled` | bool | `false` | Runs a Temporal dev server that keeps its state in memory, so a restart of its pod loses every run. Puts a new response signing key in responseSigning.secret and an inbox token for the user admin in server.inboxTokensSecret, and keeps both across helm upgrade. Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm template and Argo CD make a new key and token on every render. Adds a demo Workflow named &lt;release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. |
 | `quickstart.namespace` | string | `"kagent"` | The demo Workflow's namespace, where kagent's platform-agent runs. It must be in server.namespaces. |
 | `quickstart.temporalImage` | string | `"temporalio/temporal:1.10.0"` | The Temporal CLI image that runs the dev server. |
 | `temporal.address` | string | `"temporal-frontend.temporal.svc:7233"` |  |

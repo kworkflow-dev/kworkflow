@@ -104,6 +104,11 @@ spec:
     metadata:
       labels:
         {{- include "kworkflow.selectorLabels" "server" | nindent 8 }}
+      {{- if .Values.quickstart.enabled }}
+      annotations:
+        # The server reads its signing key at start, so a new quickstart key restarts it.
+        checksum/response-keys: {{ include "kworkflow.responsePublicKeys" . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}-server
       {{- include "kworkflow.podFields" . | nindent 6 }}

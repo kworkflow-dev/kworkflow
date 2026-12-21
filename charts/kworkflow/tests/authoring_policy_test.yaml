@@ -123,3 +123,13 @@ tests:
       - equal:
           path: spec.matchResources.namespaceSelector.matchLabels
           value: {kubernetes.io/metadata.name: agents}
+
+  - it: checks the agents and event sources of stages as well as steps
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.validations[1].expression
+          pattern: '\(!has\(object\.spec\.steps\) \|\| object\.spec\.steps\.all\(s,[\s\S]*\(!has\(object\.spec\.stages\) \|\| object\.spec\.stages\.map\(k, object\.spec\.stages\[k\]\)\.all\(s,'
+      - matchRegex:
+          path: spec.validations[4].expression
+          pattern: '\(!has\(object\.spec\.stages\) \|\| object\.spec\.stages\.map\(k, object\.spec\.stages\[k\]\)\.all\(s,[\s\S]*waitEvent'

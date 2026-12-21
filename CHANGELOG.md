@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.26.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.25.0...v0.26.0) (2026-12-21)
+
+
+### Features
+
+* **api:** let allowedStarters name agents, and record an agent initiator ([2c16dac](https://github.com/kworkflow-dev/kworkflow/commit/2c16dac466d2a7e93012b07945ebfce4d48ef753))
+* **authoring:** add the startRun and sendToRun tools ([414bc14](https://github.com/kworkflow-dev/kworkflow/commit/414bc14f8a378632420373f45b90aa398e007dda))
+* **authoring:** let an agent start and message runs through MCP ([8de726e](https://github.com/kworkflow-dev/kworkflow/commit/8de726e36c7f64c3dca6be228b40d2625a3925fc))
+* **chart:** add quickstart.enabled for a one-command trial install ([72361e0](https://github.com/kworkflow-dev/kworkflow/commit/72361e04103da0ea401df390ef95d40639fbba44))
+* **chart:** add quickstart.enabled for a one-command trial install ([087034e](https://github.com/kworkflow-dev/kworkflow/commit/087034ea27ab17d5ef20b5dd66e85adf1ae8fefa))
+* **inbox:** accept ServiceAccount tokens and let a bridge answer as a person ([d6db9ac](https://github.com/kworkflow-dev/kworkflow/commit/d6db9ac1ee1bbc2d490b47da0c8f04b39d7cf051))
+* **inbox:** accept ServiceAccount tokens and let a bridge answer as a person ([268c8d9](https://github.com/kworkflow-dev/kworkflow/commit/268c8d9c3c08bc80e783b74ab5551e1c76b42699))
+* **inbox:** start a run by API, as a verified person ([84bece4](https://github.com/kworkflow-dev/kworkflow/commit/84bece4daec551b8f2a1538663ef46772a31522e))
+* **inbox:** start a run by API, as a verified person ([9250465](https://github.com/kworkflow-dev/kworkflow/commit/9250465ec82f3ad6da2c8429993c29639ce7d356))
+
+
+### Bug Fixes
+
+* **authoring:** keep the ownership refusal for an agent that holds one object of a watch ([5a3bc8a](https://github.com/kworkflow-dev/kworkflow/commit/5a3bc8a8887550bf2180e98ecee229aa666dce22))
+* **authoring:** match main on escaped namespaces, renew agent IDs, true refusal ([ca85bac](https://github.com/kworkflow-dev/kworkflow/commit/ca85bac5deef77b7dc16c91b4df292686607a1ca))
+* **authoring:** one refusal for a missing name and another author's ([c28fd28](https://github.com/kworkflow-dev/kworkflow/commit/c28fd28e150a09f382b806b2b19ce4f4db44de86))
+* **authoring:** one refusal for a missing name and another author's ([1d90505](https://github.com/kworkflow-dev/kworkflow/commit/1d9050511be2715267363b29fa66382d350735a8))
+* **authoring:** tell an agent nothing about a run or Workflow outside its scope ([93f1159](https://github.com/kworkflow-dev/kworkflow/commit/93f1159c680baab2525af980087944567d5195f4))
+* **authoring:** word the run tools' refusal so it is true in every case ([e63a73e](https://github.com/kworkflow-dev/kworkflow/commit/e63a73e44aa562ad38b73cbbdf19e4c49a6ba8ee))
+* **chart:** check stages in the authoring admission policy ([4270b42](https://github.com/kworkflow-dev/kworkflow/commit/4270b42270703b618c83467da9c0d4d712631d79))
+* **chart:** check stages in the authoring admission policy ([efe149e](https://github.com/kworkflow-dev/kworkflow/commit/efe149e8178fc98a74450e83144c372e7cbe7723))
+* **chart:** keep the quickstart working across key changes and Temporal restarts ([df982d3](https://github.com/kworkflow-dev/kworkflow/commit/df982d3c8b8a40f3008971d21025d2cfdcd27066))
+* **inbox:** check impersonation against kworkflow's own resource, so the grant can't be used on the cluster ([579bedf](https://github.com/kworkflow-dev/kworkflow/commit/579bedf1d0a03f0765c5ba5c8920f6ae1f95a310))
+* **inbox:** check impersonation in a group no CRD shares, and refuse system names ([71ae204](https://github.com/kworkflow-dev/kworkflow/commit/71ae20450642f3e0ec2704d15dc2a31a9a6d0c25))
+* **inbox:** refuse unlisted Workflows first and decode the start body strictly ([7874774](https://github.com/kworkflow-dev/kworkflow/commit/7874774536e6f1028650d7c1b3b8d5025d667e16))
+
 ## [0.25.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.24.0...v0.25.0) (2026-12-20)
 
 

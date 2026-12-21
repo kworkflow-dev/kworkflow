@@ -1,6 +1,7 @@
 # How runs behave
 
-Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders and the inbox list. The
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders, the inbox list,
+starting a run through the API, reading where a run is, and messages to a run. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
@@ -728,7 +729,8 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
 `run/<namespace>/`.
 
 - **Who may start.** The Workflow's `spec.allowedStarters` lists users, groups and
-  `humanPolicies`. Without it, nobody may start a run this way. The inbox compiles the
+  `humanPolicies`, and `agents`, which the last item covers. Without it, nobody may start a
+  run this way. The inbox compiles the
   Workflow as it is when the request arrives, because no run exists yet to hold a
   definition. [Who may start a run](auth.md#who-may-start-a-run-in-the-inbox) lists every
   answer.

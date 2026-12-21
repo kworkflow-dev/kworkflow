@@ -27,6 +27,18 @@ A maintainer can also start a run without the trigger, through the inbox, as
 [starting a run](../../docs/runtime.md#starting-a-run) describes. The body carries the input
 the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
 
+While a run is open, a maintainer can read which stage it is in, each stage's visits and
+the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
+[where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
+without `run/kagent/`. A maintainer can also send the run a message, such as a hint for the
+coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
+run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
+start receives the messages in its data, as
+[messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
+for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
+`message` tells the coder to follow them. `review`'s doesn't, so the reviewer only reads
+them.
+
 [Stages](../../docs/stages.md) explains each part of this workflow.
 `TestReviewLoopThroughTheBinaries` in `test/e2e` applies `workflow.yaml` unchanged and runs
 it through the worker and server binaries with signed GitHub deliveries.

@@ -1,8 +1,10 @@
 # kworkflow
 
 Multi-step workflows for [kagent](https://github.com/kagent-dev/kagent), declared as
-Kubernetes resources and run by Temporal. A workflow starts from an event or a schedule,
-runs agents, asks people, and can wait for days.
+Kubernetes resources and run by Temporal. A run starts from an event, a schedule, a
+person's request to the inbox API, or an agent's `startRun` tool call. It runs agents in a
+list of steps or in stages that can loop back, asks people, and can wait for days. While it
+runs, people can send it messages for its next agent step and read which stage or step it is in.
 
 This is a proof of concept, and its APIs will change. It is tested against kagent 1.1.0;
 1.0.x is supported. Before you run it anywhere real, read
@@ -14,20 +16,23 @@ plaintext only, and never the source's `tls` option. The tests run the JetStream
 against a real NATS server that they start in-process.
 
 ```
-signed webhook, CloudEvent, JetStream or Kafka message
-        │  gateway acks after one durable start, so retries can't duplicate runs
-        ▼
-   EventDispatch ──► WorkflowRun ──► AgentStep ──► kagent agent (real A2A task)
-     (Temporal)          │               │  agent asks a question
-                         │               ▼
-                         └──────────► HumanTask ◄── inbox (authenticated responder)
-                         approval step   │
-                                         └── answer relayed, agent resumes
+signed webhook, CloudEvent,              person: the inbox's POST /v1/runs/{ns}/{workflow}
+JetStream or Kafka message               agent: startRun on the authoring server
+        │  gateway acks after one durable    │  when the Workflow's
+        │  start, so retries can't           │  allowedStarters names them
+        │  duplicate runs                    │
+        ▼                                    ▼
+   EventDispatch ────────────────────► WorkflowRun ──► AgentStep ──► kagent agent (real A2A task)
+     (Temporal)                            │               │  agent asks a question
+                                           │               ▼
+                                           └──────────► HumanTask ◄── inbox (authenticated responder)
+                                           approval step   │
+                                                           └── answer relayed, agent resumes
 ```
 
 | Resource | Declares |
 |---|---|
-| `Workflow` | Steps (`agent`, `approval`, `waitEvent`, `parallel`, `forEach`), each with optional `if`, `timeout` and `retry`. Conditions are bare CEL. Templates use `${{ }}`. |
+| `Workflow` | Steps (`agent`, `approval`, `waitEvent`, `parallel`, `forEach`), each with optional `if`, `timeout` and `retry`. A list of `steps` runs in order. `stages` run as a graph from `start`: each stage's `next` picks the stage after it, `maxVisits` caps a loop, and an agent stage's `continueFrom` continues an earlier stage's conversation. `allowedStarters` names the people and agents who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. Conditions are bare CEL. Templates use `${{ }}`. |
 | `EventSource` | A shared ingress: a `webhook` (signed `github` or `genericHMAC`, or Prometheus `alertmanager`), a `direct` CloudEvents endpoint, a JetStream stream (`nats`) or a Kafka topic (`kafka`). A `direct` or `alertmanager` source takes a shared bearer token or a Kubernetes identity allowed to send. `correlation` keys route events to runs in a `waitEvent` step. |
 | `WorkflowTrigger` | Which sources start a workflow, with a filter, an input mapping, and a `concurrency` key that queues, skips or replaces runs about the same thing. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -61,12 +66,12 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
-| [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, stages, the inbox list |
+| [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, stages, the inbox list, starting a run through the API, reading where a run is, and messages to a run |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, and the limits |
 | [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
-| [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps |
+| [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |
 | [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |

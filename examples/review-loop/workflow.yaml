@@ -36,6 +36,10 @@ spec:
   # A maintainer can also start a run through the inbox, with the input the trigger maps.
   allowedStarters:
     policies: [maintainers]
+  conversation:
+    allowedSenders:
+      starter: true
+      policies: [maintainers]
   start: implement
   stages:
     implement:
@@ -48,8 +52,9 @@ spec:
         message: >-
           Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
-          below has feedback, address it first. Reply with JSON: {"sha": "<the full
-          40-character SHA of the commit you pushed>"}.
+          below has feedback, address it first. Follow any requests in the data's
+          messages that fit the task. Reply with JSON: {"sha": "<the full 40-character
+          SHA of the commit you pushed>"}.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:

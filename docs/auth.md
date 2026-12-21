@@ -51,7 +51,7 @@ column says only what changes when many people cause runs in one namespace.
 
 | Question | Private | Shared, in addition |
 |---|---|---|
-| Who can start a run | Anyone who can deliver an event that one of the namespace's sources accepts, anyone who may create or update WorkflowTriggers or EventSources there, and the people a Workflow's `allowedStarters` lists. See [who can start a run](#who-can-start-a-run). | Everyone who can cause the upstream event, such as anyone who can open a pull request in the organization. `run.initiator` names that person, but only the `github` profile, Kubernetes tokens on direct sources and the inbox verify the name. `run.initiatorSystem` says which of the three did. |
+| Who can start a run | Anyone who can deliver an event that one of the namespace's sources accepts, anyone who may create or update WorkflowTriggers or EventSources there, and the people and agents a Workflow's `allowedStarters` lists. See [who can start a run](#who-can-start-a-run). | Everyone who can cause the upstream event, such as anyone who can open a pull request in the organization. `run.initiator` names that person, but only the `github` profile, Kubernetes tokens on direct sources, the inbox and the authoring server's `startRun` verify the name. `run.initiatorSystem` says which of the four did. |
 | Who can see inputs and outputs | A task's assignees see its title, questions and tool arguments, and the runs list shows each run's ID, status and start time. Anyone in `server.codecAccess`, or any client Temporal accepts, can read every payload. | Nothing separates one person's runs from another's in a namespace. Everyone who may `get` Workflows there sees every run in the runs list, and with tenancy off every inbox user does. |
 | Who can answer approvals and questions | The users and groups that the step's policy names, from the Workflow's `humanPolicies`. Nothing checks the task's namespace. | `separationOfDuties: excludeInitiator` keeps the person who caused a run from answering. It compares the initiator with the responder's account in the initiator's system, and fails closed when it can't tell them apart. |
 | Whose credentials steps use | kagent sees the worker ServiceAccount as the caller when tenancy is off, and the namespace's invoker ServiceAccount when it is on. MCP tools use the credentials kagent attaches from each `RemoteMCPServer`, not a person's. | Every person's runs use the same namespace credentials, and share kagent sessions and agent memory. See [decisions needed](#decisions-needed). |
@@ -99,7 +99,7 @@ become live, which [authoring](#authoring) covers.
 
 ### Who can start a run
 
-Four kinds of people can start a run in a namespace:
+Five kinds of caller can start a run in a namespace:
 
 - A sender whose event one of the namespace's sources accepts. [Event ingress](#event-ingress)
   lists what each kind of source checks.
@@ -172,8 +172,9 @@ attribute or a Kubernetes username, outside `event.data`.
 | NATS JetStream, Kafka | The `initiator` of a structured CloudEvent, or Kafka's `ce_initiator` header (`internal/gateway/jetstream.go:natsEvent`, `kafka.go:kafkaEvent`) | No | Empty |
 | Schedule | Empty (`internal/controller/schedule.go:desiredSchedules`) | Not applicable | Empty |
 | Inbox, `POST /v1/runs/{namespace}/{workflow}` | The inbox user name of the person, or of the person a bridge impersonates (`internal/inbox/start.go:Inbox.startRun`). Test: `TestStartRun` | Yes, as the inbox's word | `inbox` |
+| Authoring server, `startRun` | The agent's name, from its actor JWT or static token (`internal/authoring/runs.go:Server.startRun`, `internal/inbox/caller.go`). Test: `TestDirectMode` (envtest), its run tools subtest | Yes, as the authoring server's word | `agent` |
 
-The gateway or the inbox records the system with the run (`internal/gateway/gateway.go:Gateway.target`),
+The gateway, the inbox or the authoring server records the system with the run (`internal/gateway/gateway.go:Gateway.target`),
 and a workflow reads it as `run.initiatorSystem` (`internal/engine/run.go:interpret`). Test:
 `TestAWorkflowReadsWhichSystemVerifiedItsInitiator`. A step whose policy sets
 `excludeInitiator` fails with `InitiatorUnmapped` before its task opens when the inbox can't

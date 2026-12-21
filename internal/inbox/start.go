@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -79,9 +80,14 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 	if encoded, _ := json.Marshal(input); len(encoded) > MaxStartInput {
 		return "", false, errInputTooBig
 	}
+	// An agent can't tell a missing Workflow from one that doesn't name it (TestStartRun).
+	noWorkflow := errNoWorkflow
+	if c.agent != "" {
+		noWorkflow = errStartRefused
+	}
 	// A name with an escaped /, such as x%2Fstatus, names no Workflow, and TestStartRun shows it gets 404.
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		return "", false, errNoWorkflow
+		return "", false, noWorkflow
 	}
 	if b.Access != nil {
 		readable, err := b.Access.readable(ctx, c.person)
@@ -90,20 +96,20 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 			return "", false, errUnavailable
 		}
 		if !readable[ns] {
-			return "", false, errNoWorkflow
+			return "", false, noWorkflow
 		}
 	}
 	var wf v1alpha1.Workflow
 	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
 		// The server's Role may not reach the namespace.
 		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-			return "", false, errNoWorkflow
+			return "", false, noWorkflow
 		}
 		b.Logger.ErrorContext(ctx, "read workflow", "namespace", ns, "workflow", name, "error", err)
 		return "", false, errUnavailable
 	}
 	// Before the gate and the compile, whose answers say more about the Workflow.
-	if wf.Spec.AllowedStarters == nil {
+	if wf.Spec.AllowedStarters == nil || c.agent != "" && !slices.Contains(wf.Spec.AllowedStarters.Agents, c.agent) {
 		return "", false, errStartRefused
 	}
 	// An agent's Workflow runs only at a version a person approved for a trigger.

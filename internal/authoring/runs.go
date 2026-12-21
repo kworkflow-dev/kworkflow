@@ -47,26 +47,45 @@ const defaultRuns, maxRuns = 10, 50
 
 // scope refuses a name whose runs the agent may not read, and returns the prefix of the run
 // IDs it may read and the time from which it may. For a workflow and trigger the agent
-// authored, the prefix is every run of the trigger, from when the agent authored them. For a
-// workflow the agent may start with startRun, it is every run started through the inbox or
-// startRun, which a trigger of that name can't start, as testRunTools shows.
+// authored, the prefix is every run of the trigger. For a workflow the agent may start with
+// startRun, it is every run started through the inbox or startRun, which a trigger of that
+// name can't start, as testRunTools shows. Either way the time is the Workflow's creation, so
+// the runs of an earlier holder of the name stay hidden (testListRuns, testRunTools).
 func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Time, error) {
 	since, err := s.mode.Authored(ctx, agent, name)
 	if err == nil || s.starter == nil {
 		return engine.RunID(s.namespace, name, ""), since, err
 	}
+	refused := fmt.Errorf("you didn't author %q, and no Workflow of that name lists you in allowedStarters.agents", name)
 	var wf v1alpha1.Workflow
 	if getErr := s.starter.Workflows.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, &wf); getErr != nil {
 		if apierrors.IsNotFound(getErr) {
-			return "", time.Time{}, err
+			return "", time.Time{}, refused
 		}
 		return "", time.Time{}, getErr
 	}
 	// startRun refuses an agent's Workflow, so naming an agent there grants nothing (testRunTools).
 	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated || wf.Spec.AllowedStarters == nil || !slices.Contains(wf.Spec.AllowedStarters.Agents, agent) {
-		return "", time.Time{}, fmt.Errorf("%w, and its allowedStarters.agents doesn't name you", err)
+		return "", time.Time{}, refused
 	}
-	return engine.RunID(s.namespace, name, inbox.RunIDPrefix), time.Time{}, nil
+	return engine.RunID(s.namespace, name, inbox.RunIDPrefix), wf.CreationTimestamp.Time, nil
+}
+
+// readable refuses run id unless scope covers its Workflow and its ID prefix, and returns the
+// time from which the agent may read that Workflow's runs.
+func (s *Server) readable(ctx context.Context, agent, id string) (time.Time, error) {
+	name, err := s.workflowOf(id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	prefix, since, err := s.scope(ctx, agent, name)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !strings.HasPrefix(id, prefix) {
+		return time.Time{}, fmt.Errorf("no run %s", id)
+	}
+	return since, nil
 }
 
 // listRuns reports the latest runs that scope lets the agent read, in the order Temporal's
@@ -136,16 +155,9 @@ func (s *Server) workflowOf(id string) (string, error) {
 
 // runStatus reads one run that listRuns would list.
 func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunDetail, error) {
-	name, err := s.workflowOf(in.ID)
+	since, err := s.readable(ctx, agent, in.ID)
 	if err != nil {
 		return RunDetail{}, err
-	}
-	prefix, since, err := s.scope(ctx, agent, name)
-	if err != nil {
-		return RunDetail{}, err
-	}
-	if !strings.HasPrefix(in.ID, prefix) {
-		return RunDetail{}, fmt.Errorf("no run %s", in.ID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, engine.ReadTimeout)
 	defer cancel()
@@ -178,9 +190,6 @@ type StartedRun struct {
 
 // startRun starts a run as the agent, who becomes its initiator.
 func (s *Server) startRun(ctx context.Context, agent string, in startInput) (StartedRun, error) {
-	if in.Input == nil {
-		in.Input = map[string]any{}
-	}
 	id, _, err := s.starter.StartRun(ctx, inbox.Agent(agent), s.namespace, in.Name, in.Input, in.ID)
 	return StartedRun{ID: id}, err
 }
@@ -196,12 +205,13 @@ type SentMessage struct {
 	ID string `json:"id"`
 }
 
-// sendToRun sends a message as the agent. The run takes it only from the agent that started
-// it, as testRunTools shows.
+// sendToRun sends a message as the agent to a run that runStatus would read. The run takes it
+// only from the agent that started it, as testRunTools shows.
 func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (SentMessage, error) {
-	if _, err := s.workflowOf(in.Run); err != nil {
+	since, err := s.readable(ctx, agent, in.Run)
+	if err != nil {
 		return SentMessage{}, err
 	}
-	id, err := s.starter.SendMessage(ctx, inbox.Agent(agent), in.Run, in.Text, in.ID)
+	id, err := s.starter.SendMessage(ctx, inbox.Agent(agent), in.Run, in.Text, in.ID, since)
 	return SentMessage{ID: id}, err
 }

@@ -540,15 +540,20 @@ server's namespace. The agent is the one its actor JWT or static token names, an
 takes a person's name. A GitOps-mode server has no Kubernetes client and offers neither.
 Test: `TestDirectMode` (envtest), its run tools subtest.
 
-- **Start.** The checks are steps 2 to 6 of [the inbox's](#who-may-start-a-run-in-the-inbox),
-  without the namespace read. Step 7 matches the agent only against `allowedStarters.agents`.
-  A person's name in `users` never lets an agent start a run, and an agent's name in `agents`
-  never lets a person. Last, it refuses a Workflow with a task policy that sets
-  `excludeInitiator`, with 409. A run an agent starts can't name the person who asked the
-  agent, so `excludeInitiator` couldn't keep that person from answering. The run's initiator
-  is the agent's name in the system `agent`, with no `via`. An `id` scopes to the agent, so a
-  person and an agent of the same name never share a run.
-- **Message.** The run decides, as for a person. It lets an agent send only when the agent
+- **Start.** The checks are those of [the inbox](#who-may-start-a-run-in-the-inbox), with
+  two changes. There is no namespace read. The agent must be in `allowedStarters.agents`, and
+  this check runs with step 4, before the approval gate and the compile. A Workflow that
+  doesn't exist gets the same 403 as one that doesn't name the agent, so the agent learns
+  nothing about either. A person's name in `users` never lets an agent start a run, and an
+  agent's name in `agents` never lets a person. Last, it refuses a Workflow with a task policy
+  that sets `excludeInitiator`, with 409. A run an agent starts can't name the person who
+  asked the agent, so `excludeInitiator` couldn't keep that person from answering. The run's
+  initiator is the agent's name in the system `agent`, with no `via`. An `id` scopes to the
+  agent, so a person and an agent of the same name never share a run. Test: `TestStartRun`.
+- **Message.** First the server refuses a run that `runStatus` wouldn't read. A run of a
+  Workflow outside the agent's scope gets the refusal `runStatus` gives, and a run that
+  started before the Workflow was created gets the answer for a run that doesn't exist. Then
+  the run decides, as for a person. It lets an agent send only when the agent
   started the run and the run's senders include `starter`, which they do unless
   `conversation.allowedSenders` leaves it out. `users` and `groups` there never match an
   agent. The run's 4 KiB and 200-message limits apply, and an `id` makes a retry send nothing
@@ -558,8 +563,10 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
   a run an agent started. The start check keeps such a task out of these runs.
 - **Reads.** `listRuns` and `runStatus` let an agent that `allowedStarters.agents` names read
   only the runs the inbox and `startRun` start, whose IDs start with
-  `run/<namespace>/<workflow>/api`. A trigger with the Workflow's name may run another
-  Workflow, and the agent can't read those runs.
+  `run/<namespace>/<workflow>/api`, and only those that started after the Workflow was
+  created. A trigger with the Workflow's name may run another Workflow, and the agent can't
+  read those runs. A Workflow that doesn't exist gets the same refusal as one that doesn't
+  name the agent.
 
 Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 `TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`.

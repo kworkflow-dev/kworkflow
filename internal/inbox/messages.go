@@ -115,7 +115,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
 	}
-	id, err := b.SendMessage(r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+path, req.Text, req.ID)
+	id, err := b.SendMessage(r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+path, req.Text, req.ID, time.Time{})
 	if err != nil {
 		return err
 	}
@@ -126,8 +126,9 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 // SendMessage queues text from c on the open run runID for its next agent step, and
 // returns the message's ID. The run decides from its own definition whether c may send, as
 // TestSendMessage shows. With a key, a retry with the same key sends nothing new. Without
-// one, every send is a new message.
-func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key string) (string, error) {
+// one, every send is a new message. It answers a run that started before since as a run that
+// doesn't exist.
+func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key string, since time.Time) (string, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
 	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
 		return "", httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
@@ -144,7 +145,7 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key stri
 		}
 	}
 	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
-	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && d.WorkflowType.Name != engine.RunWorkflowName {
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && (d.WorkflowType.Name != engine.RunWorkflowName || d.WorkflowStartTime.Before(since)) {
 		return "", errNoRun
 	}
 	if err != nil {

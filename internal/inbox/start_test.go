@@ -25,6 +25,8 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -136,7 +138,8 @@ func TestStartRun(t *testing.T) {
 
 	code, id := start(path, "alice-token", `{"id": "k1", "input": {"issue": 7}}`, "")
 	require.Equal(t, http.StatusCreated, code, id)
-	require.True(t, strings.HasPrefix(id, engine.RunID("team-a", name, "api")), id)
+	// A retry that spans an upgrade gets the same run only while these IDs don't change.
+	require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short("alice\x00alice\x00k1")), id)
 	in := started(id)
 	require.Equal(t, map[string]any{"issue": float64(7)}, in.Input)
 	require.Equal(t, [3]string{"alice", engine.SystemInbox, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
@@ -159,7 +162,7 @@ func TestStartRun(t *testing.T) {
 	t.Run("a bridge starts a run as a person, who is its verified initiator", func(t *testing.T) {
 		code, viaBridge := start(path, "bridge-token", `{"id": "k1", "input": {"issue": 9}}`, "alice")
 		require.Equal(t, http.StatusCreated, code, viaBridge)
-		require.NotEqual(t, id, viaBridge, "the id is scoped to the caller")
+		require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short(bridge+"\x00alice\x00k1")), viaBridge, "the id is scoped to the caller")
 		in := started(viaBridge)
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
 	})
@@ -179,6 +182,59 @@ func TestStartRun(t *testing.T) {
 		require.NotEqual(t, byPerson, byAgent, "the same id from a person and an agent of one name names two runs")
 		in := started(byAgent)
 		require.Equal(t, [3]string{"alice", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("an agent learns nothing of a workflow that doesn't name it", func(t *testing.T) {
+		ib := *ib
+		ib.Access = nil
+		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "%2Fstatus"} {
+			_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", workflow, map[string]any{}, "")
+			require.Equal(t, errStartRefused, err, workflow)
+		}
+	})
+
+	t.Run("an agent may not start a workflow whose policy excludes the initiator", func(t *testing.T) {
+		const steps = `
+spec:
+  allowedStarters: {agents: [factory]}
+  humanPolicies:
+    maintainers: {users: [alice], separationOfDuties: excludeInitiator}
+`
+		const agent = "agent: {agentRef: {name: coder}, message: Work., policy: maintainers}"
+		ib := *ib
+		ib.Access = nil
+		for spec, body := range map[string]string{
+			"an agent step's policy": steps + "  steps:\n  - name: work\n    " + agent + "\n",
+			"inside parallel": steps + `  steps:
+  - name: both
+    parallel:
+      branches:
+      - steps: [{name: a, ` + agent + `}]
+      - steps: [{name: b, agent: {agentRef: {name: coder}, message: Work.}}]
+`,
+			"inside forEach": steps + `  steps:
+  - name: each
+    forEach:
+      items: "${{ [1, 2] }}"
+      steps: [{name: one, approval: {policy: maintainers, title: "Item ${{ item }}?"}}]
+`,
+			"in a stage": steps + `  start: ship
+  stages:
+    ship:
+      approval: {policy: maintainers, title: Ship}
+      next: [{to: end}]
+`,
+		} {
+			wf := &v1alpha1.Workflow{}
+			require.NoError(t, yaml.Unmarshal([]byte(body), wf), spec)
+			wf.Namespace, wf.Name = "team-a", name+"-separated"
+			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
+			_, _, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "")
+			var se *httpx.StatusError
+			require.ErrorAs(t, err, &se, spec)
+			require.Equal(t, http.StatusConflict, se.Status, spec)
+			require.Contains(t, err.Error(), "excludeInitiator", spec)
+		}
 	})
 
 	t.Run("without an id, each start is a new run", func(t *testing.T) {

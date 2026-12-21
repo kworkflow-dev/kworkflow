@@ -23,6 +23,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
@@ -145,6 +146,11 @@ func TestSendMessage(t *testing.T) {
 		code, body := send(tt.token, tt.body, tt.impersonate...)
 		require.Equal(t, tt.want, code, "%s: %s", tt.name, body)
 	}
+	// A retry that spans an upgrade gets the same message only while these IDs don't change.
+	_, sent := send("alice-token", `{"id": "m1", "text": "again"}`)
+	require.JSONEq(t, fmt.Sprintf(`{"id": %q}`, ids.Short("alice\x00alice\x00m1")), sent)
+	_, sent = send("bridge-token", `{"id": "s1", "text": "again"}`, "alice", "eng")
+	require.JSONEq(t, fmt.Sprintf(`{"id": %q}`, ids.Short(bridge+"\x00alice\x00s1")), sent)
 	unknown := strings.Replace(path, "/1/", "/unknown/", 1)
 	r := call(mux, http.MethodPost, unknown, "alice-token", `{"text": "hi"}`)
 	require.Equal(t, http.StatusNotFound, r.Code, r.Body.String())

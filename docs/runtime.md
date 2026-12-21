@@ -763,7 +763,9 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
 
 - **Agents.** An agent that `allowedStarters.agents` names starts a run with the
   direct-mode authoring server's `startRun` tool, which runs the same checks and returns
-  the same run ID. `run.initiator` is the agent's name and `run.initiatorSystem` is
+  the same run ID. The tool checks `allowedStarters.agents` before the approval gate and the
+  compile, and refuses a Workflow that doesn't exist as it refuses one that doesn't name the
+  agent. `run.initiator` is the agent's name and `run.initiatorSystem` is
   `agent`. The agent follows the run with `runStatus` and sends it messages with
   `sendToRun`. The tool refuses a Workflow whose task policy sets `excludeInitiator`,
   because the run can't name the person who asked the agent. See [the run tools](auth.md#who-may-start-and-message-a-run-through-the-run-tools).

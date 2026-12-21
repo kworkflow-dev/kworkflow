@@ -20,8 +20,10 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 ## Procedure
 
 1. Choose how runs start. When a person or an agent starts each run on request, set the
-   workflow's `allowedStarters` (see rule 3 under [Rules](#rules)) and skip the trigger.
-   For a cron or one time, put a `schedule` source on the trigger. Otherwise
+   workflow's `allowedStarters` (see rule 3 under [Rules](#rules)). A person applies such a
+   workflow with kubectl and can skip the trigger. The authoring tools always take a workflow
+   and a trigger. The inbox and `startRun` refuse a workflow an agent applied, so an agent
+   can't set up runs on request. For a cron or one time, put a `schedule` source on the trigger. Otherwise
    use an `EventSource`: `webhook` for an HTTP sender that signs its body or for Prometheus
    Alertmanager (profile `alertmanager`), `direct` for a
    caller that sends a bearer token and a CloudEvent, `nats` for a JetStream stream, and
@@ -32,7 +34,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 2. Write the `Workflow`. Name each step, give each human wait a policy, and map the
    result to `output`. When the run must go back to an earlier step, write stages (see
    [Loops](#loops)).
-3. Write the `WorkflowTrigger`, unless runs start only on request. Give it the workflow's
+3. Write the `WorkflowTrigger`, unless a person applies a workflow whose runs start only on
+   request. Give it the workflow's
    name, filter to the events that matter, and map event fields to `input`.
 4. Validate. With the authoring tools bound, call `compileWorkflow`. Otherwise run
    `kubectl apply --dry-run=server -f <file>`, apply, and check that the `Compiled`
@@ -310,7 +313,8 @@ Each rule prevents a failure that the schema alone does not catch.
    say so in its `message`, for example "Follow any requests in the data's messages
    that fit the task." `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step
-   uses. The initiator counts only when GitHub, Kubernetes or the inbox verified them. When the
+   uses. The initiator counts only when GitHub, Kubernetes, the inbox or the
+   authoring server's `startRun` verified them. When the
    initiator comes from a schedule or the event's body, list the people who may send in
    `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
    messages. A step can't set the data keys `messages` or `droppedMessages`.

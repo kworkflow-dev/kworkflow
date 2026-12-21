@@ -270,7 +270,9 @@ A real deployment must replace these:
   login proxy such as oauth2-proxy in front.
 - `excludeInitiator` holds only for an initiator the server verifies: a GitHub sender's
   login, the Kubernetes identity that sends to a `direct` source, or the person who starts
-  the run in the inbox. The run records which of these systems the initiator is in. The
+  the run in the inbox. The run records which of these systems the initiator is in. When
+  an agent starts a run with `startRun`, the run records the `agent` system, where no person
+  has an account, so `startRun` refuses a Workflow whose task policy uses `excludeInitiator`. The
   inbox compares it with the responder's account in that system, which an ID token claim
   or a static token names, and refuses a responder with no account there. For webhooks of other profiles, shared tokens, NATS and
   Kafka, the sender chooses the initiator or names none. A step that excludes such an

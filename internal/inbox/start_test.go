@@ -18,6 +18,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -182,6 +183,28 @@ func TestStartRun(t *testing.T) {
 		require.NotEqual(t, byPerson, byAgent, "the same id from a person and an agent of one name names two runs")
 		in := started(byAgent)
 		require.Equal(t, [3]string{"alice", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("an agent's id starts a new run once the workflow is created again", func(t *testing.T) {
+		ib := *ib
+		ib.Access = nil
+		start := func(uid string) (string, bool) {
+			wf := startable(t, "team-a", name+"-recreated", "  allowedStarters: {agents: [factory]}\n")
+			wf.UID = types.UID(uid)
+			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
+			id, created, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "k1")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+			return id, created
+		}
+		first, created := start("uid-1")
+		require.True(t, created)
+		again, created := start("uid-1")
+		require.False(t, created)
+		require.Equal(t, first, again)
+		recreated, created := start("uid-2")
+		require.True(t, created, "the first run belongs to the deleted Workflow, which the agent can't read")
+		require.NotEqual(t, first, recreated)
 	})
 
 	t.Run("an agent learns nothing of a workflow that doesn't name it", func(t *testing.T) {

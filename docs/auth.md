@@ -549,7 +549,10 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
   that sets `excludeInitiator`, with 409. A run an agent starts can't name the person who
   asked the agent, so `excludeInitiator` couldn't keep that person from answering. The run's
   initiator is the agent's name in the system `agent`, with no `via`. An `id` scopes to the
-  agent, so a person and an agent of the same name never share a run. Test: `TestStartRun`.
+  agent, so a person and an agent of the same name never share a run. It also scopes to the
+  Workflow's UID. If the Workflow is deleted and created again, the same `id` starts a new
+  run, because the agent can't read runs from before the Workflow was created. Test:
+  `TestStartRun`.
 - **Message.** First the server refuses a run that `runStatus` wouldn't read. A run of a
   Workflow outside the agent's scope gets the refusal `runStatus` gives, and a run that
   started before the Workflow was created gets the answer for a run that doesn't exist. Then

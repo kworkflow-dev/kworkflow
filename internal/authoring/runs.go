@@ -56,7 +56,7 @@ func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Ti
 	if err == nil || s.starter == nil {
 		return engine.RunID(s.namespace, name, ""), since, err
 	}
-	refused := fmt.Errorf("you didn't author %q, and no Workflow of that name lists you in allowedStarters.agents", name)
+	refused := fmt.Errorf("%q isn't a Workflow you authored or one whose allowedStarters.agents lists you", name)
 	var wf v1alpha1.Workflow
 	if getErr := s.starter.Workflows.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, &wf); getErr != nil {
 		if apierrors.IsNotFound(getErr) {
@@ -212,6 +212,6 @@ func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (Sen
 	if err != nil {
 		return SentMessage{}, err
 	}
-	id, err := s.starter.SendMessage(ctx, inbox.Agent(agent), in.Run, in.Text, in.ID, since)
+	id, err := s.starter.SendMessage(ctx, inbox.Agent(agent), s.namespace, in.Run, in.Text, in.ID, since)
 	return SentMessage{ID: id}, err
 }

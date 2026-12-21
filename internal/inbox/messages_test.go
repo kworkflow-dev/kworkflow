@@ -154,6 +154,10 @@ func TestSendMessage(t *testing.T) {
 	unknown := strings.Replace(path, "/1/", "/unknown/", 1)
 	r := call(mux, http.MethodPost, unknown, "alice-token", `{"text": "hi"}`)
 	require.Equal(t, http.StatusNotFound, r.Code, r.Body.String())
+	// The namespace team-a/<trigger> is not one alice reads, though its run ID is the open run's.
+	r = call(mux, http.MethodPost, "/v1/runs/team-a%2F"+trigger+"/1/messages", "alice-token", `{"text": "hi"}`)
+	require.Equal(t, http.StatusNotFound, r.Code, r.Body.String())
+	require.JSONEq(t, `{"error": "no such run"}`, r.Body.String())
 
 	w2 := call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task))
 	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())

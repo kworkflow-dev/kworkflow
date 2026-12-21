@@ -115,7 +115,8 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
 	}
-	id, err := b.SendMessage(r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+path, req.Text, req.ID, time.Time{})
+	ns := r.PathValue("namespace")
+	id, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+path, req.Text, req.ID, time.Time{})
 	if err != nil {
 		return err
 	}
@@ -123,17 +124,16 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 	return nil
 }
 
-// SendMessage queues text from c on the open run runID for its next agent step, and
-// returns the message's ID. The run decides from its own definition whether c may send, as
-// TestSendMessage shows. With a key, a retry with the same key sends nothing new. Without
-// one, every send is a new message. It answers a run that started before since as a run that
-// doesn't exist, as testRunTools in internal/authoring shows.
-func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key string, since time.Time) (string, error) {
+// SendMessage queues text from c on the open run runID in namespace ns for its next agent
+// step, and returns the message's ID. The run decides from its own definition whether c may
+// send, as TestSendMessage shows. With a key, a retry with the same key sends nothing new.
+// Without one, every send is a new message. It answers a run that started before since as a
+// run that doesn't exist, as testRunTools in internal/authoring shows.
+func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (string, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
 	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
 		return "", httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
 	}
-	ns, _, _ := strings.Cut(strings.TrimPrefix(runID, "run/"), "/")
 	if b.Access != nil {
 		readable, err := b.Access.readable(ctx, c.person)
 		if err != nil {

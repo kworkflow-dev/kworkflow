@@ -359,6 +359,11 @@ type WorkflowSpec struct {
 	// its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
+	// AllowedStarters says who may start a run through the inbox, with POST
+	// /v1/runs/{namespace}/{workflow}. When it is unset, nobody may. Such a run has no
+	// event, so with this set, expressions may read event only in a waitEvent's filter.
+	// +optional
+	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }
 
 // Conversation configures the messages people send to a run.
@@ -386,6 +391,23 @@ type Senders struct {
 	// +optional
 	Users []string `json:"users,omitempty"`
 	// Groups whose members may send.
+	// +listType=set
+	// +optional
+	Groups []string `json:"groups,omitempty"`
+}
+
+// Starters are the people who may start a run through the inbox. A person may start one
+// when any field names them. The compiler refuses a Starters with no field set.
+type Starters struct {
+	// Policies names humanPolicies whose users and groups may start a run.
+	// +listType=set
+	// +optional
+	Policies []string `json:"policies,omitempty"`
+	// Users who may start a run.
+	// +listType=set
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// Groups whose members may start a run.
 	// +listType=set
 	// +optional
 	Groups []string `json:"groups,omitempty"`

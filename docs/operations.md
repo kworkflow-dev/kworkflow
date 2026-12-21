@@ -1466,7 +1466,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
 A run's workflow ID is `run/<namespace>/<trigger>/<hash>`, where the hash covers the EventSource
-and the event ID. The IDs of its steps and human tasks extend it, as in
+and the event ID. A run started through the inbox has `run/<namespace>/<workflow>/api<hash>`. The IDs of its steps and human tasks extend it, as in
 `run/team-a/review/<hash>/s/analyze/a1`. Inside a `forEach` they also carry the item's index,
 as in `.../s/reviews/3/s/analyze/a1`. In Loki:
 
@@ -1589,7 +1589,8 @@ Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
 
 ## Diagnose a failed run
 
-You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`. A
+You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`, or
+`run/<namespace>/<workflow>/api<hash>` for a run started through the inbox. A
 `KworkflowRunsFailing` alert names the workflow, and the dashboard's "Warnings and
 errors" panel shows the failing lines. Two lookups explain the failure without Temporal's UI.
 

@@ -151,8 +151,8 @@ The variables hold these values:
 | Variable | Holds |
 |---|---|
 | `input.<name>` | The values the trigger's `input` produced |
-| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. See [references/events.md](references/events.md). |
-| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
+| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
+| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
@@ -307,10 +307,18 @@ Each rule prevents a failure that the schema alone does not catch.
    say so in its `message`, for example "Follow any requests in the data's messages
    that fit the task." `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step
-   uses. The initiator counts only when GitHub or Kubernetes verified them. When the
+   uses. The initiator counts only when GitHub, Kubernetes or the inbox verified them. When the
    initiator comes from a schedule or the event's body, list the people who may send in
    `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
    messages. A step can't set the data keys `messages` or `droppedMessages`.
+   To let people start a run on request, without an event, set `spec.allowedStarters` to
+   the users, groups or policies who may. Without it, nobody may. The person, or a bridge
+   for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the
+   input becomes `input`, so send every key the expressions read. The input may be at most
+   64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6 bytes.
+   Such a run has no event, so the compiler refuses `allowedStarters` on a workflow whose
+   expressions read `event` outside a `waitEvent` filter. Read `input` instead. The person
+   becomes a verified initiator, so `starter` and `excludeInitiator` match them.
 4. **Give every agent step that can pause a `policy`.** An agent pauses when it asks a
    question or calls a tool bound with `requireApproval: true`. Without a policy the step
    fails with `HumanInputNotConfigured`. Leave the policy out only when a pause should
@@ -334,8 +342,10 @@ Each rule prevents a failure that the schema alone does not catch.
    initiator the server verifies. A `github` webhook names the sender's GitHub login. A
    `direct` source names the Kubernetes username of a caller that sent a Kubernetes token.
    A step reads the system that verified the name as `run.initiatorSystem`, `github` or
-   `kubernetes`. It is empty when no source verified a name: the sender chose it, the source
-   names none, or nobody caused the run.
+   `kubernetes`. A run a person started through the inbox has the system `inbox`, and the
+   inbox matches its initiator by each responder's inbox user name, exactly. The system is
+   empty when no source verified a name: the sender chose it, the source names none, or
+   nobody caused the run.
    The inbox learns each person's accounts from ID token claims that the chart's
    `server.oidc.accountClaims` names, such as `{github: github_login}`, or from `accounts`
    in a static token's entry. The inbox refuses a responder whose account is the

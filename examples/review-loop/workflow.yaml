@@ -33,6 +33,9 @@ spec:
   humanPolicies:
     maintainers:
       users: [alice, bob]
+  # A maintainer can also start a run through the inbox, with the input the trigger maps.
+  allowedStarters:
+    policies: [maintainers]
   start: implement
   stages:
     implement:

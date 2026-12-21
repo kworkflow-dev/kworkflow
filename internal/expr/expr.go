@@ -1027,6 +1027,8 @@ type Scope struct {
 	Vars []string
 	// Steps are the names steps.<name> may select.
 	Steps map[string]bool
+	// Hidden maps a variable to the reason an expression here may not read it.
+	Hidden map[string]string
 }
 
 // TriggerScope is what a trigger's filter and inputs see.
@@ -1078,7 +1080,9 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 				return
 			}
 			reads[name] = true
-			if !slices.Contains(scope.Vars, name) {
+			if why, hidden := scope.Hidden[name]; hidden {
+				err = fmt.Errorf("%s is not available here: %s", name, why)
+			} else if !slices.Contains(scope.Vars, name) {
 				err = fmt.Errorf("%s is not available here (only %s)", name, strings.Join(scope.Vars, ", "))
 			}
 			if name == "steps" {

@@ -1,6 +1,6 @@
 # Authentication and authorization
 
-Status: describes the code as of 2026-12-19.
+Status: describes the code as of 2026-12-20.
 
 This page is reference. It covers every place where an identity enters kworkflow,
 where the code trusts it, and where the code uses it. It ends with an audit of what the code gets
@@ -51,7 +51,7 @@ column says only what changes when many people cause runs in one namespace.
 
 | Question | Private | Shared, in addition |
 |---|---|---|
-| Who can start a run | Anyone who can deliver an event that one of the namespace's sources accepts, and anyone who may create or update WorkflowTriggers or EventSources there. See [who can start a run](#who-can-start-a-run). | Everyone who can cause the upstream event, such as anyone who can open a pull request in the organization. `run.initiator` names that person, but only the `github` profile and Kubernetes tokens on direct sources verify the name. `run.initiatorSystem` says which of the two did. |
+| Who can start a run | Anyone who can deliver an event that one of the namespace's sources accepts, anyone who may create or update WorkflowTriggers or EventSources there, and the people a Workflow's `allowedStarters` lists. See [who can start a run](#who-can-start-a-run). | Everyone who can cause the upstream event, such as anyone who can open a pull request in the organization. `run.initiator` names that person, but only the `github` profile, Kubernetes tokens on direct sources and the inbox verify the name. `run.initiatorSystem` says which of the three did. |
 | Who can see inputs and outputs | A task's assignees see its title, questions and tool arguments, and the runs list shows each run's ID, status and start time. Anyone in `server.codecAccess`, or any client Temporal accepts, can read every payload. | Nothing separates one person's runs from another's in a namespace. Everyone who may `get` Workflows there sees every run in the runs list, and with tenancy off every inbox user does. |
 | Who can answer approvals and questions | The users and groups that the step's policy names, from the Workflow's `humanPolicies`. Nothing checks the task's namespace. | `separationOfDuties: excludeInitiator` keeps the person who caused a run from answering. It compares the initiator with the responder's account in the initiator's system, and fails closed when it can't tell them apart. |
 | Whose credentials steps use | kagent sees the worker ServiceAccount as the caller when tenancy is off, and the namespace's invoker ServiceAccount when it is on. MCP tools use the credentials kagent attaches from each `RemoteMCPServer`, not a person's. | Every person's runs use the same namespace credentials, and share kagent sessions and agent memory. See [decisions needed](#decisions-needed). |
@@ -99,7 +99,7 @@ become live, which [authoring](#authoring) covers.
 
 ### Who can start a run
 
-Three kinds of people can start a run in a namespace:
+Four kinds of people can start a run in a namespace:
 
 - A sender whose event one of the namespace's sources accepts. [Event ingress](#event-ingress)
   lists what each kind of source checks.
@@ -117,6 +117,8 @@ Three kinds of people can start a run in a namespace:
   namespaces whose NATS and Kafka sources it consumes. With an empty list, the server may
   read EventSources and Secrets in every namespace and consumes no NATS or Kafka source.
   Reading only.
+- A person a Workflow's `spec.allowedStarters` names, through the inbox, and a bridge that
+  may impersonate them. See [who may start a run in the inbox](#who-may-start-a-run-in-the-inbox).
 
 ## The identities a run carries
 
@@ -143,7 +145,7 @@ flowchart LR
 | Invoker ServiceAccount | One per served namespace. The worker mints its token through TokenRequest, for one hour, and reuses it for four fifths of that (`internal/kagent/invoker.go:InvokerTokens.Token`, `mint`). Tests: `TestInvokerTokensRefreshBeforeTheGrantedExpiry`, `TestInvokerTokensShareAMintPerNamespace` | kagent | Becomes the kagent session owner for that namespace when tenancy is on. A session keeps the identity that opened it (`internal/engine/activities.go:Activities.kagent`, test `TestASessionKeepsTheIdentityThatOpenedIt`) |
 | kagent session owner | The caller of the A2A call, so the worker or the invoker | kagent | kagent keys sessions and agent memory by it ([tenancy](tenancy.md)). The person who caused the run is not part of the key |
 | Tool credentials | The `RemoteMCPServer`'s `headersFrom`, `actorJwt` or other settings, which kagent applies | kagent | Reach the MCP server. The worker refuses an agent whose spec, templates, Harness, servers or models set `tokenPassthrough` (`internal/kagent/agents.go:Agent.Forwarding`, test `TestASendIsRefusedWhenTheAgentForwardsItsToken`). The check has windows, listed under [decisions needed](#decisions-needed) |
-| Inbox user | A static token, or an OIDC ID token (`internal/inbox/inbox.go:Inbox.identify`) | The server | Becomes the task's `Responder` and `Groups` (`inbox.go:respond`), and the caller of `/codec/` (`inbox.go:Inbox.Authorize`) |
+| Inbox user | A static token, or an OIDC ID token (`internal/inbox/inbox.go:Inbox.identify`) | The server | Becomes the task's `Responder` and `Groups` (`inbox.go:respond`), the `run.initiator` of a run it starts (`internal/inbox/start.go:Inbox.startRun`), and the caller of `/codec/` (`inbox.go:Inbox.Authorize`) |
 | Authoring agent | A Substrate actor JWT, or a static token in development (`internal/authoring/identity.go:ActorJWT.Verify`, `Tokens.Verify`) | The authoring server, then kagent's identity service | The `kworkflow.dev/authored-by` label (`internal/authoring/bundle.go:stamp`), and the initiator of the approval task (`internal/authoring/approval.go:TriggerApproval`) |
 
 A GitHub login, a Kubernetes username, an OIDC username and a static-token user are
@@ -167,8 +169,9 @@ attribute or a Kubernetes username, outside `event.data`.
 | Direct, Kubernetes token | The TokenReview username, which replaces any `initiator` in the body (`profiles.go:directEvent`). Test: `TestDirectSourceTakesKubernetesIdentities` | Yes | `kubernetes` |
 | NATS JetStream, Kafka | The `initiator` of a structured CloudEvent, or Kafka's `ce_initiator` header (`internal/gateway/jetstream.go:natsEvent`, `kafka.go:kafkaEvent`) | No | Empty |
 | Schedule | Empty (`internal/controller/schedule.go:desiredSchedules`) | Not applicable | Empty |
+| Inbox, `POST /v1/runs/{namespace}/{workflow}` | The inbox user name of the person, or of the person a bridge impersonates (`internal/inbox/start.go:Inbox.startRun`). Test: `TestStartRun` | Yes, as the inbox's word | `inbox` |
 
-The gateway records the system with the run (`internal/gateway/gateway.go:Gateway.target`),
+The gateway or the inbox records the system with the run (`internal/gateway/gateway.go:Gateway.target`),
 and a workflow reads it as `run.initiatorSystem` (`internal/engine/run.go:interpret`). Test:
 `TestAWorkflowReadsWhichSystemVerifiedItsInitiator`. A step whose policy sets
 `excludeInitiator` fails with `InitiatorUnmapped` before its task opens when the inbox can't
@@ -261,9 +264,10 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 ## The inbox
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
-`POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and
-`POST /v1/runs/{namespace}/{id}/messages` each require an identity (`internal/inbox/inbox.go:Inbox.Routes`).
-`GET /v1/runs` takes it from `Inbox.authed`, and the other five from `Inbox.actingFor`. Test:
+`POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
+`POST /v1/runs/{namespace}/{id}/messages` and `POST /v1/runs/{namespace}/{workflow}` each
+require an identity (`internal/inbox/inbox.go:Inbox.Routes`).
+`GET /v1/runs` takes it from `Inbox.authed`, and the other six from `Inbox.actingFor`. Test:
 `TestRoutesRequireAuthExceptThePage`.
 `Inbox.identify` tries three sources in order:
 
@@ -296,8 +300,8 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
    `TestServiceAccountTokensActOnlyForAPerson` (envtest).
 
 A ServiceAccount may only act for a person. It must name one with `Impersonate-User`, on a
-route that honours it, or it gets 403. It can't see tasks, answer, send messages, read runs or
-use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:Inbox.actAs`). An
+route that honours it, or it gets 403. It can't see tasks, answer, send messages, read or
+start runs, or use `/codec/` as itself (`inbox.go:Inbox.person`, `messages.go:Inbox.actAs`). An
 `Impersonate-User` or `Impersonate-Group` that is empty or starts with `system:` also gets
 403, as the inbox refuses such names from OIDC, even when the grant would allow them
 (`messages.go:Inbox.actAs`, test `TestImpersonationRefusesSystemAndEmptyNames`). The same rule
@@ -336,7 +340,8 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   check the task makes name the person, and the response and the decision record the bridge as
   `via`. The audit line logs both. An impersonated person carries no accounts, so a task that
   sets `excludeInitiator` refuses every answer through a bridge, and a bridge can't list it
-  for anyone. Item 2 of [#93](https://github.com/kworkflow-dev/kworkflow/issues/93) tracks
+  for anyone, unless a person started the run through the inbox. Then the inbox user name is
+  enough to tell the initiator apart. Item 2 of [#93](https://github.com/kworkflow-dev/kworkflow/issues/93) tracks
   carrying accounts. A worker from before `via` refuses a response that carries it, so
   [upgrade the workers](operations.md#upgrading) before a bridge answers. Test:
   `TestRespondForAPerson`.
@@ -345,7 +350,8 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
 
 `excludeInitiator` compares the run's initiator with the responder's account in the
 initiator's system (`internal/engine/humantask.go:InitiatorRefusal`). A GitHub login matches
-in any case, and a Kubernetes username must match exactly. It refuses a responder with no
+in any case, and a Kubernetes username must match exactly. In the `inbox` system, the
+responder's inbox user name is their account, and must match exactly. It refuses a responder with no
 account in that system, because the inbox can't tell they didn't cause the run. A task that
 opened before the gateway recorded systems has an initiator with no system. It refuses a
 responder whose username or any account matches the initiator, in any case. Tests:
@@ -373,10 +379,10 @@ run in this order. Test: `TestSendMessage`.
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
    `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
-   impersonated person, and the message records the caller as `via`. Five routes honour
-   the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`
-   and `GET /v1/runs/{namespace}/{id}`. A bridge uses the others to show a person their
-   tasks and runs. `GET /v1/runs` and `/codec/` ignore the headers, so a ServiceAccount
+   impersonated person, and the message records the caller as `via`. Six routes honour
+   the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`,
+   `GET /v1/runs/{namespace}/{id}` and `POST /v1/runs/{namespace}/{workflow}`. A bridge uses
+   the others to show a person their tasks and runs, and to start runs for them. `GET /v1/runs` and `/codec/` ignore the headers, so a ServiceAccount
    gets 403 there with them too. Test: `TestServiceAccountTokensActOnlyForAPerson`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
    time and the text as the run stores them, with JSON's escapes, so a control character
@@ -390,8 +396,9 @@ run in this order. Test: `TestSendMessage`.
    the sender, `via` and the text. `spec.conversation.allowedSenders` lists the starter,
    policies, users and groups. Without it, the run's initiator and the users and groups of
    every policy a step uses may send. `starter` matches only an initiator that a system
-   verified, such as a GitHub delivery or a Kubernetes token. The sender's account in that
-   same system must equal the initiator's name, ignoring case only for GitHub
+   verified, such as a GitHub delivery, a Kubernetes token or the inbox. The sender's account
+   in that same system must equal the initiator's name, ignoring case only for GitHub. In the
+   `inbox` system the account is the sender's inbox user name
    (`internal/engine/humantask.go:verifiedInitiator`). An initiator with no system is a
    name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
    `TestAllowedSendersFollowTheRunsDefinition`.
@@ -465,9 +472,9 @@ impersonation in the inbox. The same tests show it. A rule with `apiGroups: ["*"
 it when its resources and verbs match too. With `resources: ["*"]` and `verbs: ["*"]`, the
 holder can act for anyone. Keep such rules to cluster admins, who can already act as anyone.
 
-An impersonated person has no accounts in other systems, so `starter` never matches them.
-To let a bridge send for the person who started a run, list that person in `users` or in a
-policy.
+An impersonated person has no accounts in other systems, so `starter` matches them only on
+a run started through the inbox, by inbox user name. To let a bridge send for the person
+who caused a run from an event, list that person in `users` or in a policy.
 
 | Threat | Effect | Control |
 |---|---|---|
@@ -479,6 +486,49 @@ policy.
 | A sender floods a run's queue | The agent misses older messages | 4 KiB per message as JSON. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
+
+### Who may start a run in the inbox
+
+`POST /v1/runs/{namespace}/{workflow}` takes `{"input": {...}, "id": "..."}` and starts a
+run of the Workflow (`internal/inbox/start.go:Inbox.startRun`). See
+[starting a run](runtime.md#starting-a-run) for what the run gets. The checks run in this
+order. Test: `TestStartRun`.
+
+1. **The person.** The inbox takes the person from authentication, or from
+   [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
+   ServiceAccount can't start a run as itself.
+2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
+   object and an optional `id`, and nothing else. A missing or `null` `input`, an unknown
+   field, or data after the object gets 400. An `input` over 64 KiB gets 413. The inbox
+   measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
+   bytes.
+3. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
+   applies, gets 404, as does a Workflow that doesn't exist or that the server can't read,
+   and a name that isn't a valid Kubernetes name.
+4. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
+   opt-in per Workflow. The inbox checks this before the approval gate and the compile, so
+   the answer says nothing more about such a Workflow.
+5. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
+   such a Workflow only at a version a person approved, and a start by API has no trigger to
+   carry the approval.
+6. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
+   gets 409.
+7. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
+   of a group it lists, or a user or group of a policy it names. Anyone else gets 403.
+
+The run's initiator is the person's inbox user name, in the system `inbox`, and the run
+records the bridge, if any, as `via` in its start input. The server logs each start with the
+person and `via`. With an `id`, the run ID is a hash of the caller, the person and the `id`,
+so one caller's `id` never names another caller's run. A retry gets 200 and the same ID.
+Without one, every request starts a run and gets 201.
+
+| Threat | Effect | Control |
+|---|---|---|
+| A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
+| An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. Concurrency lanes don't apply to these runs |
+| A starter writes instructions into the input | An agent step may follow them | The input is data, as an event is. Put it in a step's `data`, which is labelled as content. Approval gates and least-privilege tools bound what the agent can do |
+| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
+| A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
 ### Who sees run data
 

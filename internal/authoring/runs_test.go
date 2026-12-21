@@ -150,7 +150,7 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	_, _, msg = statusOf(t, reader, engine.RunID("other", name, "ok"))
 	require.Contains(t, msg, "is not a run of a workflow in "+testNS)
 	_, _, msg = statusOf(t, intruder, ok.ID)
-	require.Contains(t, msg, "isn't a Workflow you authored")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 
 	t.Run("a task listing past the read's deadline fails the call", func(t *testing.T) {
 		approval := ir.Stage{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
@@ -173,13 +173,13 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.Len(t, got.Runs, 1)
 
 	_, _, msg = listRuns(t, intruder, map[string]any{"name": name})
-	require.Contains(t, msg, "isn't a Workflow you authored")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 	unlabelled := &v1alpha1.Workflow{Namespace: testNS, Name: name + "-2", Spec: b.Workflow.Spec}
 	require.NoError(t, admin.Create(t.Context(), unlabelled))
 	_, _, msg = listRuns(t, reader, map[string]any{"name": unlabelled.Name})
-	require.Contains(t, msg, "isn't a Workflow you authored", "a Workflow nobody labelled is no agent's")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read", "a Workflow nobody labelled is no agent's")
 	_, _, msg = listRuns(t, reader, map[string]any{"name": "never-applied"})
-	require.Contains(t, msg, "isn't a Workflow you authored")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 }
 
 // listRuns calls listRuns and returns the runs, the JSON the agent reads, and the error text
@@ -379,7 +379,7 @@ spec:
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byPerson, "", "test over") })
 
-	const refused = "isn't a Workflow you authored or one whose allowedStarters.agents lists you"
+	const refused = "isn't a Workflow whose runs you may read"
 	for _, tt := range []struct {
 		name string
 		cs   *mcp.ClientSession

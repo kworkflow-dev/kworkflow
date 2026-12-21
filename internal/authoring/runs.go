@@ -56,7 +56,7 @@ func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Ti
 	if err == nil || s.starter == nil {
 		return engine.RunID(s.namespace, name, ""), since, err
 	}
-	refused := fmt.Errorf("%q isn't a Workflow you authored or one whose allowedStarters.agents lists you", name)
+	refused := fmt.Errorf("%q isn't a Workflow whose runs you may read", name)
 	var wf v1alpha1.Workflow
 	if getErr := s.starter.Workflows.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, &wf); getErr != nil {
 		if apierrors.IsNotFound(getErr) {

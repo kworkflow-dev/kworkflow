@@ -35,15 +35,19 @@ spec:
         !(request.userInfo.username in {{ $writers }}) ||
         (has(object.metadata.labels) && 'kworkflow.dev/authored-by' in object.metadata.labels)
       message: the authoring server and the worker write only objects labelled with the agent that authored them
-    # A step's leaves are the step itself and the LeafSteps of its parallel branches or its
-    # forEach body. A LeafStep has no parallel or forEach. Each check covers all three.
+    # A step's or a stage's leaves are itself and the LeafSteps of its parallel branches or its
+    # forEach body. A LeafStep has no parallel or forEach. Each check covers all three, in
+    # steps and in stages, as TestDirectMode in internal/authoring checks.
     {{- $agents := $policy.agents | toJson }}
+    {{- $agentOK := printf `(!has(s.agent) || s.agent.agentRef.name in %[1]s) &&
+          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.agent) || l.agent.agentRef.name in %[1]s))) &&
+          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.agent) || l.agent.agentRef.name in %[1]s))` $agents }}
     - expression: >-
         request.kind.kind != 'Workflow' ||
-        object.spec.steps.all(s,
-          (!has(s.agent) || s.agent.agentRef.name in {{ $agents }}) &&
-          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.agent) || l.agent.agentRef.name in {{ $agents }}))) &&
-          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.agent) || l.agent.agentRef.name in {{ $agents }})))
+        ((!has(object.spec.steps) || object.spec.steps.all(s,
+          {{ $agentOK }})) &&
+        (!has(object.spec.stages) || object.spec.stages.map(k, object.spec.stages[k]).all(s,
+          {{ $agentOK }})))
       message: {{ printf "an authored Workflow may use only these agents: %s" (join ", " $policy.agents) | quote }}
     # A policy's notifier is an agent the Workflow starts, too.
     - expression: >-
@@ -65,12 +69,15 @@ spec:
       message: the operator allows no users or groups in an authored Workflow's humanPolicies
       {{- end }}
     {{- $sources := $policy.eventSources | toJson }}
+    {{- $sourceOK := printf `(!has(s.waitEvent) || s.waitEvent.sourceRef.name in %[1]s) &&
+          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in %[1]s))) &&
+          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in %[1]s))` $sources }}
     - expression: >-
         request.kind.kind != 'Workflow' ||
-        object.spec.steps.all(s,
-          (!has(s.waitEvent) || s.waitEvent.sourceRef.name in {{ $sources }}) &&
-          (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in {{ $sources }}))) &&
-          (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in {{ $sources }})))
+        ((!has(object.spec.steps) || object.spec.steps.all(s,
+          {{ $sourceOK }})) &&
+        (!has(object.spec.stages) || object.spec.stages.map(k, object.spec.stages[k]).all(s,
+          {{ $sourceOK }})))
       message: {{ printf "an authored Workflow may wait only on these event sources: %s" (join ", " $policy.eventSources) | quote }}
     - expression: >-
         request.kind.kind != 'WorkflowTrigger' ||

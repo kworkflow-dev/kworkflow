@@ -264,9 +264,9 @@ schema and policy errors appear when Flux applies the merge. The reviewer checks
 
 - Every agent step whose agent needs tool approvals has a `policy`.
 - No human policy's `remind` agent needs tool approvals.
-- Every step, including steps inside `parallel` and `forEach`, and every human policy's
-  `remind` runs only agents in `authoring.policy.agents`.
-- The `waitEvent` steps and the trigger use only event sources in
+- Every step and stage, including steps inside `parallel` and `forEach`, and every human
+  policy's `remind` runs only agents in `authoring.policy.agents`.
+- The trigger, and every `waitEvent` step and stage, use only event sources in
   `authoring.policy.eventSources`.
 - Every human policy names only users and groups in `authoring.policy.assignees`.
 

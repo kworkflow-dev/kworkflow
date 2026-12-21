@@ -280,7 +280,7 @@ func TestDirectMode(t *testing.T) {
 		require.NoError(t, admin.List(ctx, &list, client.InNamespace(testNS)))
 		require.Empty(t, list.Items, "compile writes nothing")
 	})
-	t.Run("the policy checks steps nested in a parallel or a forEach, and wait sources", func(t *testing.T) {
+	t.Run("the policy checks steps and stages nested in a parallel or a forEach, and wait sources", func(t *testing.T) {
 		agent := func(name, agent string) string {
 			return "{name: " + name + ", agent: {agentRef: {name: " + agent + "}, message: hi}}"
 		}
@@ -293,20 +293,32 @@ func TestDirectMode(t *testing.T) {
 		forEach := func(leaf string) string {
 			return "{name: each, forEach: {items: \"${{ [1, 2] }}\", steps: [" + leaf + "]}}"
 		}
-		steps := func(step string) string {
-			return strings.Replace(watch, `    - name: diff
+		const diff = `  steps:
+    - name: diff
       agent:
         agentRef: {name: assistant}
-        message: Read ${{ input.dashboard }} and report the changes.`, "    - "+step, 1)
+        message: Read ${{ input.dashboard }} and report the changes.`
+		steps := func(step string) string {
+			return strings.Replace(watch, diff, "  steps:\n    - "+step, 1)
 		}
-		for name, c := range map[string]struct{ step, refusal string }{
-			"an agent in a forEach":       {forEach(agent("diff", "root-agent")), "may use only these agents"},
-			"an agent in a parallel":      {parallel(agent("a", "assistant"), agent("b", "root-agent")), "may use only these agents"},
-			"a wait on another source":    {wait("w", "payments"), "may wait only on these event sources"},
-			"a nested wait on one":        {forEach(wait("w", "payments")), "may wait only on these event sources"},
-			"allowed agents and a source": {parallel(agent("a", "assistant"), wait("w", "github")), ""},
+		// A stage is a step without its name, keyed by it.
+		stages := func(step string) string {
+			_, body, _ := strings.Cut(step, ", ")
+			return strings.Replace(watch, diff, "  start: s\n  stages:\n    s: {"+strings.TrimSuffix(body, "}")+", maxVisits: 1, next: [{to: end}]}", 1)
+		}
+		for name, c := range map[string]struct{ yaml, refusal string }{
+			"an agent in a forEach":            {steps(forEach(agent("diff", "root-agent"))), "may use only these agents"},
+			"an agent in a parallel":           {steps(parallel(agent("a", "assistant"), agent("b", "root-agent"))), "may use only these agents"},
+			"a wait on another source":         {steps(wait("w", "payments")), "may wait only on these event sources"},
+			"a nested wait on one":             {steps(forEach(wait("w", "payments"))), "may wait only on these event sources"},
+			"allowed agents and a source":      {steps(parallel(agent("a", "assistant"), wait("w", "github"))), ""},
+			"a stage's agent":                  {stages(agent("s", "root-agent")), "may use only these agents"},
+			"an agent in a stage's parallel":   {stages(parallel(agent("a", "assistant"), agent("b", "root-agent"))), "may use only these agents"},
+			"a stage's wait on another source": {stages(wait("s", "payments")), "may wait only on these event sources"},
+			"a wait in a stage's forEach":      {stages(forEach(wait("w", "payments"))), "may wait only on these event sources"},
+			"a stage with allowed ones":        {stages(parallel(agent("a", "assistant"), wait("w", "github"))), ""},
 		} {
-			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": steps(c.step)})
+			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": c.yaml})
 			if c.refusal == "" {
 				require.Empty(t, msg, name)
 				continue

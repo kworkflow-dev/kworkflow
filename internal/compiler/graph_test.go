@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,6 +239,13 @@ func TestCompileGraphErrors(t *testing.T) {
 			r.MaxVisits = 51
 			w.Spec.Stages["review"] = r
 		}, `stage "review": maxVisits is 51, must be from 1 to 50`},
+		{"next over the CRD's maximum", func(w *v1alpha1.Workflow) {
+			c := w.Spec.Stages["ci"]
+			for range maxNext - 1 {
+				c.Next = slices.Insert(c.Next, 0, v1alpha1.Transition{When: "true", To: "review"})
+			}
+			w.Spec.Stages["ci"] = c
+		}, `stage "ci": next has 51 transitions, and a stage may have at most 50`},
 		{"steps and stages", func(w *v1alpha1.Workflow) { w.Spec.Steps = valid().Spec.Steps }, "set exactly one of steps or stages"},
 		{"start without stages", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages, w.Spec.Output = nil, nil
@@ -285,6 +294,41 @@ func TestHistoryBudgetCountsEveryStepOfAStage(t *testing.T) {
 	wf.Spec.Stages["review"] = r
 	if _, err := Compile(wf, 0); err == nil || !strings.Contains(err.Error(), "about 9600 events") {
 		t.Errorf("a parallel of two counts twice: %v", err)
+	}
+}
+
+func chain(n int) *v1alpha1.Workflow {
+	wf := &v1alpha1.Workflow{}
+	wf.Spec.Start, wf.Spec.Stages = "s1", map[string]v1alpha1.Stage{}
+	for i := 1; i <= n; i++ {
+		to := fmt.Sprintf("s%d", i+1)
+		if i == n {
+			to = ir.End
+		}
+		wf.Spec.Stages[fmt.Sprintf("s%d", i)] = v1alpha1.Stage{
+			Agent:     &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "Go on."},
+			MaxVisits: 1,
+			Next:      []v1alpha1.Transition{{To: to}},
+		}
+	}
+	return wf
+}
+
+// TestHistoryBudgetCapsTheStageCount checks that a chain at the cap compiles, and that a
+// chain past it is refused before the graph checks, whose cost grows with the square of the
+// stages (#109).
+func TestHistoryBudgetCapsTheStageCount(t *testing.T) {
+	if _, err := Compile(chain(maxStages), 0); err != nil {
+		t.Fatalf("%d stages of one visit are %d events, at the limit: %v", maxStages, maxStages*eventsPerVisit, err)
+	}
+	long := chain(5000)
+	var err error
+	allocs := testing.AllocsPerRun(1, func() { _, err = Compile(long, 0) })
+	if err == nil || !strings.Contains(err.Error(), "the workflow has 5000 stages, and at most 200 fit in a run's history") {
+		t.Errorf("got %v, want the stage cap", err)
+	}
+	if allocs > 1000 {
+		t.Errorf("refusing 5000 stages took %.0f allocations, want the refusal before the graph checks", allocs)
 	}
 }
 

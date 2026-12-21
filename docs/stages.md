@@ -308,6 +308,10 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
   a stage visit costs 1 event more than the same step in a run of `steps`
   ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
   1,840: 46 step visits at the stages' `maxVisits`.
+- **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
+  transitions in `next`. Each stage adds at least 40 events, so 200 stages at `maxVisits: 1`
+  are the whole 8,000. The API server refuses more, and the compiler refuses more stages
+  before it checks the graph.
 - **forEach stages.** The compiler counts each step of a `forEach` stage 200 times per
   visit, once for each item it may run. One visit of a one-step `forEach` stage is the
   whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with

@@ -314,6 +314,7 @@ type Stage struct {
 	ForEach *ForEachStep `json:"forEach,omitempty"`
 	// Next lists the transitions after the stage, tried in order. The last has no when.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
 	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !has(self[size(self)-1].when)",message="the last transition must leave out when"
 	// +required
 	Next []Transition `json:"next"`
@@ -350,6 +351,7 @@ type WorkflowSpec struct {
 	// Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
 	// runs one stage at a time, then follows the stage's next.
 	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=200
 	// +optional
 	Stages map[string]Stage `json:"stages,omitempty"` //nolint:kubeapilinter // nomaps: stages are keyed by name, as #66 proposes
 	// Output maps result names to expressions.

@@ -17,9 +17,12 @@ import (
 // every stage. eventsPerVisit is the most one forEach item of the release review's three
 // steps costs, and ir.MaxItems is set from it. Counting it per step overcounts.
 // maxGraphEvents is ir.MaxItems such items, under Temporal's 10,240-event warning. Upgrade to continue-as-new when a graph needs more visits.
+// maxStages is the most stages the budget admits, at one visit of one step each.
 const (
 	eventsPerVisit = 40
 	maxGraphEvents = 8000
+	maxStages      = maxGraphEvents / eventsPerVisit
+	maxNext        = 50
 )
 
 // stageName is the CRD's pattern for a step name, which a stage's key must match too.
@@ -129,6 +132,9 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}
 	if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
 		errs = append(errs, fmt.Errorf("maxVisits is %d, must be from 1 to %d", st.MaxVisits, ir.MaxMaxVisits))
+	}
+	if len(st.Next) > maxNext {
+		errs = append(errs, fmt.Errorf("next has %d transitions, and a stage may have at most %d", len(st.Next), maxNext))
 	}
 	for _, s := range inner[name] {
 		seen[s] = true

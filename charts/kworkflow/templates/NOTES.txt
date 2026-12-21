@@ -1,0 +1,19 @@
+{{- if .Values.quickstart.enabled }}
+This is the quickstart, for trying kworkflow, not for production. Temporal keeps its state in
+memory, so when its pod restarts, every run is lost.
+
+1. Read admin's inbox token:
+
+  TOKEN=$(kubectl -n {{ .Release.Namespace }} get secret {{ .Values.server.inboxTokensSecret }} -o jsonpath='{.data.token}' | base64 -d)
+
+2. In a second terminal, forward the inbox:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-server 8080:8080
+
+3. Start a run of the demo. kagent's platform-agent lists the namespaces, then the run waits
+for admin to approve. To skip the agent, send {"input": {"skipAgent": true}} instead.
+
+  curl -sS -H "Authorization: Bearer $TOKEN" -d '{"input": {}}' localhost:8080/v1/runs/{{ .Values.quickstart.namespace }}/quickstart
+
+4. Open http://localhost:8080, enter the token, and approve the task.
+{{- end }}

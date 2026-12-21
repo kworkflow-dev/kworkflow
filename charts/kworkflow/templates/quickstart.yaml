@@ -1,0 +1,91 @@
+{{- if .Values.quickstart.enabled }}
+{{- if .Values.temporal.proxy.enabled }}
+{{- fail "quickstart.enabled can't be used with temporal.proxy.enabled" }}
+{{- end }}
+{{- $namespace := .Values.quickstart.namespace }}
+{{- if and .Values.server.namespaces (not (has $namespace .Values.server.namespaces)) }}
+{{- fail (printf "quickstart.namespace %s must be in server.namespaces, or the inbox can't start the demo" $namespace) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-temporal
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: temporal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "temporal" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kworkflow.selectorLabels" "temporal" | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "kworkflow.podFields" . | nindent 6 }}
+      containers:
+        - name: temporal
+          image: {{ .Values.quickstart.temporalImage }}
+          args: [server, start-dev, --headless, --ip, 0.0.0.0, --namespace, {{ include "kworkflow.temporalNamespace" . | quote }}]
+          ports:
+            - name: grpc
+              containerPort: 7233
+          readinessProbe:
+            tcpSocket: {port: grpc}
+          securityContext:
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-temporal
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "kworkflow.selectorLabels" "temporal" | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 7233
+      targetPort: grpc
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.responseSigning.secret }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+data:
+  key.pem: {{ include "kworkflow.quickstart.signingKey" . | b64enc }}
+---
+{{- $old := lookup "v1" "Secret" .Release.Namespace .Values.server.inboxTokensSecret }}
+{{- $token := dig "data" "token" "" $old | b64dec | default (randAlphaNum 32) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ required "server.inboxTokensSecret is required with quickstart.enabled" .Values.server.inboxTokensSecret }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+data:
+  token: {{ $token | b64enc }}
+  tokens.json: {{ dict $token (dict "user" "admin" "groups" (list "admins")) | toJson | b64enc }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: quickstart
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  {{- (.Files.Get "files/quickstart-workflow.yaml" | fromYaml).spec | toYaml | nindent 2 }}
+{{- end }}

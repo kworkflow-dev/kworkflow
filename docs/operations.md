@@ -37,6 +37,47 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   check with `idleTimeout: 60s`, kagent took an answer sent 150 seconds after the pause on
   the first send and resumed the runtime, and the run finished.
 
+## Quickstart
+
+`quickstart.enabled` is for trying kworkflow on a test cluster, as
+[the README](../README.md#quickstart) shows. It is off by default. With it on, the chart:
+
+- Runs a Temporal dev server, `temporal server start-dev` from `quickstart.temporalImage`,
+  as the Deployment and Service `<release>-temporal`, and points every process at it in place
+  of `temporal.address`. The dev server keeps its state in memory, so when its pod restarts,
+  every run, schedule and open task is lost.
+- Writes a new Ed25519 key to the Secret `responseSigning.secret`, and gives the worker its
+  public key along with any in `responseSigning.publicKeys`.
+- Writes the Secret `server.inboxTokensSecret` with a random token in key `token`, and
+  `tokens.json`, which maps that token to the user `admin` in the group `admins`.
+- Adds the Workflow `quickstart` in `quickstart.namespace`, `kagent` by default, which must
+  be in `server.namespaces`. `admin` may start it through the inbox. It asks kagent's
+  `platform-agent` to list the namespaces, then waits for `admin` to approve. Input
+  `{"skipAgent": true}` skips the agent step.
+
+`helm upgrade` keeps the key and the token, because the chart reads them back from the
+Secrets with `lookup`. `helm template` and a dry run can't read the cluster, so they show a
+new key and token each time. Helm owns both Secrets and writes `tokens.json` again from
+`token` on every upgrade, so an edit to `tokens.json` is lost. Install into a namespace that
+doesn't have Secrets with these names, or Helm refuses to take them over. The chart refuses
+`quickstart.enabled` with `temporal.proxy.enabled`.
+
+When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
+The step retries its first message for up to 15 minutes, whatever its `timeout`, and then
+tries once more to find the task to cancel.
+
+For production, install a new release with `quickstart.enabled` off, and:
+
+- Run a Temporal with durable storage, and set `temporal.address`. Set up TLS as
+  [Temporal TLS](#temporal-tls) describes.
+- Create the response signing key yourself and list its public key, as
+  [Response signing](#response-signing) describes.
+- Sign people in to the inbox with OIDC, `server.oidc`, rather than a static token, or
+  manage the tokens Secret yourself.
+
+Turning `quickstart.enabled` off on an existing release deletes the dev server with every
+run in it, the demo Workflow and both Secrets.
+
 ## Temporal TLS
 
 Every process connects to Temporal in plaintext unless you set one of the values below. An

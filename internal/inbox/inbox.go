@@ -229,7 +229,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tasks", b.actingFor(b.listTasks))
 	mux.HandleFunc("GET /v1/tasks/{id...}", b.actingFor(b.getTask))
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
-	mux.HandleFunc("GET /v1/runs", b.authed(b.listRuns))
+	mux.HandleFunc("GET /v1/runs", b.actingFor(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
@@ -297,17 +297,6 @@ var (
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
 )
-
-// authed passes next the caller.
-func (b *Inbox) authed(next func(http.ResponseWriter, *http.Request, Identity) error) http.HandlerFunc {
-	return httpx.Handler(b.Logger, func(w http.ResponseWriter, r *http.Request) error {
-		id, err := b.person(r)
-		if err != nil {
-			return err
-		}
-		return next(w, r, id)
-	})
-}
 
 // actingFor passes next the person the caller acts for, and via, the caller when that is
 // someone else.
@@ -599,7 +588,7 @@ const maxPrefixes = 50
 // listRuns reads one page of running runs and one page of runs closed in the last day for each
 // group of up to maxPrefixes readable namespaces, however many runs Temporal retains, as
 // TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show.
-func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity) error {
+func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	filters := []string{""}
 	var readable map[string]bool
 	if b.Access != nil {

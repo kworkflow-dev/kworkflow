@@ -1,0 +1,306 @@
+package slackbridge
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
+)
+
+// onQueue starts every workflow on the test's own task queue.
+type onQueue struct {
+	client.Client
+	queue string
+}
+
+func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
+	o.TaskQueue = c.queue
+	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
+}
+
+const bridgeUser = "system:serviceaccount:kw:slack-bridge"
+
+// grant is the bridge's impersonate grant: the people and peoplegroups it names by
+// resourceNames, as the chart renders it. The fake API server answers each
+// SubjectAccessReview from it.
+func grant(people, groups []string) ctrlclient.Client {
+	return fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			attrs := review.Spec.ResourceAttributes
+			names := map[string][]string{"people": people, "peoplegroups": groups}[attrs.Resource]
+			review.Status.Allowed = review.Spec.User == bridgeUser && attrs.Group == "inbox.kworkflow.dev" &&
+				attrs.Verb == "impersonate" && slices.Contains(names, attrs.Name)
+			return nil
+		},
+	}).Build()
+}
+
+// TestBridge runs the bridge against a fake Slack and the real inbox handler on the Temporal
+// dev server. People start runs, reply in their threads and answer their tasks from Slack.
+func TestBridge(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	// The Workflow's name is unique to the test, because Temporal keeps run IDs.
+	name := strings.ToLower(queue)
+	wf := &v1alpha1.Workflow{}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    reviewers: {users: [alice, mallory], groups: [reviewers]}
+  allowedStarters: {policies: [reviewers]}
+  start: review
+  stages:
+    review:
+      approval: {policy: reviewers, title: "Review ${{ input.issue }}?"}
+      next: [{to: ship}]
+    ship:
+      approval: {policy: reviewers, title: "Ship <!channel>?"}
+      next: [{to: end}]
+`), wf))
+	wf.Namespace, wf.Name = "team-a", name
+	ib := &inbox.Inbox{
+		Temporal:      onQueue{tc, queue},
+		Tokens:        inbox.Tokens{"bridge-token": {User: bridgeUser}},
+		Impersonation: inbox.Impersonators{Kube: grant([]string{"alice", "bob", "watcher"}, []string{"reviewers"})},
+		Workflows:     fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(),
+		SigningKey:    inboxkey.Key,
+		Logger:        slog.New(slog.DiscardHandler),
+	}
+	mux := http.NewServeMux()
+	ib.Routes(mux)
+	inboxServer := httptest.NewServer(mux)
+	t.Cleanup(inboxServer.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token\n"), 0o600))
+
+	const team, alice, bob, mallory, eve = "T1", "UALICE", "UBOB", "UMALLORY", "UEVE"
+	config := Config{
+		People: map[string]Person{
+			"slack:T1/UALICE": {User: "alice"},
+			// Mapped, but in no policy of the Workflow.
+			"slack:T1/UBOB": {User: "bob"},
+			// Mapped and in the policy, but the bridge's grant doesn't name her.
+			"slack:T1/UMALLORY": {User: "mallory"},
+		},
+		Channels: []Channel{{Namespace: "team-a", Name: name, Channel: "CREVIEW", Reader: Person{User: "watcher", Groups: []string{"reviewers"}}}},
+	}
+	slackFake := newFakeSlack(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	bridge := New(slack.New("xoxb-test", slack.OptionAPIURL(slackFake.server.URL+"/api/")),
+		&Inbox{URL: inboxServer.URL, TokenFile: tokenFile, HTTP: inboxServer.Client()}, config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
+	go func() { done <- bridge.Run(ctx, slackFake.client()) }()
+	t.Cleanup(func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+	require.Eventually(t, slackFake.connected, testutil.Scale(10*time.Second), 10*time.Millisecond)
+	eventually := func(what string, cond func(c *assert.CollectT)) {
+		t.Helper()
+		require.EventuallyWithT(t, cond, testutil.Scale(30*time.Second), 50*time.Millisecond, what)
+	}
+
+	command := func(user, text string) string {
+		before := len(slackFake.commandReplies())
+		id := slackFake.send("slash_commands", map[string]any{"command": "/kw", "text": text, "team_id": team, "user_id": user,
+			"channel_id": "CREVIEW", "response_url": slackFake.server.URL + "/response", "trigger_id": text + user + time.Now().String()})
+		var reply string
+		eventually("a reply to "+text, func(c *assert.CollectT) {
+			assert.True(c, slackFake.acked(id), "acknowledged")
+			replies := slackFake.commandReplies()
+			if assert.Greater(c, len(replies), before) {
+				reply = replies[before]
+			}
+		})
+		return reply
+	}
+	runID := regexp.MustCompile("`(run/[^`]+)`")
+	start := func(issue string) string {
+		reply := command(alice, "start team-a/"+name+` {"issue": "`+issue+`"}`)
+		m := runID.FindStringSubmatch(reply)
+		require.NotNil(t, m, reply)
+		return m[1]
+	}
+	// thread waits for run's thread and returns its timestamp.
+	thread := func(run string) string {
+		var ts string
+		eventually("a thread for "+run, func(c *assert.CollectT) {
+			parents := slackFake.sent(func(p post) bool { return p.thread == "" && strings.Contains(p.text, run) })
+			if assert.Len(c, parents, 1) {
+				ts = parents[0].ts
+				assert.Equal(c, "CREVIEW", parents[0].channel)
+			}
+		})
+		return ts
+	}
+	inThread := func(ts, method string) []post {
+		return slackFake.sent(func(p post) bool { return p.thread == ts && p.method == method })
+	}
+	texts := func(ts string) []string {
+		var out []string
+		for _, p := range inThread(ts, "chat.postMessage") {
+			out = append(out, p.text)
+		}
+		return out
+	}
+	// task waits for the task titled title in the thread at ts, and returns its buttons.
+	task := func(ts, title string) []*slack.ButtonBlockElement {
+		var buttons []*slack.ButtonBlockElement
+		eventually("task "+title, func(c *assert.CollectT) {
+			for _, p := range inThread(ts, "chat.postMessage") {
+				if p.text == title && len(p.blocks.BlockSet) == 2 {
+					for _, e := range p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet {
+						buttons = append(buttons, e.(*slack.ButtonBlockElement))
+					}
+				}
+			}
+			assert.NotEmpty(c, buttons)
+		})
+		return buttons
+	}
+	click := func(teamID, user, ts string, button *slack.ButtonBlockElement) {
+		id := slackFake.send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": teamID},
+			"user": map[string]string{"id": user}, "container": map[string]string{"channel_id": "CREVIEW", "thread_ts": ts},
+			"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": button.ActionID, "value": button.Value}}})
+		eventually("acknowledged", func(c *assert.CollectT) { assert.True(c, slackFake.acked(id)) })
+	}
+	sentMessages := 0
+	reply := func(teamID, user, ts, text string) string {
+		sentMessages++
+		msgTS := fmt.Sprintf("1700000001.%06d", sentMessages)
+		slackFake.send("events_api", map[string]any{"type": "event_callback", "team_id": teamID, "event": map[string]any{
+			"type": "message", "channel": "CREVIEW", "user": user, "text": text, "ts": msgTS, "thread_ts": ts}})
+		return msgTS
+	}
+	// toldOnly waits for a message in the thread at ts that only user sees, containing want.
+	toldOnly := func(ts, user, want string) {
+		eventually(user+" is told "+want, func(c *assert.CollectT) {
+			told := slackFake.sent(func(p post) bool {
+				return p.method == "chat.postEphemeral" && p.thread == ts && p.user == user && strings.Contains(p.text, want)
+			})
+			assert.Len(c, told, 1)
+		})
+	}
+
+	first, second := start("one"), start("two")
+	require.NotEqual(t, first, second)
+	firstTS, secondTS := thread(first), thread(second)
+
+	for _, ts := range []string{firstTS, secondTS} {
+		eventually("stage review", func(c *assert.CollectT) { assert.Contains(c, texts(ts), "Stage *review*, visit 1.") })
+	}
+	labels := []string{}
+	for _, b := range task(firstTS, "Review one?") {
+		labels = append(labels, b.Text.Text)
+	}
+	require.Equal(t, []string{"Approve", "Reject"}, labels)
+	task(secondTS, "Review two?")
+
+	listed := command(alice, "runs")
+	require.Contains(t, listed, first)
+	require.Contains(t, listed, second)
+	require.Contains(t, command(eve, "runs"), "isn't mapped")
+
+	msgTS := reply(team, alice, firstTS, "please check &lt;the tests&gt;")
+	eventually("a reaction", func(c *assert.CollectT) {
+		reacted := slackFake.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })
+		assert.Len(c, reacted, 1)
+	})
+	require.Equal(t, []engine.Message{{From: "alice", Via: bridgeUser, Text: "please check <the tests>"}}, messages(t, tc, first))
+
+	reply(team, eve, secondTS, "let me in")
+	toldOnly(secondTS, eve, "isn't mapped")
+	// Alice's user ID, but in another workspace.
+	reply("T9", alice, secondTS, "let me in")
+	toldOnly(secondTS, alice, "isn't mapped")
+	require.Empty(t, messages(t, tc, second))
+
+	approve := task(firstTS, "Review one?")[0]
+	click(team, eve, firstTS, approve)
+	toldOnly(firstTS, eve, "isn't mapped")
+	click(team, bob, firstTS, approve)
+	toldOnly(firstTS, bob, "The inbox didn't take your answer")
+	click(team, mallory, firstTS, approve)
+	toldOnly(firstTS, mallory, "not allowed to impersonate mallory")
+	require.NotContains(t, strings.Join(texts(firstTS), "\n"), "approved")
+
+	click(team, alice, firstTS, task(firstTS, "Review one?")[0])
+	eventually("the answer and the next stage", func(c *assert.CollectT) {
+		got := texts(firstTS)
+		assert.Contains(c, got, "<@UALICE> approved.")
+		assert.Contains(c, got, "Stage *ship*, visit 1.")
+	})
+	task(firstTS, "Ship &lt;!channel&gt;?")
+	// The second run still waits on its own review.
+	require.NotContains(t, texts(secondTS), "Stage *ship*, visit 1.")
+
+	click(team, alice, secondTS, task(secondTS, "Review two?")[1])
+	eventually("the end of the run", func(c *assert.CollectT) { assert.Contains(c, texts(secondTS), "Run failed at step *review*.") })
+
+	time.Sleep(10 * bridge.interval)
+	for _, ts := range []string{firstTS, secondTS} {
+		got := texts(ts)
+		seen := map[string]int{}
+		for _, text := range got {
+			seen[text]++
+		}
+		for text, n := range seen {
+			require.Equal(t, 1, n, "%q in %v", text, got)
+		}
+	}
+	require.Len(t, slackFake.sent(func(p post) bool { return p.thread == "" && p.method == "chat.postMessage" }), 2, "one thread per run")
+	require.ElementsMatch(t, []string{"Stage *review*, visit 1.", "Review two?", "<@UALICE> rejected.", "Run failed at step *review*."}, texts(secondTS))
+}
+
+// messages are the messages run accepted, from its history.
+func messages(t *testing.T, tc client.Client, run string) []engine.Message {
+	t.Helper()
+	var out []engine.Message
+	it := tc.GetWorkflowHistory(t.Context(), run, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for it.HasNext() {
+		event, err := it.Next()
+		require.NoError(t, err)
+		input := event.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetAcceptedRequest().GetInput()
+		if input.GetName() != engine.MessageUpdate {
+			continue
+		}
+		var msg engine.Message
+		require.NoError(t, engine.DataConverter().FromPayloads(input.GetArgs(), &msg))
+		out = append(out, msg)
+	}
+	return out
+}

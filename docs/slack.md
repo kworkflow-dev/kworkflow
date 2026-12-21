@@ -1,0 +1,127 @@
+# The Slack bridge
+
+The Slack bridge posts each run to a thread in a Slack channel and lets people act on the run
+from that thread as themselves. It runs as the `kworkflow slack` component, which the chart
+installs when `slack.enabled` is set. It is off by default.
+
+What the bridge does:
+
+- **Threads.** It opens one thread per run in the run's channel. In the thread it posts each
+  stage the run enters, with the visit number, and the run's end. It reads runs by polling
+  the inbox every `slack.pollInterval`, 5 seconds by default. It misses a stage that starts
+  and ends between two reads.
+- **Replies.** A reply in a run's thread goes to the run as a
+  [message](runtime.md#messages-to-a-run) from the person who wrote it. The bridge adds a
+  check mark to a reply the run accepted, and tells the person when the run refuses it.
+- **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
+  for each choice of a question that takes one answer. A click answers the task as the
+  person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
+  inbox. A task that one click can't answer, such as a free-text question or several
+  questions, says to answer it in the inbox.
+- **`/kw runs`** lists the runs the person may read.
+- **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
+  `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
+
+A Slack user acts only through the person the bridge's config maps them to. Anyone else in
+the channel can read the threads, and the bridge tells them, only in the thread they used,
+that they can't act.
+
+## Set it up
+
+You need a Slack workspace where you may install apps, and the kworkflow chart with
+`server.inboxTokenReview.enabled` set.
+
+1. Create the app. In Slack's app settings, choose **Create New App**, then **From a
+   manifest**, pick the workspace, and paste [slack-app-manifest.yaml](slack-app-manifest.yaml).
+2. Install the app to the workspace from **Install App**. Copy the **Bot User OAuth Token**,
+   which starts with `xoxb-`.
+3. Make the app-level token. Under **Basic Information**, in **App-Level Tokens**, generate
+   a token with the `connections:write` scope. It starts with `xapp-`. The manifest can't
+   create this token.
+4. Put both tokens in a Secret in the release namespace:
+
+   ```sh
+   kubectl -n kworkflow create secret generic slack-tokens \
+     --from-literal=botToken=xoxb-... --from-literal=appToken=xapp-...
+   ```
+
+5. Invite the bot to each channel the bridge posts to, with `/invite @kworkflow`. The bot
+   posts only to channels it is a member of.
+6. Set the chart values and upgrade the release:
+
+   ```yaml
+   server:
+     inboxTokenReview:
+       enabled: true
+   slack:
+     enabled: true
+     tokensSecret: slack-tokens
+     people:
+       # slack:<team ID>/<user ID>: the inbox person the Slack user acts as.
+       "slack:T0123ABCD/U0456EFGH": {user: alice@example.com, groups: ["oidc:payments"]}
+     channels:
+       - namespace: payments
+         name: release-review   # a WorkflowTrigger's name, or a Workflow's for /kw start
+         channel: C0789IJKL
+         reader: {user: payments-bot@example.com, groups: ["oidc:payments"]}
+   ```
+
+A user's ID is under **Copy member ID** in their Slack profile. The team ID is in the
+workspace's URL in Slack's web client, `https://app.slack.com/client/T…/…`. A channel's ID
+is at the bottom of its **About** tab.
+
+## How runs find their channel
+
+A run's ID is `run/<namespace>/<name>/<suffix>`. `<name>` is the WorkflowTrigger that started
+the run, or the Workflow for a run that `/kw start` or `POST /v1/runs/{namespace}/{workflow}`
+started. Each item in `slack.channels` takes the runs whose namespace and name match it. An
+item without `name` takes the namespace's runs that no other item names. A run that no item
+matches gets no thread.
+
+The mapping lives in the bridge's config, not in the Workflow, because the inbox shows a
+run's ID and not its Workflow. Reading the Workflow behind a trigger would need the bridge
+to read WorkflowTriggers in every namespace. A channel per trigger also lets one Workflow
+post its scheduled runs and its runs from GitHub to different channels.
+
+## Who the bridge acts as
+
+The bridge signs in to the inbox with a projected token for its ServiceAccount, with the
+audience in `server.inboxTokenReview.audience`. The kubelet rotates the token, and the bridge
+reads it again on every call. A ServiceAccount may act in the inbox only for a person, named
+with `Impersonate-User` and `Impersonate-Group`
+([impersonation](auth.md#who-may-send-a-run-a-message)).
+
+- **Reading runs.** For each channel, the bridge lists and reads runs as the channel's
+  `reader`. So the channel shows the runs in namespaces the reader may read, and only the
+  tasks assigned to the reader or one of the reader's groups. Put the reader in the groups
+  your Workflows' `humanPolicies` assign, or no buttons appear. Everyone in the channel sees
+  what the reader sees.
+- **Acting.** A reply, a click or a `/kw` command runs as the person that `slack.people`
+  maps the Slack user to, with that person's groups. The key includes the workspace, so a
+  Slack Connect user from another workspace is unmapped.
+- **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
+  `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
+  in `slack.people` and the channels' readers. It grants nothing in the cluster. A person who
+  isn't in the grant gets 403 from the inbox, and the bridge tells them so.
+
+An impersonated person has no GitHub or Kubernetes account, so a task that sets
+`excludeInitiator` refuses every answer through the bridge, unless the run was started
+through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
+
+## Limits
+
+- **State.** The bridge keeps each run's thread in memory. When it restarts, it opens a new
+  thread for each running run, and posts the run's current stage and tasks again there. It
+  ignores replies in the old threads. Runs that closed before the restart get no new
+  thread. The chart restarts the bridge when its config changes.
+- **One replica.** Two bridges would each open a thread for every run. The chart runs one,
+  and stops the old pod before it starts a new one.
+- **Socket Mode only.** The bridge's handlers take events, clicks and commands from any
+  transport, and the Socket Mode client acknowledges each one before it hands it over. An
+  HTTP mode that verifies Slack's signing secret could feed the same handlers. It isn't built.
+- **Answered buttons stay.** After a task is answered, its buttons stay in the thread. A
+  second click gets the inbox's answer that the task is already decided.
+- **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
+
+Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the
+real inbox handler on the Temporal dev server.

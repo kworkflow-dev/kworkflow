@@ -1,0 +1,118 @@
+suite: slack
+templates:
+  - templates/slack.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  server.inboxTokenReview.enabled: true
+  slack.tokensSecret: slack-tokens
+  slack.people:
+    slack:T1/U1: {user: alice@example.com, groups: ["oidc:eng"]}
+    slack:T1/U2: {user: bob@example.com}
+  slack.channels:
+    - {namespace: team-a, name: review, channel: C1, reader: {user: watcher@example.com, groups: ["oidc:eng", "oidc:ops"]}}
+tests:
+  - it: renders nothing by default
+    set:
+      slack.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: grants impersonate only on the people and groups the config names
+    set:
+      slack.enabled: true
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [people]
+              verbs: [impersonate]
+              resourceNames: [alice@example.com, bob@example.com, watcher@example.com]
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [peoplegroups]
+              verbs: [impersonate]
+              resourceNames: ["oidc:eng", "oidc:ops"]
+        documentSelector:
+          path: kind
+          value: ClusterRole
+
+  - it: grants no groups when the config names none
+    set:
+      slack.enabled: true
+      slack.people: null
+      slack.channels:
+        - {namespace: team-a, channel: C1, reader: {user: watcher@example.com}}
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [inbox.kworkflow.dev]
+              resources: [people]
+              verbs: [impersonate]
+              resourceNames: [watcher@example.com]
+        documentSelector:
+          path: kind
+          value: ClusterRole
+
+  - it: signs in to the inbox with a projected token for its audience and no API token
+    set:
+      slack.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: inbox-token
+            projected:
+              sources:
+                - serviceAccountToken: {audience: kworkflow-inbox, expirationSeconds: 3600, path: token}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INBOX_URL, value: "http://kw-server:8080"}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [slack]
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: writes the people and channels to the bridge's config
+    set:
+      slack.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"slack:T1/U1": \{\s*"groups": \[\s*"oidc:eng"\s*\],\s*"user": "alice@example.com"'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+
+  - it: refuses to run without ServiceAccount sign-in at the inbox
+    set:
+      slack.enabled: true
+      server.inboxTokenReview.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: needs server.inboxTokenReview.enabled
+
+  - it: refuses to run without channels
+    set:
+      slack.enabled: true
+      slack.channels: []
+    asserts:
+      - failedTemplate:
+          errorPattern: set slack.channels

@@ -2053,16 +2053,18 @@ generates the table from the code. After you change a flag, run
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |
 | `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
-| `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | all | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
-| `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | all | Address the bucket by path, as self-hosted stores such as MinIO need |
-| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | all | Size in bytes from which a payload goes to the bucket. At most 262144 |
+| `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | controller, worker, server, authoring, authoring-gitops | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
+| `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | controller, worker, server, authoring, authoring-gitops | Address the bucket by path, as self-hosted stores such as MinIO need |
+| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | controller, worker, server, authoring, authoring-gitops | Size in bytes from which a payload goes to the bucket. At most 262144 |
 | `--github-api` | `GITHUB_API_URL` | `https://api.github.com/` | authoring-gitops | GitHub REST API base URL |
 | `--github-branch` | `GITHUB_BRANCH` | `main` | authoring-gitops | Branch the pull requests target |
 | `--github-dir` | `GITHUB_DIR` |  | authoring-gitops | Directory in the repository that holds one file per watch, and tools/ under it one per tool |
 | `--github-repo` | `GITHUB_REPO` |  | authoring-gitops | Repository the pull requests go to, as owner/name |
 | `--github-token-file` | `GITHUB_TOKEN_FILE` |  | authoring-gitops | File holding the GitHub token, read on every request |
+| `--inbox-token` | `INBOX_TOKEN_FILE` |  | slack | File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call |
 | `--inbox-token-audience` | `INBOX_TOKEN_AUDIENCE` |  | server | Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token |
 | `--inbox-tokens` | `INBOX_TOKENS_FILE` |  | server | JSON file mapping inbox tokens to identities |
+| `--inbox-url` | `INBOX_URL` |  | slack | Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080 |
 | `--inbox-url` | `INBOX_URL` |  | worker | Inbox link for notifications |
 | `--invoker-service-account` | `INVOKER_SERVICE_ACCOUNT` |  | worker | ServiceAccount in each run's namespace to call kagent as, through the TokenRequest API. Empty calls every namespace's agents as the worker |
 | `--kagent-grpc` | `KAGENT_GRPC_ADDR` | `kagent-controller.kagent.svc:8083` | authoring, authoring-gitops | kagent gRPC address that resolves an actor JWT to its Agent |
@@ -2087,18 +2089,22 @@ generates the table from the code. After you change a flag, run
 | `--oidc-issuer` | `OIDC_ISSUER` |  | server | OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens |
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
-| `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | all | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--poll-interval` | `POLL_INTERVAL` | `5s` | slack | How often the bridge reads each channel's runs from the inbox |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
+| `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp- |
+| `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
+| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people and runs to channels |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |
-| `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | all | Temporal frontend address |
-| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | all | Temporal namespace |
-| `--temporal-tls` | `TEMPORAL_TLS` | `false` | all | Connect to Temporal over TLS, trusting the system roots. Any other --temporal-tls-* flag, or TEMPORAL_API_KEY, turns TLS on as well |
-| `--temporal-tls-ca-path` | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | all | PEM file of the CA that signed Temporal's certificate, trusted in place of the system roots |
-| `--temporal-tls-cert-path` | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | all | PEM client certificate for mutual TLS. It and the key are read again at each new connection, so a rotated pair takes effect without a restart |
-| `--temporal-tls-key-path` | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | all | PEM private key of --temporal-tls-cert-path |
-| `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | all | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
+| `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | controller, worker, server, authoring, authoring-gitops | Temporal frontend address |
+| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | controller, worker, server, authoring, authoring-gitops | Temporal namespace |
+| `--temporal-tls` | `TEMPORAL_TLS` | `false` | controller, worker, server, authoring, authoring-gitops | Connect to Temporal over TLS, trusting the system roots. Any other --temporal-tls-* flag, or TEMPORAL_API_KEY, turns TLS on as well |
+| `--temporal-tls-ca-path` | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM file of the CA that signed Temporal's certificate, trusted in place of the system roots |
+| `--temporal-tls-cert-path` | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM client certificate for mutual TLS. It and the key are read again at each new connection, so a rotated pair takes effect without a restart |
+| `--temporal-tls-key-path` | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM private key of --temporal-tls-cert-path |
+| `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | controller, worker, server, authoring, authoring-gitops | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
 | `--tenancy` | `TENANCY` | `false` | server | Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get |
 | `--tool-hosts` | `TOOL_HOSTS` |  | authoring, authoring-gitops | Comma-separated hosts an authored RemoteMCPServer may reach |
 <!-- flags:end -->

@@ -16,8 +16,6 @@ cites [tenancy](tenancy.md), which describes kagent v1.0.1 and v1.1.0.
 
 Out of scope, because the code doesn't exist:
 
-- The Slack bridge. Its design is [Slack identity](slack-identity.md). Nothing in `internal/` or `cmd/` talks to
-  Slack, apart from the notification webhook, which can point at a Slack-compatible URL.
 - Per-person delegation of tool credentials.
 - Tool steps. A step is
   `agent`, `approval` or `waitEvent` (`api/v1alpha1/types.go:LeafStep`).
@@ -29,6 +27,8 @@ Other pages own the details that this page links to:
 - [Agent-authored workflows](agent-authored-workflows.md) covers the authoring modes and
   their gates.
 - [GitHub access](github-access.md) covers webhook delivery and the GitOps GitHub token.
+- [The Slack bridge](slack.md) covers who the bridge reads runs as and acts for, and the
+  grant the chart gives it.
 - [Operations](operations.md#agent-forwards-token) covers what to do when the worker refuses
   an agent that would forward its token.
 
@@ -270,7 +270,7 @@ The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
 `POST /v1/runs/{namespace}/{id}/messages` and `POST /v1/runs/{namespace}/{workflow}` each
 require an identity (`internal/inbox/inbox.go:Inbox.Routes`).
-`GET /v1/runs` takes it from `Inbox.authed`, and the other six from `Inbox.actingFor`. Test:
+Each takes it from `Inbox.actingFor`. Test:
 `TestRoutesRequireAuthExceptThePage`.
 `Inbox.identify` tries three sources in order:
 
@@ -382,11 +382,12 @@ run in this order. Test: `TestSendMessage`.
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
    `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
-   impersonated person, and the message records the caller as `via`. Six routes honour
+   impersonated person, and the message records the caller as `via`. Seven routes honour
    the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`,
-   `GET /v1/runs/{namespace}/{id}` and `POST /v1/runs/{namespace}/{workflow}`. A bridge uses
-   the others to show a person their tasks and runs, and to start runs for them. `GET /v1/runs` and `/codec/` ignore the headers, so a ServiceAccount
-   gets 403 there with them too. Test: `TestServiceAccountTokensActOnlyForAPerson`.
+   `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and `POST /v1/runs/{namespace}/{workflow}`.
+   A bridge uses the others to show a person their tasks and runs, and to start runs for
+   them. `/codec/` ignores the headers, so a ServiceAccount gets 403 there with them too.
+   Tests: `TestServiceAccountTokensActOnlyForAPerson`, `TestListRunsAsAnImpersonatedPerson`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
    time and the text as the run stores them, with JSON's escapes, so a control character
    counts six bytes.
@@ -587,7 +588,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | Where | What it shows | Who |
 |---|---|---|
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
-| `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |

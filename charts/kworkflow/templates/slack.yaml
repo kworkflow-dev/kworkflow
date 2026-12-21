@@ -1,0 +1,153 @@
+{{- if .Values.slack.enabled }}
+{{- $slack := .Values.slack }}
+{{- if not .Values.server.inboxTokenReview.enabled }}
+{{- fail "slack.enabled needs server.inboxTokenReview.enabled: the bridge signs in to the inbox with its ServiceAccount token" }}
+{{- end }}
+{{- if not $slack.tokensSecret }}
+{{- fail "set slack.tokensSecret to the Secret with the Slack app's botToken and appToken" }}
+{{- end }}
+{{- if not $slack.channels }}
+{{- fail "set slack.channels: the bridge posts runs only to the channels it names" }}
+{{- end }}
+{{- $users := list }}
+{{- $groups := list }}
+{{- range $key, $person := $slack.people }}
+{{- $users = append $users $person.user }}
+{{- $groups = concat $groups ($person.groups | default list) }}
+{{- end }}
+{{- range $slack.channels }}
+{{- $users = append $users .reader.user }}
+{{- $groups = concat $groups (.reader.groups | default list) }}
+{{- end }}
+{{- $users = $users | compact | uniq | sortAlpha }}
+{{- $groups = $groups | compact | uniq | sortAlpha }}
+{{- if not $users }}
+{{- fail "slack.channels each need reader.user" }}
+{{- end }}
+{{- $config := dict "people" ($slack.people | default dict) "channels" $slack.channels | toPrettyJson }}
+{{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-slack
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+data:
+  config.json: |
+    {{- $config | nindent 4 }}
+---
+# The bridge may act in the inbox only for the people and groups its config names. The
+# inbox asks for impersonate on these resources, which no API serves, so the grant gives
+# nothing in the cluster. An empty resourceNames would grant every name, so a rule with no
+# names is left out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-slack-impersonator
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [people]
+    verbs: [impersonate]
+    resourceNames: {{ toJson $users }}
+  {{- if $groups }}
+  - apiGroups: [inbox.kworkflow.dev]
+    resources: [peoplegroups]
+    verbs: [impersonate]
+    resourceNames: {{ toJson $groups }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-slack-impersonator
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-slack-impersonator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-slack
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-slack
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: slack
+spec:
+  # Two bridges would each open a thread for every run, so the old pod stops first.
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "slack" | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kworkflow.selectorLabels" "slack" | nindent 8 }}
+      annotations:
+        # The bridge reads its config at start.
+        checksum/config: {{ $config | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-slack
+      automountServiceAccountToken: false
+      {{- include "kworkflow.podFields" . | nindent 6 }}
+      containers:
+        - name: slack
+          {{- include "kworkflow.container" (dict "root" $ "name" "slack") | nindent 10 }}
+          env:
+            {{- with .Values.otlpEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: INBOX_URL
+              value: http://{{ .Release.Name }}-server:8080
+            - name: INBOX_TOKEN_FILE
+              value: /var/run/secrets/inbox/token
+            - name: SLACK_CONFIG_FILE
+              value: /etc/slack-bridge/config.json
+            - name: SLACK_BOT_TOKEN_FILE
+              value: /etc/slack-tokens/botToken
+            - name: SLACK_APP_TOKEN_FILE
+              value: /etc/slack-tokens/appToken
+            - name: POLL_INTERVAL
+              value: {{ $slack.pollInterval | quote }}
+          ports:
+            - name: metrics
+              containerPort: 9090
+          volumeMounts:
+            - name: inbox-token
+              mountPath: /var/run/secrets/inbox
+              readOnly: true
+            - name: config
+              mountPath: /etc/slack-bridge
+              readOnly: true
+            - name: slack-tokens
+              mountPath: /etc/slack-tokens
+              readOnly: true
+      volumes:
+        - name: inbox-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.server.inboxTokenReview.audience }}
+                  expirationSeconds: 3600
+                  path: token
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-slack
+        - name: slack-tokens
+          secret:
+            secretName: {{ $slack.tokensSecret }}
+{{- end }}

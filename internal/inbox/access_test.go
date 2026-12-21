@@ -78,6 +78,34 @@ func TestListRunsShowsOnlyReadableNamespaces(t *testing.T) {
 	require.Len(t, f.queries, 4, "a user who may read no namespace costs no list call")
 }
 
+// A bridge lists the runs of the namespaces the person it names may read.
+func TestListRunsAsAnImpersonatedPerson(t *testing.T) {
+	f := &fakeTemporal{executions: []*workflowpb.WorkflowExecutionInfo{execution("run/team-a/t/1"), execution("run/team-b/t/2")}}
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal:      f,
+		Tokens:        Tokens{"bridge-token": {User: "system:serviceaccount:kw:slack-bridge"}},
+		Access:        readableBy{"alice": {"team-a"}},
+		Impersonation: impersonates{"system:serviceaccount:kw:slack-bridge": {"user:alice"}},
+		Logger:        slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+	list := func(as string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/runs", nil)
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set("Impersonate-User", as)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	w := list("alice")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got struct{ Runs []struct{ ID string } }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Len(t, got.Runs, 1)
+	require.Equal(t, "run/team-a/t/1", got.Runs[0].ID)
+	require.Equal(t, http.StatusForbidden, list("bob").Code, "a person the bridge may not impersonate")
+}
+
 // A user who may read many namespaces still sees their runs when other namespaces' runs
 // would fill a page, and each query names at most maxPrefixes namespaces.
 func TestListRunsPastPrefixLimit(t *testing.T) {
@@ -345,7 +373,7 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 	}{
 		{"the ServiceAccount as itself", true, "/v1/tasks", valid, "", http.StatusForbidden},
 		{"a person only the kworkflow.dev rule covers", true, "/v1/tasks", valid, "bob@example.com", http.StatusForbidden},
-		{"the runs list, which ignores the headers", true, "/v1/runs", valid, "alice@example.com", http.StatusForbidden},
+		{"the runs list as the ServiceAccount itself", true, "/v1/runs", valid, "", http.StatusForbidden},
 		{"a token for another audience", true, "/v1/tasks", token("kworkflow"), "alice@example.com", http.StatusUnauthorized},
 		{"a token that isn't one", true, "/v1/tasks", "garbage", "alice@example.com", http.StatusUnauthorized},
 		{"a token whose signature doesn't verify", true, "/v1/tasks", tampered, "alice@example.com", http.StatusUnauthorized},

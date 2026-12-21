@@ -10,7 +10,7 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 | Kind | Declares |
 |---|---|
-| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval` or `waitEvent` step, or a `parallel` or `forEach` step that holds steps of those three kinds. |
+| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval` or `waitEvent` step, or a `parallel` or `forEach` step that holds steps of those three kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says who may start a run without an event, and `conversation` who may send a run messages. |
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -19,7 +19,9 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 ## Procedure
 
-1. Choose how runs start. For a cron or one time, put a `schedule` source on the trigger. Otherwise
+1. Choose how runs start. When a person or an agent starts each run on request, set the
+   workflow's `allowedStarters` (see rule 3 under [Rules](#rules)) and skip the trigger.
+   For a cron or one time, put a `schedule` source on the trigger. Otherwise
    use an `EventSource`: `webhook` for an HTTP sender that signs its body or for Prometheus
    Alertmanager (profile `alertmanager`), `direct` for a
    caller that sends a bearer token and a CloudEvent, `nats` for a JetStream stream, and
@@ -28,9 +30,10 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    [references/events.md](references/events.md#direct)). Reuse an existing `EventSource`
    when one already receives the events.
 2. Write the `Workflow`. Name each step, give each human wait a policy, and map the
-   result to `output`.
-3. Write the `WorkflowTrigger`. Give it the workflow's name, filter to the events that
-   matter, and map event fields to `input`.
+   result to `output`. When the run must go back to an earlier step, write stages (see
+   [Loops](#loops)).
+3. Write the `WorkflowTrigger`, unless runs start only on request. Give it the workflow's
+   name, filter to the events that matter, and map event fields to `input`.
 4. Validate. With the authoring tools bound, call `compileWorkflow`. Otherwise run
    `kubectl apply --dry-run=server -f <file>`, apply, and check that the `Compiled`
    column of `kubectl get workflows,workflowtriggers` is `True`. When it is `False`,

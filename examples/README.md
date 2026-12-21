@@ -14,7 +14,7 @@ lists.
 | [`order-approval`](order-approval/) | JetStream or Kafka message | none | An approval with no agent, with redelivery and a dead-letter subject or topic |
 | [`home-assistant-approvals`](home-assistant-approvals/) | Any human task | none | A Home Assistant package that sends tasks to the companion app and answers approvals from its buttons through the inbox |
 | [`release-review`](release-review/) | A CloudEvent on a `direct` source | GitHub's hosted server, from `pr-review` | A `forEach` over a release's pull requests: a review, an approval and a CI wait per item, five at a time, then notes from every result |
-| [`review-loop`](review-loop/) | GitHub webhook | none, bring your own `coder` and `reviewer` agents | Stages that send an issue's fix back to the coder after a failed CI run, a review that asks for changes or a rejection, with the coder continuing its conversation and a cap of five rounds |
+| [`review-loop`](review-loop/) | GitHub webhook, or a maintainer through the inbox API | none, bring your own `coder` and `reviewer` agents | Stages that send an issue's fix back to the coder after a failed CI run, a review that asks for changes or a rejection, with the coder continuing its conversation and a cap of five rounds |
 | [`agentevals-regression`](agentevals-regression/) | Cron schedule | kagent's built-in tool server, read tools only | An agent step scored in agentevals against a golden EvalSet. The [scorer](https://github.com/kworkflow-dev/agentevals-scorer) sends the verdict to a `direct` source with its ServiceAccount token, and a `waitEvent` alerts on-call unless it passed |
 | [`agent-authoring`](agent-authoring/) | A person's request to an agent | The kworkflow authoring server | An agent that writes a `Workflow` and `WorkflowTrigger`, which go live after an inbox approval or a merged pull request |
 | [`web-research`](web-research/) | A CloudEvent on a `direct` source | Microsoft's Playwright MCP in the cluster, driving a browserless Chromium, behind agentgateway | An agent that browses the public web and replies with a summary and citations as JSON. agentgateway limits its tools and URLs, NetworkPolicies keep the browser off the cluster's network, and runs go one at a time |
@@ -44,7 +44,9 @@ binds to a server with `tools`, which lists the tool names it may call. A bindin
 `requireApproval: true` pauses before each call to its tools. The engine relays that pause
 to the inbox as a `tool_approval` task for the step's `policy`, with the tool name and
 arguments. A `Workflow` step names the agent and the message. An `EventSource` or a
-`schedule` on the `WorkflowTrigger` starts the run.
+`schedule` on the `WorkflowTrigger` starts the run. A person or an agent that the
+Workflow's `allowedStarters` names can also start one without a trigger, as
+[starting a run](../docs/runtime.md#starting-a-run) describes.
 
 Apply the files in the order each README lists. The kworkflow objects can go in any order,
 because the controller recompiles a trigger when its workflow appears.

@@ -106,6 +106,17 @@ func TestAdmissionWithNoAssignees(t *testing.T) {
 	require.ErrorContains(t, kube.Create(t.Context(), wf, client.DryRunAll), "the operator allows no users or groups in an authored Workflow's humanPolicies")
 	wf, _ = authored(t, "names-nobody", nil)
 	require.NoError(t, kube.Create(t.Context(), wf, client.DryRunAll))
+
+	wf, _ = authored(t, "alice-sends", nil)
+	wf.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{Users: []string{"alice"}}}
+	require.ErrorContains(t, kube.Create(t.Context(), wf, client.DryRunAll), "the operator allows no users or groups in an authored Workflow's conversation.allowedSenders")
+	wf, _ = authored(t, "alice-starts", nil)
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+	require.ErrorContains(t, kube.Create(t.Context(), wf, client.DryRunAll), "the operator allows no users or groups in an authored Workflow's allowedStarters")
+	wf, _ = authored(t, "starter-sends-agent-starts", nil)
+	wf.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{Starter: true}}
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Agents: []string{"assistant"}}
+	require.NoError(t, kube.Create(t.Context(), wf, client.DryRunAll))
 }
 
 // The worker settles approvals under the authoring server's rules, and its Role lets it

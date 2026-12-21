@@ -1007,6 +1007,13 @@ to `kworkflow.dev/`. Deleting the old CRDs deletes the objects left under them, 
 WorkflowTrigger with a schedule waits on its `kworkflows.dev/schedules` finalizer until you
 remove it.
 
+**Retries in the stage history budget.** The compiler now counts 40 history events for
+each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
+40 for each visit. A graph that compiled before may now fail with `the stages may add about
+N events to a run's history`. A `forEach` stage whose agent step sets `retry.maxAttempts`
+of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events
+each, 16,000 events in all. Lower `retry.maxAttempts` or `maxVisits` until the graph compiles.
+
 **Upgrading to `EventDispatch_v2`.** The server starts each event's dispatch as
 `EventDispatch_v2`, which an older worker doesn't have. The chart upgrades the server and
 the worker together, in no set order. An event that a new server accepts while only older

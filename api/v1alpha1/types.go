@@ -179,7 +179,6 @@ type WaitEventStep struct {
 // RetryPolicy retries a failed agent step in a new session.
 type RetryPolicy struct {
 	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=200
 	// +optional
 	MaxAttempts int `json:"maxAttempts,omitempty"`
 }

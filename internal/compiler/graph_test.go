@@ -397,17 +397,23 @@ func TestHistoryBudgetCountsEveryAgentAttempt(t *testing.T) {
 	if _, err := Compile(stage(4), 0); err == nil || !strings.Contains(err.Error(), "about 10000 events") {
 		t.Errorf("an agent step counts once per attempt, and an approval once: %v", err)
 	}
-	once := &v1alpha1.Workflow{}
-	once.Spec.Start, once.Spec.Stages = "try", map[string]v1alpha1.Stage{"try": {
-		LeafBody:  v1alpha1.LeafBody{Agent: agent, Retry: &v1alpha1.RetryPolicy{MaxAttempts: maxAttempts}},
-		MaxVisits: 1,
-		Next:      []v1alpha1.Transition{{To: ir.End}},
-	}}
-	if _, err := Compile(once, 0); err != nil {
-		t.Errorf("one visit of %d attempts is %d events, at the limit: %v", maxAttempts, maxAttempts*eventsPerVisit, err)
+	once := func(attempts int) *v1alpha1.Workflow {
+		wf := &v1alpha1.Workflow{}
+		wf.Spec.Start, wf.Spec.Stages = "try", map[string]v1alpha1.Stage{"try": {
+			LeafBody:  v1alpha1.LeafBody{Agent: agent, Retry: &v1alpha1.RetryPolicy{MaxAttempts: attempts}},
+			MaxVisits: 1,
+			Next:      []v1alpha1.Transition{{To: ir.End}},
+		}}
+		return wf
 	}
-	if _, err := Compile(stage(201), 0); err == nil || !strings.Contains(err.Error(), "about 404000 events") {
-		t.Errorf("maxAttempts over the CRD's maximum: %v", err)
+	if _, err := Compile(once(200), 0); err != nil {
+		t.Errorf("one visit of 200 attempts is 8000 events, at the limit: %v", err)
+	}
+	if _, err := Compile(once(201), 0); err == nil || !strings.Contains(err.Error(), "about 8040 events") {
+		t.Errorf("one visit of 201 attempts is 8040 events: %v", err)
+	}
+	if _, err := Compile(once(math.MaxInt), 0); err == nil || !strings.Contains(err.Error(), "lower maxVisits or retry.maxAttempts") {
+		t.Errorf("the largest maxAttempts must not overflow the budget: %v", err)
 	}
 }
 

@@ -17,14 +17,12 @@ import (
 // every stage. eventsPerVisit is the most one forEach item of the release review's three
 // steps costs, and ir.MaxItems is set from it. Counting it per step overcounts.
 // maxGraphEvents is ir.MaxItems such items, under Temporal's 10,240-event warning. Upgrade to continue-as-new when a graph needs more visits.
-// maxStages is the most stages the budget admits, at one visit of one step each, and
-// maxAttempts the most attempts of one agent step.
+// maxStages is the most stages the budget admits, at one visit of one step each.
 const (
 	eventsPerVisit = 40
 	maxGraphEvents = 8000
 	maxStages      = maxGraphEvents / eventsPerVisit
 	maxNext        = 50
-	maxAttempts    = maxGraphEvents / eventsPerVisit
 )
 
 // stageName is the CRD's pattern for a step name, which a stage's key must match too.
@@ -119,7 +117,7 @@ func budget(stages map[string]v1alpha1.Stage) error {
 		for _, leaf := range step.Leaves() {
 			attempts := 1
 			if leaf.Agent != nil && leaf.Retry != nil {
-				// min keeps a huge maxAttempts from overflowing the sum, and any value past 200 fails anyway.
+				// min keeps a huge maxAttempts from overflowing the sum, and any value past 200 fails the budget anyway.
 				attempts = min(max(leaf.Retry.MaxAttempts, 1), maxGraphEvents)
 			}
 			perVisit += attempts

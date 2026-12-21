@@ -391,7 +391,6 @@ spec:
                                   in a new session.
                                 properties:
                                   maxAttempts:
-                                    maximum: 200
                                     minimum: 1
                                     type: integer
                                 type: object
@@ -602,7 +601,6 @@ spec:
                                         step in a new session.
                                       properties:
                                         maxAttempts:
-                                          maximum: 200
                                           minimum: 1
                                           type: integer
                                       type: object
@@ -692,7 +690,6 @@ spec:
                         session.
                       properties:
                         maxAttempts:
-                          maximum: 200
                           minimum: 1
                           type: integer
                       type: object
@@ -963,7 +960,6 @@ spec:
                                   in a new session.
                                 properties:
                                   maxAttempts:
-                                    maximum: 200
                                     minimum: 1
                                     type: integer
                                 type: object
@@ -1144,7 +1140,6 @@ spec:
                                         step in a new session.
                                       properties:
                                         maxAttempts:
-                                          maximum: 200
                                           minimum: 1
                                           type: integer
                                       type: object
@@ -1234,7 +1229,6 @@ spec:
                         session.
                       properties:
                         maxAttempts:
-                          maximum: 200
                           minimum: 1
                           type: integer
                       type: object

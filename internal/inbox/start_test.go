@@ -18,6 +18,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -84,6 +87,8 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-a", name+"-broken", allowed+broken),
 		startable(t, "team-a", name+"-gated", allowed, v1alpha1.ApprovalGatedAnnotation),
 		startable(t, "team-b", name, allowed),
+		startable(t, "team-a", name+"-agents", "  allowedStarters: {users: [alice], agents: [alice]}\n"),
+		startable(t, "team-a", name+"-only-agents", "  allowedStarters: {agents: [alice]}\n"),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		// client-go refuses a name with a / before it sends the request.
 		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
@@ -95,7 +100,7 @@ func TestStartRun(t *testing.T) {
 	}).Build()
 	const bridge = "kworkflow:slack-bridge"
 	mux := http.NewServeMux()
-	(&Inbox{
+	ib := &Inbox{
 		Temporal:      onQueue{tc, queue},
 		Workflows:     kube,
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "bridge-token": {User: bridge}},
@@ -103,7 +108,8 @@ func TestStartRun(t *testing.T) {
 		Impersonation: impersonates{bridge: {"user:alice", "user:eve"}},
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
-	}).Routes(mux)
+	}
+	ib.Routes(mux)
 
 	start := func(path, token, body string, impersonate string) (int, string) {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -133,7 +139,8 @@ func TestStartRun(t *testing.T) {
 
 	code, id := start(path, "alice-token", `{"id": "k1", "input": {"issue": 7}}`, "")
 	require.Equal(t, http.StatusCreated, code, id)
-	require.True(t, strings.HasPrefix(id, engine.RunID("team-a", name, "api")), id)
+	// A retry that spans an upgrade gets the same run only while these IDs don't change.
+	require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short("alice\x00alice\x00k1")), id)
 	in := started(id)
 	require.Equal(t, map[string]any{"issue": float64(7)}, in.Input)
 	require.Equal(t, [3]string{"alice", engine.SystemInbox, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
@@ -156,9 +163,101 @@ func TestStartRun(t *testing.T) {
 	t.Run("a bridge starts a run as a person, who is its verified initiator", func(t *testing.T) {
 		code, viaBridge := start(path, "bridge-token", `{"id": "k1", "input": {"issue": 9}}`, "alice")
 		require.Equal(t, http.StatusCreated, code, viaBridge)
-		require.NotEqual(t, id, viaBridge, "the id is scoped to the caller")
+		require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short(bridge+"\x00alice\x00k1")), viaBridge, "the id is scoped to the caller")
 		in := started(viaBridge)
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("an agent never matches a person of its name", func(t *testing.T) {
+		// As the authoring server builds it, with no namespace check, which reads people.
+		ib := *ib
+		ib.Access = nil
+		_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name, map[string]any{}, "k1")
+		require.Equal(t, errStartRefused, err, "allowedStarters names alice only as a person")
+		code, byPerson := start(path+"-agents", "alice-token", `{"id": "k1", "input": {}}`, "")
+		require.Equal(t, http.StatusCreated, code, byPerson)
+		byAgent, created, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name+"-agents", map[string]any{}, "k1")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byAgent, "", "test over") })
+		require.True(t, created)
+		require.NotEqual(t, byPerson, byAgent, "the same id from a person and an agent of one name names two runs")
+		in := started(byAgent)
+		require.Equal(t, [3]string{"alice", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("an agent's id starts a new run once the workflow is created again", func(t *testing.T) {
+		ib := *ib
+		ib.Access = nil
+		start := func(uid string) (string, bool) {
+			wf := startable(t, "team-a", name+"-recreated", "  allowedStarters: {agents: [factory]}\n")
+			wf.UID = types.UID(uid)
+			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
+			id, created, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "k1")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+			return id, created
+		}
+		first, created := start("uid-1")
+		require.True(t, created)
+		again, created := start("uid-1")
+		require.False(t, created)
+		require.Equal(t, first, again)
+		recreated, created := start("uid-2")
+		require.True(t, created, "the first run belongs to the deleted Workflow, which the agent can't read")
+		require.NotEqual(t, first, recreated)
+	})
+
+	t.Run("an agent learns nothing of a workflow that doesn't name it", func(t *testing.T) {
+		ib := *ib
+		ib.Access = nil
+		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "%2Fstatus"} {
+			_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", workflow, map[string]any{}, "")
+			require.Equal(t, errStartRefused, err, workflow)
+		}
+	})
+
+	t.Run("an agent may not start a workflow whose policy excludes the initiator", func(t *testing.T) {
+		const steps = `
+spec:
+  allowedStarters: {agents: [factory]}
+  humanPolicies:
+    maintainers: {users: [alice], separationOfDuties: excludeInitiator}
+`
+		const agent = "agent: {agentRef: {name: coder}, message: Work., policy: maintainers}"
+		ib := *ib
+		ib.Access = nil
+		for spec, body := range map[string]string{
+			"an agent step's policy": steps + "  steps:\n  - name: work\n    " + agent + "\n",
+			"inside parallel": steps + `  steps:
+  - name: both
+    parallel:
+      branches:
+      - steps: [{name: a, ` + agent + `}]
+      - steps: [{name: b, agent: {agentRef: {name: coder}, message: Work.}}]
+`,
+			"inside forEach": steps + `  steps:
+  - name: each
+    forEach:
+      items: "${{ [1, 2] }}"
+      steps: [{name: one, approval: {policy: maintainers, title: "Item ${{ item }}?"}}]
+`,
+			"in a stage": steps + `  start: ship
+  stages:
+    ship:
+      approval: {policy: maintainers, title: Ship}
+      next: [{to: end}]
+`,
+		} {
+			wf := &v1alpha1.Workflow{}
+			require.NoError(t, yaml.Unmarshal([]byte(body), wf), spec)
+			wf.Namespace, wf.Name = "team-a", name+"-separated"
+			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
+			_, _, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "")
+			var se *httpx.StatusError
+			require.ErrorAs(t, err, &se, spec)
+			require.Equal(t, http.StatusConflict, se.Status, spec)
+			require.Contains(t, err.Error(), "excludeInitiator", spec)
+		}
 	})
 
 	t.Run("without an id, each start is a new run", func(t *testing.T) {
@@ -177,6 +276,7 @@ func TestStartRun(t *testing.T) {
 	}{
 		{"a reader the workflow doesn't list", path, "eve-token", empty, "", http.StatusForbidden, ""},
 		{"a bridge for a person the workflow doesn't list", path, "bridge-token", empty, "eve", http.StatusForbidden, ""},
+		{"a person named only in agents", path + "-only-agents", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters", path + "-closed", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that doesn't compile", path + "-closed-broken", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that an agent applied", path + "-closed-gated", "alice-token", empty, "", http.StatusForbidden, ""},

@@ -394,7 +394,7 @@ jobs:
           # Each test builds the binary inside its own time limit, so build it once first.
           go build -o /dev/null ./cmd/kworkflow
           go test -tags e2e ./test/e2e -race -count=1 -timeout 10m \
-            -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestTwoTenantsAreIsolated'
+            -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestAnAgentStartsAndMessagesARun|TestTwoTenantsAreIsolated'
       # Each cleanup runs only if the step that made what it deletes ran, so an early failure
       # stays the job's only error.
       - name: Delete the kind cluster

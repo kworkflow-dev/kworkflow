@@ -18,11 +18,13 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
@@ -148,7 +150,7 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	_, _, msg = statusOf(t, reader, engine.RunID("other", name, "ok"))
 	require.Contains(t, msg, "is not a run of a workflow in "+testNS)
 	_, _, msg = statusOf(t, intruder, ok.ID)
-	require.Contains(t, msg, "was not authored by you")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 
 	t.Run("a task listing past the read's deadline fails the call", func(t *testing.T) {
 		approval := ir.Stage{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
@@ -171,13 +173,13 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.Len(t, got.Runs, 1)
 
 	_, _, msg = listRuns(t, intruder, map[string]any{"name": name})
-	require.Contains(t, msg, "was not authored by you")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 	unlabelled := &v1alpha1.Workflow{Namespace: testNS, Name: name + "-2", Spec: b.Workflow.Spec}
 	require.NoError(t, admin.Create(t.Context(), unlabelled))
 	_, _, msg = listRuns(t, reader, map[string]any{"name": unlabelled.Name})
-	require.Contains(t, msg, "was not authored by you", "a Workflow nobody labelled is no agent's")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read", "a Workflow nobody labelled is no agent's")
 	_, _, msg = listRuns(t, reader, map[string]any{"name": "never-applied"})
-	require.Contains(t, msg, "nothing named")
+	require.Contains(t, msg, "isn't a Workflow whose runs you may read")
 }
 
 // listRuns calls listRuns and returns the runs, the JSON the agent reads, and the error text
@@ -236,4 +238,187 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 		}
 	}
 	return s.Client.ListWorkflow(ctx, r)
+}
+
+// onQueue starts every workflow on the test's own task queue.
+type onQueue struct {
+	temporalclient.Client
+	queue string
+}
+
+func (c onQueue) ExecuteWorkflow(ctx context.Context, o temporalclient.StartWorkflowOptions, wf any, args ...any) (temporalclient.WorkflowRun, error) {
+	o.TaskQueue = c.queue
+	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
+}
+
+// testRunTools starts, follows and messages runs through a direct-mode server whose Temporal
+// client is real, as the agent factory that allowedStarters.agents names. It skips without
+// a server at TEMPORAL_ADDRESS.
+func testRunTools(t *testing.T, admin, kube client.Client) {
+	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	web := httptest.NewServer(authoring.NewDirect(kube, onQueue{tc, queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
+		Handler(authoring.Tokens{"factory-token": "factory", "helper-token": "helper"}.Verify))
+	t.Cleanup(web.Close)
+	factory, helper := connect(t, web.URL, "factory-token"), connect(t, web.URL, "helper-token")
+
+	// Unique, because the Temporal server outlives the test.
+	name := fmt.Sprintf("start-%d", time.Now().UnixNano())
+	workflow := func(suffix, starters string, annotations map[string]string) {
+		wf := &v1alpha1.Workflow{}
+		require.NoError(t, sigsyaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    maintainers: {users: [alice]}
+  start: ship
+  stages:
+    ship:
+      approval: {policy: maintainers, title: "Ship ${{ input.issue }}?"}
+      next: [{to: end}]
+`+starters), wf))
+		wf.Namespace, wf.Name, wf.Annotations = testNS, name+suffix, annotations
+		require.NoError(t, admin.Create(t.Context(), wf))
+	}
+	// Runs of another Workflow, started before this one exists. One has the inbox's ID prefix,
+	// one a trigger's event ID and one a trigger's schedule ID.
+	other := engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: "other", Digest: "sha256:test", Start: "s",
+		Stages: []ir.Stage{{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}}}}
+	byEarlierHolder, byEvent, bySchedule := engine.RunID(testNS, name, inbox.RunIDPrefix+"earlier"), engine.EventRunID(testNS, name, "source", "event"), engine.RunID(testNS, name, "sched1")
+	for _, id := range []string{byEarlierHolder, byEvent, bySchedule} {
+		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, other)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+	}
+	time.Sleep(1100 * time.Millisecond) // creationTimestamp has whole seconds
+	workflow("", "  allowedStarters: {agents: [factory]}\n", nil)
+	workflow("-people", "  allowedStarters: {users: [factory], groups: [factory]}\n", nil)
+	workflow("-closed", "", nil)
+	workflow("-gated", "  allowedStarters: {agents: [factory]}\n", map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"})
+	workflow("-separated", "  allowedStarters: {agents: [factory]}\n", nil)
+	var separated v1alpha1.Workflow
+	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name + "-separated"}, &separated))
+	policy := separated.Spec.HumanPolicies["maintainers"]
+	policy.SeparationOfDuties = v1alpha1.SeparationExcludeInitiator
+	separated.Spec.HumanPolicies["maintainers"] = policy
+	require.NoError(t, admin.Update(t.Context(), &separated))
+
+	start := func(cs *mcp.ClientSession, args map[string]any) (string, string) {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "startRun", Arguments: args})
+		require.NoError(t, err)
+		if res.IsError {
+			return "", res.Content[0].(*mcp.TextContent).Text
+		}
+		var out authoring.StartedRun
+		data, _ := json.Marshal(res.StructuredContent)
+		require.NoError(t, json.Unmarshal(data, &out))
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), out.ID, "", "test over") })
+		return out.ID, ""
+	}
+	send := func(cs *mcp.ClientSession, args map[string]any) (string, string) {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "sendToRun", Arguments: args})
+		require.NoError(t, err)
+		if res.IsError {
+			return "", res.Content[0].(*mcp.TextContent).Text
+		}
+		var out authoring.SentMessage
+		data, _ := json.Marshal(res.StructuredContent)
+		require.NoError(t, json.Unmarshal(data, &out))
+		return out.ID, ""
+	}
+
+	id, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 7}, "id": "k1"})
+	require.Empty(t, msg)
+	require.True(t, strings.HasPrefix(id, engine.RunID(testNS, name, "api")), id)
+	iter := tc.GetWorkflowHistory(t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	event, err := iter.Next()
+	require.NoError(t, err)
+	var in engine.RunInput
+	require.NoError(t, engine.DataConverter().FromPayloads(event.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in))
+	require.Equal(t, [3]string{"factory", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	require.Equal(t, map[string]any{"issue": float64(7)}, in.Input)
+
+	again, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 8}, "id": "k1"})
+	require.Empty(t, msg)
+	require.Equal(t, id, again, "a retry with the same id returns the same run")
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		v, _, msg := statusOf(t, factory, id)
+		assert.Empty(c, msg)
+		if assert.Len(c, v.Tasks, 1) {
+			assert.Equal(c, "ship", v.Tasks[0].Step)
+		}
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		got, _, msg := listRuns(t, factory, map[string]any{"name": name})
+		assert.Empty(c, msg)
+		assert.Len(c, got.Runs, 1)
+	}, 10*time.Second, 200*time.Millisecond)
+
+	sent, msg := send(factory, map[string]any{"run": id, "text": "use the staging cluster", "id": "m1"})
+	require.Empty(t, msg)
+	resent, msg := send(factory, map[string]any{"run": id, "text": "use the staging cluster", "id": "m1"})
+	require.Empty(t, msg)
+	require.Equal(t, sent, resent, "a retry with the same id sends nothing new")
+
+	// A run a person started, which only its starter and the approval's users may message.
+	byPerson := engine.RunID(testNS, name, inbox.RunIDPrefix+"person")
+	var wf v1alpha1.Workflow
+	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &wf))
+	personDef, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	_, err = tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: byPerson, TaskQueue: queue}, engine.RunWorkflowName,
+		engine.RunInput{Definition: *personDef, Input: map[string]any{"issue": 1}, Initiator: "factory", InitiatorSystem: engine.SystemInbox})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byPerson, "", "test over") })
+
+	const refused = "isn't a Workflow whose runs you may read"
+	for _, tt := range []struct {
+		name string
+		cs   *mcp.ClientSession
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"an agent allowedStarters doesn't name", helper, "startRun", map[string]any{"name": name, "input": map[string]any{}}, "not allowed to start"},
+		{"a workflow that names the agent only as a person", factory, "startRun", map[string]any{"name": name + "-people", "input": map[string]any{}}, "not allowed to start"},
+		{"a workflow without allowedStarters", factory, "startRun", map[string]any{"name": name + "-closed", "input": map[string]any{}}, "not allowed to start"},
+		{"a workflow an agent applied", factory, "startRun", map[string]any{"name": name + "-gated", "input": map[string]any{}}, "only an approved trigger starts it"},
+		{"a workflow whose policy excludes the initiator", factory, "startRun", map[string]any{"name": name + "-separated", "input": map[string]any{}}, "excludeInitiator"},
+		{"a workflow that doesn't exist", factory, "startRun", map[string]any{"name": name + "-none", "input": map[string]any{}}, "not allowed to start"},
+		{"a workflow an agent applied that doesn't name the agent", helper, "startRun", map[string]any{"name": name + "-gated", "input": map[string]any{}}, "not allowed to start"},
+		{"no input", factory, "startRun", map[string]any{"name": name}, "input"},
+		{"input over 64 KiB", factory, "startRun", map[string]any{"name": name, "input": map[string]any{"x": strings.Repeat("<", inbox.MaxStartInput/5)}}, "as stored JSON"},
+		{"another agent's run", helper, "sendToRun", map[string]any{"run": id, "text": "hi"}, refused},
+		{"a run of a workflow that doesn't exist", helper, "sendToRun", map[string]any{"run": engine.RunID(testNS, name+"-none", "api1"), "text": "hi"}, refused},
+		{"a message to a run a trigger's event started", factory, "sendToRun", map[string]any{"run": byEvent, "text": "hi"}, "no run " + byEvent},
+		{"a message to a run from before the workflow", factory, "sendToRun", map[string]any{"run": byEarlierHolder, "text": "hi"}, "no such run"},
+		{"a message to a run that doesn't exist", factory, "sendToRun", map[string]any{"run": engine.RunID(testNS, name, "api-none"), "text": "hi"}, "no such run"},
+		{"a run a person of the agent's name started", factory, "sendToRun", map[string]any{"run": byPerson, "text": "hi"}, "factory may not send"},
+		{"a run in another namespace", factory, "sendToRun", map[string]any{"run": engine.RunID("other", name, "x"), "text": "hi"}, "is not a run of a workflow in " + testNS},
+		{"a message over 4 KiB", factory, "sendToRun", map[string]any{"run": id, "text": strings.Repeat("x", engine.MaxMessageSize)}, "over 4 KiB"},
+		{"runs of a workflow that names another agent", helper, "runStatus", map[string]any{"id": id}, refused},
+		{"runs of a workflow that doesn't exist", helper, "runStatus", map[string]any{"id": engine.RunID(testNS, name+"-none", "api1")}, refused},
+		{"runs of a workflow that names the agent only as a person", factory, "listRuns", map[string]any{"name": name + "-people"}, refused},
+		{"runs of a workflow an agent applied", factory, "listRuns", map[string]any{"name": name + "-gated"}, refused},
+		{"a run of a workflow an agent applied", factory, "runStatus", map[string]any{"id": engine.RunID(testNS, name+"-gated", "api1")}, refused},
+		{"a message to a run of a workflow an agent applied", factory, "sendToRun", map[string]any{"run": engine.RunID(testNS, name+"-gated", "api1"), "text": "hi"}, refused},
+		{"a run a trigger's event started", factory, "runStatus", map[string]any{"id": byEvent}, "no run " + byEvent},
+		{"a run a trigger's schedule started", factory, "runStatus", map[string]any{"id": bySchedule}, "no run " + bySchedule},
+		{"a run from before the workflow", factory, "runStatus", map[string]any{"id": byEarlierHolder}, "no run " + byEarlierHolder},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := tt.cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tt.tool, Arguments: tt.args})
+			require.NoError(t, err)
+			require.True(t, res.IsError, "%s succeeded", tt.tool)
+			require.Contains(t, res.Content[0].(*mcp.TextContent).Text, tt.want)
+		})
+	}
 }

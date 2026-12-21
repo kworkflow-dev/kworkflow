@@ -41,7 +41,8 @@ type Definition struct {
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
-	// Starters says who may start a run through the inbox. Nil means nobody.
+	// Starters says who may start a run through the inbox or the startRun tool. Nil means
+	// nobody.
 	Starters *Senders `json:",omitempty"`
 }
 
@@ -50,6 +51,8 @@ type Senders struct {
 	Starter bool     `json:",omitempty"`
 	Users   []string `json:",omitempty"`
 	Groups  []string `json:",omitempty"`
+	// Agents may start a run through the startRun tool. Only Starters sets it.
+	Agents []string `json:",omitempty"`
 }
 
 // AllSteps returns the steps, then each stage's step.

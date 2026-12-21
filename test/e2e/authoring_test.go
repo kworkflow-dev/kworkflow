@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -306,6 +307,27 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // listMine it returns the first item.
 func (c authoringClient) Call(tool string, args map[string]any) (authoring.Receipt, string) {
 	c.t.Helper()
+	data, msg := c.Raw(tool, args)
+	if msg != "" {
+		return authoring.Receipt{}, msg
+	}
+	if tool == "listMine" {
+		var mine authoring.Mine
+		if err := json.Unmarshal(data, &mine); err != nil || len(mine.Items)+len(mine.Tools) == 0 {
+			return authoring.Receipt{}, "listMine returned nothing"
+		}
+		return slices.Concat(mine.Items, mine.Tools)[0], ""
+	}
+	var r authoring.Receipt
+	if err := json.Unmarshal(data, &r); err != nil {
+		c.t.Fatal(err)
+	}
+	return r, ""
+}
+
+// Raw runs one tool and returns its result as JSON, or the error text the agent would read.
+func (c authoringClient) Raw(tool string, args map[string]any) ([]byte, string) {
+	c.t.Helper()
 	ctx := c.t.Context()
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "e2e"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:   c.endpoint,
@@ -323,19 +345,76 @@ func (c authoringClient) Call(tool string, args map[string]any) (authoring.Recei
 		c.t.Fatal(err)
 	}
 	if res.IsError {
-		return authoring.Receipt{}, res.Content[0].(*mcp.TextContent).Text
+		return nil, res.Content[0].(*mcp.TextContent).Text
 	}
 	data, _ := json.Marshal(res.StructuredContent)
-	if tool == "listMine" {
-		var mine authoring.Mine
-		if err := json.Unmarshal(data, &mine); err != nil || len(mine.Items)+len(mine.Tools) == 0 {
-			return authoring.Receipt{}, "listMine returned nothing"
-		}
-		return slices.Concat(mine.Items, mine.Tools)[0], ""
+	return data, ""
+}
+
+// TestAnAgentStartsAndMessagesARun drives the run tools on the authoring binary: the
+// assistant starts a run of a Workflow that lists it in allowedStarters.agents, follows it to
+// alice's approval, sends it a message, and reads it complete once alice approves in the
+// inbox.
+func TestAnAgentStartsAndMessagesARun(t *testing.T) {
+	kube, kubeconfig := disposableCluster(t)
+	tc := dial(t)
+	p := startPlatform(t, kubeconfig)
+	// Unique, because Temporal keeps run IDs across test runs.
+	name := fmt.Sprintf("agent-start-%d", time.Now().Unix())
+	var wf v1alpha1.Workflow
+	if err := yaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    maintainers: {users: [alice]}
+  allowedStarters: {agents: [assistant]}
+  start: ship
+  stages:
+    ship:
+      approval: {policy: maintainers, title: "Ship ${{ input.issue }}?"}
+      next: [{to: end}]
+`), &wf); err != nil {
+		t.Fatal(err)
 	}
-	var r authoring.Receipt
-	if err := json.Unmarshal(data, &r); err != nil {
-		c.t.Fatal(err)
+	wf.Namespace, wf.Name = testNS, name
+	if err := kube.Create(t.Context(), &wf); err != nil {
+		t.Fatal(err)
 	}
-	return r, ""
+	t.Cleanup(func() { _ = kube.Delete(context.Background(), &wf) })
+
+	agent := authoringClient{t: t, endpoint: p.authoringURL, token: assistantToken}
+	data, msg := agent.Raw("startRun", map[string]any{"name": name, "input": map[string]any{"issue": 7}, "id": "e2e"})
+	if msg != "" {
+		t.Fatalf("startRun: %s", msg)
+	}
+	var started authoring.StartedRun
+	if err := json.Unmarshal(data, &started); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), started.ID, "", "test cleanup") })
+	if again, _ := agent.Raw("startRun", map[string]any{"name": name, "input": map[string]any{"issue": 8}, "id": "e2e"}); !strings.Contains(string(again), started.ID) {
+		t.Fatalf("a retry should return run %s, got %s", started.ID, again)
+	}
+
+	waitFor(t, time.Minute, "runStatus to show the approval", func() bool {
+		data, msg := agent.Raw("runStatus", map[string]any{"id": started.ID})
+		var v authoring.RunDetail
+		return msg == "" && json.Unmarshal(data, &v) == nil && len(v.Tasks) == 1 && v.Tasks[0].Step == "ship"
+	})
+	if _, msg := agent.Raw("sendToRun", map[string]any{"run": started.ID, "text": "Ship to staging first.", "id": "m1"}); msg != "" {
+		t.Fatalf("sendToRun: %s", msg)
+	}
+
+	alice := inboxClient{t: t, base: p.baseURL, token: aliceToken}
+	task := alice.WaitFor(engine.KindApproval, name)
+	if task.Title != "Ship 7?" {
+		t.Fatalf("the run should read the agent's input, got title %q", task.Title)
+	}
+	if status, body := alice.Respond(task.ID, map[string]any{"approved": true}); status != http.StatusOK {
+		t.Fatalf("approve: %d %s", status, body)
+	}
+	waitFor(t, time.Minute, "runStatus to show the run completed", func() bool {
+		data, msg := agent.Raw("runStatus", map[string]any{"id": started.ID})
+		var v authoring.RunDetail
+		return msg == "" && json.Unmarshal(data, &v) == nil && v.Status == "completed"
+	})
 }

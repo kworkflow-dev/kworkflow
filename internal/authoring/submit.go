@@ -108,12 +108,14 @@ type mode interface {
 	DeleteTool(ctx context.Context, agent, name string) (Receipt, error)
 }
 
-// Approvals is the part of the Temporal client the direct submitter uses.
+// Approvals is the part of the Temporal client the direct submitter and the run tools use.
 type Approvals interface {
 	engine.RunClient
 	ApprovalReader
 	ExecuteWorkflow(ctx context.Context, options temporalclient.StartWorkflowOptions, workflow any, args ...any) (temporalclient.WorkflowRun, error)
 	TerminateWorkflow(ctx context.Context, workflowID, runID, reason string, details ...any) error
+	UpdateWorkflow(ctx context.Context, options temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error)
+	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 }
 
 // AutoApprove lands a workflow change live with no approval. The admission policy's lists of

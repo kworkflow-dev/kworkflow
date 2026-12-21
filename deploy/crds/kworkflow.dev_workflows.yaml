@@ -51,10 +51,19 @@ spec:
             properties:
               allowedStarters:
                 description: |-
-                  AllowedStarters says who may start a run through the inbox, with POST
-                  /v1/runs/{namespace}/{workflow}. When it is unset, nobody may. Such a run has no
-                  event, so with this set, expressions may read event only in a waitEvent's filter.
+                  AllowedStarters says who may start a run. People start one through the inbox, with
+                  POST /v1/runs/{namespace}/{workflow}, and agents through the authoring server's
+                  startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,
+                  expressions may read event only in a waitEvent's filter.
                 properties:
+                  agents:
+                    description: |-
+                      Agents in the Workflow's namespace that may start a run with the authoring server's
+                      startRun tool.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   groups:
                     description: Groups whose members may start a run.
                     items:

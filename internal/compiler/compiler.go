@@ -60,7 +60,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	if s := wf.Spec.AllowedStarters; s != nil {
 		var err error
-		def.Starters, err = lowerPeople("allowedStarters", &ir.Senders{Users: s.Users, Groups: s.Groups}, s.Policies, policies)
+		def.Starters, err = lowerPeople("allowedStarters", &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents}, s.Policies, policies)
 		errs = append(errs, err)
 	}
 	// A step may read only the steps before it, so a misspelled or later step name
@@ -332,10 +332,10 @@ func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Sende
 
 // lowerPeople adds the users and groups of each named policy to people, the field at path.
 func lowerPeople(path string, people *ir.Senders, names []string, policies map[string]ir.Policy) (*ir.Senders, error) {
-	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 {
+	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 && len(people.Agents) == 0 {
 		return nil, fmt.Errorf("%s: name at least one person, or leave it out", path)
 	}
-	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups)}
+	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups), Agents: slices.Clone(people.Agents)}
 	var errs []error
 	for _, name := range names {
 		pol, ok := policies[name]

@@ -199,6 +199,13 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 		{"a starter through the inbox, by user name", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "alice"}, true},
 		{"someone else on a run started through the inbox", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "bob", Accounts: map[string]string{engine.SystemInbox: "alice"}}, false},
 		{"a starter through the inbox, in another case", only(ir.Senders{Starter: true}), "alice", engine.SystemInbox, engine.Sender{User: "Alice"}, false},
+		{"the agent that started the run", byDefault, "factory", engine.SystemAgent, engine.Sender{Agent: "factory"}, true},
+		{"another agent", byDefault, "factory", engine.SystemAgent, engine.Sender{Agent: "helper"}, false},
+		{"the starting agent when the list leaves the starter out", only(ir.Senders{Users: []string{"carol"}}), "factory", engine.SystemAgent, engine.Sender{Agent: "factory"}, false},
+		{"an agent named as a person who started the run", byDefault, "factory", engine.SystemInbox, engine.Sender{Agent: "factory"}, false},
+		{"an agent named in the list's users", only(ir.Senders{Users: []string{"factory"}}), "", "", engine.Sender{Agent: "factory"}, false},
+		{"a person named as the agent that started the run", byDefault, "factory", engine.SystemAgent, engine.Sender{User: "factory"}, false},
+		{"a person with the agent's name as an agent account", byDefault, "factory", engine.SystemAgent, engine.Sender{User: "bob", Accounts: map[string]string{engine.SystemAgent: "factory"}}, false},
 		{"a verified starter when the list leaves them out", only(ir.Senders{Users: []string{"carol"}}), "dave", engine.SystemKubernetes, engine.Sender{User: "x", Accounts: map[string]string{engine.SystemKubernetes: "dave"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -119,6 +119,8 @@ Four kinds of people can start a run in a namespace:
   Reading only.
 - A person a Workflow's `spec.allowedStarters` names, through the inbox, and a bridge that
   may impersonate them. See [who may start a run in the inbox](#who-may-start-a-run-in-the-inbox).
+- An agent that `spec.allowedStarters.agents` names, through the authoring server's
+  `startRun` tool. See [the run tools](#who-may-start-and-message-a-run-through-the-run-tools).
 
 ## The identities a run carries
 
@@ -366,7 +368,7 @@ authoring server's `--approvers`, which never sets `excludeInitiator`
 ### Who may send a run a message
 
 `POST /v1/runs/{namespace}/{id}/messages` takes `{"text": "...", "id": "..."}` and queues the
-text for the run's next agent step (`internal/inbox/messages.go:Inbox.sendMessage`). See
+text for the run's next agent step (`internal/inbox/messages.go:Inbox.SendMessage`). See
 [messages to a run](runtime.md#messages-to-a-run) for what the agent receives. The checks
 run in this order. Test: `TestSendMessage`.
 
@@ -490,7 +492,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 ### Who may start a run in the inbox
 
 `POST /v1/runs/{namespace}/{workflow}` takes `{"input": {...}, "id": "..."}` and starts a
-run of the Workflow (`internal/inbox/start.go:Inbox.startRun`). See
+run of the Workflow (`internal/inbox/start.go:Inbox.StartRun`). See
 [starting a run](runtime.md#starting-a-run) for what the run gets. The checks run in this
 order. Test: `TestStartRun`.
 
@@ -530,6 +532,54 @@ Without one, every request starts a run and gets 201.
 | An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
 | A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
+### Who may start and message a run through the run tools
+
+A direct-mode authoring server offers an agent `startRun` and `sendToRun`. They run the
+inbox's code (`Inbox.StartRun`, `Inbox.SendMessage`) with the agent as the caller, in the
+server's namespace. The agent is the one its actor JWT or static token names, and no tool
+takes a person's name. A GitOps-mode server has no Kubernetes client and offers neither.
+Test: `TestDirectMode` (envtest), its run tools subtest.
+
+- **Start.** The checks are those of [the inbox](#who-may-start-a-run-in-the-inbox), with
+  two changes. There is no namespace read. The agent must be in `allowedStarters.agents`, and
+  this check runs with step 4, before the approval gate and the compile. A Workflow that
+  doesn't exist gets the same 403 as one that doesn't name the agent, so the agent learns
+  nothing about either. A person's name in `users` never lets an agent start a run, and an
+  agent's name in `agents` never lets a person. Last, it refuses a Workflow with a task policy
+  that sets `excludeInitiator`, with 409. A run an agent starts can't name the person who
+  asked the agent, so `excludeInitiator` couldn't keep that person from answering. The run's
+  initiator is the agent's name in the system `agent`, with no `via`. An `id` scopes to the
+  agent, so a person and an agent of the same name never share a run. It also scopes to the
+  Workflow's UID. If the Workflow is deleted and created again, the same `id` starts a new
+  run, because the agent can't read runs from before the Workflow was created. Test:
+  `TestStartRun`.
+- **Message.** First the server refuses a run that `runStatus` wouldn't read. A run of a
+  Workflow outside the agent's scope gets the refusal `runStatus` gives, and a run that
+  started before the Workflow was created gets the answer for a run that doesn't exist. Then
+  the run decides, as for a person. It lets an agent send only when the agent
+  started the run and the run's senders include `starter`, which they do unless
+  `conversation.allowedSenders` leaves it out. `users` and `groups` there never match an
+  agent. The run's 4 KiB and 200-message limits apply, and an `id` makes a retry send nothing
+  new.
+- **No answers.** No tool answers a human task. A person answers in the inbox. No person has
+  an account in the system `agent`, so a task that excludes the initiator refuses everyone on
+  a run an agent started. The start check keeps such a task out of these runs.
+- **Reads.** `listRuns` and `runStatus` let an agent that `allowedStarters.agents` names read
+  only the runs the inbox and `startRun` start, whose IDs start with
+  `run/<namespace>/<workflow>/api`, and only those that started after the Workflow was
+  created. A trigger with the Workflow's name may run another Workflow, and the agent can't
+  read those runs. A Workflow that doesn't exist gets the same refusal as one that doesn't
+  name the agent.
+
+Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
+`TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`.
+
+| Threat | Effect | Control |
+|---|---|---|
+| A prompt makes an agent start runs | Each run uses a worker, agent calls and Temporal history | Only Workflows whose `allowedStarters.agents` names the agent, and none an agent applied. An operator removes the agent from the list |
+| The person who asked the agent approves the run | A four-eyes approval has one pair of eyes | `startRun` refuses a Workflow whose task policy sets `excludeInitiator` |
+| An agent names another agent in a Workflow it applies | The other agent could start its unapproved version, or read its runs | `startRun` refuses an approval-gated Workflow, and `listRuns` and `runStatus` ignore `agents` on one |
+
 ### Who sees run data
 
 | Where | What it shows | Who |
@@ -539,7 +589,7 @@ Without one, every request starts a run and gets 201.
 | `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
-| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. Test: `TestDirectMode` (envtest) |
+| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs the inbox and `startRun` start, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
 | `/codec/` | Any payload, decrypted (`internal/encryption/encryption.go:Handler`, test `TestHandler`) | The users and groups in `server.codecAccess`, for every tenant |
 | Temporal | Everything. Failure messages, search attributes and workflow IDs stay plain text with encryption on (`internal/engine/visibility.go:humanTaskVisibility`, test `TestHumanTasksCarrySearchAttributes`) | Any client the frontend accepts, which without [Temporal TLS](operations.md#temporal-tls) is anyone who reaches it ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)) |
 

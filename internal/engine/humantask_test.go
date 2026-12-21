@@ -177,6 +177,8 @@ func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
 		{"the initiator of a run started through the inbox, by inbox user name", "alice", engine.SystemInbox, engine.Response{Responder: "alice"}, refused},
 		{"the initiator of a run started through the inbox, answering through a bridge", "alice", engine.SystemInbox, engine.Response{Responder: "alice", Via: "bridge"}, refused},
 		{"another person on a run started through the inbox, with no accounts", "alice", engine.SystemInbox, engine.Response{Responder: "bob", Via: "bridge"}, ""},
+		{"a person named as the agent that started the run", "bob", engine.SystemAgent, engine.Response{Responder: "bob"}, "knows no agent account for bob"},
+		{"a person with the agent's name as an agent account", "factory", engine.SystemAgent, engine.Response{Responder: "bob", Accounts: map[string]string{engine.SystemAgent: "factory"}}, "knows no agent account for bob"},
 		{"a task from before systems, by username", "bob", "", engine.Response{Responder: "Bob"}, refused},
 		{"a task from before systems, by any account", "octocat", "", engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "x", "github": "OctoCat"}}, refused},
 		{"a task from before systems, someone else", "octocat", "", engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},

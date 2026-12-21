@@ -304,8 +304,10 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
 - **History events.** Temporal warns at 10,240 events in a run's history. The compiler
   rejects a graph whose stages could add more than 8,000. It counts 40 events for each
-  step of a stage on each visit, up to the stage's `maxVisits`. Measured on a dev server,
-  a stage visit costs 1 event more than the same step in a run of `steps`
+  step of a stage on each visit, up to the stage's `maxVisits`. An agent step counts 40
+  for each attempt its `retry.maxAttempts` allows, because each attempt is a new child
+  workflow in the run's history. Measured on a dev server, a stage visit costs 1 event more
+  than the same step in a run of `steps`
   ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
   1,840: 46 step visits at the stages' `maxVisits`.
 - **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
@@ -372,11 +374,12 @@ implement:
 # stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder
 ```
 
-Stages that could add too many history events, such as five stages at `maxVisits: 50`, or
-a `forEach` stage next to another stage:
+Stages that could add too many history events, such as five stages at `maxVisits: 50`, an
+agent stage at `maxVisits: 50` with `retry: {maxAttempts: 5}`, or a `forEach` stage next
+to another stage:
 
 ```text
-the stages may add about 10000 events to a run's history at their maxVisits, 40 per step visit and 200 items per forEach visit, and a run holds at most 8000; lower maxVisits
+the stages may add about 10000 events to a run's history at their maxVisits, 40 per step visit or agent attempt and 200 items per forEach visit, and a run holds at most 8000; lower maxVisits or retry.maxAttempts
 ```
 
 [How runs behave](runtime.md#stages) lists every check.

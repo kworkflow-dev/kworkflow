@@ -17,12 +17,14 @@ import (
 // every stage. eventsPerVisit is the most one forEach item of the release review's three
 // steps costs, and ir.MaxItems is set from it. Counting it per step overcounts.
 // maxGraphEvents is ir.MaxItems such items, under Temporal's 10,240-event warning. Upgrade to continue-as-new when a graph needs more visits.
-// maxStages is the most stages the budget admits, at one visit of one step each.
+// maxStages is the most stages the budget admits, at one visit of one step each, and
+// maxAttempts the most attempts of one agent step.
 const (
 	eventsPerVisit = 40
 	maxGraphEvents = 8000
 	maxStages      = maxGraphEvents / eventsPerVisit
 	maxNext        = 50
+	maxAttempts    = maxGraphEvents / eventsPerVisit
 )
 
 // stageName is the CRD's pattern for a step name, which a stage's key must match too.
@@ -93,7 +95,14 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		case !ending[name]:
 			errs = append(errs, fmt.Errorf("stage %q: no path from it reaches %s", name, ir.End))
 		}
-		perVisit := len(slices.Collect(ir.Leaves([]ir.Step{stage.Step})))
+		perVisit := 0
+		for leaf := range ir.Leaves([]ir.Step{stage.Step}) {
+			attempts := 1
+			if leaf.Kind == ir.KindAgent {
+				attempts = leaf.MaxAttempts
+			}
+			perVisit += attempts
+		}
 		if stage.ForEach != nil {
 			perVisit *= ir.MaxItems
 		}
@@ -101,7 +110,7 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		stages = append(stages, stage)
 	}
 	if events > maxGraphEvents {
-		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit and %d items per forEach visit, and a run holds at most %d; lower maxVisits", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
+		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit or agent attempt and %d items per forEach visit, and a run holds at most %d; lower maxVisits or retry.maxAttempts", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
 	}
 	return stages, all, errors.Join(errs...)
 }

@@ -458,6 +458,9 @@ func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bo
 	if s.Retry != nil && s.Retry.MaxAttempts > 0 {
 		step.MaxAttempts = s.Retry.MaxAttempts
 	}
+	if step.MaxAttempts > maxAttempts {
+		errs = append(errs, fmt.Errorf("retry.maxAttempts is %d, must be at most %d", step.MaxAttempts, maxAttempts))
+	}
 	var err error
 	switch {
 	case s.Agent != nil:

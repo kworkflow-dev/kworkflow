@@ -528,7 +528,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `maxAttempts` _integer_ |  |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `maxAttempts` _integer_ |  |  | Maximum: 200 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### SASLMechanism

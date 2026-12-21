@@ -270,8 +270,7 @@ func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
 }
 
 // Authored refuses a name whose file on the target branch is missing or not the agent's, with
-// one refusal for both. The history of the file is not read, so it returns zero: an earlier
-// holder's runs stay visible.
+// one refusal for both, as TestGitOpsMode shows.
 func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, error) {
 	f, err := g.read(ctx, g.watches, name)
 	if err != nil {

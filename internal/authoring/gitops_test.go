@@ -266,6 +266,8 @@ func TestGitOpsModeTools(t *testing.T) {
 		_, onMain := repo.File("main", toolFile)
 		require.False(t, onMain)
 		require.Empty(t, list(t, assistant).Tools)
+		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
+		require.Equal(t, `nothing named "jira" is yours`, msg, "a missing name and another agent's get one refusal")
 	})
 }
 

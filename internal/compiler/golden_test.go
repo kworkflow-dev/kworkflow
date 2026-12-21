@@ -58,13 +58,14 @@ func TestExamplesCompileToKnownDigests(t *testing.T) {
 	}
 }
 
-// TestExamplesCompile compiles every Workflow and WorkflowTrigger under examples/, so a
-// compiler or API change can't leave an example behind.
+// TestExamplesCompile compiles every Workflow and WorkflowTrigger under examples/, and the
+// chart's quickstart demo, so a compiler or API change can't leave one behind.
 func TestExamplesCompile(t *testing.T) {
 	files, err := filepath.Glob("../../examples/*/*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	files = append(files, "../../charts/kworkflow/files/quickstart-workflow.yaml")
 	compiled := 0
 	for _, file := range files {
 		for _, doc := range documents(t, file) {

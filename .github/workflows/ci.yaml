@@ -382,6 +382,33 @@ jobs:
           --set=imagePullSecrets[0].name=ghcr
           --set=temporal.address=$TEMPORAL_HOST:7233
           --set-file=responseSigning.publicKeys[0]=$RUNNER_TEMP/public.pem"
+      # The quickstart in a namespace with none of the chart's Secrets, as a new user runs it.
+      # No kagent runs here, so the run skips the agent step and goes to the approval.
+      - name: Run the quickstart demo
+        timeout-minutes: 10
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ns=kworkflow-quickstart
+          kubectl create namespace "$ns"
+          kubectl -n "$ns" create secret docker-registry ghcr \
+            --docker-server=ghcr.io --docker-username="$ACTOR" --docker-password="$TOKEN"
+          helm install kworkflow charts/kworkflow -n "$ns" --wait --timeout 5m \
+            --set quickstart.enabled=true --set image.repository="$IMAGE" --set image.tag="$TAG" \
+            --set 'imagePullSecrets[0].name=ghcr'
+          inbox=$(kubectl -n "$ns" get secret inbox-tokens -o jsonpath='{.data.token}' | base64 -d)
+          kubectl -n "$ns" port-forward svc/kworkflow-server 8080:8080 &
+          trap 'kill $!' EXIT
+          timeout 30 bash -c 'until curl -sf localhost:8080/ >/dev/null; do sleep 1; done'
+          api() { curl -sS --fail-with-body -H "Authorization: Bearer $inbox" "$@"; }
+          export inbox && export -f api
+          run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
+          task=$(timeout 60 bash -c "until api localhost:8080/v1/tasks | jq -er '.tasks[0].id // empty'; do sleep 2; done")
+          api -d "$(jq -n --arg id "$task" '{id: $id, approved: true}')" localhost:8080/v1/tasks/respond
+          timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
+          helm uninstall kworkflow -n "$ns" --wait
       # The chart is uninstalled by now, so no in-cluster worker takes the tests' tasks. The
       # tests refuse a kubeconfig whose context isn't a kind cluster or a vcluster.
       - name: Run the end-to-end tests that need the cluster

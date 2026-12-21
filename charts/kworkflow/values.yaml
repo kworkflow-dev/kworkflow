@@ -7,6 +7,22 @@ image:
 imagePullSecrets: []
 nodeSelector: {}
 
+# -- For trying kworkflow, not for production. See "Quickstart" in docs/operations.md.
+quickstart:
+  # -- Runs a Temporal dev server that keeps its state in memory, so a restart of its pod
+  # loses every run. Puts a new response signing key in responseSigning.secret and an inbox
+  # token for the user admin in server.inboxTokensSecret, and keeps both across helm upgrade.
+  # Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm
+  # template and Argo CD make a new key and token on every render. Adds a demo Workflow named
+  # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls or
+  # temporal.apiKey.
+  enabled: false
+  # -- The demo Workflow's namespace, where kagent's platform-agent runs. It must be in
+  # server.namespaces.
+  namespace: kagent
+  # -- The Temporal CLI image that runs the dev server.
+  temporalImage: temporalio/temporal:1.10.0
+
 temporal:
   address: temporal-frontend.temporal.svc:7233
   # -- The Temporal namespace every process and the versioned worker use. Changing it on an

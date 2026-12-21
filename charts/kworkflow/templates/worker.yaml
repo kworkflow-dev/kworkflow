@@ -3,7 +3,8 @@
 # reinstalling the release, orphans open sessions.
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "worker") }}
 ---
-{{- if not .Values.responseSigning.publicKeys }}
+{{- $publicKeys := include "kworkflow.responsePublicKeys" . | fromJsonArray }}
+{{- if not $publicKeys }}
 {{- fail "responseSigning.publicKeys is required: the worker accepts only answers signed with one of them" }}
 {{- end }}
 apiVersion: v1
@@ -13,7 +14,7 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 data:
-  {{- range $i, $key := .Values.responseSigning.publicKeys }}
+  {{- range $i, $key := $publicKeys }}
   key-{{ $i }}.pem: {{ $key | quote }}
   {{- end }}
 ---
@@ -137,7 +138,7 @@ metadata:
     {{- include "kworkflow.selectorLabels" "worker" | nindent 4 }}
   annotations:
     # The worker reads the keys at start, so a change restarts it.
-    checksum/response-keys: {{ toJson .Values.responseSigning.publicKeys | sha256sum }}
+    checksum/response-keys: {{ include "kworkflow.responsePublicKeys" . | sha256sum }}
 spec:
   serviceAccountName: {{ .Release.Name }}-worker
   automountServiceAccountToken: true

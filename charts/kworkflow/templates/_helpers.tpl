@@ -103,8 +103,37 @@ spiffe://{{ .root.Values.temporal.tls.trustDomain }}/ns/{{ .root.Release.Namespa
 {{/* Where the processes dial Temporal: the proxy when it's on, else the frontend. Takes $. */}}
 {{- define "kworkflow.temporalAddress" -}}
 {{- if .Values.temporal.proxy.enabled }}{{ .Release.Name }}-temporal-proxy.{{ .Release.Namespace }}.svc:7233
+{{- else if .Values.quickstart.enabled }}{{ .Release.Name }}-temporal.{{ .Release.Namespace }}.svc:7233
 {{- else }}{{ .Values.temporal.address }}
 {{- end }}
+{{- end }}
+
+{{/* The quickstart's response signing key. It reads the key from the Secret an earlier
+install wrote, or makes a new one. The first call stores it, so every template in a render
+gets the same key. */}}
+{{- define "kworkflow.quickstart.signingKey" -}}
+{{- if not (hasKey .Values.quickstart "_signingKey") }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace .Values.responseSigning.secret }}
+{{- $key := dig "data" "key.pem" "" $old | b64dec | default (genPrivateKey "ed25519") }}
+{{- $_ := set .Values.quickstart "_signingKey" $key }}
+{{- end }}
+{{- .Values.quickstart._signingKey }}
+{{- end }}
+
+{{/* The public keys the worker accepts, as JSON. They are responseSigning.publicKeys, plus
+the public half of the quickstart's key when it is on. Sprig has no function that derives a public key, but a
+certificate carries one, so this takes the Ed25519 SubjectPublicKeyInfo out of a throwaway
+certificate's DER by its fixed 12-byte prefix. */}}
+{{- define "kworkflow.responsePublicKeys" -}}
+{{- $keys := .Values.responseSigning.publicKeys }}
+{{- if .Values.quickstart.enabled }}
+{{- $cert := genSelfSignedCertWithKey "kworkflow" nil nil 1 (include "kworkflow.quickstart.signingKey" .) }}
+{{- $der := $cert.Cert | replace "-----BEGIN CERTIFICATE-----" "" | replace "-----END CERTIFICATE-----" "" | nospace | b64dec }}
+{{- $prefix := "\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00" }}
+{{- $spki := printf "%s%s" $prefix (index (splitList $prefix $der) 1 | trunc 32) }}
+{{- $keys = append $keys (printf "-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n" (b64enc $spki)) }}
+{{- end }}
+{{- toJson $keys }}
 {{- end }}
 
 {{- define "kworkflow.eventTokenAudience" -}}

@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,8 +102,7 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	return Identity{User: user, Groups: groups}, caller.User, nil
 }
 
-// sendMessage queues a message on an open run for its next agent step. The run decides
-// from its own definition whether the sender may send, as TestSendMessage shows.
+// sendMessage queues a message from person on an open run.
 func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	path, ok := strings.CutSuffix(r.PathValue("id"), "/messages")
 	if !ok {
@@ -117,53 +115,62 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		}
 		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
 	}
-	msg := engine.Message{From: person.User, Via: via, Text: req.Text}
-	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
-		return httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
+	id, err := b.SendMessage(r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+path, req.Text, req.ID)
+	if err != nil {
+		return err
 	}
-	ns := r.PathValue("namespace")
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"id": id})
+	return nil
+}
+
+// SendMessage queues text from c on the open run runID for its next agent step, and
+// returns the message's ID. The run decides from its own definition whether c may send, as
+// TestSendMessage shows. With a key, a retry with the same key sends nothing new. Without
+// one, every send is a new message.
+func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key string) (string, error) {
+	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
+	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
+		return "", httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
+	}
+	ns, _, _ := strings.Cut(strings.TrimPrefix(runID, "run/"), "/")
 	if b.Access != nil {
-		readable, err := b.Access.readable(r.Context(), person)
+		readable, err := b.Access.readable(ctx, c.person)
 		if err != nil {
-			b.Logger.ErrorContext(r.Context(), "check namespace access", "user", person.User, "error", err)
-			return errUnavailable
+			b.Logger.ErrorContext(ctx, "check namespace access", "user", c.person.User, "error", err)
+			return "", errUnavailable
 		}
 		if !readable[ns] {
-			return errNoRun
+			return "", errNoRun
 		}
 	}
-	runID := "run/" + ns + "/" + path
-	d, err := b.Temporal.DescribeWorkflow(r.Context(), runID, "")
+	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && d.WorkflowType.Name != engine.RunWorkflowName {
-		return errNoRun
+		return "", errNoRun
 	}
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "describe run", "run", runID, "error", err)
-		return errUnavailable
+		b.Logger.ErrorContext(ctx, "describe run", "run", runID, "error", err)
+		return "", errUnavailable
 	}
 	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return httpx.Error(http.StatusConflict, "the run is closed")
+		return "", httpx.Error(http.StatusConflict, "the run is closed")
 	}
-	value, err := b.Temporal.QueryWorkflow(r.Context(), runID, d.WorkflowExecution.RunID, engine.MaySendQuery,
-		engine.Sender{User: person.User, Groups: person.Groups, Accounts: person.Accounts})
+	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
 	var may bool
 	if err == nil {
 		err = value.Get(&may)
 	}
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "ask the run who may send", "run", runID, "error", err)
-		return errUnavailable
+		b.Logger.ErrorContext(ctx, "ask the run who may send", "run", runID, "error", err)
+		return "", errUnavailable
 	}
 	if !may {
-		return httpx.Error(http.StatusForbidden, person.User+" may not send this run messages")
+		return "", httpx.Error(http.StatusForbidden, c.name()+" may not send this run messages")
 	}
-	// The caller chooses the ID, so it is scoped to them. Without one, every send is a new
-	// message.
 	id := uuid.NewString()
-	if req.ID != "" {
-		id = ids.Short(cmp.Or(via, person.User) + "\x00" + person.User + "\x00" + req.ID)
+	if key != "" {
+		id = ids.Short(c.scope(key))
 	}
-	handle, err := b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
+	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   runID,
 		RunID:        d.WorkflowExecution.RunID,
 		UpdateID:     id,
@@ -172,19 +179,18 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		Args:         []any{msg},
 	})
 	if err == nil {
-		err = handle.Get(r.Context(), nil)
+		err = handle.Get(ctx, nil)
 	}
 	if _, limited := errors.AsType[*serviceerror.FailedPrecondition](err); limited {
 		// Temporal's limit on a run's updates.
-		return errNoMoreMessages
+		return "", errNoMoreMessages
 	}
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
-			b.Logger.ErrorContext(r.Context(), "send message", "run", runID, "sender", person.User, "error", err)
+			b.Logger.ErrorContext(ctx, "send message", "run", runID, "sender", c.name(), "error", err)
 		}
-		return se
+		return "", se
 	}
-	httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"id": id})
-	return nil
+	return id, nil
 }

@@ -84,6 +84,8 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-a", name+"-broken", allowed+broken),
 		startable(t, "team-a", name+"-gated", allowed, v1alpha1.ApprovalGatedAnnotation),
 		startable(t, "team-b", name, allowed),
+		startable(t, "team-a", name+"-agents", "  allowedStarters: {users: [alice], agents: [alice]}\n"),
+		startable(t, "team-a", name+"-only-agents", "  allowedStarters: {agents: [alice]}\n"),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		// client-go refuses a name with a / before it sends the request.
 		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
@@ -95,7 +97,7 @@ func TestStartRun(t *testing.T) {
 	}).Build()
 	const bridge = "kworkflow:slack-bridge"
 	mux := http.NewServeMux()
-	(&Inbox{
+	ib := &Inbox{
 		Temporal:      onQueue{tc, queue},
 		Workflows:     kube,
 		Tokens:        Tokens{"alice-token": {User: "alice"}, "eve-token": {User: "eve"}, "bridge-token": {User: bridge}},
@@ -103,7 +105,8 @@ func TestStartRun(t *testing.T) {
 		Impersonation: impersonates{bridge: {"user:alice", "user:eve"}},
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
-	}).Routes(mux)
+	}
+	ib.Routes(mux)
 
 	start := func(path, token, body string, impersonate string) (int, string) {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -161,6 +164,23 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
 	})
 
+	t.Run("an agent never matches a person of its name", func(t *testing.T) {
+		// As the authoring server builds it, with no namespace check, which reads people.
+		ib := *ib
+		ib.Access = nil
+		_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name, map[string]any{}, "k1")
+		require.Equal(t, errStartRefused, err, "allowedStarters names alice only as a person")
+		code, byPerson := start(path+"-agents", "alice-token", `{"id": "k1", "input": {}}`, "")
+		require.Equal(t, http.StatusCreated, code, byPerson)
+		byAgent, created, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name+"-agents", map[string]any{}, "k1")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byAgent, "", "test over") })
+		require.True(t, created)
+		require.NotEqual(t, byPerson, byAgent, "the same id from a person and an agent of one name names two runs")
+		in := started(byAgent)
+		require.Equal(t, [3]string{"alice", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
 	t.Run("without an id, each start is a new run", func(t *testing.T) {
 		_, first := start(path, "alice-token", `{"input": {}}`, "")
 		code, second := start(path, "alice-token", `{"input": {}}`, "")
@@ -177,6 +197,7 @@ func TestStartRun(t *testing.T) {
 	}{
 		{"a reader the workflow doesn't list", path, "eve-token", empty, "", http.StatusForbidden, ""},
 		{"a bridge for a person the workflow doesn't list", path, "bridge-token", empty, "eve", http.StatusForbidden, ""},
+		{"a person named only in agents", path + "-only-agents", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters", path + "-closed", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that doesn't compile", path + "-closed-broken", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that an agent applied", path + "-closed-gated", "alice-token", empty, "", http.StatusForbidden, ""},

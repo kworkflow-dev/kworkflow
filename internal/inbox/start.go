@@ -2,12 +2,11 @@ package inbox
 
 import (
 	"bytes"
-	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -22,6 +21,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // MaxStartInput bounds a started run's input in the JSON encoding Temporal stores, where
@@ -29,6 +29,10 @@ import (
 const MaxStartInput = 64 << 10
 
 const maxStartBody = 1 << 20
+
+// RunIDPrefix starts the last part of the ID of every run StartRun starts. A trigger's runs
+// use hex digests and "sched", so none starts with it (testRunTools).
+const RunIDPrefix = "api"
 
 var (
 	errNoWorkflow   = httpx.Error(http.StatusNotFound, "no such workflow")
@@ -44,8 +48,7 @@ type startRequest struct {
 }
 
 // startRun starts a run of a Workflow for person, who becomes its initiator in
-// engine.SystemInbox. The Workflow's spec.allowedStarters decides who may, as
-// TestStartRun shows.
+// engine.SystemInbox.
 func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStartBody))
 	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
@@ -57,77 +60,102 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil || dec.Decode(&req) != nil || dec.Decode(&json.RawMessage{}) != io.EOF || req.Input == nil {
 		return errBadStart
 	}
-	if encoded, _ := json.Marshal(req.Input); len(encoded) > MaxStartInput {
-		return errInputTooBig
+	id, created, err := b.StartRun(r.Context(), Person(person, via), r.PathValue("namespace"), r.PathValue("workflow"), req.Input, req.ID)
+	if err != nil {
+		return err
 	}
-	ns, name := r.PathValue("namespace"), r.PathValue("workflow")
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	httpx.WriteJSON(w, status, map[string]string{"id": id})
+	return nil
+}
+
+// StartRun starts a run of the Workflow ns/name with input for c, who becomes its
+// initiator. The Workflow's spec.allowedStarters decides who may, as TestStartRun shows.
+// With a key, a retry with the same key returns the same run and created false.
+func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input map[string]any, key string) (id string, created bool, err error) {
+	if encoded, _ := json.Marshal(input); len(encoded) > MaxStartInput {
+		return "", false, errInputTooBig
+	}
 	// A name with an escaped /, such as x%2Fstatus, names no Workflow, and TestStartRun shows it gets 404.
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
-		return errNoWorkflow
+		return "", false, errNoWorkflow
 	}
 	if b.Access != nil {
-		readable, err := b.Access.readable(r.Context(), person)
+		readable, err := b.Access.readable(ctx, c.person)
 		if err != nil {
-			b.Logger.ErrorContext(r.Context(), "check namespace access", "user", person.User, "error", err)
-			return errUnavailable
+			b.Logger.ErrorContext(ctx, "check namespace access", "user", c.person.User, "error", err)
+			return "", false, errUnavailable
 		}
 		if !readable[ns] {
-			return errNoWorkflow
+			return "", false, errNoWorkflow
 		}
 	}
 	var wf v1alpha1.Workflow
-	if err := b.Workflows.Get(r.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
+	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
 		// The server's Role may not reach the namespace.
 		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-			return errNoWorkflow
+			return "", false, errNoWorkflow
 		}
-		b.Logger.ErrorContext(r.Context(), "read workflow", "namespace", ns, "workflow", name, "error", err)
-		return errUnavailable
+		b.Logger.ErrorContext(ctx, "read workflow", "namespace", ns, "workflow", name, "error", err)
+		return "", false, errUnavailable
 	}
 	// Before the gate and the compile, whose answers say more about the Workflow.
 	if wf.Spec.AllowedStarters == nil {
-		return errStartRefused
+		return "", false, errStartRefused
 	}
 	// An agent's Workflow runs only at a version a person approved for a trigger.
 	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated {
-		return httpx.Error(http.StatusConflict, "an agent applied this workflow, so only an approved trigger starts it")
+		return "", false, httpx.Error(http.StatusConflict, "an agent applied this workflow, so only an approved trigger starts it")
 	}
 	def, err := compiler.Compile(&wf, b.SessionIdleBudget)
 	if err != nil {
-		return httpx.Error(http.StatusConflict, "the workflow doesn't compile: "+err.Error())
+		return "", false, httpx.Error(http.StatusConflict, "the workflow doesn't compile: "+err.Error())
 	}
-	allowed := def.Starters
-	if allowed == nil || !slices.Contains(allowed.Users, person.User) &&
-		!slices.ContainsFunc(person.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) }) {
-		return errStartRefused
+	if !c.mayStart(def.Starters) {
+		return "", false, errStartRefused
 	}
-	// The caller chooses the ID, so it is scoped to them, as a message's is.
+	if c.agent != "" && excludesInitiator(def) {
+		return "", false, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
+	}
 	suffix := uuid.NewString()
-	if req.ID != "" {
-		suffix = cmp.Or(via, person.User) + "\x00" + person.User + "\x00" + req.ID
+	if key != "" {
+		suffix = c.scope(key)
 	}
-	id := engine.RunID(ns, name, "api"+ids.Short(suffix))
-	_, err = b.Temporal.ExecuteWorkflow(r.Context(), client.StartWorkflowOptions{
+	id = engine.RunID(ns, name, RunIDPrefix+ids.Short(suffix))
+	_, err = b.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:                                       id,
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
 	}, engine.RunWorkflowName, engine.RunInput{
 		Definition:      *def,
-		Input:           req.Input,
-		Initiator:       person.User,
-		InitiatorSystem: engine.SystemInbox,
-		Via:             via,
+		Input:           input,
+		Initiator:       c.name(),
+		InitiatorSystem: c.system(),
+		Via:             c.via,
 	})
-	status := http.StatusCreated
+	created = true
 	if _, dup := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); dup {
-		status, err = http.StatusOK, nil
+		created, err = false, nil
 	}
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "start run", "run", id, "initiator", person.User, "via", via, "error", err)
-		return errUnavailable
+		b.Logger.ErrorContext(ctx, "start run", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "error", err)
+		return "", false, errUnavailable
 	}
-	b.Logger.InfoContext(r.Context(), "run started", "run", id, "initiator", person.User, "via", via, "new", status == http.StatusCreated)
-	httpx.WriteJSON(w, status, map[string]string{"id": id})
-	return nil
+	b.Logger.InfoContext(ctx, "run started", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "new", created)
+	return id, created, nil
+}
+
+// excludesInitiator says whether a human task in def keeps the run's initiator from
+// answering.
+func excludesInitiator(def *ir.Definition) bool {
+	for leaf := range ir.Leaves(def.AllSteps()) {
+		if leaf.Approval != nil && leaf.Approval.Policy.ExcludeInitiator || leaf.Agent != nil && leaf.Agent.Policy != nil && leaf.Agent.Policy.ExcludeInitiator {
+			return true
+		}
+	}
+	return false
 }

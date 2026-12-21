@@ -58,6 +58,41 @@ tests:
                 (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in ["oidc:platform"])))
             message: "an authored Workflow's humanPolicies may name only these users: alice; and these groups: oidc:platform"
 
+  - it: holds an authored Workflow's senders and starters to the listed assignees
+    set:
+      authoring.policy.assignees.users: [alice]
+      authoring.policy.assignees.groups: ["oidc:platform"]
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.conversation) || !has(object.spec.conversation.allowedSenders) ||
+              ((!has(object.spec.conversation.allowedSenders.users) || object.spec.conversation.allowedSenders.users.all(u, u in ["alice"])) &&
+                (!has(object.spec.conversation.allowedSenders.groups) || object.spec.conversation.allowedSenders.groups.all(g, g in ["oidc:platform"])))
+            message: "an authored Workflow's conversation.allowedSenders may name only these users: alice; and these groups: oidc:platform"
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.allowedStarters) ||
+              ((!has(object.spec.allowedStarters.users) || object.spec.allowedStarters.users.all(u, u in ["alice"])) &&
+                (!has(object.spec.allowedStarters.groups) || object.spec.allowedStarters.groups.all(g, g in ["oidc:platform"])))
+            message: "an authored Workflow's allowedStarters may name only these users: alice; and these groups: oidc:platform"
+
+  - it: lets an authored Workflow's senders and starters name no one by default
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.allowedStarters) ||
+              ((!has(object.spec.allowedStarters.users) || object.spec.allowedStarters.users.all(u, u in [])) &&
+                (!has(object.spec.allowedStarters.groups) || object.spec.allowedStarters.groups.all(g, g in [])))
+            message: the operator allows no users or groups in an authored Workflow's allowedStarters
+
   - it: lets an authored WorkflowTrigger run only the Workflow of the same name
     documentIndex: 0
     asserts:

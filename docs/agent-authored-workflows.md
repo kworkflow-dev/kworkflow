@@ -195,11 +195,12 @@ It closes an approval that a direct-mode apply of the same name left open, so no
 in the inbox for a decision that would change nothing. The admission policy's `agents`,
 `eventSources` and `assignees` lists are then the gate. The operator approves those agents,
 event sources and assignees once, in advance, so a change that uses only them lets the agent
-do nothing it could not already do. An authored Workflow's `humanPolicies` may name only
-users and groups in `authoring.policy.assignees`, so the agent cannot send its tool
-approvals or `approval` steps to someone the operator did not choose. Admission refuses a
-change that names anything else, as it does without `autoApprove`. A workflow cannot add a
-tool, and `applyTool` still waits for a person.
+do nothing it could not already do. An authored Workflow's `humanPolicies`,
+`conversation.allowedSenders` and `allowedStarters` may name only users and groups in
+`authoring.policy.assignees`. So the agent cannot send its tool approvals or `approval`
+steps to someone the operator did not choose, or let such a person message or start its
+runs. Admission refuses a change that names anything else, as it does without
+`autoApprove`. A workflow cannot add a tool, and `applyTool` still waits for a person.
 GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.
@@ -268,7 +269,8 @@ schema and policy errors appear when Flux applies the merge. The reviewer checks
   policy's `remind` runs only agents in `authoring.policy.agents`.
 - The trigger, and every `waitEvent` step and stage, use only event sources in
   `authoring.policy.eventSources`.
-- Every human policy names only users and groups in `authoring.policy.assignees`.
+- Every human policy, `conversation.allowedSenders` and `allowedStarters` name only users
+  and groups in `authoring.policy.assignees`.
 
 The process reads its GitHub token from a mounted file on every request, so a rotated
 Secret takes effect without a restart. The token needs Contents and Pull requests read and

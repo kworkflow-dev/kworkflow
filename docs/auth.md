@@ -729,8 +729,10 @@ checks these rules:
 - Every event source a trigger or a `waitEvent` names is in `authoring.policy.eventSources`.
 - A trigger's `workflowRef` names the Workflow with the trigger's own name, as the authoring
   server's bundles do.
-- Every user and group a Workflow's `humanPolicies` name is in `authoring.policy.assignees`.
-  So with the default empty lists, an authored Workflow has no `humanPolicies`.
+- Every user and group a Workflow's `humanPolicies`, `conversation.allowedSenders` and
+  `allowedStarters` name is in `authoring.policy.assignees`. So with the default empty lists,
+  an authored Workflow has no `humanPolicies`, and its `allowedSenders` and `allowedStarters`
+  name no user or group.
 - A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
   fields.
 - Without auto-approve, the direct-mode ServiceAccount creates triggers suspended.

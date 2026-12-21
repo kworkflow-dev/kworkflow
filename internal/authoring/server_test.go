@@ -335,6 +335,30 @@ func TestDirectMode(t *testing.T) {
 		_, msg = call(t, assistant, "compileWorkflow", map[string]any{"yaml": notifier("assistant")})
 		require.Empty(t, msg)
 	})
+	t.Run("the policy holds senders and starters to the assignees", func(t *testing.T) {
+		with := func(field string) string {
+			return strings.Replace(watch, "spec:\n  steps:", "spec:\n  "+field+"\n  steps:", 1)
+		}
+		const senders, starters = "conversation.allowedSenders may name only these users", "allowedStarters may name only these users"
+		for field, refusal := range map[string]string{
+			`conversation: {allowedSenders: {users: [mallory]}}`:                          senders,
+			`conversation: {allowedSenders: {groups: ["system:authenticated"]}}`:          senders,
+			`conversation: {allowedSenders: {users: [alice], groups: [platform]}}`:        senders,
+			`conversation: {allowedSenders: {users: [alice], groups: ["oidc:platform"]}}`: "",
+			`conversation: {allowedSenders: {starter: true}}`:                             "",
+			`allowedStarters: {users: [mallory]}`:                                         starters,
+			`allowedStarters: {groups: ["oidc:everyone"]}`:                                starters,
+			`allowedStarters: {users: [alice], groups: ["oidc:platform"]}`:                "",
+			`allowedStarters: {agents: [assistant]}`:                                      "",
+		} {
+			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": with(field)})
+			if refusal == "" {
+				require.Empty(t, msg, field)
+				continue
+			}
+			require.Contains(t, msg, refusal+": alice; and these groups: oidc:platform", field)
+		}
+	})
 	t.Run("a step with no policy is refused when its agent needs tool approvals", func(t *testing.T) {
 		gated := kagentObject(t, `
 apiVersion: api.kagent.dev/v1alpha3
@@ -907,7 +931,7 @@ func TestDirectModeAutoApprove(t *testing.T) {
 		require.Equal(t, authoring.StateLive, r.State)
 		require.Contains(t, r.Detail, "live without approval")
 		require.Contains(t, logs.String(), `msg="trigger set live without approval" audit=true namespace=kagent workflow=jira-dashboard-watch agent=assistant`)
-		require.Contains(t, logs.String(), `reason="auto-approve is on, and the admission policy allows every agent, event source and assignee it names"`)
+		require.Contains(t, logs.String(), `reason="auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"`)
 		r, _ = call(t, assistant, "applyWorkflow", map[string]any{"yaml": strings.Replace(watch, "*/10", "*/30", 1)})
 		require.Equal(t, authoring.StateLive, r.State)
 		require.NoError(t, admin.Get(ctx, key, &trig))

@@ -87,6 +87,20 @@ type Receipt struct {
 // ErrNotYours refuses a name another author holds.
 var ErrNotYours = errors.New("an object with this name exists and was not authored by you")
 
+// notYours refuses a name that is missing or another author's with the same text, so a
+// delete doesn't tell an agent whether someone else holds the name, as TestDirectMode,
+// TestGitOpsMode and TestGitOpsModeTools show. An apply can't hide it, because it creates a free name.
+func notYours(name string) error { return fmt.Errorf("nothing named %q is yours", name) }
+
+// mine is owned with another author's object refused as notYours.
+func mine(ctx context.Context, kube client.Reader, agent string, key, into client.Object) (bool, error) {
+	have, err := owned(ctx, kube, agent, key, into)
+	if errors.Is(err, ErrNotYours) {
+		return false, notYours(key.GetName())
+	}
+	return have, err
+}
+
 // mode is one way for a bundle to reach the cluster. directApply writes it, and gitOps opens
 // a pull request. A process serves one mode, so an agent's mode is the server it is bound to.
 type mode interface {
@@ -292,16 +306,16 @@ func (d *directApply) Delete(ctx context.Context, agent, name string) (Receipt, 
 	key := &metav1.PartialObjectMetadata{Namespace: d.namespace, Name: name}
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
-	haveTrig, err := owned(ctx, d.kube, agent, key, &trig)
+	haveTrig, err := mine(ctx, d.kube, agent, key, &trig)
 	if err != nil {
 		return Receipt{}, err
 	}
-	haveWf, err := owned(ctx, d.kube, agent, key, &wf)
+	haveWf, err := mine(ctx, d.kube, agent, key, &wf)
 	if err != nil {
 		return Receipt{}, err
 	}
 	if !haveTrig && !haveWf {
-		return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+		return Receipt{}, notYours(name)
 	}
 	open, err := openApproval(ctx, d.temporal, d.namespace, name)
 	if err != nil {
@@ -560,7 +574,7 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 	obj.SetGroupVersionKind(toolGVK)
 	obj.SetNamespace(d.namespace)
 	obj.SetName(name)
-	exists, err := owned(ctx, d.kube, agent, obj, obj)
+	exists, err := mine(ctx, d.kube, agent, obj, obj)
 	if err != nil && !meta.IsNoMatchError(err) {
 		return Receipt{}, err
 	}
@@ -570,7 +584,7 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 		return Receipt{}, err
 	}
 	if !exists && noApproval {
-		return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+		return Receipt{}, notYours(name)
 	}
 	if exists {
 		uid := obj.GetUID()

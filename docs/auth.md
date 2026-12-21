@@ -579,6 +579,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | A prompt makes an agent start runs | Each run uses a worker, agent calls and Temporal history | Only Workflows whose `allowedStarters.agents` names the agent, and none an agent applied. An operator removes the agent from the list |
 | The person who asked the agent approves the run | A four-eyes approval has one pair of eyes | `startRun` refuses a Workflow whose task policy sets `excludeInitiator` |
 | An agent names another agent in a Workflow it applies | The other agent could start its unapproved version, or read its runs | `startRun` refuses an approval-gated Workflow, and `listRuns` and `runStatus` ignore `agents` on one |
+| An agent tries names to learn which Workflows exist | It learns names that other agents or people hold | The run tools, `deleteWorkflow` and `deleteTool` give a missing name and another author's name one refusal. `applyWorkflow` and `compileWorkflow` can't, because they create or compile a free name and refuse a taken one |
 
 ### Who sees run data
 

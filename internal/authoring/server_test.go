@@ -615,7 +615,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		_, msg := call(t, intruder, "applyWorkflow", map[string]any{"yaml": watch})
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 		mine := list(t, intruder)
 		require.Empty(t, mine.Items)
 	})
@@ -699,7 +699,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.Empty(t, list(t, assistant).Items)
 		require.NoError(t, settle(ctx, worker, approvals, approvals.started[1], yes), "a decision on a deleted watch has nothing to settle and nothing to retry")
 		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 	})
 	t.Run("a spec too long to show in full is refused, and nothing lands", func(t *testing.T) {
 		const message = "message: Read ${{ input.dashboard }} and report the changes."
@@ -794,7 +794,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		_, msg := call(t, intruder, "applyTool", map[string]any{"yaml": jiraTool})
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteTool", map[string]any{"name": "jira"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira" is yours`, msg)
 		require.Empty(t, list(t, intruder).Tools)
 		require.Len(t, approvals.tools, 3)
 	})
@@ -805,7 +805,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.True(t, apierrors.IsNotFound(admin.Get(ctx, jira, remoteMCPServer(t, "jira", ""))))
 		require.Empty(t, list(t, assistant).Tools)
 		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira" is yours`, msg, "a missing name and another agent's get one refusal")
 	})
 	t.Run("the policy refuses an authored tool the server would refuse, whoever applies it", func(t *testing.T) {
 		labelled := "  labels:\n    kworkflow.dev/authored-by: assistant\n"

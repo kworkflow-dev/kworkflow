@@ -226,12 +226,12 @@ func (g *gitOps) remove(ctx context.Context, s shelf, agent, name string) (Recei
 			return Receipt{}, err
 		}
 		if pr == nil {
-			return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+			return Receipt{}, notYours(name)
 		}
 		return Receipt{Name: name, State: StateDeleted, PullRequest: pr.GetHTMLURL(), Detail: "closed the pull request that proposed it"}, nil
 	}
 	if f.author != agent {
-		return Receipt{}, fmt.Errorf("%s: %w", s.path(name), ErrNotYours)
+		return Receipt{}, notYours(name)
 	}
 	prURL, err := g.propose(ctx, s, agent, name, "Delete", func(branch, message string) error {
 		_, _, err := g.gh.Repositories.DeleteFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentFileOptions{Message: &message, SHA: &f.sha, Branch: &branch})
@@ -269,18 +269,16 @@ func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
 	return Mine{Items: watches, Tools: tools}, nil
 }
 
-// Authored refuses a name whose file on the target branch is not the agent's. The history
-// of the file is not read, so it returns zero: an earlier holder's runs stay visible.
+// Authored refuses a name whose file on the target branch is missing or not the agent's, with
+// one refusal for both. The history of the file is not read, so it returns zero: an earlier
+// holder's runs stay visible.
 func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, error) {
 	f, err := g.read(ctx, g.watches, name)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if f == nil {
+	if f == nil || f.author != agent {
 		return time.Time{}, fmt.Errorf("nothing named %q is merged as yours", name)
-	}
-	if f.author != agent {
-		return time.Time{}, fmt.Errorf("%s: %w", g.watches.path(name), ErrNotYours)
 	}
 	return time.Time{}, nil
 }

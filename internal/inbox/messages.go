@@ -127,7 +127,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 // returns the message's ID. The run decides from its own definition whether c may send, as
 // TestSendMessage shows. With a key, a retry with the same key sends nothing new. Without
 // one, every send is a new message. It answers a run that started before since as a run that
-// doesn't exist.
+// doesn't exist, as testRunTools in internal/authoring shows.
 func (b *Inbox) SendMessage(ctx context.Context, c Caller, runID, text, key string, since time.Time) (string, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
 	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {

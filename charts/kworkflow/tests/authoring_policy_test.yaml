@@ -125,11 +125,34 @@ tests:
           value: {kubernetes.io/metadata.name: agents}
 
   - it: checks the agents and event sources of stages as well as steps
+    set:
+      authoring.policy.agents: [assistant]
+      authoring.policy.eventSources: [github]
     documentIndex: 0
     asserts:
-      - matchRegex:
-          path: spec.validations[1].expression
-          pattern: '\(!has\(object\.spec\.steps\) \|\| object\.spec\.steps\.all\(s,[\s\S]*\(!has\(object\.spec\.stages\) \|\| object\.spec\.stages\.map\(k, object\.spec\.stages\[k\]\)\.all\(s,'
-      - matchRegex:
-          path: spec.validations[4].expression
-          pattern: '\(!has\(object\.spec\.stages\) \|\| object\.spec\.stages\.map\(k, object\.spec\.stages\[k\]\)\.all\(s,[\s\S]*waitEvent'
+      - contains:
+          path: spec.validations
+          content:
+            expression: |-
+              request.kind.kind != 'Workflow' || ((!has(object.spec.steps) || object.spec.steps.all(s,
+                (!has(s.agent) || s.agent.agentRef.name in ["assistant"]) &&
+                (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.agent) || l.agent.agentRef.name in ["assistant"]))) &&
+                (!has(s.forEach) || s.forEach.steps.all(l, !has(l.agent) || l.agent.agentRef.name in ["assistant"])))) &&
+              (!has(object.spec.stages) || object.spec.stages.map(k, object.spec.stages[k]).all(s,
+                (!has(s.agent) || s.agent.agentRef.name in ["assistant"]) &&
+                (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.agent) || l.agent.agentRef.name in ["assistant"]))) &&
+                (!has(s.forEach) || s.forEach.steps.all(l, !has(l.agent) || l.agent.agentRef.name in ["assistant"])))))
+            message: "an authored Workflow may use only these agents: assistant"
+      - contains:
+          path: spec.validations
+          content:
+            expression: |-
+              request.kind.kind != 'Workflow' || ((!has(object.spec.steps) || object.spec.steps.all(s,
+                (!has(s.waitEvent) || s.waitEvent.sourceRef.name in ["github"]) &&
+                (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"]))) &&
+                (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"])))) &&
+              (!has(object.spec.stages) || object.spec.stages.map(k, object.spec.stages[k]).all(s,
+                (!has(s.waitEvent) || s.waitEvent.sourceRef.name in ["github"]) &&
+                (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"]))) &&
+                (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"])))))
+            message: "an authored Workflow may wait only on these event sources: github"

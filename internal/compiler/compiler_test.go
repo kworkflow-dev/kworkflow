@@ -551,6 +551,11 @@ func TestCompileFanOut(t *testing.T) {
 	if checks.Kind != ir.KindParallel || len(checks.Parallel.Branches) != 2 || checks.Parallel.ContinueOnFailure || checks.Parallel.Branches[1][1].Kind != ir.KindApproval {
 		t.Errorf("checks = %+v", checks.Parallel)
 	}
+	wf := fanOut()
+	wf.Spec.Steps[2].Parallel.OnFailure = v1alpha1.OnFailureContinue
+	if def, err := Compile(wf, 0); err != nil || !def.Steps[2].Parallel.ContinueOnFailure {
+		t.Errorf("a parallel with onFailure continue: ContinueOnFailure is false, err %v", err)
+	}
 	f := each.ForEach
 	if each.Kind != ir.KindForEach || f.Items != "${{ input.prs }}" || f.Concurrency != ir.DefaultConcurrency || !f.ContinueOnFailure || len(f.Steps) != 4 {
 		t.Errorf("each = %+v", f)

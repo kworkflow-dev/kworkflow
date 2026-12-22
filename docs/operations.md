@@ -923,8 +923,8 @@ time, so Renovate can't tell which is newer.
 
 `TestCompileAgreesWithTheAPIServer` checks these steps against a real API server. The
 command reports at most 20 schema errors for an object. It cuts each object's error at 20
-lines or 8 KiB, and an object's ID or apiVersion at 512 bytes, and says how many lines or
-bytes it left out. It prints a line for each object:
+lines or 8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with the
+number of lines or bytes it left out. It prints a line for each object:
 
 ```text
 ok eventsource/kagent/github

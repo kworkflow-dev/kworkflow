@@ -13,7 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -57,14 +56,12 @@ func (g *toolWriteGate) Apply(ctx context.Context, obj runtime.ApplyConfiguratio
 func toolApprovals(t *testing.T, agent string) (admin client.Client, cs *mcp.ClientSession, gate *toolWriteGate) {
 	t.Helper()
 	admin, kube, workerKube := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
+	tc := ownTemporal(t)
 	gate = &toolWriteGate{Client: workerKube, writing: make(chan struct{}), release: make(chan struct{})}
 	w := worker.New(tc, engine.TaskQueue, worker.Options{})
 	authoring.Register(w, &authoring.Activities{Kube: gate, Temporal: tc, Namespace: testNS})
-	w.RegisterWorkflowWithOptions(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-		// The person rejects approvals that other tests left in the namespace.
-		return &engine.Decision{Responder: "alice", Approved: in.Initiator == agent}, nil
+	w.RegisterWorkflowWithOptions(func(workflow.Context, engine.TaskInput) (*engine.Decision, error) {
+		return &engine.Decision{Responder: "alice", Approved: true}, nil
 	}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)

@@ -666,6 +666,7 @@ func TestPausesTheEngineCannotServeFailTheStep(t *testing.T) {
 		{"malformed request", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_user_request", "id": "r1", "questions": "Which?"}}, agentStep("a", "go"), engine.ErrUnanswerable, "questions"},
 		{"unknown request type", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_oracle_request", "id": "r1"}}, agentStep("a", "go"), engine.ErrUnanswerable, ""},
 		{"tool approval that waits on a URL", fakea2a.Stage{State: paused, Request: signIn}, agentStep("a", "go"), engine.ErrUnanswerable, "URL"},
+		{"request with no id and no tools", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("", "Q?", "A")}, agentStep("a", "go"), engine.ErrUnanswerable, "no ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

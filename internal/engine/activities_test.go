@@ -209,6 +209,7 @@ func TestAwaitTaskReportsOnlyOutcomesTheWorkflowCanAct(t *testing.T) {
 		{"auth required", fakea2a.Stage{State: string(kagent.StateAuthRequired)}, "", engine.ErrUnanswerable},
 		{"prose pause", fakea2a.Stage{State: paused}, "", engine.ErrUnanswerable},
 		{"nested request", fakea2a.Stage{State: paused, Request: nested}, "", engine.ErrNested},
+		{"request with no id and no tools", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("", "Q?", "A")}, "", engine.ErrUnanswerable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

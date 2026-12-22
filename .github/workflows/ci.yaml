@@ -430,26 +430,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/quickstart
 
-  # TEMPORARY, removed before merge: runs the release job's quickstart against the
-  # published 0.26.0 to prove the published path on arm64 and Helm 3.8.0.
-  published-quickstart-proof:
-    if: github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-        helm: [v3.8.0, v4.3.3]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/quickstart
-        with:
-          version: 0.26.0
-          helm: ${{ matrix.helm }}
-
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:

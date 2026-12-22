@@ -244,35 +244,6 @@ spec:
           name: greeter
         message: Say hello
 ---
-# duplicate key at depth in agentRef
-apiVersion: kworkflow.dev/v1alpha1
-kind: Workflow
-metadata:
-  name: hello
-spec:
-  steps:
-    - name: greet
-      agent:
-        agentRef:
-          name: greeter
-          name: other
-        message: Say hello
----
-# duplicate key in metadata
-apiVersion: kworkflow.dev/v1alpha1
-kind: Workflow
-metadata:
-  labels: {a: b}
-  labels: {c: d}
-  name: hello
-spec:
-  steps:
-    - name: greet
-      agent:
-        agentRef:
-          name: greeter
-        message: Say hello
----
 # timeout number
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow

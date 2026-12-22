@@ -1,0 +1,14 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+  uid: not-a-uid
+  deletionTimestamp: "2020-01-01T00:00:00Z"
+  generation: -1
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello

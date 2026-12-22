@@ -122,8 +122,21 @@ metadata:
 			name:    "a sequence, a scalar, no kind and no apiVersion",
 			args:    []string{"-f", "-"},
 			stdin:   "- a\n- b\n---\njust text\n---\napiVersion: kworkflow.dev/v1alpha1\nmetadata: {name: x}\n---\nkind: Thing\nmetadata: {name: x}\n---\n" + hello,
-			want:    []string{`fail - document 1: a \[\]interface \{\} is not an object$`, `fail - document 2: a string is not an object$`, `fail - document 3: the object has no kind$`, `skip \(no apiVersion\) thing/x$`, `ok workflow/team-a/hello`},
+			want:    []string{`fail - document 1: a \[\]interface \{\} is not an object$`, `fail - document 2: a string is not an object$`, `fail - document 3: the object has no kind$`, `fail - document 4: the object has no apiVersion$`, `ok workflow/team-a/hello`},
 			wantErr: true,
+		},
+		{
+			name:    "an apiVersion that doesn't parse, or names the group in the wrong case",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "kworkflow.dev/v1alpha1", "kworkflow.dev/v1alpha1/x", 1) + "---\n" + strings.Replace(hello, "kworkflow.dev", "KWorkflow.dev", 1) + "---\n" + strings.Replace(hello, "kworkflow.dev", "example.com", 1),
+			want:    []string{`fail - document 1: unexpected GroupVersion string: kworkflow.dev/v1alpha1/x$`, `fail - document 2: the group is kworkflow.dev, not KWorkflow.dev$`, `skip example.com/v1alpha1 workflow/team-a/hello$`},
+			wantErr: true,
+		},
+		{
+			name:  "duplicate keys keep the last value, as kubectl does",
+			args:  []string{"-f", "-"},
+			stdin: strings.Replace(hello, "  name: hello\n", "  name: hi\n  name: hello\n", 1) + "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: c}\ndata: {a: '1', a: '2'}\n",
+			want:  []string{`ok workflow/team-a/hello digest=`, `skip v1 configmap/c$`},
 		},
 		{
 			name:  "a List",
@@ -156,7 +169,7 @@ metadata:
 			name:    "no name",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "  name: hello\n", "", 1),
-			want:    []string{`fail workflow/team-a: .*metadata.name: Required`},
+			want:    []string{`fail workflow/team-a/: .*metadata.name: Required`},
 			wantErr: true,
 		},
 		{
@@ -170,6 +183,13 @@ metadata:
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "name: hello", "name: Hello_X", 1),
 			want:    []string{`fail workflow/team-a/Hello_X: .*metadata.name: Invalid value`},
+			wantErr: true,
+		},
+		{
+			name:    "a name with a path in it",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "name: hello", "name: ../kagent/review-loop", 1),
+			want:    []string{`fail workflow/team-a/\.\./kagent/review-loop: `},
 			wantErr: true,
 		},
 		{
@@ -244,7 +264,6 @@ func TestCompileBoundsItsErrors(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, yaml string }{
 		{"compiler errors", badCEL.String()},
-		{"duplicate keys", strings.Replace(compileWorkflow, "%s", "hi\n"+strings.Repeat("        message: hi\n", 20000), 1)},
 		{"a long name", strings.Replace(strings.Replace(compileWorkflow, "%s", "hi", 1), "name: hello", "name: "+strings.Repeat("a", 1<<20), 1)},
 		{"a long apiVersion", "apiVersion: x/" + strings.Repeat("v", 1<<20) + "\nkind: Workflow\nmetadata: {name: " + strings.Repeat("a", 1<<20) + "}\n"},
 		{"a long value", "apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello}\nspec:\n  humanPolicies:\n    p: {groups: [ops], separationOfDuties: " + strings.Repeat("x", 1<<20) + "}\n  steps:\n    - {name: ask, approval: {policy: p, title: ok}}\n"},

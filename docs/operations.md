@@ -913,8 +913,9 @@ time, so Renovate can't tell which is newer.
 `kworkflow.dev` object it runs the steps the API server runs on a create, and the
 controller's compiler:
 
-1. It refuses a duplicate key, which the API server refuses in a YAML body, as server-side
-   apply sends it.
+1. It splits the file into objects as `kubectl` does. A duplicate key keeps its last
+   value, because `kubectl` and Flux parse the YAML and send the API server JSON. An
+   object with an `items` list is a `List`, whatever its `kind`.
 2. It refuses an unknown field. Helm by default only warns about one.
 3. It drops each null the CRD schema doesn't allow, such as `timeout:` with an empty value,
    and applies the CRD defaults.
@@ -930,7 +931,8 @@ controller's compiler:
 
 `TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
 server. It checks that compile accepts exactly what the server stores and the controller
-compiles. The cases include mutations of each example. The command reports at
+compiles. The cases include mutations of each example, and files that `kubectl create`
+reads, such as ones with duplicate keys or a `List`. The command reports at
 most 20 schema errors for an object. It cuts each object's error at 8 KiB, and an object's
 ID or apiVersion at 512 bytes. Each cut ends with the number of bytes it left out. It
 prints one line for each object, and escapes each character that isn't printable, such as
@@ -949,8 +951,11 @@ object, so a pipeline that renders nothing doesn't pass.
 
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
 group prints `skip`, and an empty document is ignored, so you can pipe in the output of
-`helm template`. A document that is a list or a scalar fails, and so does an object with
-no `kind`. compile checks each item of a `List` as `kubectl` does. `-n` sets the
+`helm template`. A document that is a YAML sequence or a scalar fails, and so does a
+`List` inside a `List`. So does an object with no
+`kind` or `apiVersion`, an `apiVersion` that doesn't parse, or the group `kworkflow.dev`
+spelled in another case, because `kubectl` refuses the whole file. compile stops at the
+first document that isn't YAML or JSON, as `kubectl` does. `-n` sets the
 namespace of each object that names none, as `kubectl` and `helm` do, and defaults to
 `default`. Logs go to standard error. To compile
 with the cluster's compiler, run the image of the release the cluster runs:

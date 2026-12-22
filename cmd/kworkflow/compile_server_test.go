@@ -37,12 +37,12 @@ spec:
     a: ${{ event.data.a }}
 `
 
-// TestCompileAgreesWithTheAPIServer creates each case on a real API server with strict
-// field validation, as server-side apply sends it, then deletes it. compile must accept
-// exactly what the server stores and the controller compiles, and print the digest the
-// controller gives the stored Workflow, or none when the server picks the name. The cases
-// are the rows below, the adversarial cases in testdata/compile-server-cases.yaml, and
-// mutations of every example Workflow, WorkflowTrigger and EventSource.
+// TestCompileAgreesWithTheAPIServer creates each case on a real API server. compile must
+// accept exactly what the server stores and the controller compiles, and print the digest
+// the controller gives the stored Workflow, or none when the server picks the name. It posts
+// each of the rows below, the cases in testdata/compile-server-cases.yaml and mutations of
+// every example Workflow, WorkflowTrigger and EventSource with strict field validation. It
+// creates each file in testdata/kubectl with kubectl create.
 func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
@@ -105,6 +105,56 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 	cases = append(cases, exampleMutations(t)...)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { s.agree(t, tc.yaml) })
+	}
+
+	kubectl := func(args ...string) (string, error) {
+		stdout, stderr, err := env.ControlPlane.KubeCtl().Run(args...)
+		out, _ := io.ReadAll(stdout)
+		msg, _ := io.ReadAll(stderr)
+		if err != nil {
+			return string(out), fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, msg)
+		}
+		return string(out), nil
+	}
+	files, err := filepath.Glob(filepath.Join("testdata", "kubectl", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, file := range files {
+		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, fmt.Sprintf("kubectl-%d", i), file) })
+	}
+}
+
+// kubectlAgrees creates a file's objects with kubectl create in a namespace of their own.
+// kubectl parses the YAML on the client and sends JSON, as Flux and Argo CD do, so these
+// cases cover how a file splits into objects: duplicate keys, apiVersions and Lists.
+func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) {
+	if _, err := kubectl("create", "namespace", namespace); err != nil {
+		t.Fatal(err)
+	}
+	out, compileErr := runCompile(t, "", "-n", namespace, "-f", file)
+	names, stored := kubectl("create", "-n", namespace, "-f", file, "-o", "name")
+	var digests []string
+	for name := range strings.FieldsSeq(names) {
+		body, err := kubectl("get", "-n", namespace, name, "-o", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var head struct{ Kind string }
+		if err := json.Unmarshal([]byte(body), &head); err != nil {
+			t.Fatal(err)
+		}
+		digest, err := controllerReads(head.Kind, []byte(body))
+		stored = cmp.Or(stored, err)
+		if digest != "" {
+			digests = append(digests, digest)
+		}
+	}
+	if (compileErr == nil) != (stored == nil) {
+		t.Fatalf("compile printed %.800q; kubectl created %q and returned %v", out, names, stored)
+	}
+	if got := regexp.MustCompile(` digest=\S+`).FindAllString(out, -1); compileErr == nil && !slices.Equal(got, digests) {
+		t.Errorf("compile printed %q, want the stored objects' digests %q", out, digests)
 	}
 }
 

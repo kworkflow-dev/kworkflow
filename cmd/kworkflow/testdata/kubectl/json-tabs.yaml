@@ -1,0 +1,6 @@
+{
+	"apiVersion": "kworkflow.dev/v1alpha1",
+	"kind": "Workflow",
+	"metadata": {"name": "tabs"},
+	"spec": {"steps": [{"name": "g", "agent": {"agentRef": {"name": "g"}, "message": "m"}}]}
+}

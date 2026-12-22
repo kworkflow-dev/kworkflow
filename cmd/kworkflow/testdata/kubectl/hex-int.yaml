@@ -1,0 +1,12 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 0x3}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello

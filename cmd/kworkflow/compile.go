@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +16,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/json"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
@@ -82,28 +80,28 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		defer file.Close()
 		r = file
 	}
-	reader := utilyaml.NewYAMLReader(bufio.NewReader(r))
+	// kubectl reads a file with this decoder, so a duplicate key keeps its last value. The
+	// kubectl cases of TestCompileAgreesWithTheAPIServer check it.
+	decoder := utilyaml.NewYAMLOrJSONDecoder(r, 4096)
 	for i := 1; ; i++ {
-		doc, err := reader.Read()
+		var doc runtime.RawExtension
+		err := decoder.Decode(&doc)
 		if errors.Is(err, io.EOF) {
 			return seen, failed, nil
 		}
-		if err != nil {
-			return seen, failed, fmt.Errorf("%s: document %d: %w", name, i, err)
-		}
 		where := fmt.Sprintf("%s document %d", name, i)
-		// The API server refuses a duplicate key, which only the strict conversion sees.
-		j, err := yaml.YAMLToJSONStrict(doc)
 		if err != nil {
+			// kubectl stops at the first document it can't parse, and so does the JSON decoder.
 			f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
-			failed++
-			continue
+			return seen, failed + 1, nil
 		}
 		var v any
-		if err := json.Unmarshal(j, &v); err != nil {
-			return seen, failed, fmt.Errorf("%s: %w", where, err)
+		if len(doc.Raw) > 0 {
+			if err := json.Unmarshal(doc.Raw, &v); err != nil {
+				return seen, failed, fmt.Errorf("%s: %w", where, err)
+			}
 		}
-		s, n := f.compileValue(where, v)
+		s, n := f.compileValue(where, v, false)
 		seen += s
 		failed += n
 	}
@@ -111,7 +109,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 
 // compileValue checks one document, or one item of a List, and prints one line for each
 // object in it.
-func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
+func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, failed int) {
 	o, ok := v.(map[string]any)
 	if !ok {
 		// helm template prints an empty document for a template that renders nothing.
@@ -122,20 +120,35 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 		return 0, 1
 	}
 	u := &unstructured.Unstructured{Object: o}
-	if items, ok := o["items"].([]any); ok && strings.HasSuffix(u.GetKind(), "List") {
+	gv, err := schema.ParseGroupVersion(u.GetAPIVersion())
+	switch {
+	case u.GetKind() == "":
+		err = errors.New("the object has no kind")
+	case u.GetAPIVersion() == "":
+		err = errors.New("the object has no apiVersion")
+	case err == nil && gv.Group != v1alpha1.GroupVersion.Group && strings.EqualFold(gv.Group, v1alpha1.GroupVersion.Group):
+		err = fmt.Errorf("the group is %s, not %s", v1alpha1.GroupVersion.Group, gv.Group)
+	}
+	if err != nil {
+		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
+		return 0, 1
+	}
+	// kubectl reads any object with a list of items as a List, whatever its kind, as the
+	// items-with-object case of TestCompileAgreesWithTheAPIServer shows.
+	if items, ok := o["items"].([]any); ok {
+		if inList {
+			f.print("fail " + where + ": a List inside a List")
+			return 0, 1
+		}
 		for _, item := range items {
-			s, n := f.compileValue(where, item)
+			s, n := f.compileValue(where, item, true)
 			seen += s
 			failed += n
 		}
 		return seen, failed
 	}
-	if u.GetKind() == "" {
-		f.print("fail " + where + ": the object has no kind")
-		return 0, 1
-	}
-	if u.GroupVersionKind().Group != v1alpha1.GroupVersion.Group {
-		f.print("skip " + truncate(cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), 512) + " " + objectID(u))
+	if gv.Group != v1alpha1.GroupVersion.Group {
+		f.print("skip " + truncate(u.GetAPIVersion(), 512) + " " + objectID(u))
 		return 0, 0
 	}
 	if u.GetNamespace() == "" {
@@ -182,7 +195,11 @@ func truncate(msg string, maxBytes int) string {
 }
 
 func objectID(u *unstructured.Unstructured) string {
-	return truncate(strings.ToLower(u.GetKind())+"/"+path.Join(u.GetNamespace(), cmp.Or(u.GetName(), u.GetGenerateName())), 512)
+	id := strings.ToLower(u.GetKind()) + "/"
+	if ns := u.GetNamespace(); ns != "" {
+		id += ns + "/"
+	}
+	return truncate(id+cmp.Or(u.GetName(), u.GetGenerateName()), 512)
 }
 
 func (f *compileFlags) compile(u *unstructured.Unstructured) (string, error) {

@@ -1,0 +1,10 @@
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello

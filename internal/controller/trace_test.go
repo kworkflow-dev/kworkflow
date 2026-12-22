@@ -82,7 +82,7 @@ func TestAPanickingReconcileEndsItsSpanAsAnError(t *testing.T) {
 				t.Errorf("the panic must reach the caller, recovered %v", got)
 			}
 		}()
-		_, _ = (&WorkflowTriggerReconciler{Client: c}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "x"}})
+		_, _ = (&WorkflowTriggerReconciler{Client: c}).Reconcile(t.Context(), ctrl.Request{Namespace: "ns", Name: "x"})
 	}()
 
 	ended := rec.Ended()

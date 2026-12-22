@@ -117,7 +117,8 @@ func budget(stages map[string]v1alpha1.Stage) error {
 		for _, leaf := range step.Leaves() {
 			attempts := 1
 			if leaf.Agent != nil && leaf.Retry != nil {
-				// min keeps a huge maxAttempts from overflowing the sum, and any value past 200 fails the budget anyway.
+				// min keeps a huge maxAttempts from overflowing the sum
+				// (TestHistoryBudgetCountsEveryAgentAttempt). Past 200 the budget fails anyway.
 				attempts = min(max(leaf.Retry.MaxAttempts, 1), maxGraphEvents)
 			}
 			perVisit += attempts

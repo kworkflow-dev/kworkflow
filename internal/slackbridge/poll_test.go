@@ -6,10 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,8 +177,12 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 		s.details[stubRun] = running("test")
 		delete(s.details, gone)
 	})
-	b.pollOnce(t.Context())
+	for range maxMisses - 1 {
+		b.pollOnce(t.Context())
+	}
 	require.Contains(t, threadTexts(fs), "Stage *test*, visit 1.", "a run past the end of the page is read on its own")
+	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
+	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run the inbox no longer has is forgotten")
 
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
@@ -184,7 +191,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: "COMPLETED", Start: start}} })
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "the inbox may still list a run that closed a moment ago")
-	require.Len(t, fs.sent(func(p post) bool { return p.thread == "" && strings.Contains(p.text, stubRun) }), 1, "one thread per run")
+	require.Equal(t, 1, opened(fs, stubRun), "one thread per run")
 
 	const old = "run/team-a/w/3"
 	s.update(func() {
@@ -194,7 +201,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	b.pollOnce(t.Context())
 	s.update(func() {
 		s.list = nil
-		s.details[old] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - time.Hour))
+		s.details[old] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - 2*time.Hour))
 	})
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run that closed longer ago than the inbox lists closed runs is forgotten")
@@ -213,7 +220,7 @@ func TestPollGivesUpOnTheClosedNote(t *testing.T) {
 	fs.mu.Unlock()
 	s.update(func() {
 		s.list = nil
-		s.details[stubRun] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - time.Hour))
+		s.details[stubRun] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - 2*time.Hour))
 	})
 	for range maxCloseTries - 1 {
 		b.pollOnce(t.Context())
@@ -295,7 +302,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = running("review", approval("task/2", "Two?")) })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	const inboxNote = "*One?* was decided in the inbox, or it timed out."
+	const inboxNote = "*One?* is no longer open."
 	require.Equal(t, 1, count(threadTexts(fs), inboxNote))
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, toldAlice(fs, "This task is already decided."), "one note per decision")
@@ -325,8 +332,122 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Stage *ship*, visit 1.", "Three?", "Run completed."}, texts[len(texts)-3:],
-		"a task past the end of a cut-short list, or in a closed run, isn't called decided")
+	require.Equal(t, []string{"Stage *ship*, visit 1.", "Three?", "Run completed.", "*Three?* is no longer open."}, texts[len(texts)-4:],
+		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
+}
+
+// TestTaskAnswerTheInboxDidNotConfirm tells the person who clicked that the inbox may have
+// taken an answer it failed to confirm, and the thread says the task is no longer open.
+func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	wrapInbox(t, b, func(r *http.Request) int {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/tasks/respond" {
+			s.update(func() { s.details[stubRun] = running("review") })
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	b.pollOnce(t.Context())
+	clickApprove(t, b, fs, "One?")
+	require.Equal(t, 1, toldAlice(fs, unconfirmed))
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, count(threadTexts(fs), "*One?* is no longer open."))
+}
+
+// TestPollKeepsAThreadThroughAReadMiss keeps the thread of a run the reader can't read for
+// one poll, so the run gets no second thread.
+func TestPollKeepsAThreadThroughAReadMiss(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	var blip atomic.Bool
+	wrapInbox(t, b, func(r *http.Request) int {
+		if blip.Load() && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/runs/") {
+			return http.StatusForbidden
+		}
+		return 0
+	})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	b.pollOnce(t.Context())
+	blip.Store(true)
+	b.pollOnce(t.Context())
+	blip.Store(false)
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, opened(fs, stubRun), "one thread per run")
+	require.Equal(t, 1, count(threadTexts(fs), "One?"))
+}
+
+// TestPollPostsANoteAfterTheRunCloses retries a click's note that Slack refused until it
+// posts, after the run closed.
+func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	b.pollOnce(t.Context())
+	fs.mu.Lock()
+	fs.fail = func(p post) bool { return strings.HasPrefix(p.text, "<@") }
+	fs.mu.Unlock()
+	clickApprove(t, b, fs, "One?")
+	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
+	b.pollOnce(t.Context())
+	require.Contains(t, threadTexts(fs), "Run completed.")
+	fs.mu.Lock()
+	fs.fail = nil
+	fs.mu.Unlock()
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, count(threadTexts(fs), "<@UALICE> approved."))
+	require.Zero(t, count(threadTexts(fs), "*One?* is no longer open."))
+}
+
+// TestPollKeepsAClosedThreadPastTheListWindow keeps a closed run's thread while a bridge
+// clock up to an hour ahead of the inbox's says the inbox no longer lists it.
+func TestPollKeepsAClosedThreadPastTheListWindow(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	b.started = time.Now().Add(-48 * time.Hour)
+	start := time.Now().Add(-25 * time.Hour).UTC().Format("2006-01-02 15:04:05Z")
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: start}}
+		s.details[stubRun] = running("build")
+	})
+	b.pollOnce(t.Context())
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "COMPLETED", Start: start}}
+		s.details[stubRun] = closedAt(time.Now().Add(-inbox.ClosedRunsListed - 50*time.Minute))
+	})
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, opened(fs, stubRun), "one thread per run")
+}
+
+// wrapInbox puts a proxy in front of b's inbox that answers with override's status, when it
+// returns one.
+func wrapInbox(t *testing.T, b *Bridge, override func(r *http.Request) int) {
+	target, err := url.Parse(b.inbox.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status := override(r); status != 0 {
+			w.WriteHeader(status)
+			writeJSON(w, map[string]string{"error": "overridden"})
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	b.inbox.URL, b.inbox.HTTP = srv.URL, srv.Client()
+}
+
+// opened counts the threads opened for run.
+func opened(fs *fakeSlack, run string) int {
+	return len(fs.sent(func(p post) bool { return p.thread == "" && strings.Contains(p.text, run) }))
 }
 
 // TestPollReadsARunOnlyAnotherChannelListed reads a run its own channel's list left out,

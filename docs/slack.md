@@ -19,9 +19,12 @@ What the bridge does:
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
   inbox. The bridge says who answered once, in the task's own thread. If Slack refuses that
-  note, the bridge posts it at the next poll, or at the next click. A task can also leave
-  the reader's open tasks without a click in the thread. The inbox doesn't say who decided
-  it, so the bridge says once that it was decided in the inbox or timed out.
+  note, the bridge tries again at each poll, even after the run ends, or at the next click.
+  When the inbox fails before it confirms a click's answer, the bridge tells the person who
+  clicked that the inbox may or may not have taken it. A task can also leave the reader's
+  open tasks with no note from a click. Someone answered it in the inbox, it timed out,
+  the run ended, or the inbox took a click's answer without confirming it. The inbox
+  doesn't say which, so the bridge says once that the task is no longer open.
   A task that one click can't answer, such as a free-text question or several questions,
   says to answer it in the inbox.
 - **`/kw runs`** lists the runs the person may read.
@@ -139,10 +142,15 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   cut short, the bridge logs a warning and opens no thread for a run past the end of the
   page. When a run that already has a thread drops off the page, the bridge reads that run
   on its own, up to 20 such runs each poll, so its thread still gets its stages and its end.
-- **Memory.** The bridge forgets a run's thread 24 hours and 10 minutes after the run
-  closed, once the inbox no longer lists it. It forgets the thread at once when the reader
-  can no longer read the run. After that it ignores replies in the thread. When Slack
-  refuses the run's end note 10 times, the bridge logs an error and stops trying.
+- **Many open tasks.** A run's page in the inbox lists at most 20 of the reader's open
+  tasks. While a run has more, the bridge can't tell which tasks closed, so it posts no
+  "no longer open" notes for that run.
+- **Memory.** The bridge forgets a run's thread 25 hours after the run closed. The inbox
+  lists a closed run for 24 hours, and the extra hour covers clocks up to an hour apart.
+  The bridge forgets the thread sooner when the reader can't read the run in 3 polls in a
+  row. After that it ignores replies in the thread. If notes are still waiting when it
+  forgets a thread, it logs an error that names their tasks. When Slack refuses the run's
+  end note 10 times, the bridge logs an error and stops trying.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

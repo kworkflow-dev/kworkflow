@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -49,9 +50,10 @@ type thread struct {
 	// tasks holds the titles of the open tasks the thread shows, and notes the unposted
 	// notes that say who decided a task, by task ID.
 	tasks, notes map[string]string
-	// closed is when the run closed, and closeTries counts the failed posts of its end.
-	closed     time.Time
-	closeTries int
+	// closed is when the run closed, closeTries counts the failed posts of its end, and
+	// misses counts the reads in a row that the reader wasn't allowed or found no run.
+	closed             time.Time
+	closeTries, misses int
 }
 
 // New returns a bridge that polls the inbox every interval.
@@ -78,9 +80,14 @@ func (b *Bridge) poll(ctx context.Context) error {
 const maxReads = 20
 
 // forgetAfter is how long the bridge keeps a closed run's thread. Until then the inbox may
-// list the run again, and a run without a thread would get a second one, as
-// TestPollForgetsClosedRuns shows.
-const forgetAfter = inbox.ClosedRunsListed + 10*time.Minute
+// list the run again, even by a clock an hour behind the bridge's, and a run without a
+// thread would get a second one, as TestPollForgetsClosedRuns and
+// TestPollKeepsAClosedThreadPastTheListWindow show.
+const forgetAfter = inbox.ClosedRunsListed + time.Hour
+
+// maxMisses is how many reads in a row a run's thread outlives when the reader can't read
+// the run, as TestPollForgetsClosedRuns and TestPollKeepsAThreadThroughAReadMiss show.
+const maxMisses = 3
 
 func (b *Bridge) pollOnce(ctx context.Context) {
 	listed := map[string]bool{}
@@ -126,35 +133,60 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 		ch, _ := b.config.channel(run)
 		b.read(ctx, ch, run, t)
 	}
+	// A closed run isn't read again, so its notes are posted here, as
+	// TestPollPostsANoteAfterTheRunCloses shows.
+	type note struct {
+		t    *thread
+		task string
+	}
+	var notes []note
+	b.mu.Lock()
+	for _, t := range b.threads {
+		for task := range t.notes {
+			notes = append(notes, note{t, task})
+		}
+	}
+	b.mu.Unlock()
+	for _, n := range notes {
+		b.postNote(ctx, n.t, n.task)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for run, t := range b.threads {
 		if t.posted[closedKey] && time.Since(t.closed) > forgetAfter {
-			b.forget(run, t)
+			b.forget(ctx, run, t)
 		}
 	}
 }
 
-// read reads run as ch's reader and syncs its thread t, which may be nil. It forgets a
-// thread whose run the reader can't read, as TestPollForgetsClosedRuns shows.
+// read reads run as ch's reader and syncs its thread t, which may be nil.
 func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 	var detail inbox.RunDetail
 	err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail)
-	if ie, ok := errors.AsType[*inboxError](err); ok && t != nil && (ie.status == http.StatusNotFound || ie.status == http.StatusForbidden) {
-		b.mu.Lock()
-		b.forget(run, t)
-		b.mu.Unlock()
-		return
-	}
 	if err != nil {
 		b.logger.ErrorContext(ctx, "read run", "run", run, "error", err)
+		if ie, ok := errors.AsType[*inboxError](err); ok && t != nil && (ie.status == http.StatusNotFound || ie.status == http.StatusForbidden) {
+			b.mu.Lock()
+			if t.misses++; t.misses >= maxMisses {
+				b.forget(ctx, run, t)
+			}
+			b.mu.Unlock()
+		}
 		return
+	}
+	if t != nil {
+		b.mu.Lock()
+		t.misses = 0
+		b.mu.Unlock()
 	}
 	b.sync(ctx, ch.Channel, run, t, detail)
 }
 
-// forget drops run's thread t. The caller holds b.mu.
-func (b *Bridge) forget(run string, t *thread) {
+// forget drops run's thread t, and logs the notes it never posted. The caller holds b.mu.
+func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
+	if len(t.notes) > 0 {
+		b.logger.ErrorContext(ctx, "gave up on notes", "run", run, "tasks", slices.Collect(maps.Keys(t.notes)))
+	}
 	delete(b.threads, run)
 	delete(b.runs, t.channel+"/"+t.ts)
 }
@@ -205,7 +237,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		posts = append(posts, post{"task/" + task.ID,
 			[]slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(taskBlocks(task)...)}})
 	}
-	if detail.Close == nil && !detail.Truncated {
+	if !detail.Truncated {
 		b.decidedElsewhere(t, detail.Tasks)
 	}
 	if detail.Close != nil {
@@ -245,19 +277,10 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
 		}
 	}
-	b.mu.Lock()
-	var notes []string
-	for task := range t.notes {
-		notes = append(notes, task)
-	}
-	b.mu.Unlock()
-	for _, task := range notes {
-		b.postNote(ctx, t, task)
-	}
 }
 
 // decidedElsewhere notes each task the thread posted that open no longer lists and no click
-// in the thread decided, as TestTaskDecidedInTheInbox shows. A task a click is still
+// in the thread noted, as TestTaskDecidedInTheInbox shows. A task a click is still
 // answering waits for the next poll.
 func (b *Bridge) decidedElsewhere(t *thread, open []inbox.TaskItem) {
 	b.mu.Lock()
@@ -268,7 +291,7 @@ func (b *Bridge) decidedElsewhere(t *thread, open []inbox.TaskItem) {
 		}
 		delete(t.tasks, task)
 		if _, noted := t.notes[task]; !noted && !t.posted["answer/"+task] {
-			t.notes[task] = fmt.Sprintf("*%s* was decided in the inbox, or it timed out.", escape(title))
+			t.notes[task] = fmt.Sprintf("*%s* is no longer open.", escape(title))
 		}
 	}
 }
@@ -388,6 +411,9 @@ func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEve
 	}
 }
 
+// unconfirmed tells a person the inbox failed before it said whether it took their answer.
+const unconfirmed = "The inbox didn't confirm your answer, so it may or may not have taken it. Check the task in the inbox."
+
 const unmapped = "Your Slack account isn't mapped to a kworkflow person, so you can read this run but not act on it. Ask an operator to add you to the bridge's people."
 
 // HandleInteraction answers a task from a click on one of its buttons, as the person who
@@ -418,6 +444,11 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		b.mu.Lock()
 		b.answered(a.ID)
 		b.mu.Unlock()
+		if ie, ok := errors.AsType[*inboxError](err); !ok || ie.status >= 500 {
+			b.logger.ErrorContext(ctx, "answer a task", "user", cb.User.ID, "task", a.ID, "error", err)
+			b.tell(ctx, channel, thread, cb.User.ID, unconfirmed)
+			return
+		}
 		b.refused(ctx, channel, thread, cb.User.ID, "The inbox didn't take your answer", err)
 		return
 	}

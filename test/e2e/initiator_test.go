@@ -70,16 +70,10 @@ func TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem(t *testing.T) 
 	if err := os.WriteFile(tokensFile, tokens, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "initiator-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", "http://127.0.0.1:1"}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "initiator-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	_, server := startPair(t, bin, "initiator",
+		procSpec{[]string{temporal}, []string{"--kagent-url", "http://127.0.0.1:1"}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile}})
 	serverURL := "http://" + server.addr("http")
 	started := func(status int, resp string) string {
 		t.Helper()

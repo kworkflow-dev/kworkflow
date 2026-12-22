@@ -46,7 +46,12 @@ metadata:
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    verbs: [get, create, update]
+    resourceNames: [kworkflow-controller]
+    verbs: [get, update]
+  # A create request carries no name for resourceNames to match.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]

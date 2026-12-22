@@ -14,6 +14,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -95,7 +96,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		}
 		j, err := yaml.YAMLToJSON(doc)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s document %d: %v\n", name, i, err)
+			fmt.Fprintf(f.out, "fail %s document %d: %s\n", name, i, truncate(err.Error()))
 			failed++
 			continue
 		}
@@ -120,12 +121,35 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		}
 		digest, err := f.compile(doc, u)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s: %v\n", objectID(u), err)
+			fmt.Fprintf(f.out, "fail %s: %s\n", objectID(u), truncate(err.Error()))
 			failed++
 			continue
 		}
 		fmt.Fprintf(f.out, "ok %s%s\n", objectID(u), digest)
 	}
+}
+
+// truncate keeps the first 20 lines and 8 KiB of msg, so that one object can't flood the
+// CI log.
+func truncate(msg string) string {
+	const maxLines, maxBytes = 20, 8 << 10
+	end, lines := 0, 0
+	for end < len(msg) && end < maxBytes && lines < maxLines {
+		if msg[end] == '\n' {
+			lines++
+		}
+		end++
+	}
+	if end == len(msg) {
+		return msg
+	}
+	if lines == maxLines {
+		return fmt.Sprintf("%s... and %d more lines", msg[:end], strings.Count(msg[end:], "\n")+1)
+	}
+	for !utf8.RuneStart(msg[end]) {
+		end--
+	}
+	return fmt.Sprintf("%s... and %d more bytes", msg[:end], len(msg)-end)
 }
 
 func objectID(u *unstructured.Unstructured) string {

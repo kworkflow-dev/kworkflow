@@ -222,16 +222,36 @@ func manyLabels(n int) string {
 	return strings.Join(labels, ", ")
 }
 
-// TestCompileBoundsItsErrors feeds a Workflow with thousands of schema errors. The schema
-// validator's cost grows with the square of its errors, so the compiler has to refuse the
-// Workflow first, in a short message.
+// TestCompileBoundsItsErrors feeds one object with thousands of errors of each kind, and
+// checks that compile reports each in a short message.
 func TestCompileBoundsItsErrors(t *testing.T) {
-	out, err := runCompile(t, emptyBranches(5, 1000), "-f", "-")
-	if err == nil {
-		t.Fatal("compile accepted 5000 empty branches")
+	// The schema validator's cost grows with the square of its errors, so the compiler
+	// has to refuse these first, in a short message.
+	if out, err := runCompile(t, emptyBranches(5, 1000), "-f", "-"); err == nil || len(out) > 10<<10 {
+		t.Errorf("compile printed %d bytes for 5000 empty branches and returned %v, want an error in at most 10 KiB", len(out), err)
 	}
-	if len(out) > 10<<10 {
-		t.Errorf("compile printed %d bytes for 5000 empty branches, want at most 10 KiB", len(out))
+	var badCEL strings.Builder
+	badCEL.WriteString("apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello}\nspec:\n  steps:\n")
+	for i := range 2000 {
+		fmt.Fprintf(&badCEL, "    - {name: s%d, agent: {agentRef: {name: a}, message: '${{ input.x + }}'}}\n", i)
+	}
+	for _, tc := range []struct{ name, yaml string }{
+		{"compiler errors", badCEL.String()},
+		{"duplicate keys", strings.Replace(compileWorkflow, "%s", "hi\n"+strings.Repeat("        message: hi\n", 20000), 1)},
+		{"a long value", "apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello}\nspec:\n  humanPolicies:\n    p: {groups: [ops], separationOfDuties: " + strings.Repeat("x", 1<<20) + "}\n  steps:\n    - {name: ask, approval: {policy: p, title: ok}}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runCompile(t, tc.yaml, "-f", "-")
+			if err == nil {
+				t.Fatal("compile accepted it")
+			}
+			if len(out) > 10<<10 {
+				t.Errorf("compile printed %d bytes, want at most 10 KiB:\n%.2000s", len(out), out)
+			}
+			if !regexp.MustCompile(`\.\.\. and \d+ more (lines|bytes)\n$`).MatchString(out) {
+				t.Errorf("compile printed %.2000q, want it to say how much it left out", out)
+			}
+		})
 	}
 }
 

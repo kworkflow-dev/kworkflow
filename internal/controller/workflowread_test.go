@@ -14,7 +14,6 @@ import (
 
 	temporalclient "go.temporal.io/sdk/client"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -79,7 +78,7 @@ func startAPIServer(t *testing.T) (*rest.Config, ctrlclient.Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []ctrlclient.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns"}}, workflow("p"), scheduledTrigger("*/10 * * * *")} {
+	for _, o := range []ctrlclient.Object{&corev1.Namespace{Name: "ns"}, workflow("p"), scheduledTrigger("*/10 * * * *")} {
 		if err := kube.Create(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +97,7 @@ func TestAFailedLiveWorkflowReadIsRetriedNotPaused(t *testing.T) {
 	}
 	s := &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}}
 	r := &WorkflowTriggerReconciler{Client: kube, APIReader: live, Schedules: s}
-	req := ctrl.Request{NamespacedName: ctrlclient.ObjectKey{Namespace: "ns", Name: "t"}}
+	req := ctrl.Request{Namespace: "ns", Name: "t"}
 	for range 3 {
 		if _, err := r.Reconcile(t.Context(), req); err != nil {
 			t.Fatal(err)

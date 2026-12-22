@@ -169,9 +169,6 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 	for _, s := range inner[name] {
 		seen[s] = true
 	}
-	if n := len(st.Next); n > 0 && st.Next[n-1].When != "" {
-		errs = append(errs, fmt.Errorf("next[%d] has a when; the last transition must leave out when, so the stage always has a next", n-1))
-	}
 	for i, t := range st.Next {
 		if t.When == "" && i < len(st.Next)-1 {
 			errs = append(errs, fmt.Errorf("next[%d] has no when, so the transitions after it never run; only the last may leave out when", i))

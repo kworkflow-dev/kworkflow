@@ -79,8 +79,10 @@ sprig 3.2.0, from Helm 3.5.0, which added Ed25519 to `genPrivateKey` and
 When the agent step can't reach kagent, the run fails in that step within 5 minutes of the
 step's `timeout`. A step whose `timeout` is longer than 15 minutes fails 15 to 20 minutes
 after it starts. The step retries its first message until its `timeout`, for at most 15
-minutes. It then tries for up to 5 minutes
-more to find the task to cancel.
+minutes. It then tries for up to 5 minutes more to find the task to cancel. A step whose
+`timeout` ends the retries fails with `StepTimedOut`, and the failure ends with the last
+error, such as `gateway returned HTTP 502`. The engine stops when the next retry wouldn't
+fit, so a step can fail this way a little before its `timeout`.
 
 For production, install a new release with `quickstart.enabled` off, and:
 
@@ -1929,11 +1931,13 @@ A step fails with `OpeningRefused` when kagent refused the last attempt of its f
 message. kagent's gateway answered with HTTP 401 or 403, or with a JSON-RPC parse or
 method error, which it sends before it creates a task. The engine retries a refusal like
 any other error for 15 minutes, or until the step's `timeout` when that comes first, so a
-token rotated in that time lets the step start its agent. When the step still fails, kagent keeps refusing the credentials the worker
-presents, such as an expired token. The `Activity error.` line for `SendOpening` names
-the HTTP status. `retry.maxAttempts` retries the step in a new session, so credentials
-that work again by then let a later attempt start. If every attempt fails, fix the
-credentials, then start the run again.
+token rotated in that time lets the step start its agent. When the step still fails,
+kagent keeps refusing the credentials the worker presents, such as an expired token. A
+step whose `timeout` ended the retries fails with `StepTimedOut` instead, and the failure
+ends with the refusal. The `Activity error.` line for `SendOpening` names the HTTP status.
+`retry.maxAttempts` retries the step in a new session, so credentials that work again by
+then let a later attempt start. If every attempt fails, fix the credentials, then start the
+run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
 with `message ID was already used with a different request`. The body changes between
@@ -1954,8 +1958,8 @@ message ID.
 
 A worker without tenancy fails an opening that goes as the namespace's invoker. Temporal
 retries it for 15 minutes, or until the step's `timeout` when that comes first, so a worker
-with tenancy can take it. When a rollout has turned
-tenancy off on every worker, the step fails.
+with tenancy can take it. When a rollout has turned tenancy off on every worker, the step
+fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
@@ -1993,11 +1997,10 @@ until kagent runs the current spec. It sends only when `status.observedGeneratio
 the Agent's `metadata.generation`, `status.desiredRevision` is set, and
 `status.latestSuccessfulRevision` equals it, and when every object the spec names exists.
 Until then the send fails with an error that names what isn't settled, and the engine
-retries it. An opening retries for 15 minutes, or until the step's `timeout` when that comes first,
-and then fails the attempt. An answer to an
-open session waits the same way, though the session runs the revision it opened on, and
-the engine tries to deliver it for 30 minutes of attempts. An agent whose
-rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
+retries it. An opening retries for 15 minutes, or until the step's `timeout` when that
+comes first, and then fails the attempt. An answer to an open session waits
+the same way, though the session runs the revision it opened on, and the engine tries to
+deliver it for 30 minutes of attempts. An agent whose rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
 `kubectl get agent` shows its `Ready` condition.
 
 kagent compiles a new revision when an AgentTemplate, Harness, server or model changes,

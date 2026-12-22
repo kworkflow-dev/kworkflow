@@ -623,9 +623,13 @@ Calls by hand to kagent v1.1.0 showed how it answers a continuation:
 - A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
   stores nothing. The worker sends it again with backoff, within the time an opening has,
   and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. An opening has 15 minutes, or less when
-  the step's `timeout` ends first. When the session stays busy for all that time, the
-  attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
-  in a new session.
+  the step's `timeout` ends first. When the session stays busy for the 15 minutes, the
+  attempt fails with `SessionBusy`. When the `timeout` ends first, it fails with
+  `StepTimedOut`, and the failure ends with kagent's refusal. `retry.maxAttempts` retries
+  both in a new session. When time ran out before kagent answered the last send, kagent may
+  have started a turn for it. The worker then sends the message again to find that turn, and
+  cancels it. If kagent never got the last send, the message can start a turn once the
+  session is free, and the worker cancels that turn too.
 - A session whose last turn failed or was cancelled takes the next turn.
 - A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.
   So does a session another identity opened. With `onMissing: fresh`, the default, the

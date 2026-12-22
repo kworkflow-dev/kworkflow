@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"time"
 
@@ -110,6 +111,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		return nil, err
 	}
 	var opened TaskRef
+	var refusedBusy bool
 
 	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
 	// covers this and the cases that leave a task running.
@@ -131,7 +133,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		if opened.TaskID == "" {
 			// kagent stores nothing for a refused continuation, so a resend would only start a
 			// turn once the busy one ends (TestACleanupAfterSessionBusyLandsNoTurn).
-			if ErrorType(err) == ErrSessionBusy {
+			if refusedBusy {
 				return
 			}
 			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
@@ -166,6 +168,18 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		}
 	}
 	if err != nil {
+		// Temporal fails the activity with its last attempt's error when it has no time for
+		// another. When it cuts an attempt off, it times the activity out instead, and gives the
+		// attempt before it as the cause. kagent may have taken the message then
+		// (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
+		refusedBusy = ErrorType(err) == ErrSessionBusy && (!capped || !temporal.IsTimeoutError(err))
+		act, ok := errors.AsType[*temporal.ActivityError](err)
+		if ok && act.RetryState() == enumspb.RETRY_STATE_TIMEOUT && openOptions.ScheduleToCloseTimeout < sendOpeningOptions.ScheduleToCloseTimeout {
+			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
+			}
+			return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+		}
 		return nil, err
 	}
 

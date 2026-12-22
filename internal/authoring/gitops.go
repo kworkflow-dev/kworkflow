@@ -109,8 +109,7 @@ func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps
 			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
 				return "", ""
 			}
-			// Compile first. Its budget refuses a large graph cheaply, and the schema check's
-			// cost grows with the square of its error count.
+			// Compile first, because the schema check is slow on a file with many errors (#131).
 			def, err := compiler.Compile(wf, idleBudget)
 			if err != nil || workflowSchema.validate(wf) != nil {
 				return wf.Labels[AuthoredBy], ""

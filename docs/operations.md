@@ -1010,8 +1010,9 @@ remove it.
 **Stage and transition caps.** A Workflow may have at most 200 stages, and a stage at most
 50 transitions in `next`. The API server refuses a Workflow over either cap. The compiler
 refuses one already stored, with `next has N transitions, and a stage may have at most 50`,
-so no new run of it starts. Before you upgrade, join the `when`s of transitions that go to
-the same stage with `||` until each stage has 50 or fewer. The stage cap breaks nothing that
+so no new run of it starts. Before you upgrade, join the `when`s of adjacent transitions that
+go to the same stage with `||` until each stage has 50 or fewer. `next` takes the first match,
+so joining transitions that aren't adjacent can change which stage a run goes to. The stage cap breaks nothing that
 compiled before, because 201 stages already went over the history budget.
 
 **Upgrading to `EventDispatch_v2`.** The server starts each event's dispatch as

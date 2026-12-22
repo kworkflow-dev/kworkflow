@@ -9,14 +9,17 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/fakegithub"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 type bearer string
@@ -70,10 +73,12 @@ func TestAToolCallIsASpanUnderItsRequest(t *testing.T) {
 	if want := map[string]string{"gen_ai.tool.name": "listMine", "kworkflow.agent.namespace": "team-a", "kworkflow.agent.name": "assistant"}; !maps.Equal(got, want) {
 		t.Errorf("tool span attributes = %v, want %v", got, want)
 	}
-	if !slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
+	isRequest := func(s sdktrace.ReadOnlySpan) bool {
 		return s.Name() == "POST /mcp" && s.SpanContext().SpanID() == tool.Parent().SpanID()
-	}) {
-		t.Errorf("the tool span's parent is not the request's POST /mcp span: %v", names(ended))
+	}
+	// The request's span ends after the handler returns, which can be after the client has the result.
+	if !assert.Eventually(t, func() bool { return slices.ContainsFunc(rec.Ended(), isRequest) }, testutil.Scale(10*time.Second), 10*time.Millisecond) {
+		t.Errorf("the tool span's parent is not the request's POST /mcp span: %v", names(rec.Ended()))
 	}
 	if !slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
 		return s.Name() == "GET" && s.Parent().SpanID() == tool.SpanContext().SpanID()

@@ -35,19 +35,21 @@ var (
 	sourceSchema   = mustSchema("kworkflow.dev_eventsources.yaml")
 )
 
-// Default applies the CRD defaults of a Workflow, WorkflowTrigger or EventSource to u, as
-// the API server does before it validates u.
+// Default drops the nulls the CRD schema doesn't allow from a Workflow, WorkflowTrigger or
+// EventSource and applies its defaults, as the API server does before it validates u.
+// TestCompileAgreesWithTheAPIServer checks this against a real API server.
 func Default(u *unstructured.Unstructured) error {
 	s, err := schemaFor(u)
 	if err != nil {
 		return err
 	}
+	defaulting.PruneNonNullableNullsWithoutDefaults(u.Object, s.structural)
 	defaulting.Default(u.Object, s.structural)
 	return nil
 }
 
 // Admit checks u's metadata, schema and validation rules as the API server does when it
-// creates u.
+// creates u. TestCompileAgreesWithTheAPIServer checks this against a real API server.
 func Admit(u *unstructured.Unstructured) error {
 	s, err := schemaFor(u)
 	if err != nil {

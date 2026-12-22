@@ -134,7 +134,7 @@ func TestAnEventSourceEditRechecksTheTriggersThatNameIt(t *testing.T) {
 	}
 }
 
-func TestAFailedWorkflowReadStillPausesTheSchedules(t *testing.T) {
+func TestAFailedSeparationCheckNeverHoldsBackScheduling(t *testing.T) {
 	h := newTriggerHarness(t, excludingWorkflow(), scheduledTrigger("*/10 * * * *"))
 	trig := h.reconcile(t)
 	meta.SetStatusCondition(&trig.Status.Conditions, metav1.Condition{Type: unenforced, Status: metav1.ConditionTrue, Reason: "InitiatorUnmapped"})
@@ -147,9 +147,11 @@ func TestAFailedWorkflowReadStillPausesTheSchedules(t *testing.T) {
 		}
 		return c.Get(ctx, key, obj, opts...)
 	}})
-	h.r.APIReader = h.r.Client
 	got := h.reconcile(t)
-	wantCondition(t, got, "Compiled", metav1.ConditionFalse, "forbidden")
-	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")
+	wantCondition(t, got, "Compiled", metav1.ConditionTrue, "compiled")
+	wantCondition(t, got, "Scheduled", metav1.ConditionTrue, "1 schedules")
 	wantCondition(t, got, unenforced, metav1.ConditionTrue, "")
+	if h.schedules.count("pause") != 0 {
+		t.Errorf("the failed check paused the schedule (calls %v)", h.schedules.calls)
+	}
 }

@@ -26,6 +26,8 @@ and fires twice at 09:00 UTC.
   and a live trigger on a Workflow that carries `kworkflow.dev/approval-gated` when the
   trigger's `kworkflow.dev/approved-workflow` annotation is missing, empty or names another
   version of it. The gateway skips such a trigger for events too.
+- A deleted Workflow pauses the schedule. When the controller can't read the Workflow, as on an
+  API server error or a timeout, it leaves the schedule as it is and tries again.
 - The catch-up window is one minute, so a Temporal outage longer than that loses ticks
   instead of firing them late.
 - A scheduled run's inputs can't see the fire time. The controller evaluates them when it

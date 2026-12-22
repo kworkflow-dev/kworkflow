@@ -74,7 +74,18 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	trig, err := compiler.CompileTrigger(&t)
 	var def *ir.Definition
 	if err == nil {
-		def, err = compiler.CompileRef(ctx, r.APIReader, &t, r.SessionIdleBudget)
+		var wf v1alpha1.Workflow
+		err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &wf)
+		switch {
+		case apierrors.IsNotFound(err):
+			err = fmt.Errorf("workflow %q: %w", t.Spec.WorkflowRef.Name, err)
+		case err != nil:
+			// A failed read says nothing about the Workflow, so Reconcile returns the
+			// error for a retry and pauses nothing (TestAFailedLiveWorkflowReadIsRetriedNotPaused).
+			return ctrl.Result{}, err
+		default:
+			def, err = compiler.CompileApproved(&t, &wf, r.SessionIdleBudget)
+		}
 	}
 	meta.SetStatusCondition(&t.Status.Conditions, condition("Compiled", t.Generation, err, "CompileFailed", "compiled"))
 	r.checkSeparationOfDuties(ctx, &t)
@@ -227,7 +238,7 @@ func forEachExisting(ctx context.Context, ids []string, op func(context.Context,
 // policy that excludes the initiator and a source's runs carry an initiator the inbox
 // can't map, so their tasks under that policy fail, and removes it otherwise. A failed
 // read leaves the condition as it was, so the warning never holds back compiling or
-// scheduling (TestAFailedWorkflowReadStillPausesTheSchedules).
+// scheduling (TestAFailedSeparationCheckNeverHoldsBackScheduling).
 func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context, t *v1alpha1.WorkflowTrigger) {
 	var wf v1alpha1.Workflow
 	err := r.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &wf)

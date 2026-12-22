@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 )
 
 type fakeSchedules struct {
+	mu                             sync.Mutex
 	stored                         map[string]client.ScheduleOptions
 	fired                          map[string]time.Time
 	calls                          []string
@@ -38,6 +40,8 @@ type fakeSchedules struct {
 }
 
 func (f *fakeSchedules) Create(_ context.Context, o client.ScheduleOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "create "+o.ID)
 	if f.createErr != nil {
 		return f.createErr
@@ -47,6 +51,8 @@ func (f *fakeSchedules) Create(_ context.Context, o client.ScheduleOptions) erro
 }
 
 func (f *fakeSchedules) Update(_ context.Context, o client.ScheduleOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "update "+o.ID)
 	if _, ok := f.stored[o.ID]; !ok {
 		return serviceerror.NewNotFound("schedule not found")
@@ -56,6 +62,8 @@ func (f *fakeSchedules) Update(_ context.Context, o client.ScheduleOptions) erro
 }
 
 func (f *fakeSchedules) Pause(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "pause "+id)
 	if f.pauseErr != nil {
 		return f.pauseErr
@@ -70,6 +78,8 @@ func (f *fakeSchedules) Pause(_ context.Context, id string) error {
 }
 
 func (f *fakeSchedules) Delete(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "delete "+id)
 	if f.deleteErr != nil {
 		return f.deleteErr
@@ -82,6 +92,8 @@ func (f *fakeSchedules) Delete(_ context.Context, id string) error {
 }
 
 func (f *fakeSchedules) LastAction(_ context.Context, id string) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.lastActionErr != nil {
 		return time.Time{}, f.lastActionErr
 	}
@@ -283,6 +295,20 @@ func TestBrokenWorkflowPausesTheSchedule(t *testing.T) {
 	wantCondition(t, got, "Scheduled", metav1.ConditionTrue, "1 schedules")
 	if o, _ := h.stored(t, tenMinutesID); o.Paused {
 		t.Error("fixing the workflow must unpause the schedule")
+	}
+}
+
+func TestADeletedWorkflowPausesTheSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	if err := h.kube.Delete(context.Background(), workflow("p")); err != nil {
+		t.Fatal(err)
+	}
+	got := h.reconcile(t)
+	wantCondition(t, got, "Compiled", metav1.ConditionFalse, `workflow "wf": `)
+	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")
+	if o, _ := h.stored(t, tenMinutesID); !o.Paused {
+		t.Error("a deleted workflow must pause the schedule")
 	}
 }
 

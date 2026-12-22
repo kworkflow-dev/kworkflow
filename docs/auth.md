@@ -771,7 +771,9 @@ describes. Test: `TestTemporalMutualTLS`.
 Only Temporal checks who its clients are, and nothing in kworkflow narrows what a
 client may do. So any client that Temporal accepts is fully trusted. It can read and write
 every run of every tenant, and read search attributes, workflow IDs and failure messages in
-plain text. Its `respond` update can't answer a human task in someone's name, because a task
+plain text. It can also run a suspended trigger's Schedule, which the controller keeps paused with
+the Workflow's newest definition even when no person approved it. Temporal runs a manual
+trigger or a backfill on a paused Schedule. Its `respond` update can't answer a human task in someone's name, because a task
 accepts only a response the server signed, as [Response signing](operations.md#response-signing)
 describes. Test: `TestOnlyTheServersSignedResponsesDecideATask`. But Temporal doesn't tell
 workers from other clients. A client can poll the worker's task queue and run its own code

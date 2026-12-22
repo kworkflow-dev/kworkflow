@@ -1,0 +1,9 @@
+apiVersion: " kworkflow.dev/v1alpha1"
+kind: Workflow
+metadata: {name: hello}
+spec: {steps: [{name: g, agent: {agentRef: {name: g}, message: m}}]}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata: {name: other}
+spec: {steps: [{name: g, agent: {agentRef: {name: g}, message: m}}]}

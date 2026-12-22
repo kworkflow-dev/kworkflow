@@ -86,17 +86,19 @@ func Parse(yaml, agent, namespace string, idleBudget time.Duration) (Bundle, err
 	b.Workflow = v1alpha1.Workflow{ObjectMeta: stamp(wf.ObjectMeta, agent, namespace), Spec: *wf.Spec.DeepCopy()}
 	b.Trigger = v1alpha1.WorkflowTrigger{ObjectMeta: stamp(trig.ObjectMeta, agent, namespace), Spec: *trig.Spec.DeepCopy()}
 
-	if err := workflowSchema.validate(&b.Workflow); err != nil {
-		return Bundle{}, fmt.Errorf("workflow %q: %w", b.Name, err)
-	}
-	if err := triggerSchema.validate(&b.Trigger); err != nil {
-		return Bundle{}, fmt.Errorf("trigger %q: %w", b.Name, err)
-	}
+	// The compiler runs first because its cost grows with the object, and the schema
+	// validator's with the square of its errors.
 	def, err := compiler.Compile(&b.Workflow, idleBudget)
 	if err != nil {
 		return Bundle{}, fmt.Errorf("workflow %q: %w", b.Name, err)
 	}
 	if _, err := compiler.CompileTrigger(&b.Trigger); err != nil {
+		return Bundle{}, fmt.Errorf("trigger %q: %w", b.Name, err)
+	}
+	if err := workflowSchema.validate(&b.Workflow); err != nil {
+		return Bundle{}, fmt.Errorf("workflow %q: %w", b.Name, err)
+	}
+	if err := triggerSchema.validate(&b.Trigger); err != nil {
 		return Bundle{}, fmt.Errorf("trigger %q: %w", b.Name, err)
 	}
 	b.Digest = def.Digest

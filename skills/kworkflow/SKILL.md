@@ -43,6 +43,16 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    `kubectl describe` shows the compiler's message. A trigger's `Unknown` means the
    controller couldn't read its Workflow. The reason `WorkflowReadRefused` means someone
    must fix access, such as a denied `get`, and the message gives the error.
+   Without a cluster, or in CI, `kworkflow compile -n <namespace> -f <file>` checks the
+   metadata and schema as the API server would and compiles every Workflow and
+   WorkflowTrigger in the file. It prints `ok`, `skip` or `fail` for each object. `ok`
+   means the API server creates that object as written. `skip` means compile didn't
+   check an object outside `kworkflow.dev`, which can still make `kubectl` refuse the
+   file. It exits non-zero when an object fails, or when the file holds no kworkflow
+   object. A List fails, so write each object as its own document. An object that names
+   a namespace other than `-n` fails, and so does the same object twice, and an object
+   compile can't check in 10 seconds. It doesn't
+   check that the namespace, agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
    step retries the agent for 15 minutes and then fails the attempt. Check too that no

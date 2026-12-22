@@ -1,0 +1,10 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSourceList
+items:
+- metadata: {name: hook}
+  spec: {direct: {secretRef: {name: tok, keys: [current]}}}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata: {name: hook}
+spec: {direct: {secretRef: {name: tok, keys: [current]}}}

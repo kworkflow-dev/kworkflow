@@ -1,0 +1,448 @@
+# status invalid condition (missing required fields)
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+status:
+  conditions:
+    - type: Ready
+---
+# status wrong type observedGeneration
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+status:
+  conditions:
+    - {type: Ready, status: "True", reason: R, message: m, lastTransitionTime: "2020-01-01T00:00:00Z", observedGeneration: abc}
+---
+# status unknown field
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+status:
+  bogus: 1
+---
+# set duplicate users
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+  allowedStarters:
+    users: [a, a]
+---
+# set null item
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+  allowedStarters:
+    users: [a, null]
+---
+# map-list duplicate step names
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+    - name: greet
+      agent: {agentRef: {name: g}, message: hi}
+---
+# steps null item
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+    - null
+---
+# maxAttempts 3.0
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 3.0}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# maxAttempts 1e3
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 1e3}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# maxAttempts 3000000000
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 3000000000}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# maxAttempts 2^63
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 9223372036854775808}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# maxAttempts 2.5
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: 2.5}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# maxAttempts "3"
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      retry: {maxAttempts: "3"}
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# label null value
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  labels: {a: null}
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# annotation null value
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  annotations: {a: null}
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# labels null
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  labels: null
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# metadata name null + generateName
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: null
+  generateName: hello-
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# timeout number
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      timeout: 30
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# timeout bad duration
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      timeout: 30 minutes
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# creationTimestamp null
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  creationTimestamp: null
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# ownerReferences invalid
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  ownerReferences: [{apiVersion: v1, kind: X, name: y, uid: ""}]
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# apiVersion/kind only metadata.name long 254
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# generateName long
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  generateName: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# trigger status junk
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: hello
+spec:
+  workflowRef:
+    name: hello
+  sources:
+    - eventSourceRef:
+        name: hook
+status:
+  conditions:
+    - type: x
+---
+# status wrong type with valid conditions shape
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+status:
+  conditions: "not a list"
+---
+# timeout null (helm unset value)
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      timeout:
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# timeout empty string
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: hello
+spec:
+  steps:
+    - name: greet
+      timeout: ""
+      agent:
+        agentRef:
+          name: greeter
+        message: Say hello
+---
+# eventsource status junk
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: orders
+spec:
+  nats:
+    url: nats://nats:4222
+    stream: ORDERS
+    consumer: kworkflow
+    maxDeliver: 3
+status:
+  conditions:
+    - type: x
+    - type: x
+---
+# schedule every null
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: hello
+spec:
+  workflowRef:
+    name: hello
+  sources:
+    - schedule:
+        every:
+---
+# schedule every null beside cron
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: hello
+spec:
+  workflowRef:
+    name: hello
+  sources:
+    - schedule:
+        cron: '0 * * * *'
+        every:
+---
+# kworkflow v1beta1 Workflow
+apiVersion: kworkflow.dev/v1beta1
+kind: Workflow
+metadata:
+  name: hello
+spec: {}
+---
+# retention null
+apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: orders
+spec:
+  nats:
+    url: nats://nats:4222
+    stream: ORDERS
+    consumer: kworkflow
+    maxDeliver: 3
+  correlation:
+    keys: {order: "${{ event.data.id }}"}
+    retention:

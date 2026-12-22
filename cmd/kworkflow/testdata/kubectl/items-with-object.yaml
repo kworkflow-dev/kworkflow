@@ -1,0 +1,17 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: outer
+spec: {}
+items:
+- apiVersion: kworkflow.dev/v1alpha1
+  kind: Workflow
+  metadata:
+    name: hello
+  spec:
+    steps:
+      - name: greet
+        agent:
+          agentRef:
+            name: greeter
+          message: Say hello

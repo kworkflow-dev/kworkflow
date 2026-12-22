@@ -214,7 +214,7 @@ both refuse a change past either limit, and the message says what to change.
 - `authoring.maxTriggersPerAgent`, 20 by default, is the most live triggers one agent may
   author. A change to one of them does not count as another. A suspended trigger whose
   approval is still open counts as live, because a person can still approve it. Such an
-  approval is one that an apply opened before auto-approve was turned on. The server
+  approval is one that an apply opened before the operator turned on auto-approve. The server
   handles one agent's applies one at a time, so an agent can't pass the limit by applying
   several at once to one pod. The chart runs one authoring pod. In a rollout the old pod finishes its calls while
   the new one serves, and two applies, one to each pod, can then pass the limit.

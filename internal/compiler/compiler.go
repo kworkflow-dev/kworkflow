@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/robfig/cron"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -192,7 +192,7 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 		trig.Schedules = append(trig.Schedules, sched)
 	}
 	if c := t.Spec.Concurrency; c != nil {
-		conc, err := lowerConcurrency(c, t.Name, len(trig.Schedules) > 0)
+		conc, err := lowerConcurrency(c, t.Name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("concurrency: %w", err))
 		}
@@ -204,27 +204,16 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 	return trig, nil
 }
 
-// groupName is a DNS label, the form the CRD requires of a concurrency group.
-var groupName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-
-// lowerConcurrency rejects a schedule source because a schedule tick has no event to key
-// on, and a schedule has overlap.
-func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string, scheduled bool) (*ir.Concurrency, error) {
+func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string) (*ir.Concurrency, error) {
 	var errs []error
-	if scheduled {
-		errs = append(errs, errors.New("not allowed on a trigger with a schedule source; a schedule has overlap"))
-	}
 	if c.Key == "" {
 		errs = append(errs, errors.New("key is empty"))
 	} else if err := expr.CheckTemplate(c.Key, expr.TriggerScope); err != nil {
 		errs = append(errs, fmt.Errorf("key: %w", err))
 	}
 	group := c.Group
-	switch {
-	case group == "":
+	if group == "" {
 		group = defaultGroup(trigger)
-	case !groupName.MatchString(group) || len(group) > maxGroupLength:
-		errs = append(errs, fmt.Errorf("group %q must be a lowercase DNS label", group))
 	}
 	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
 	switch policy {
@@ -236,15 +225,14 @@ func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string, scheduled 
 }
 
 const (
-	maxGroupLength  = 63
 	groupHashLength = 8
-	maxGroupPrefix  = maxGroupLength - 1 - groupHashLength
+	maxGroupPrefix  = validation.DNS1123LabelMaxLength - 1 - groupHashLength
 )
 
 // defaultGroup derives a group from the trigger's name. A name is a DNS subdomain, so it may
 // have dots or run to 253 bytes, where a group must be a label.
 func defaultGroup(trigger string) string {
-	if groupName.MatchString(trigger) && len(trigger) <= maxGroupLength {
+	if len(validation.IsDNS1123Label(trigger)) == 0 {
 		return trigger
 	}
 	prefix := strings.Trim(strings.ReplaceAll(trigger, ".", "-"), "-")

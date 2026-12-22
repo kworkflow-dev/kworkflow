@@ -1111,6 +1111,26 @@ finishes them on the current code. A change that fails either test leaves open r
 on a failed workflow task. A rollback is an upgrade too, so the old code must replay what
 the new code recorded.
 
+**Gates and rollback.** A `workflow.GetVersion` gate records a marker when a run first
+reaches it on the new code, and the run takes the new branch. The old code skips that
+marker and the search attribute update after it, so a run that recorded a gate replays on
+the old code until its first command that the old code doesn't issue, such as the new
+branch's timer or activity. There the workflow task fails with
+`[TMPRL1100] nondeterministic workflow`, and the run waits, still open, until a worker that
+knows the gate returns. This follows the Temporal Go SDK's replay check (v1.53.0,
+`matchReplayWithHistory`). A dev server showed it: histories recorded on the `forEach`
+path's gate failed to replay on code without the gate, with `a matching Timer command was
+expected`. A run that never reached the gate replays on either code.
+So does a run whose new branch issues the same commands as the old one. A rollback after a
+release that adds a gate is therefore safe only for the runs that never took the gate's
+new branch. Before you roll back, list the runs that did with the `TemporalChangeVersion`
+search attribute, which holds `<change ID>-<version>` for each gate a run recorded, for
+example `temporal workflow list --query 'TemporalChangeVersion = "foreach-timeout-subscribes-1"'`.
+Either wait for those runs to finish, or reset each one with `temporal workflow reset` to
+a workflow task before the gate. A reset run takes the old branch and loses what it did
+after that point, including a decision a person made. To find the gates a release adds,
+compare the `workflow.GetVersion` calls in `internal/engine` between the two releases.
+
 **Activities may change freely.** Replay reads an activity's result from history and never
 runs it, so what an activity does can change between releases without a version guard.
 
@@ -1176,11 +1196,15 @@ install:
   Deployments first, or `helm uninstall` the old release and then install a new one. Don't
   run both releases at once, because their workers and servers would share the same Temporal
   task queues. Uninstalling keeps the CRDs, the Workflows and triggers under them, and the
-  runs and schedules in Temporal. With `worker.versioning.enabled`, first run `helm upgrade`
-  on the old release with `worker.versioning.enabled=false`. Wait for its WorkerDeployment
-  to go, as **Turning it off** below describes, then uninstall the release. Uninstalling
-  first also removes the Temporal proxy that the WorkerDeployment's finalizer needs, so
-  with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
+  runs and schedules in Temporal. The versioning step below belongs to the uninstall path
+  only. When you delete the Deployments and upgrade the release instead, the
+  WorkerDeployment stays, and no one has tried that path on a cluster. With
+  `worker.versioning.enabled` and the uninstall path, first run `helm upgrade` on the old
+  release with the 0.21.0 chart and `--reuse-values`, and set
+  `worker.versioning.enabled=false`. The new chart can't upgrade the old release. Wait for its
+  WorkerDeployment to go, as **Turning it off** below describes, then uninstall the release.
+  Uninstalling first also removes the Temporal proxy that the WorkerDeployment's finalizer
+  needs, so with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
   NetworkPolicies that select the old label, and queries on `job="kagent-workflows"`.
 - The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
   each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
@@ -1817,6 +1841,9 @@ kagent      the agent's spans
   sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- The authoring server's calls to GitHub are client spans under the tool's span. They carry no
+  `traceparent` or `baggage` header, so GitHub learns nothing from the caller's trace.
+  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
   `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
@@ -1847,9 +1874,45 @@ restart, the first poll has one for each channel. Each thread it reuses has a
 `slack.posts`, the number of its own messages it found in the thread. Both have error status
 when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.
 
+A message from a Kafka or NATS JetStream `EventSource` starts a trace of its own, with the
+consumer span `kafka message` or `nats message` in place of the webhook's server span. The
+gateway doesn't read a `traceparent` header from the message.
+
+The webhook's server span and the consumer span carry `kworkflow.namespace`,
+`kworkflow.event_source` and `kworkflow.event.outcome`, which is the `outcome` label of
+`kw_events_total`. Tests: `TestAnEventIsASpanNamedByRouteThatParentsTheStart` and
+`TestAKafkaMessageIsASpanThatParentsTheStart` in `internal/gateway`.
+
+The controller starts a trace for each reconcile, named `Reconcile Workflow` or
+`Reconcile WorkflowTrigger`, with the object's `kworkflow.namespace` and `kworkflow.name`. A
+reconcile that returns an error has error status. A schedule it creates is a
+`CreateSchedule:<schedule ID>` span under it. Test: `TestEachReconcileIsASpanNamedByKind`
+in `internal/controller`.
+
+Each request to the authoring server is a server span, `POST /mcp`. Each tool call is a span
+under it, named `tools/call <tool>`, such as `tools/call applyWorkflow`, with
+`gen_ai.tool.name`, `kworkflow.agent.namespace` and `kworkflow.agent.name`. A call that
+fails has error status. The tool's calls to Temporal, and to GitHub in GitOps mode, are spans
+under it. The call to kagent's gRPC API that resolves the caller's identity is a span under
+the request. Test:
+`TestAToolCallIsASpanUnderItsRequest` in `cmd/kworkflow`.
+
+The worker's `Notify` call to `NOTIFY_WEBHOOK_URL` and the Slack bridge's replies to a
+command's `response_url` make no span. Their URL holds a secret, and an HTTP client span
+records the full URL. `RunActivity:Notify` still times the call.
+
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,
 workflow and activity log lines carry `TraceID` and `SpanID`.
+
+To find a trace in Grafana, open Explore, pick the Tempo data source, and run a TraceQL
+query such as these:
+
+```text
+{ span.kworkflow.event_source = "github" && span.kworkflow.event.outcome = "unavailable" }
+{ name = "Reconcile WorkflowTrigger" && span.kworkflow.name = "review" && status = error }
+{ name =~ "tools/call .*" && span.kworkflow.agent.name = "assistant" && status = error }
+```
 
 To follow an agent step in Grafana, open the step's `RunActivity:SendOpening` span in the
 run's trace and paste its `kworkflow.agent.trace_id` into Tempo. From the agent's trace,

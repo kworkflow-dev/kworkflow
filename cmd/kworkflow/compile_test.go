@@ -209,6 +209,27 @@ metadata:
 			wantErr: true,
 		},
 		{
+			name:    "a condition on the last transition",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(string(reviewLoop), "        - to: stuck", "        - when: \"true\"\n          to: stuck", 1),
+			want:    []string{`fail workflow/kagent/review-loop: .*the last transition must leave out when`},
+			wantErr: true,
+		},
+		{
+			name:    "a concurrency group that is not a DNS label",
+			args:    []string{"-f", "-"},
+			stdin:   serverTrigger + "  concurrency: {key: x, group: team/pr}\n",
+			want:    []string{`fail workflowtrigger/default/.*spec.concurrency.group: Invalid value: "team/pr"`},
+			wantErr: true,
+		},
+		{
+			name:    "concurrency beside a schedule",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(serverTrigger, "    - eventSourceRef:\n        name: hook\n", "    - schedule: {cron: '0 * * * *'}\n", 1) + "  concurrency: {key: x}\n",
+			want:    []string{`fail workflowtrigger/default/.*concurrency is not allowed on a trigger with a schedule source`},
+			wantErr: true,
+		},
+		{
 			name:    "no name",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "  name: hello\n", "", 1),

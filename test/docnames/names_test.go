@@ -40,7 +40,7 @@ var external = map[string][]string{
 	"envtest":                    {"KUBEBUILDER_ASSETS", "UseExistingCluster", "USE_EXISTING_CLUSTER"},
 	"Temporal CLI":               {"--address", "--tls-"},
 	"Temporal UI":                {"TEMPORAL_DISABLE_WRITE_ACTIONS"},
-	"Temporal Go SDK":            {"NewWaitGroup", "SpanID"},
+	"Temporal Go SDK":            {"NewWaitGroup", "SpanID", "TemporalChangeVersion"},
 	"Temporal Worker Controller": {"AllAtOnce", "ManagerIdentity", "WorkerDeployment"},
 	"Temporal API": {
 		"WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE", "CreateWorkflowExecution", "GetWorkflowExecution",
@@ -52,7 +52,7 @@ var external = map[string][]string{
 	"hack/check.sh":                        {"--allow-missing"},
 	"test/e2e/send-github-*.sh":            {"GITHUB_WEBHOOK_SECRET"},
 	"GitHub Actions and release.yaml":      {"GITHUB_TOKEN", "RELEASE_PLEASE_TOKEN"},
-	"Helm":                                 {"--set-file"},
+	"Helm":                                 {"--reuse-values", "--set-file"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},
 	"Kubernetes":                           {"ConfigMap", "RoleBinding", "ValidatingAdmissionPolicy", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"},

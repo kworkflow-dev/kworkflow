@@ -644,8 +644,8 @@ The compiler checks the graph:
 - the workflow sets `steps` or `stages`;
 - every `to` names a stage or `end`, and no stage is named `end`;
 - every stage is reachable from `start`, and `end` is reachable from every stage;
-- only the last transition leaves out `when`. The compiler reads an empty `when` as left
-  out, and the CRD rejects it;
+- every transition before the last has a `when`. The CRD rejects a `when` on the last one,
+  and an empty `when` on any;
 - a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
   itself and the stages with a path to it;
 - stage names are unique with every step name inside them;

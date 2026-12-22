@@ -50,10 +50,11 @@ type feed struct {
 }
 
 // cursor is one wait's place in its mailbox's feed. Events before next have been tested
-// against the step's filter.
+// against the step's filter. joined is set when the wait joined another wait's Subscribe.
 type cursor struct {
-	feed *feed
-	next int
+	feed   *feed
+	next   int
+	joined bool
 }
 
 func newWaits(ctx workflow.Context) waits {
@@ -299,7 +300,9 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 // subscription longer. It returns the Subscribe the wait must see succeed, or nil when
 // there is none. A wait that joins a Subscribe still in flight waits for it, and subscribes
 // itself when it fails, so it doesn't wait with no subscription
-// (TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails).
+// (TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails). A cancelled joined wait stops
+// waiting at once and leaves f.until to the Subscribe it joined
+// (TestAJoinedWaitEndsWithItsFanOutsTimeout, TestACancelledJoinedWaitLeavesTheSubscribeItJoined).
 func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value string, bound time.Duration) workflow.Future {
 	key := MailboxKey{Namespace: r.in.Definition.Namespace, Source: step.WaitEvent.Source, Key: step.WaitEvent.Key, Value: value}
 	f := r.feeds[key]
@@ -322,13 +325,20 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 	if joined == nil || joined.IsReady() || workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 		return nil
 	}
+	r.subs[path].joined = true
 	done, settle := workflow.NewFuture(ctx)
 	workflow.Go(ctx, func(ctx workflow.Context) {
-		if joined.Get(ctx, nil) == nil {
-			settle.Set(nil, nil)
-			return
+		var err error
+		workflow.NewSelector(ctx).
+			AddFuture(joined, func(joined workflow.Future) { err = joined.Get(ctx, nil) }).
+			AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) { err = ctx.Err() }).
+			Select(ctx)
+		if err != nil && ctx.Err() == nil {
+			if err = r.sendSubscribe(ctx, f, workflow.Now(ctx).Add(bound+startRunOptions.ScheduleToCloseTimeout)).Get(ctx, nil); err != nil {
+				f.until = time.Time{}
+			}
 		}
-		settle.Set(nil, r.sendSubscribe(ctx, f, workflow.Now(ctx).Add(bound+startRunOptions.ScheduleToCloseTimeout)).Get(ctx, nil))
+		settle.Set(nil, err)
 	})
 	return done
 }
@@ -410,8 +420,11 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		}
 		if sub := r.subscribe(ctx, step, path, rendered.Value, bound); sub != nil {
 			if err := sub.Get(ctx, nil); err != nil {
-				// The mailbox has no subscription, so the next wait on the key subscribes.
-				r.subs[path].feed.until = time.Time{}
+				// The mailbox has no subscription, so the next wait on the key subscribes. A
+				// joined wait leaves that to the Subscribe it joined.
+				if c := r.subs[path]; !c.joined {
+					c.feed.until = time.Time{}
+				}
 				return StepResult{}, err
 			}
 		}

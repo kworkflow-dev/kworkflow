@@ -650,7 +650,7 @@ func TestAJoinedWaitEndsWithItsFanOutsTimeout(t *testing.T) {
 	}
 }
 
-// A joined wait that its fan-out cancels leaves the Subscribe it joined in charge, so a
+// A joined wait that its fan-out cancels leaves f.until to the Subscribe it joined, so a
 // later wait on the key joins that Subscribe too rather than send another.
 func TestACancelledJoinedWaitLeavesTheSubscribeItJoined(t *testing.T) {
 	env := newEnv(t, nil)

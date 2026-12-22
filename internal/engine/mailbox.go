@@ -207,9 +207,8 @@ func (m *MailboxState) unsubscribe(s Subscriber) {
 	m.Subscribers = slices.DeleteFunc(m.Subscribers, func(x Subscriber) bool { return x.Run == s.Run && x.Step == s.Step })
 }
 
-// forward signals the run and drops the subscriber when the signal fails. The signal fails
-// when the run has closed (TestMailboxDropsASubscriberWhoseRunClosed) or has taken
-// Temporal's limit of signals per execution, 10000 by default.
+// forward signals the run and drops the subscriber when the signal fails, as it does when
+// the run has closed (TestMailboxDropsASubscriberWhoseRunClosed).
 func (m *MailboxState) forward(ctx workflow.Context, s Subscriber, event map[string]any) bool {
 	logger := workflow.GetLogger(ctx)
 	err := workflow.SignalExternalWorkflow(ctx, s.Run, "", WaitEventSignal, WaitEvent{Step: s.Step, Event: event}).Get(ctx, nil)

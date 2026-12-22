@@ -245,7 +245,9 @@ A repeated `Subscribe` replaces the same subscriber and re-sends the buffer, whi
 dedupes. A wait starts waiting once its `Subscribe` succeeds. A wait that shares a mailbox
 with a wait whose `Subscribe` is still running waits for that one. When that `Subscribe`
 fails after its 24 hours of retries, the wait that sent it fails, and each wait that joined
-it sends a `Subscribe` of its own. `unsubscribe` is a plain `SignalExternalWorkflow` that the run sends when the step
+it sends a `Subscribe` of its own. A joined wait whose parallel or forEach times out or is
+cancelled ends at once, and the `Subscribe` it joined goes on for the other waits.
+`unsubscribe` is a plain `SignalExternalWorkflow` that the run sends when the step
 ends and, in a disconnected context, when the run ends. Every operation on both sides is safe
 to repeat. The `Until` and failed-forward rules clean up after a run that was terminated
 without unsubscribing.

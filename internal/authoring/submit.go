@@ -701,7 +701,7 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		case none:
 			return "", nil
 		case rejected != nil && rejected.Type() == toolBeingCreated:
-			creating = true
+			creating, undescribed = true, nil
 		// The SDK rejects an update the workflow has no handler for with a plain error that
 		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
 		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
@@ -713,7 +713,10 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 			if err == nil && !writingTool(run) {
 				return h.RunID(), nil
 			}
-			undescribed = err
+			// A describe cut off by the minute after one showed the write says nothing new.
+			if err == nil || ctx.Err() == nil || !creating {
+				undescribed = err
+			}
 			creating = true
 		case ctx.Err() == nil:
 			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)

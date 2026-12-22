@@ -1,14 +1,20 @@
 package authoring
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	commonpb "go.temporal.io/api/common/v1"
+	enumspb "go.temporal.io/api/enums/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 )
@@ -59,9 +65,13 @@ func TestADeleteToolNoWorkerAnswersSaysTryAgain(t *testing.T) {
 	})
 }
 
-// oldWorkerApproval rejects the withdrawal as a worker from before the update does, and
-// cannot be described.
-type oldWorkerApproval struct{ Approvals }
+// oldWorkerApproval answers each withdrawal through update, which defaults to the rejection
+// of a worker from before the update, and each describe through describe.
+type oldWorkerApproval struct {
+	Approvals
+	update   func(ctx context.Context) (temporalclient.WorkflowUpdateHandle, error)
+	describe func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error)
+}
 
 type rejectedUpdate struct {
 	temporalclient.WorkflowUpdateHandle
@@ -73,20 +83,90 @@ func (rejectedUpdate) Get(context.Context, any) error {
 
 func (rejectedUpdate) RunID() string { return "run" }
 
-func (oldWorkerApproval) UpdateWorkflow(context.Context, temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
-	return rejectedUpdate{}, nil
+func (a oldWorkerApproval) UpdateWorkflow(ctx context.Context, _ temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	if a.update == nil {
+		return rejectedUpdate{}, nil
+	}
+	return a.update(ctx)
 }
 
-func (oldWorkerApproval) DescribeWorkflow(context.Context, string, string) (*temporalclient.WorkflowExecutionDescription, error) {
-	return nil, errors.New("PermissionDenied")
+func (a oldWorkerApproval) DescribeWorkflow(ctx context.Context, _, _ string) (*temporalclient.WorkflowExecutionDescription, error) {
+	return a.describe(ctx)
 }
 
-// A deleteTool that can't describe an old worker's approval says so, and not that the tool is
-// being created, because no CreateTool is known to exist.
-func TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo(t *testing.T) {
+func writingApproval() *temporalclient.WorkflowExecutionDescription {
+	return &temporalclient.WorkflowExecutionDescription{RawResponse: &workflowservice.DescribeWorkflowExecutionResponse{
+		PendingActivities: []*workflowpb.PendingActivityInfo{{
+			ActivityType: &commonpb.ActivityType{Name: "CreateTool"},
+			State:        enumspb.PENDING_ACTIVITY_STATE_STARTED,
+		}},
+	}}
+}
+
+// deleteToolErr runs DeleteTool for a minute of fake time against approval and returns its
+// error and what it logged.
+func deleteToolErr(t *testing.T, approval oldWorkerApproval) (err error, logged string) {
+	var log bytes.Buffer
 	synctest.Test(t, func(t *testing.T) {
-		d := &directApply{temporal: oldWorkerApproval{}, namespace: "ns", logger: slog.New(slog.DiscardHandler)}
-		_, err := d.DeleteTool(t.Context(), "assistant", "jira")
-		require.EqualError(t, err, "couldn't check whether the approved tool is being written; try again")
+		d := &directApply{temporal: approval, namespace: "ns", logger: slog.New(slog.NewTextHandler(&log, nil))}
+		_, err = d.DeleteTool(t.Context(), "assistant", "jira")
 	})
+	return err, log.String()
+}
+
+const (
+	unchecked = "couldn't check whether the approved tool is being written; try again"
+	creating  = "the approved tool is still being created; try again"
+)
+
+// A deleteTool that can't describe an old worker's approval says so and logs the error, and
+// does not say that the tool is being created, because no CreateTool is known to exist.
+func TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo(t *testing.T) {
+	err, logged := deleteToolErr(t, oldWorkerApproval{describe: func(context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+		return nil, errors.New("PermissionDenied")
+	}})
+	require.EqualError(t, err, unchecked)
+	require.Contains(t, logged, "could not describe an old worker's tool approval")
+	require.Contains(t, logged, "PermissionDenied")
+}
+
+// A describe that hangs until the minute ends learned nothing, so deleteTool says so.
+func TestADeleteToolWhoseDescribeHangsSaysItCouldntCheck(t *testing.T) {
+	err, _ := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	require.EqualError(t, err, unchecked)
+}
+
+// When every describe that finished showed the write and the minute ends inside the last,
+// deleteTool says the tool is being created.
+func TestADeleteToolCutOffInADescribeAfterSeeingTheWriteSaysItIsBeingCreated(t *testing.T) {
+	err, _ := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(170 * time.Millisecond):
+			return writingApproval(), nil
+		}
+	}})
+	require.EqualError(t, err, creating)
+}
+
+// A describe error is forgotten once a worker that knows the update answers that the tool is
+// being created.
+func TestAnEarlierDescribeErrorDoesNotOutliveProofThatTheToolIsBeingCreated(t *testing.T) {
+	calls := 0
+	err, _ := deleteToolErr(t, oldWorkerApproval{
+		update: func(context.Context) (temporalclient.WorkflowUpdateHandle, error) {
+			if calls++; calls == 1 {
+				return rejectedUpdate{}, nil
+			}
+			return nil, temporal.NewApplicationError("the approved tool is being created", toolBeingCreated)
+		},
+		describe: func(context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+			return nil, errors.New("Unavailable")
+		},
+	})
+	require.EqualError(t, err, creating)
 }

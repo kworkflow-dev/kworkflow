@@ -561,3 +561,217 @@ func TestAnEarlyWaitOutlastsTheAttemptsBeforeIt(t *testing.T) {
 		t.Errorf("two more attempts of a one-hour step kept the subscription %s longer, want %s", got, want)
 	}
 }
+
+// Two parallel waits share a mailbox. The second joins while the first's Subscribe is in
+// flight. When that Subscribe fails, the first wait fails with it, and the second subscribes
+// itself and gets the event, rather than wait out its timeout with no subscription.
+func TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	var mu sync.Mutex
+	subscribes := 0
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(2 * time.Hour).Return(func(context.Context, engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if subscribes++; subscribes == 1 {
+			return temporal.NewNonRetryableApplicationError("the mailbox was unreachable for a day", "Unavailable", nil)
+		}
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	wait := func(name string) ir.Step {
+		return ir.Step{Name: name, Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: 48 * time.Hour, WaitEvent: &ir.WaitEventStep{
+			Source: "github", Key: "commit", Value: "${{ input.sha }}", Filter: success,
+		}}
+	}
+	par := parallelStep(true, []ir.Step{wait("a")}, []ir.Step{approveAfter(env, time.Minute), wait("b")})
+	par.Timeout = 72 * time.Hour
+	forwardTo(env, 5*time.Hour, "a", ciEvent("e1", "success"))
+	start := env.Now()
+	res, err := runWith(t, env, definition(par))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := env.Now().Sub(start); took > 6*time.Hour {
+		t.Errorf("the run took %s, want it to end with the event at 5h", took)
+	}
+	if subscribes != 2 {
+		t.Errorf("Subscribe ran %d times, want twice: the first wait's, then the joined wait's own", subscribes)
+	}
+	if got := res.Steps["a"].Status; got != engine.StatusFailed {
+		t.Errorf("wait a = %s, want %s with its Subscribe", got, engine.StatusFailed)
+	}
+	if got := res.Steps["b"].Status; got != engine.StatusSucceeded {
+		t.Errorf("wait b = %s, want %s with the event", got, engine.StatusSucceeded)
+	}
+}
+
+// joinedWaits runs wait a, which subscribes, beside a one-hour parallel whose wait b joins
+// a's Subscribe. The Subscribe on sha abc takes 20h. More branches can follow.
+func joinedWaits(env *testsuite.TestWorkflowEnvironment, more ...[]ir.Step) (ir.Definition, *[]time.Duration) {
+	var mu sync.Mutex
+	var subscribes []time.Duration
+	start := env.Now()
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "abc" })).After(20 * time.Hour).Return(func(context.Context, engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		subscribes = append(subscribes, env.Now().Sub(start))
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	inner := ir.Step{Name: "inner", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{
+		Branches: [][]ir.Step{{approveAfter(env, time.Minute), shaWait("b")}},
+	}}
+	outer := ir.Step{Name: "outer", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: 72 * time.Hour, Parallel: &ir.ParallelStep{
+		Branches: append([][]ir.Step{{shaWait("a")}, {inner}}, more...), ContinueOnFailure: len(more) > 0,
+	}}
+	return definition(outer), &subscribes
+}
+
+func shaWait(name string) ir.Step {
+	return ir.Step{Name: name, Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: 48 * time.Hour, WaitEvent: &ir.WaitEventStep{
+		Source: "github", Key: "commit", Value: "${{ input.sha }}", Filter: success,
+	}}
+}
+
+// A wait that joined another wait's Subscribe ends when its fan-out's timeout cancels it,
+// not when that Subscribe ends.
+func TestAJoinedWaitEndsWithItsFanOutsTimeout(t *testing.T) {
+	env := newEnv(t, nil)
+	def, _ := joinedWaits(env)
+	start := env.Now()
+	_, err := runWith(t, env, def)
+	if engine.ErrorType(err) != engine.ErrTimedOut {
+		t.Fatalf("the run ended with %v, want the one-hour parallel's timeout", err)
+	}
+	if took := env.Now().Sub(start); took > 2*time.Hour {
+		t.Errorf("the one-hour parallel holding the joined wait ended the run after %s", took)
+	}
+}
+
+// A joined wait that its fan-out cancels leaves f.until to the Subscribe it joined, so a
+// later wait on the key joins that Subscribe too rather than send another.
+func TestACancelledJoinedWaitLeavesTheSubscribeItJoined(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "1" })).Return(nil)
+	gate := ir.Step{Name: "gate", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: 3 * time.Hour, WaitEvent: &ir.WaitEventStep{
+		Source: "github", Key: "commit", Value: "${{ input.v }}", Filter: success,
+	}}
+	def, subscribes := joinedWaits(env, []ir.Step{gate, shaWait("c")})
+	forwardTo(env, 2*time.Hour, "gate", ciEvent("g1", "success"))
+	forwardTo(env, 21*time.Hour, "a", ciEvent("e1", "success"))
+	start := env.Now()
+	res, err := runWith(t, env, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Steps["inner"].Status; got != engine.StatusTimedOut {
+		t.Errorf("inner = %s, want %s", got, engine.StatusTimedOut)
+	}
+	if got := res.Steps["c"].Status; got != engine.StatusSucceeded {
+		t.Errorf("wait c = %s, want %s with the event", got, engine.StatusSucceeded)
+	}
+	if took := env.Now().Sub(start); took > 22*time.Hour {
+		t.Errorf("the run took %s, want it to end with the event at 21h", took)
+	}
+	if len(*subscribes) != 1 {
+		t.Errorf("Subscribes on sha abc ended at %v, want one: a's, which b and then c joined", *subscribes)
+	}
+}
+
+// earlyShaForEach is a one-hour forEach over one item whose early wait b waits on sha abc.
+func earlyShaForEach() ir.Step {
+	b := shaWait("b")
+	b.WaitEvent.Early = true
+	each := forEachStep(1, false, b)
+	each.Timeout = time.Hour
+	return each
+}
+
+// A one-hour forEach whose early wait joins a 20h Subscribe of a wait outside it times out
+// at 1h, as the compiler emits it: a gate before the forEach, and a wait beside it that
+// subscribes first.
+func TestAForEachsTimeoutEndsAnEarlyWaitThatJoinedAnotherSubscribe(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "abc" })).After(20 * time.Hour).Return(nil)
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "1" })).Return(nil)
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	gate := shaWait("gate")
+	gate.WaitEvent.Value, gate.WaitEvent.Early = "${{ input.v }}", true
+	outer := ir.Step{Name: "outer", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: 72 * time.Hour, Parallel: &ir.ParallelStep{
+		Branches: [][]ir.Step{{approveAfter(env, time.Minute), shaWait("a")}, {gate, earlyShaForEach()}},
+	}}
+	forwardTo(env, 2*time.Minute, "gate", ciEvent("g1", "success"))
+	start := env.Now()
+	_, err := run(t, env, definition(outer), map[string]any{"sha": "abc", "v": "1", "prs": []any{1}})
+	if took := env.Now().Sub(start); engine.ErrorType(err) != engine.ErrTimedOut || took > 2*time.Hour {
+		t.Errorf("the run ended after %s with %v, want the one-hour forEach's timeout at about 1h", took, err)
+	}
+}
+
+// A one-hour forEach whose own early Subscribe takes 20h times out at 1h.
+func TestAForEachsTimeoutEndsItsEarlySubscribe(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(nil)
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	start := env.Now()
+	_, err := run(t, env, definition(earlyShaForEach()), map[string]any{"sha": "abc", "prs": []any{1}})
+	if took := env.Now().Sub(start); engine.ErrorType(err) != engine.ErrTimedOut || took > 2*time.Hour {
+		t.Errorf("the run ended after %s with %v, want the one-hour forEach's timeout at about 1h", took, err)
+	}
+}
+
+// Waits b and c join a's Subscribe, and c in a three-hour parallel joins first. When a's
+// Subscribe fails at 2h, one Subscribe goes out for both, kept as long as b, the longer,
+// needs. c's parallel times out while that Subscribe is in flight, and b still gets the
+// event at 40h.
+func TestJoinedWaitsResubscribeOnceForTheLongestOfThem(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	var mu sync.Mutex
+	var subs []engine.SubscribeInput
+	start := env.Now()
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "1" })).Return(nil)
+	env.OnActivity(a.Subscribe, mock.Anything, mock.MatchedBy(func(in engine.SubscribeInput) bool { return in.MailboxKey.Value == "abc" })).After(2 * time.Hour).Return(func(_ context.Context, in engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if subs = append(subs, in); len(subs) == 1 {
+			return temporal.NewNonRetryableApplicationError("the mailbox was unreachable for a day", "Unavailable", nil)
+		}
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	gate := shaWait("gate")
+	gate.WaitEvent.Value, gate.WaitEvent.Early = "${{ input.v }}", true
+	inner := ir.Step{Name: "inner", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: 3 * time.Hour, Parallel: &ir.ParallelStep{
+		Branches: [][]ir.Step{{gate, shaWait("c")}},
+	}}
+	outer := ir.Step{Name: "outer", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: 72 * time.Hour, Parallel: &ir.ParallelStep{
+		Branches:          [][]ir.Step{{shaWait("a")}, {approveAfter(env, 2*time.Minute), shaWait("b")}, {inner}},
+		ContinueOnFailure: true,
+	}}
+	forwardTo(env, time.Minute, "gate", ciEvent("g1", "success"))
+	forwardTo(env, 40*time.Hour, "a", ciEvent("e1", "success"))
+	res, err := runWith(t, env, definition(outer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(subs) != 2 {
+		t.Fatalf("Subscribe on sha abc ran %d times, want twice: a's, then one for b and c", len(subs))
+	}
+	if until := subs[1].Subscriber.Until.Sub(start); until < 72*time.Hour {
+		t.Errorf("the second Subscribe lasts until %s, want past b's parallel at 72h", until)
+	}
+	if got := res.Steps["b"].Status; got != engine.StatusSucceeded {
+		t.Errorf("wait b = %s, want %s with the event at 40h", got, engine.StatusSucceeded)
+	}
+	if got := res.Steps["inner"].Status; got != engine.StatusTimedOut {
+		t.Errorf("inner = %s, want %s", got, engine.StatusTimedOut)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -61,7 +62,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	for i := range scopes {
 		scopes[i] = sc.fork(nil, deadline)
 	}
-	_, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, func(ctx workflow.Context, i int) error {
+	_, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
 		return r.runSteps(ctx, scopes[i], p.Branches[i])
 	})
 	for i, branch := range p.Branches {
@@ -87,11 +88,17 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	for i, v := range items {
 		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline)
 	}
-	if err := r.subscribeItems(ctx, step, scopes); err != nil {
-		return StepResult{}, err
+	// The forEach's timer bounds the subscribes too. Runs from before it did subscribe first.
+	subscribe := func(ctx workflow.Context) error { return r.subscribeItems(ctx, step, scopes) }
+	early := len(items) > 0 && slices.ContainsFunc(f.Steps, func(s ir.Step) bool { return s.Kind == ir.KindWaitEvent && s.WaitEvent.Early })
+	if !early || workflow.GetVersion(ctx, "foreach-timeout-subscribes", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		if err := subscribe(ctx); err != nil {
+			return StepResult{}, err
+		}
+		subscribe = nil
 	}
 	size := 0
-	errs, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, func(ctx workflow.Context, i int) error {
+	errs, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], f.Steps)
 		size += itemSize(f.Steps, items[i], scopes[i])
 		if ferr := r.fits(ctx, size-r.sizes[step.Name]); ferr != nil {
@@ -142,24 +149,38 @@ func outcome(err error) StepStatus {
 	return StatusSucceeded
 }
 
-// fanOut runs body(0) to body(n-1), each in its own coroutine, at most limit at once, and
-// returns once every one has ended. errs[i] is body i's error. Without keepGoing, the first
-// failure cancels the bodies that are running and the ones not yet started, and fails the
-// fan-out. A ResultTooLarge failure does so even with keepGoing
-// (TestAResultFailsAsSoonAsItPassesTheLimit). The step's timeout cancels them all, and a
-// cancelled run does too. Either way the fan-out waits for the cancellations to finish, so
-// no agent task outlives it (TestAFanOutTimeoutCancelsEverythingInside,
-// TestCancellingARunCancelsItsFanOut).
-func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, body func(workflow.Context, int) error) ([]error, error) {
+// fanOut runs before, when it isn't nil, then body(0) to body(n-1), each in its own
+// coroutine, at most limit at once, and returns once every one has ended. A failed before
+// fails the fan-out (TestAFailedSubscribeStillDropsTheOthers). errs[i] is body i's error.
+// Without keepGoing, the first failure cancels the bodies that are running and the ones not
+// yet started, and fails the fan-out. A ResultTooLarge failure does so even with keepGoing
+// (TestAResultFailsAsSoonAsItPassesTheLimit). The step's timeout cancels them all, before
+// included (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. Either
+// way the fan-out waits for the cancellations to finish, so no agent task outlives it
+// (TestAFanOutTimeoutCancelsEverythingInside, TestCancellingARunCancelsItsFanOut).
+func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, before func(workflow.Context) error, body func(workflow.Context, int) error) ([]error, error) {
 	errs := make([]error, n)
 	bctx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
 	slots := workflow.NewSemaphore(ctx, int64(limit))
 	var failed error
 	done := 0
+	ready := before == nil
+	if !ready {
+		workflow.Go(bctx, func(ctx workflow.Context) {
+			if err := before(ctx); err != nil && ctx.Err() == nil {
+				failed = err
+				cancel()
+			}
+			ready = true
+		})
+	}
 	for i := range n {
 		workflow.Go(bctx, func(ctx workflow.Context) {
 			defer func() { done++ }()
+			if errs[i] = workflow.Await(ctx, func() bool { return ready }); errs[i] != nil {
+				return
+			}
 			if errs[i] = slots.Acquire(ctx, 1); errs[i] != nil {
 				return
 			}
@@ -189,7 +210,7 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, bo
 	cancel()
 	cancelTimer()
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
-	if werr := workflow.Await(dctx, func() bool { return done == n }); werr != nil {
+	if werr := workflow.Await(dctx, func() bool { return done == n && ready }); werr != nil {
 		return errs, werr
 	}
 	switch {

@@ -86,7 +86,8 @@ The code and tests behind each row:
   inbox user (`internal/controller/trigger.go:checkSeparationOfDuties`, test
   `TestSeparationOfDutiesUnenforcedForInitiatorsTheInboxCantMap`). See
   [who sees and answers a task](#who-sees-and-answers-a-task).
-- **Whose credentials steps use.** The worker picks the token in
+- **Whose credentials steps use.** The worker picks the identity in
+  `internal/engine/activities.go:Activities.PinOpening`, and the token in
   `internal/engine/activities.go:Activities.SendOpening` and
   `internal/kagent/invoker.go:InvokerTokens.Token`. Tests:
   `TestASessionKeepsTheIdentityThatOpenedIt` (`internal/engine`),

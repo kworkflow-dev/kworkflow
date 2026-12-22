@@ -1568,6 +1568,8 @@ worker            StartWorkflow:WorkflowRun_v1
 worker              RunWorkflow:WorkflowRun_v1
 worker                StartChildWorkflow:AgentStep_v1
 worker                  RunWorkflow:AgentStep_v1
+worker                    StartActivity:PinOpening
+worker                      RunActivity:PinOpening
 worker                    StartActivity:SendOpening
 worker                      RunActivity:SendOpening
 worker                    StartActivity:AwaitTask
@@ -1722,16 +1724,31 @@ that work again by then let a later attempt start. If every attempt fails, fix t
 credentials, then start the run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
-with `message ID was already used with a different request`. The body changes only when
-the worker builds it differently between attempts, for example after the agent moves to or
-from a kagent Harness. The engine doesn't retry the send, and `retry.maxAttempts` retries
-the step with a new message ID.
+with `message ID was already used with a different request`. The body changes between
+attempts when the agent moves to or from a kagent Harness, which decides whether the data
+goes as a separate part. Each attempt reads the Harness and sends the body the agent takes
+now. A refusal means kagent holds an earlier attempt's body, so the worker sends that body
+again and gets the earlier attempt's task. An attempt that never reached kagent leaves
+nothing to refuse.
+
+kagent keys an opening's session by its sender, so a retry as another identity would open
+a second task. Before the first attempt, the step picks once the identity the opening goes
+as, and every attempt sends as it, also after a rollout turns `--tenancy` on or off. A step
+that started before this release picks on each attempt. A worker from before this release
+ignores the pick and doesn't send a refused body again, so both hold only once every worker
+runs this release. Turn `--tenancy` on or off in a later rollout than the upgrade. The
+engine doesn't retry a refused send, and `retry.maxAttempts` retries the step with a new
+message ID.
+
+A worker without tenancy fails an opening that goes as the namespace's invoker. Temporal
+retries it for 15 minutes, so a worker with tenancy can take it. When a rollout has turned
+tenancy off on every worker, the step fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, such a task stays running until its agent ends it.
-Cancel it in kagent once the credentials work. After a reused message ID, kagent refuses
-that send too, so the task kagent created for the earlier body stays running. Cancel it in
+Cancel it in kagent once the credentials work. Once tenancy is off for an opening that went
+as the invoker, that send fails too, so the task kagent created stays running. Cancel it in
 kagent.
 
 ### Agent forwards token

@@ -358,6 +358,12 @@ func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 		want := map[bool]string{true: "Bearer invoker-of-team-a", false: "Bearer worker"}[opened.Tenant]
 		require.Equal(t, []string{want}, seen())
 	}
+
+	// An opening pinned to the invoker isn't sent as the worker by a worker without tenancy,
+	// which would open a second task.
+	_, err = activityEnv(before).ExecuteActivity(before.SendOpening, engine.SendOpeningInput{Namespace: "team-a", Agent: "a", MessageID: "open-3", Text: "hi", Tenant: true, Pinned: true})
+	require.Error(t, err)
+	require.Empty(t, seen())
 }
 
 // A notifier that refuses the post fails the activity, so Temporal tries it again.

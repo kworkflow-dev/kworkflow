@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -296,6 +298,47 @@ func TestImpersonationChecksAreBounded(t *testing.T) {
 	code, reviews = tasks("stranger-token")
 	require.Equal(t, http.StatusForbidden, code)
 	require.Zero(t, reviews, "a caller with no grant, again")
+}
+
+// A kept answer lasts impersonationTTL from when its review began, so a grant removed or
+// added takes effect by then. A failed review isn't kept.
+func TestAKeptImpersonationAnswerExpires(t *testing.T) {
+	var n atomic.Int32
+	granted, failing := true, false
+	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			n.Add(1)
+			if failing {
+				return errors.New("throttled")
+			}
+			obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = granted
+			return nil
+		},
+	}).Build()
+	clock := clocktesting.NewFakeClock(time.Now())
+	i := &Impersonators{Kube: kube, clock: clock}
+	may := func() bool {
+		ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+		require.NoError(t, err)
+		return ok
+	}
+
+	require.True(t, may())
+	granted = false
+	clock.Step(impersonationTTL)
+	require.True(t, may(), "a kept allow")
+	require.EqualValues(t, 1, n.Load())
+	clock.Step(time.Millisecond)
+	require.False(t, may(), "the grant was removed and the allow expired")
+	require.EqualValues(t, 2, n.Load())
+
+	clock.Step(impersonationTTL + time.Millisecond)
+	failing = true
+	_, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+	require.Error(t, err)
+	failing, granted = false, true
+	require.True(t, may(), "a failed review is not kept")
+	require.EqualValues(t, 4, n.Load())
 }
 
 // reviews counts the tokens it is asked to review, and refuses each.

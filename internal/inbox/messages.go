@@ -4,20 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/util/cache"
+	"k8s.io/utils/clock"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // impersonation says whether a caller may act as a user and groups.
@@ -28,25 +36,63 @@ type impersonation interface {
 // Impersonators asks the API server whether the caller may impersonate people and
 // peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
 // core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
-// cluster (TestServiceAccountTokensActOnlyForAPerson).
+// cluster (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
+// for impersonationTTL from when the review began, and keeps no failed review
+// (TestImpersonationChecksAreBounded, TestAKeptImpersonationAnswerExpires).
 type Impersonators struct {
 	Kube ctrlclient.Client
+
+	once    sync.Once
+	clock   cache.Clock
+	answers *cache.LRUExpireCache
 }
 
 // impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
 // match it (TestImpersonatorsAskTheAuthorizerByName).
 const impersonationGroup = "inbox.kworkflow.dev"
 
-func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+const (
+	impersonationTTL        = 10 * time.Second
+	maxImpersonationAnswers = 4096
+	maxImpersonatedGroups   = 32
+)
+
+var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_impersonation_reviews_total",
+	metric.WithDescription("SubjectAccessReviews the inbox sent to check impersonation, by outcome."))
+
+type impersonationKey struct{ caller, resource, name string }
+
+func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+	i.once.Do(func() {
+		if i.clock == nil {
+			i.clock = clock.RealClock{}
+		}
+		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
+	})
+	who := caller.User + "\x00" + strings.Join(caller.Groups, "\x00")
 	check := func(resource, name string) (bool, error) {
+		key := impersonationKey{who, resource, name}
+		if v, ok := i.answers.Get(key); ok {
+			return v.(bool), nil
+		}
+		start := i.clock.Now()
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: caller.User, Groups: caller.Groups,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
 		}}
 		if err := i.Kube.Create(ctx, review); err != nil {
+			impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
 			return false, err
 		}
-		return review.Status.Allowed, nil
+		allowed, outcome := review.Status.Allowed, "denied"
+		if allowed {
+			outcome = "allowed"
+		}
+		impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+		if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 {
+			i.answers.Add(key, allowed, ttl)
+		}
+		return allowed, nil
 	}
 	if ok, err := check("people", user); !ok || err != nil {
 		return false, err
@@ -83,6 +129,10 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		return caller, "", nil
 	}
 	user := users[0]
+	groups = slices.Compact(slices.Sorted(slices.Values(groups)))
+	if len(groups) > maxImpersonatedGroups {
+		return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("at most %d distinct Impersonate-Group headers", maxImpersonatedGroups))
+	}
 	for _, name := range append([]string{user}, groups...) {
 		if name == "" || strings.HasPrefix(name, "system:") {
 			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")

@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,10 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -226,6 +231,71 @@ func TestImpersonationRefusesSystemAndEmptyNames(t *testing.T) {
 	} {
 		require.Equal(t, http.StatusForbidden, w.Code, "%s: %s", name, w.Body.String())
 	}
+}
+
+// countedGrants is an API server whose authorizer lets every caller but stranger
+// impersonate anyone, and counts the SubjectAccessReviews it answers.
+func countedGrants(n *atomic.Int32) ctrlclient.Client {
+	return fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			n.Add(1)
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			review.Status.Allowed = review.Spec.User != "stranger"
+			return nil
+		},
+	}).Build()
+}
+
+// TestImpersonationChecksAreBounded counts the SubjectAccessReviews one request can cost.
+func TestImpersonationChecksAreBounded(t *testing.T) {
+	var n atomic.Int32
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"bridge-token": {User: "bridge"}, "stranger-token": {User: "stranger"}},
+		Impersonation: &Impersonators{Kube: countedGrants(&n)}, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	tasks := func(token string, groups ...string) (int, int32) {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Impersonate-User", "alice")
+		for _, g := range groups {
+			r.Header.Add("Impersonate-Group", g)
+		}
+		w := httptest.NewRecorder()
+		before := n.Load()
+		mux.ServeHTTP(w, r)
+		return w.Code, n.Load() - before
+	}
+	names := func(count int) []string {
+		var groups []string
+		for i := range count {
+			groups = append(groups, fmt.Sprintf("team-%d", i))
+		}
+		return groups
+	}
+
+	code, reviews := tasks("bridge-token", names(1000)...)
+	require.Equal(t, http.StatusBadRequest, code, "1000 distinct groups cost %d reviews", reviews)
+	require.Zero(t, reviews, "1000 distinct groups")
+	code, reviews = tasks("bridge-token", names(33)...)
+	require.Equal(t, http.StatusBadRequest, code, "one group over the cap")
+	require.Zero(t, reviews, "one group over the cap")
+
+	code, reviews = tasks("bridge-token", names(32)...)
+	require.Equal(t, http.StatusOK, code)
+	require.EqualValues(t, 33, reviews, "the user and each group, once")
+	code, reviews = tasks("bridge-token", names(32)...)
+	require.Equal(t, http.StatusOK, code)
+	require.Zero(t, reviews, "the same request again")
+
+	code, reviews = tasks("bridge-token", slices.Repeat([]string{"eng"}, 1000)...)
+	require.Equal(t, http.StatusOK, code, "1000 copies of one group")
+	require.EqualValues(t, 1, reviews, "1000 copies of one group")
+
+	code, reviews = tasks("stranger-token")
+	require.Equal(t, http.StatusForbidden, code)
+	require.EqualValues(t, 1, reviews, "a caller with no grant")
+	code, reviews = tasks("stranger-token")
+	require.Equal(t, http.StatusForbidden, code)
+	require.Zero(t, reviews, "a caller with no grant, again")
 }
 
 // reviews counts the tokens it is asked to review, and refuses each.

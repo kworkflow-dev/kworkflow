@@ -1862,8 +1862,12 @@ pod wrote, and an activity that gets one fails.
    ```sh
    kubectl -n kworkflow patch secret payload-keys \
      -p '{"stringData":{"current":"k2026-11"}}'
-   kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow
+   kubectl -n kworkflow rollout restart deployment \
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
    ```
+
+   The selector names the release, here `kworkflow`, and leaves out the quickstart's
+   Temporal, which keeps runs only in memory and loses them all when it restarts.
 
 **Versioned worker.** With `worker.versioning.enabled`, the Worker Controller creates the
 worker's Deployments, so this `rollout restart` doesn't reach them. A change to the Secret
@@ -1910,14 +1914,22 @@ takes two restarts:
    restart every Deployment, and wait until those pods are gone:
 
    ```shell
-   old=$(kubectl -n kworkflow get pods -l app.kubernetes.io/name=kworkflow -o name)
-   kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow
-   kubectl -n kworkflow wait --for=delete $old --timeout=10m
+   old=$(kubectl -n kworkflow get pods --field-selector=status.phase=Running \
+     -l 'app.kubernetes.io/name=kworkflow,app.kubernetes.io/component!=temporal' -o name)
+   kubectl -n kworkflow rollout restart deployment \
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
+   echo "$old" | xargs -r kubectl -n kworkflow wait --for=delete --timeout=10m
    ```
 
    `rollout restart` returns at once. `rollout status` returns once the new pods are ready,
    while an old pod can still run for its termination grace period. An old pod can't
-   decrypt payloads encrypted with the new key.
+   decrypt payloads encrypted with the new key. The selectors leave out the quickstart's
+   Temporal, which keeps runs only in memory. The block works in bash and zsh, and with no pods it waits
+   for nothing. It lists only Running pods, because a Failed or Evicted pod stays until
+   someone deletes it. With a versioned worker, delete the worker pods after `rollout
+   restart` and before `wait`. The chart's pods have no release label, so with a second
+   release in the namespace, `get pods` also lists that release's pods, and `wait` times
+   out on them ([#166](https://github.com/kworkflow-dev/kworkflow/issues/166)).
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it

@@ -671,7 +671,7 @@ _Appears in:_
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
-| `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `maxVisits` _integer_ | MaxVisits is how many times the stage may run in one run. Defaults to 10. A<br />transition into a stage that has run maxVisits times fails the run. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 
 
@@ -910,7 +910,7 @@ _Appears in:_
 | `humanPolicies` _object (keys:string, values:[HumanPolicy](#humanpolicy))_ | HumanPolicies names the policies that approval and agent steps refer to. |  | Optional: \{\} <br /> |
 | `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Optional: \{\} <br /> |
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
-| `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
+| `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
 | `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
 | `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,<br />expressions may read event only in a waitEvent's filter. |  | Optional: \{\} <br /> |

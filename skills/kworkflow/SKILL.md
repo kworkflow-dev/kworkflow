@@ -395,7 +395,8 @@ Each rule prevents a failure that the schema alone does not catch.
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
-    approval or `waitEvent` step is ignored.
+    approval or `waitEvent` step is ignored. In a stage, the history budget counts each
+    attempt as it counts a visit.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB

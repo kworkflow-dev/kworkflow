@@ -37,6 +37,9 @@ const minRemindEvery = time.Minute
 // its own namespace (TestCompile). idleBudget is the engine's sessionIdleBudget, and zero
 // means ir.DefaultSessionIdleBudget.
 func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, error) {
+	if err := budget(wf.Spec.Stages); err != nil {
+		return nil, err
+	}
 	def := &ir.Definition{
 		Version:           ir.Version,
 		Namespace:         wf.Namespace,

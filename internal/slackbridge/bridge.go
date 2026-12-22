@@ -17,6 +17,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
+	"go.opentelemetry.io/otel"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -90,6 +91,8 @@ const forgetAfter = inbox.ClosedRunsListed + time.Hour
 const maxMisses = 3
 
 func (b *Bridge) pollOnce(ctx context.Context) {
+	ctx, span := otel.Tracer(scope).Start(ctx, "slack poll")
+	defer span.End()
 	listed := map[string]bool{}
 	for _, ch := range b.config.Channels {
 		var list struct {
@@ -393,6 +396,8 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 
 // HandleEvent takes a reply in a run's thread to the run, as the person who wrote it.
 func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
+	ctx, span := otel.Tracer(scope).Start(ctx, "slack event")
+	defer span.End()
 	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
 	// A reply also sent to the channel, or one with a file, is still a reply. Other subtypes
 	// are edits, deletions and messages from bots.
@@ -433,6 +438,8 @@ const unmapped = "Your Slack account isn't mapped to a kworkflow person, so you 
 // HandleInteraction answers a task from a click on one of its buttons, as the person who
 // clicked.
 func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCallback) {
+	ctx, span := otel.Tracer(scope).Start(ctx, "slack interaction")
+	defer span.End()
 	if cb.Type != slack.InteractionTypeBlockActions || len(cb.ActionCallback.BlockActions) == 0 {
 		return
 	}
@@ -527,6 +534,8 @@ func (b *Bridge) taskThread(task string) *thread {
 
 // HandleCommand runs /kw: runs lists the caller's runs, and start starts one.
 func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
+	ctx, span := otel.Tracer(scope).Start(ctx, "slack command")
+	defer span.End()
 	reply := func(text string) {
 		if err := slack.PostWebhookContext(ctx, cmd.ResponseURL, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral}); err != nil {
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
@@ -602,6 +611,8 @@ func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
 		b.logger.ErrorContext(ctx, "post to a person", "channel", channel, "error", err)
 	}
 }
+
+const scope = "github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 
 // runPath is the inbox path of run, whose ID starts with run/.
 func runPath(run string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") }

@@ -1593,9 +1593,25 @@ kagent      the agent's spans
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.
 - A workflow span ends when its workflow does, so a run waiting on a person keeps its span
   open until that person decides.
-- Each inbox request is a server span named by its route, in its own trace.
+- Each inbox request is a server span named by its route, in its own trace unless the caller
+  sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+
+The Slack bridge starts a trace for each poll and for each event, click and command it
+takes from Slack. Its calls to the inbox and to Slack's Web API are client spans in that
+trace. The inbox continues the trace, so its span for each call and the spans under it
+belong to it too. One click is one trace:
+
+```text
+slack   slack interaction
+slack     POST
+server      POST /v1/tasks/respond
+```
+
+The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies and `/kw`
+commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
+`internal/slackbridge`.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,

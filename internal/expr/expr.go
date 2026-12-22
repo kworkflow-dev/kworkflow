@@ -30,7 +30,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 	"cel.dev/cel-go/ext"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	"k8s.io/utils/lru"
@@ -199,7 +199,7 @@ func jsonParseCost(v ref.Val) uint64 {
 }
 
 // Units per character of input. Go's JSON decoder takes 30 to 50 ns per character of a
-// list or object and 210 of nesting brackets. yaml.v3 takes 285 per character of a block
+// list or object and 210 of nesting brackets. yaml.v4 takes 285 per character of a block
 // list. lowerAscii takes 10, five times a comparison.
 const (
 	jsonUnitsPerChar        = 2
@@ -417,8 +417,8 @@ func replaceCost(args []ref.Val) uint64 {
 }
 
 // yamlParseCost weighs the document yaml.parse would build, aliases expanded, because
-// cel-go's own 10 MB cap on the expanded form stops too late. yaml.v3 decodes a mapping in
-// time quadratic in its keys (5,000 distinct keys took 47 ms, 5,000 repeated keys 1.9 s),
+// cel-go's own 10 MB cap on the expanded form stops too late. yaml.v4 decodes a mapping in
+// time quadratic in its keys (5,000 distinct keys took 64 ms, 5,000 repeated keys 2.2 s),
 // so each mapping also costs its keys squared, and a repeated key costs the limit.
 func yamlParseCost(v ref.Val) uint64 {
 	s, ok := v.(types.String)
@@ -511,7 +511,7 @@ func textArgs(args []ref.Val, _ ref.Val) uint64 {
 	return c
 }
 
-// yaml.v3 writes and parses at 20 to 30 ns per character where json.Marshal takes 6, so
+// yaml.v4 writes and parses at 20 to 30 ns per character where json.Marshal takes 6, so
 // YAML is charged a whole unit per character both ways.
 func yamlCost(s ref.Val) uint64 { return cost.CallCost + cost.ActualSize(s) }
 

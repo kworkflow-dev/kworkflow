@@ -110,7 +110,7 @@ func TestCrossProductListFunctionsAreOff(t *testing.T) {
 	}
 }
 
-// The plain values pad the document under yaml.v3's alias ratio check, which otherwise
+// The plain values pad the document under yaml.v4's alias ratio check, which otherwise
 // refuses it before cel-go's 10 MB cap on the expanded form.
 func yamlBomb(leafLen, pad, top, levels int) string {
 	lines := []string{"p: [" + strings.TrimSuffix(strings.Repeat("0, ", pad), ", ") + "]", "a0: &a0 \"" + strings.Repeat("x", leafLen) + "\""}

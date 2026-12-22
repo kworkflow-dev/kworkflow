@@ -24,7 +24,7 @@ var exampleDigests = map[string]string{
 	"cluster-digest/workflow.yaml":              "sha256:549df93cca46a68e2607de47158768c8c1ab336b8666900fcc3ac774793b93d6",
 	"cost-review/workflow.yaml":                 "sha256:ea912d5d1b24092f7bb5f125f1696c2973f90e6e406d0352346b62073737b970",
 	"ops-triage/workflow.yaml":                  "sha256:3b34c74b4bc71f251b84a9dfd372b933b4d2738c30282a6c93e9c8045f43a5e0",
-	"order-approval/workflow.yaml":              "sha256:ba329ed1001983417ede0ead21c4afd4bfc1cf478b8ff3d13e195eb34beb2746",
+	"order-approval/workflow.yaml":              "sha256:9f48adf79c899e699bbaf39db81f7def55219eeee2c2b0e47c0510727a7b3999",
 	"pr-review/ci.yaml":                         "sha256:5f570b5b00d855337ae4b0eaf04161c55a50f315ddb89f379882aaaedcb62010",
 	"pr-review/workflow.yaml":                   "sha256:8985faa25e4623fb0216a20ee8d2d5d766849bdc3e89bbd905479685016a73f0",
 	"review-loop/workflow.yaml":                 "sha256:ce69a4417bd391ec1d907a5251799e4b228732c9396910cc6fc9418fc9857552",

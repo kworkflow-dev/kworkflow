@@ -31,6 +31,11 @@ spec:
       users: [alice]
       deadline: 24h
       onDeadline: reject
+      # Every 6h while the approval is open, the notifier agent in notifier.yaml starts.
+      remind:
+        every: 6h
+        agentRef:
+          name: notifier
   steps:
     - name: approve
       approval:

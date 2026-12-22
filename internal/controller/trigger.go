@@ -103,6 +103,8 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		// A failed read says nothing about the Workflow. The schedules stay as they are
 		// unless the trigger is suspended, and the error comes back for a retry
 		// (TestAFailedLiveWorkflowReadIsRetriedNotPaused, TestASuspendedTriggerPausesWhileTheWorkflowReadFails).
+		// A stale read conflicts at the status write, before the pause
+		// (TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses).
 		err := r.Status().Update(ctx, &t)
 		if err == nil && t.Spec.Suspend {
 			err = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)

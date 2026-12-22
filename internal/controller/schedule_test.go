@@ -778,6 +778,32 @@ func TestAStaleReadNeverPausesALiveSchedule(t *testing.T) {
 	}
 }
 
+// A stale read of a suspended trigger whose Workflow read fails must not pause the schedule
+// that the newer, resumed spec runs.
+func TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	suspended := h.get(t)
+	h.edit(t, suspended, func() { suspended.Spec.Suspend = true })
+	stale := h.get(t)
+	h.reconcile(t)
+	resumed := h.get(t)
+	h.edit(t, resumed, func() { resumed.Spec.Suspend = false })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	pauses := h.schedules.count("pause")
+	r := *h.r
+	r.Client = servingStale(h.kube, stale)
+	r.APIReader = interceptor.NewClient(h.kube, interceptor.Funcs{Get: func(context.Context, ctrlclient.WithWatch, ctrlclient.ObjectKey, ctrlclient.Object, ...ctrlclient.GetOption) error {
+		return apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	}})
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err == nil {
+		t.Error("the reconcile hid the failed read, so nothing retries it")
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused || h.schedules.count("pause") != pauses {
+		t.Errorf("the stale suspended read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
 // The trigger read is current, and only the Workflow comes from a lagging cache, as a new
 // leader's can be. It read the Workflow while it didn't compile, so it must not pause the
 // schedule of the fixed one.

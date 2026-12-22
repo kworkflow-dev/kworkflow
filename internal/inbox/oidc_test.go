@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,14 +66,15 @@ func TestOIDCIdentifiesFromTheConfiguredClaims(t *testing.T) {
 	require.Equal(t, Identity{User: "alice@example.com", Groups: []string{"oidc:team-a", "oidc:reviewers"}}, id)
 
 	for name, token := range map[string]string{
-		"unverified email":     sign(standard(map[string]any{"email_verified": false})),
-		"email_verified text":  sign(standard(map[string]any{"email_verified": "true"})),
-		"another audience":     sign(standard(map[string]any{"aud": "someone-else"})),
-		"another issuer":       sign(standard(map[string]any{"iss": "https://evil.example"})),
-		"expired":              sign(standard(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()})),
-		"no user claim":        sign(standard(map[string]any{"email": nil})),
-		"not a token":          "secret",
-		"signed by a stranger": func() string { _, s := testIssuer(t); return s(standard(nil)) }(),
+		"unverified email":      sign(standard(map[string]any{"email_verified": false})),
+		"email_verified text":   sign(standard(map[string]any{"email_verified": "true"})),
+		"another audience":      sign(standard(map[string]any{"aud": "someone-else"})),
+		"another issuer":        sign(standard(map[string]any{"iss": "https://evil.example"})),
+		"expired":               sign(standard(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()})),
+		"no user claim":         sign(standard(map[string]any{"email": nil})),
+		"not a token":           "secret",
+		"signed by a stranger":  func() string { _, s := testIssuer(t); return s(standard(nil)) }(),
+		"over the length limit": sign(standard(map[string]any{"pad": strings.Repeat("a", maxOIDCToken)})),
 	} {
 		_, ok := o.identify(bearer(token))
 		require.False(t, ok, name)

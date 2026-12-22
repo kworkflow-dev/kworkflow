@@ -181,8 +181,10 @@ A caller posts a structured CloudEvent to `POST /v1/events/<namespace>/<source>`
 - The value of one of the keys in the source's `secretRef`, when it has one.
 - A Kubernetes ServiceAccount token for the server's event audience (the chart's
   `server.eventTokenAudience`, `kworkflow` by default), from an identity allowed to `create`
-  `eventsources/events` on the source by name. The cluster's ServiceAccount issuer must have
-  signed it. A token from an authentication webhook or an OIDC issuer gets 401. A workload gets one from a projected ServiceAccount token volume with
+  `eventsources/events` on the source by name. One of the cluster's ServiceAccount signing keys must
+  have signed it, and it must be at most 8 KiB. A token from an authentication webhook or an
+  OIDC issuer gets 401. A token signed with a key the server hasn't loaded yet gets 503, and
+  the server loads new keys within 5 minutes. A workload gets one from a projected ServiceAccount token volume with
   that audience. Grant access with a Role in the source's namespace whose rule has
   `apiGroups: [kworkflow.dev]`, `resources: [eventsources/events]`,
   `resourceNames: [<source>]` and `verbs: [create]`.
@@ -259,7 +261,8 @@ can't read it. A step that needs it reads `run.scheduledTime`.
 | 403 | A valid Kubernetes token whose identity may not `create` `eventsources/events` on this source. |
 | 404 | No such source, or the wrong route for its kind, such as a `direct` source posted to `/hooks/...`. |
 | 413 | The body is over the limit: `maxBodyBytes` for a webhook, 1 MiB for `direct`. |
-| 503 | Temporal or Kubernetes is unavailable, or the source's Secret or all of its listed keys are missing, or the Secret's `kworkflow.dev/event-sources` annotation doesn't list the source, or a `genericHMAC` key is a `whsec_` value that does not decode, or the event didn't reach its durable start within the request's 8 seconds, or external storage is off and the event matched too many triggers for Temporal's 2 MB start, about 700 when each has its own Workflow and 1.7 KB of inputs, and fewer with a larger event, or the runs of the triggers on one `concurrency` group and key would send that lane more than 2 MiB, such as two runs of a 1 MiB event. Slow reads of the matching triggers' Workflows can cause it. So can one expression call that no deadline stops, such as `matches` on a long string, when it runs far past the 4 seconds of expression time. Then no run starts. Retry after the `Retry-After` header. |
+| 431 | The request's headers are over 64 KiB. |
+| 503 | Temporal or Kubernetes is unavailable, or a Kubernetes token names a signing key the server hasn't loaded yet, or the source's Secret or all of its listed keys are missing, or the Secret's `kworkflow.dev/event-sources` annotation doesn't list the source, or a `genericHMAC` key is a `whsec_` value that does not decode, or the event didn't reach its durable start within the request's 8 seconds, or external storage is off and the event matched too many triggers for Temporal's 2 MB start, about 700 when each has its own Workflow and 1.7 KB of inputs, and fewer with a larger event, or the runs of the triggers on one `concurrency` group and key would send that lane more than 2 MiB, such as two runs of a 1 MiB event. Slow reads of the matching triggers' Workflows can cause it. So can one expression call that no deadline stops, such as `matches` on a long string, when it runs far past the 4 seconds of expression time. Then no run starts. Retry after the `Retry-After` header. |
 
 A `noMatch` for an event you expected to start a run usually means the filter is wrong,
 the trigger is suspended, or an `input` expression failed. The server logs a failed

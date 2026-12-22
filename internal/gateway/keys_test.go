@@ -6,10 +6,12 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,8 +39,10 @@ type testIssuer struct {
 	key     *rsa.PrivateKey
 	served  []*rsa.PrivateKey
 	failing bool
-	signed  map[string]bool
-	reviews atomic.Int32
+	// unreadable are keys go-jose can't decode, served after the real ones.
+	unreadable []json.RawMessage
+	signed     map[string]bool
+	reviews    atomic.Int32
 }
 
 func newTestIssuer(t *testing.T) *testIssuer {
@@ -57,9 +61,15 @@ func newTestIssuer(t *testing.T) *testIssuer {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]string{"issuer": i.server.URL, "jwks_uri": i.server.URL + "/openid/v1/jwks"})
 		case "/openid/v1/jwks":
-			var set jose.JSONWebKeySet
+			var set struct {
+				Keys []any `json:"keys"`
+			}
+			set.Keys = []any{}
 			for n, k := range i.served {
 				set.Keys = append(set.Keys, jose.JSONWebKey{Key: &k.PublicKey, KeyID: fmt.Sprint(n), Algorithm: string(jose.RS256), Use: "sig"})
+			}
+			for _, k := range i.unreadable {
+				set.Keys = append(set.Keys, k)
 			}
 			_ = json.NewEncoder(w).Encode(set)
 		default:
@@ -157,18 +167,27 @@ func TestBadTokensCostNoReviews(t *testing.T) {
 		issuer.mint(t, other, issuer.server.URL, "kworkflow-inbox", time.Hour),
 		issuer.mint(t, issuer.key, issuer.server.URL, "kworkflow-inbox", -time.Minute),
 		issuer.mint(t, issuer.key, issuer.server.URL, "kworkflow", time.Hour),
-		issuer.mint(t, issuer.key, "https://oidc.example", "kworkflow-inbox", time.Hour),
+		strings.Repeat("A", maxServiceAccountToken+1),
+		strings.Repeat("A", 900<<10),
 	}
 	for n := range 3 * reviewBurst {
 		bad = append(bad, junk(n))
 	}
+	refused := func(err error) bool { return errors.Is(err, errBadToken) || errors.Is(err, errUnknownKey) }
 	for n, token := range bad {
 		_, err := c.Review(t.Context(), token)
-		require.ErrorIs(t, err, errBadToken, "token %d of %d, after %d API calls", n+1, len(bad), issuer.reviews.Load())
+		require.True(t, refused(err), "token %d of %d, after %d API calls: %v", n+1, len(bad), issuer.reviews.Load(), err)
 		_, err = c.authorize(t.Context(), token, src)
-		require.ErrorIs(t, err, errBadToken, "token %d of %d, after %d API calls", n+1, len(bad), issuer.reviews.Load())
+		require.True(t, refused(err), "token %d of %d, after %d API calls: %v", n+1, len(bad), issuer.reviews.Load(), err)
 	}
 	require.Zero(t, issuer.reviews.Load(), "API calls for %d bad tokens", 2*len(bad))
+
+	long := junk(0) + strings.Repeat("A", 900<<10)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	require.ErrorIs(t, keys.verify(t.Context(), long, "kworkflow-inbox"), errBadToken)
+	runtime.ReadMemStats(&after)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<10), "bytes allocated to refuse a 900 KiB token")
 
 	user, err := c.Review(t.Context(), issuer.token(t, "kworkflow-inbox"))
 	require.NoError(t, err, "a real token after the flood")
@@ -212,6 +231,25 @@ func TestServiceAccountKeysRefresh(t *testing.T) {
 	serve(true, next)
 	require.Error(t, keys.refresh(t.Context()))
 	require.NoError(t, signed(next), "a failed refresh keeps the keys")
+
+	serve(false)
+	require.Error(t, keys.refresh(t.Context()), "an empty key set")
+	require.NoError(t, signed(next), "an empty key set keeps the keys")
+
+	issuer.mu.Lock()
+	issuer.unreadable = []json.RawMessage{
+		json.RawMessage(`{"kty":"unknown","kid":"x"}`),
+		json.RawMessage(`{"kty":"RSA","kid":"y","n":"!","e":"AQAB"}`),
+	}
+	issuer.mu.Unlock()
+	serve(false, next)
+	require.NoError(t, keys.refresh(t.Context()), "unreadable keys beside a good one")
+	require.NoError(t, signed(next))
+
+	require.ErrorIs(t, keys.verify(t.Context(), junk(0), "kworkflow-inbox"), errUnknownKey,
+		"a key ID the last read didn't have gets 503, so a sender retries after the next read")
+	require.NoError(t, keys.verify(t.Context(), issuer.mint(t, next, "https://older-issuer.example", "kworkflow-inbox", time.Hour), "kworkflow-inbox"),
+		"an issuer other than the current one is left to the TokenReview")
 }
 
 // TestOneTokenHasOneSpelling sends a real token with the unused bits of its signature's

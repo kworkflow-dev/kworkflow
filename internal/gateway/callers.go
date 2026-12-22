@@ -110,8 +110,11 @@ func (c *Callers) cached(ctx context.Context, token, scope string, check func(co
 	if c.Keys != nil {
 		if err := c.Keys.verify(ctx, token, c.Audience); err != nil {
 			outcome := "invalid"
-			if err == errNoKeys {
+			switch err {
+			case errNoKeys:
 				outcome = "noKeys"
+			case errUnknownKey:
+				outcome = "unknownKey"
 			}
 			count(outcome)
 			return authenticationv1.UserInfo{}, err

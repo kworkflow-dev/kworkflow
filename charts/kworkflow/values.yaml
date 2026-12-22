@@ -256,10 +256,10 @@ server:
   inboxTokensSecret: inbox-tokens
   # -- The audience a Kubernetes ServiceAccount token must carry to send to a direct or
   # alertmanager source. The server checks the token against the cluster's ServiceAccount
-  # issuer's keys, then with a TokenReview.
+  # signing keys, then with a TokenReview.
   eventTokenAudience: kworkflow
   # -- Kubernetes ServiceAccount tokens for the inbox, checked against the cluster's
-  # ServiceAccount issuer's keys and with a TokenReview, so a bridge
+  # ServiceAccount signing keys and with a TokenReview, so a bridge
   # such as a Slack bridge signs in with a projected token that rotates. A ServiceAccount may
   # only act for a person it may impersonate. It can't use the inbox as itself.
   inboxTokenReview:

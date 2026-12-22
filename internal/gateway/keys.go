@@ -20,21 +20,22 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
-// ServiceAccountKeys checks a token's signature, issuer, audience and expiry against the
-// cluster's ServiceAccount issuer, with no API call per token. Run reads the issuer and its
-// keys from the API server on a timer only, so a token that names an unknown key ID can't
-// make it read them again. Until the first read succeeds, every token gets 503, and a failed
-// read keeps the keys it has (TestServiceAccountKeysRefresh).
+// ServiceAccountKeys checks a token's signature, audience and expiry against the cluster's
+// ServiceAccount signing keys, with no API call per token. Run reads the keys from the API
+// server on a timer only, so a token that names an unknown key ID can't make it read them
+// again. Until the first read succeeds every token gets 503. A read that yields no usable
+// key keeps the keys it has, and a key it can't decode is skipped
+// (TestServiceAccountKeysRefresh).
 type ServiceAccountKeys struct {
 	http   *http.Client
 	host   string
 	logger *slog.Logger
-	keys   atomic.Pointer[issuerKeys]
+	keys   atomic.Pointer[signingKeys]
 }
 
-type issuerKeys struct {
-	issuer string
-	set    *oidc.StaticKeySet
+type signingKeys struct {
+	ids map[string]bool
+	set *oidc.StaticKeySet
 }
 
 // keysRefresh is how often Run reads the keys, and keysRetry how soon it tries again after
@@ -44,13 +45,23 @@ const (
 	keysRetry   = 10 * time.Second
 )
 
+// maxServiceAccountToken is about four times the largest ServiceAccount token, one for a
+// pod and node with 253-character names, which is about 2 KiB. Longer tokens get 401 before
+// any parse (TestBadTokensCostNoReviews).
+const maxServiceAccountToken = 8 << 10
+
 // signingAlgs are the algorithms the API server signs ServiceAccount tokens with.
 var signingAlgs = []string{oidc.RS256, oidc.ES256, oidc.ES384, oidc.ES512}
 
-var errNoKeys = httpx.Error(http.StatusServiceUnavailable, "the ServiceAccount issuer's keys aren't loaded yet")
+var (
+	errNoKeys = httpx.Error(http.StatusServiceUnavailable, "the ServiceAccount signing keys aren't loaded yet")
+	// errUnknownKey is a 503, so a sender such as Alertmanager, which retries only a 5xx,
+	// sends again after the next read picks up a new key (TestServiceAccountKeysRefresh).
+	errUnknownKey = httpx.Error(http.StatusServiceUnavailable, "the token's signing key isn't loaded")
+)
 
 // NewServiceAccountKeys reads keys from the API server cfg names. The server's
-// ServiceAccount needs get on /.well-known/openid-configuration and /openid/v1/jwks.
+// ServiceAccount needs get on /openid/v1/jwks.
 func NewServiceAccountKeys(cfg *rest.Config, logger *slog.Logger) (*ServiceAccountKeys, error) {
 	client, err := rest.HTTPClientFor(cfg)
 	if err != nil {
@@ -66,7 +77,7 @@ func (k *ServiceAccountKeys) Run(ctx context.Context) {
 	for {
 		wait := keysRefresh
 		if err := k.refresh(ctx); err != nil {
-			k.logger.ErrorContext(ctx, "read the ServiceAccount issuer's keys", "error", err)
+			k.logger.ErrorContext(ctx, "read the ServiceAccount signing keys", "error", err)
 			wait = keysRetry
 		}
 		select {
@@ -78,21 +89,24 @@ func (k *ServiceAccountKeys) Run(ctx context.Context) {
 }
 
 func (k *ServiceAccountKeys) refresh(ctx context.Context) error {
-	var discovery struct {
-		Issuer string `json:"issuer"`
-	}
-	if err := k.get(ctx, "/.well-known/openid-configuration", &discovery); err != nil {
-		return err
-	}
-	var set jose.JSONWebKeySet
+	var set struct{ Keys []json.RawMessage }
 	if err := k.get(ctx, "/openid/v1/jwks", &set); err != nil {
 		return err
 	}
-	keys := &oidc.StaticKeySet{}
-	for _, key := range set.Keys {
-		keys.PublicKeys = append(keys.PublicKeys, key.Key)
+	keys := &signingKeys{ids: map[string]bool{}, set: &oidc.StaticKeySet{}}
+	for _, raw := range set.Keys {
+		var key jose.JSONWebKey
+		if err := key.UnmarshalJSON(raw); err != nil || !key.Valid() {
+			k.logger.WarnContext(ctx, "skip a ServiceAccount signing key that can't be read", "error", err)
+			continue
+		}
+		keys.ids[key.KeyID] = true
+		keys.set.PublicKeys = append(keys.set.PublicKeys, key.Key)
 	}
-	k.keys.Store(&issuerKeys{issuer: discovery.Issuer, set: keys})
+	if len(keys.set.PublicKeys) == 0 {
+		return fmt.Errorf("GET /openid/v1/jwks: no usable key in %d", len(set.Keys))
+	}
+	k.keys.Store(keys)
 	return nil
 }
 
@@ -114,12 +128,17 @@ func (k *ServiceAccountKeys) get(ctx context.Context, path string, out any) erro
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
-// verify returns errBadToken unless the issuer signed token for audience and it hasn't
-// expired, or errNoKeys before the first read.
+// verify returns nil when a loaded key signed token for audience and it hasn't expired. It
+// returns errNoKeys before the first read, errUnknownKey when the token names a key ID that
+// isn't loaded, and errBadToken otherwise. It doesn't check the issuer, because the API
+// server may trust more than one, and the TokenReview that follows decides.
 func (k *ServiceAccountKeys) verify(ctx context.Context, token, audience string) error {
 	keys := k.keys.Load()
 	if keys == nil {
 		return errNoKeys
+	}
+	if len(token) > maxServiceAccountToken {
+		return errBadToken
 	}
 	// go-jose ignores a part's unused trailing bits, so one token has many spellings, each a
 	// new cache key that would spend the budget (TestOneTokenHasOneSpelling).
@@ -128,7 +147,14 @@ func (k *ServiceAccountKeys) verify(ctx context.Context, token, audience string)
 			return errBadToken
 		}
 	}
-	verifier := oidc.NewVerifier(keys.issuer, keys.set, &oidc.Config{ClientID: audience, SupportedSigningAlgs: signingAlgs})
+	jws, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.RS256, jose.ES256, jose.ES384, jose.ES512})
+	if err != nil {
+		return errBadToken
+	}
+	if kid := jws.Signatures[0].Header.KeyID; kid != "" && !keys.ids[kid] {
+		return errUnknownKey
+	}
+	verifier := oidc.NewVerifier("", keys.set, &oidc.Config{ClientID: audience, SupportedSigningAlgs: signingAlgs, SkipIssuerCheck: true})
 	if _, err := verifier.Verify(ctx, token); err != nil {
 		return errBadToken
 	}

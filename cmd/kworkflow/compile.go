@@ -138,23 +138,27 @@ func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string
 	if err != nil {
 		return "", err
 	}
-	if err := authoring.Admit(u); err != nil {
+	if err := authoring.Default(u); err != nil {
 		return "", err
 	}
 	// The controller compiles the object as stored, with its namespace and defaults.
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		return "", err
 	}
+	// The compiler runs first because its cost grows with the object, and the schema
+	// validator's with the square of its errors.
+	digest := ""
 	switch o := obj.(type) {
 	case *v1alpha1.Workflow:
 		def, err := compiler.Compile(o, f.idleBudget)
 		if err != nil {
 			return "", err
 		}
-		return " digest=" + def.Digest, nil
+		digest = " digest=" + def.Digest
 	case *v1alpha1.WorkflowTrigger:
-		_, err := compiler.CompileTrigger(o)
-		return "", err
+		if _, err := compiler.CompileTrigger(o); err != nil {
+			return "", err
+		}
 	}
-	return "", nil
+	return digest, authoring.Admit(u)
 }

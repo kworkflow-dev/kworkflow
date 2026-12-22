@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -103,7 +104,7 @@ metadata:
 		{
 			name:    "schema error",
 			args:    []string{"-f", badEnum},
-			want:    []string{`fail workflow/default/hello: the API server would refuse it: .*separationOfDuties.*sometimes`},
+			want:    []string{`fail workflow/default/hello: .*separationOfDuties.*sometimes`},
 			wantErr: true,
 		},
 		{
@@ -166,6 +167,13 @@ metadata:
 			wantErr: true,
 		},
 		{
+			name:    "many schema errors",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "namespace: team-a", "namespace: team-a\n  labels: {"+manyLabels(26)+"}", 1),
+			want:    []string{`fail workflow/team-a/hello: the API server would refuse it: .*, and 6 more$`},
+			wantErr: true,
+		},
+		{
 			name:    "invalid namespace and label",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "namespace: team-a", "namespace: BAD_NS\n  labels: {'a b': c}", 1),
@@ -187,42 +195,71 @@ metadata:
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == "compile" })
-			c, _, err := components[i].parse(tc.args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var out strings.Builder
-			cf := c.(*compileFlags)
-			cf.in, cf.out = strings.NewReader(tc.stdin), &out
-			err = cf.run(t.Context(), nil)
+			out, err := runCompile(t, tc.stdin, tc.args...)
 			if (err != nil) != tc.wantErr {
 				t.Errorf("run() = %v, want an error: %t", err, tc.wantErr)
 			}
 			for _, pattern := range tc.want {
-				if !regexp.MustCompile("(?m)^" + pattern).MatchString(out.String()) {
-					t.Errorf("output:\n%s\nhas no line matching %q", out.String(), pattern)
+				if !regexp.MustCompile("(?m)^" + pattern).MatchString(out) {
+					t.Errorf("output:\n%s\nhas no line matching %q", out, pattern)
 				}
 			}
 		})
 	}
 }
 
+func manyLabels(n int) string {
+	labels := make([]string, n)
+	for i := range labels {
+		labels[i] = fmt.Sprintf("'bad key %d': c", i)
+	}
+	return strings.Join(labels, ", ")
+}
+
+// TestCompileBoundsItsErrors feeds a Workflow with thousands of schema errors. The schema
+// validator's cost grows with the square of its errors, so the compiler has to refuse the
+// Workflow first, in a short message.
+func TestCompileBoundsItsErrors(t *testing.T) {
+	out, err := runCompile(t, emptyBranches(5, 1000), "-f", "-")
+	if err == nil {
+		t.Fatal("compile accepted 5000 empty branches")
+	}
+	if len(out) > 10<<10 {
+		t.Errorf("compile printed %d bytes for 5000 empty branches, want at most 10 KiB", len(out))
+	}
+}
+
+func runCompile(t *testing.T, stdin string, args ...string) (string, error) {
+	t.Helper()
+	i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == "compile" })
+	c, _, err := components[i].parse(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	cf := c.(*compileFlags)
+	cf.in, cf.out = strings.NewReader(stdin), &out
+	err = cf.run(t.Context(), nil)
+	return out.String(), err
+}
+
+func emptyBranches(stages, branches int) string {
+	var b strings.Builder
+	b.WriteString("apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: big, namespace: a}\nspec:\n  stages:\n")
+	for i := range stages {
+		fmt.Fprintf(&b, "    s%d:\n      parallel:\n        branches:\n%s", i, strings.Repeat("          - {}\n", branches))
+	}
+	return b.String()
+}
+
 func TestCompileFillsTheNamespace(t *testing.T) {
 	hello := strings.Replace(compileWorkflow, "%s", "Say hello", 1)
 	digest := func(stdin string, args ...string) string {
-		i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == "compile" })
-		c, _, err := components[i].parse(append(args, "-f", "-"))
+		out, err := runCompile(t, stdin, append(args, "-f", "-")...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out strings.Builder
-		cf := c.(*compileFlags)
-		cf.in, cf.out = strings.NewReader(stdin), &out
-		if err := cf.run(t.Context(), nil); err != nil {
-			t.Fatal(err)
-		}
-		return out.String()
+		return out
 	}
 	inline := digest(hello)
 	filled := digest(strings.Replace(hello, "  namespace: team-a\n", "", 1), "-n", "team-a")

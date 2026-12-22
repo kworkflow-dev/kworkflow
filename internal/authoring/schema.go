@@ -35,25 +35,49 @@ var (
 	sourceSchema   = mustSchema("kworkflow.dev_eventsources.yaml")
 )
 
-// Admit applies a Workflow's, WorkflowTrigger's or EventSource's CRD defaults to u, then
-// checks its metadata, schema and validation rules, as the API server does when it creates
-// u.
-func Admit(u *unstructured.Unstructured) error {
-	var s crdSchema
-	switch u.GetKind() {
-	case "Workflow":
-		s = workflowSchema
-	case "WorkflowTrigger":
-		s = triggerSchema
-	case "EventSource":
-		s = sourceSchema
-	default:
-		return fmt.Errorf("%s has no kworkflow.dev CRD", u.GetKind())
+// Default applies the CRD defaults of a Workflow, WorkflowTrigger or EventSource to u, as
+// the API server does before it validates u.
+func Default(u *unstructured.Unstructured) error {
+	s, err := schemaFor(u)
+	if err != nil {
+		return err
 	}
 	defaulting.Default(u.Object, s.structural)
+	return nil
+}
+
+// Admit checks u's metadata, schema and validation rules as the API server does when it
+// creates u.
+func Admit(u *unstructured.Unstructured) error {
+	s, err := schemaFor(u)
+	if err != nil {
+		return err
+	}
 	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
-	errs = append(errs, s.validateMap(u.Object)...)
-	if len(errs) > 0 {
+	return refusal(append(errs, s.validateMap(u.Object)...))
+}
+
+func schemaFor(u *unstructured.Unstructured) (crdSchema, error) {
+	switch u.GetKind() {
+	case "Workflow":
+		return workflowSchema, nil
+	case "WorkflowTrigger":
+		return triggerSchema, nil
+	case "EventSource":
+		return sourceSchema, nil
+	}
+	return crdSchema{}, fmt.Errorf("%s has no kworkflow.dev CRD", u.GetKind())
+}
+
+// maxErrors bounds the errors refusal reports, because joining them costs the square of
+// their number.
+const maxErrors = 20
+
+func refusal(errs field.ErrorList) error {
+	switch {
+	case len(errs) > maxErrors:
+		return fmt.Errorf("the API server would refuse it: %w, and %d more", errs[:maxErrors].ToAggregate(), len(errs)-maxErrors)
+	case len(errs) > 0:
 		return fmt.Errorf("the API server would refuse it: %w", errs.ToAggregate())
 	}
 	return nil
@@ -88,10 +112,7 @@ func (s crdSchema) validate(obj runtime.Object) error {
 	if err != nil {
 		return err
 	}
-	if errs := s.validateMap(u); len(errs) > 0 {
-		return fmt.Errorf("the API server would refuse it: %w", errs.ToAggregate())
-	}
-	return nil
+	return refusal(s.validateMap(u))
 }
 
 func (s crdSchema) validateMap(u map[string]any) field.ErrorList {

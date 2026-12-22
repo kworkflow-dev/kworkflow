@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -48,6 +49,20 @@ func TestParseStampsWhatTheServerDecides(t *testing.T) {
 	}
 	require.Equal(t, "platform", b.Workflow.Labels["team"], "other labels are kept")
 	require.Equal(t, "kagent", b.Workflow.Namespace)
+}
+
+// TestParseBoundsItsErrors feeds a Workflow with thousands of schema errors. The schema
+// validator's cost grows with the square of its errors, so the compiler has to refuse the
+// Workflow first, in a short message.
+func TestParseBoundsItsErrors(t *testing.T) {
+	var wf strings.Builder
+	wf.WriteString("apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: jira-dashboard-watch}\nspec:\n  stages:\n")
+	for i := range 5 {
+		fmt.Fprintf(&wf, "    s%d:\n      parallel:\n        branches:\n%s", i, strings.Repeat("          - {}\n", 1000))
+	}
+	_, err := authoring.Parse(wf.String()+"---"+strings.SplitN(watch, "---", 2)[1], "assistant", "kagent", 0)
+	require.Error(t, err)
+	require.Less(t, len(err.Error()), 10<<10)
 }
 
 func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {

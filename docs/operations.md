@@ -912,9 +912,10 @@ time, so Renovate can't tell which is newer.
 `kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It decodes
 each `kworkflow.dev` object strictly, so an unknown field or a duplicate key fails. This is
 stricter than Helm, which by default only warns about an unknown field. It applies the
-object's CRD defaults and checks its metadata, schema and validation rules as the API
-server does when it creates the object. It then compiles each Workflow and WorkflowTrigger
-with the controller's compiler. It prints a line for each object:
+object's CRD defaults and compiles each Workflow and WorkflowTrigger with the controller's
+compiler. It then checks the object's metadata, schema and validation rules as the API
+server does when it creates the object, and reports the first 20 errors. It prints a line
+for each object:
 
 ```text
 ok eventsource/kagent/github

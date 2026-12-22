@@ -38,19 +38,21 @@ and fires twice at 09:00 UTC.
 ### One-shot schedules
 
 A source with `at` becomes a Temporal Schedule whose only time is `at` in UTC, a 7-field
-cron with the year. Temporal fires it once, and no later time matches it.
+cron with the year. The cron names whole seconds, so an `at` with a fraction of a second fires at
+the whole second before it. Temporal fires it once, and no later time matches it.
 
 - The controller keeps the trigger and its schedule after the schedule fires. Deleting the
   trigger deletes the schedule.
 - The trigger's `Fired` condition reports each `at`. It is `True` once Temporal has fired
   every one for its current `at`, with that time in the message. Until then it is `False`
-  with reason `Waiting`, and the controller looks again when the catch-up window ends.
+  with reason `Waiting`, and the controller looks again one minute after the catch-up window
+  ends, which gives Temporal time to record a run it was still starting.
   After an edit, if the controller can't read the new schedules from Temporal, for example
   because the edit doesn't compile or Temporal is down, it is `Unknown` with reason
   `NotChecked`.
 - An `at` that is past when the controller creates its schedule never fires, even inside
   the catch-up window, because Temporal fires only times after the schedule exists. A
-  trigger that is suspended or broken at `at` doesn't fire either. One minute after `at`,
+  trigger that is suspended or broken at `at` doesn't fire either. Two minutes after `at`,
   the controller marks it `Fired=False` with reason `Missed`. The compiler doesn't reject a
   past `at`, because the controller compiles the trigger on every reconcile, and a trigger
   that has fired would stop compiling.

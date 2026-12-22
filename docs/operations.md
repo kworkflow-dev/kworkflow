@@ -1007,6 +1007,13 @@ to `kworkflow.dev/`. Deleting the old CRDs deletes the objects left under them, 
 WorkflowTrigger with a schedule waits on its `kworkflows.dev/schedules` finalizer until you
 remove it.
 
+**Stage and transition caps.** A Workflow may have at most 200 stages, and a stage at most
+50 transitions in `next`. The API server refuses a Workflow over either cap. The compiler
+refuses one already stored, with `next has N transitions, and a stage may have at most 50`,
+so no new run of it starts. Before you upgrade, join the `when`s of transitions that go to
+the same stage with `||` until each stage has 50 or fewer. The stage cap breaks nothing that
+compiled before, because 201 stages already went over the history budget.
+
 **Retries in the stage history budget.** The compiler now counts 40 history events for
 each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
 40 for each visit. A graph that compiled before may now fail with `the stages may add about

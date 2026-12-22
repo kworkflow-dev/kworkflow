@@ -97,9 +97,9 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 	return stages, all, errors.Join(errs...)
 }
 
-// budget refuses stages that could outgrow a run's history, or that have more stages or
-// transitions than the CRD allows. It reads only the spec, so its cost is linear in the
-// spec's size, and Compile calls it before the graph checks, whose cost grows faster
+// budget refuses stages that could outgrow a run's history, or that have more stages,
+// transitions or visits than the CRD allows. It reads only the spec, so its cost is linear
+// in the spec's size, and Compile calls it before the graph checks, whose cost grows faster
 // (TestBudgetRefusesBeforeTheGraphChecks).
 func budget(stages map[string]v1alpha1.Stage) error {
 	if n := len(stages); n > maxStages {
@@ -122,12 +122,18 @@ func budget(stages map[string]v1alpha1.Stage) error {
 			}
 			perVisit += attempts
 		}
+		if st.Parallel != nil {
+			// The CRD gives each branch a step, so an empty branch counts as one.
+			perVisit = max(perVisit, len(st.Parallel.Branches))
+		}
 		if st.ForEach != nil {
 			perVisit *= ir.MaxItems
 		}
-		// stage reports a maxVisits out of range, so here it counts as the nearest valid value.
-		visits := min(max(cmp.Or(st.MaxVisits, ir.DefaultMaxVisits), 1), ir.MaxMaxVisits)
-		events += visits * eventsPerVisit * perVisit
+		if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
+			errs = append(errs, fmt.Errorf("stage %q: maxVisits is %d, must be from 1 to %d", name, st.MaxVisits, ir.MaxMaxVisits))
+			continue
+		}
+		events += cmp.Or(st.MaxVisits, ir.DefaultMaxVisits) * eventsPerVisit * perVisit
 	}
 	if events > maxGraphEvents {
 		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit or agent attempt and %d items per forEach visit, and a run holds at most %d; lower maxVisits or retry.maxAttempts", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
@@ -159,9 +165,6 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 		}
 	}
 	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}
-	if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
-		errs = append(errs, fmt.Errorf("maxVisits is %d, must be from 1 to %d", st.MaxVisits, ir.MaxMaxVisits))
-	}
 	for _, s := range inner[name] {
 		seen[s] = true
 	}

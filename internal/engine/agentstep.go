@@ -57,6 +57,22 @@ var (
 // times that left keeps a tenth of it instead.
 const answerMargin = 5 * time.Minute
 
+// pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
+// earlier attempt created.
+func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
+	if workflow.GetVersion(ctx, "pin-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return nil
+	}
+	var a *Activities
+	var pin OpeningPin
+	in := SendOpeningInput{Namespace: opening.Namespace, Agent: opening.Agent, ContextID: opening.ContextID, Tenant: opening.Tenant}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, sendOpeningOptions), a.PinOpening, in).Get(ctx, &pin); err != nil {
+		return err
+	}
+	opening.Tenant, opening.Parts = pin.Tenant, pin.Parts
+	return nil
+}
+
 // AgentStep runs one attempt: one session, one task, any number of human questions.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
@@ -72,9 +88,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		ContextID: in.ContextID,
 		Tenant:    in.Tenant,
 	}
+	if err := pinOpening(ctx, &opening); err != nil {
+		return nil, err
+	}
 	var opened TaskRef
 
-	// Leave no agent task running or paused behind a failed or cancelled step.
+	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
+	// covers this and the cases that leave a task running.
 	defer func() {
 		if err == nil {
 			return
@@ -119,8 +139,12 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
-		opening.ContextID, opening.Tenant, opening.MessageID = "", false, deterministicID(id+"/open/fresh")
-		err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+		fresh := opening
+		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Parts = "", false, deterministicID(id+"/open/fresh"), 0
+		if err = pinOpening(ctx, &fresh); err == nil {
+			opening = fresh
+			err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+		}
 	}
 	if err != nil {
 		return nil, err

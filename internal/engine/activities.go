@@ -96,8 +96,7 @@ func (g *laneGates) enter(ctx context.Context, k LaneKey) (func(), error) {
 	}
 }
 
-// SendOpeningInput starts an agent task. It is the activity argument, so the body is
-// byte-stable across retries.
+// SendOpeningInput starts an agent task.
 type SendOpeningInput struct {
 	Namespace string
 	Agent     string
@@ -107,6 +106,24 @@ type SendOpeningInput struct {
 	// ContextID continues that session, as the identity Tenant names, instead of opening one.
 	ContextID string `json:",omitempty"`
 	Tenant    bool   `json:",omitempty"`
+	// Parts is set by PinOpening, and then Tenant is the identity every attempt sends as.
+	// An input from before PinOpening has none, and each attempt decides both again.
+	Parts int `json:",omitempty"`
+}
+
+// OpeningPin is what PinOpening decides for every attempt of an opening.
+type OpeningPin struct {
+	Tenant bool
+	Parts  int
+}
+
+// PinOpening decides once the identity an opening goes as and how many parts its data
+// takes. A retry that decided them again could open a second task as another identity, or
+// change the body so kagent refuses the message ID (TestARetriedOpeningRepeatsTheFirstAttempt).
+func (a *Activities) PinOpening(ctx context.Context, in SendOpeningInput) (OpeningPin, error) {
+	tenant := a.TenantKagent != nil && (in.ContextID == "" || in.Tenant)
+	parts, err := a.kagent(tenant).OpeningParts(ctx, in.Namespace, in.Agent)
+	return OpeningPin{Tenant: tenant, Parts: parts}, err
 }
 
 // TaskRef identifies a kagent task. Session IDs are assigned by the server.
@@ -135,13 +152,19 @@ func counted(ctx context.Context, method string, err error) error {
 	return err
 }
 
-// SendOpening starts the task. Retrying with the same message ID returns the same task.
+// SendOpening starts the task. A retry of a pinned input returns the task an earlier
+// attempt created.
 func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*TaskRef, error) {
 	tenant := a.TenantKagent != nil
-	if in.ContextID != "" {
+	switch {
+	case in.Parts != 0 && in.Tenant && !tenant:
+		return nil, errors.New("the opening goes as the namespace's invoker, and this worker has no tenant kagent client")
+	case in.Parts != 0:
+		tenant = in.Tenant
+	case in.ContextID != "":
 		tenant = in.Tenant && tenant
 	}
-	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID}, in.Text, in.Data)
+	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID, Parts: in.Parts}, in.Text, in.Data)
 	if errors.Is(err, kagent.ErrBlankMessage) {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrExpression, err)
 	}

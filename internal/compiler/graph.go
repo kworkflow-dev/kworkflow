@@ -114,6 +114,10 @@ func budget(stages map[string]v1alpha1.Stage) error {
 		}
 		step := st.Step(name)
 		perVisit := len(step.Leaves())
+		if st.Parallel != nil {
+			// The CRD gives each branch a step, so an empty branch counts as one.
+			perVisit = max(perVisit, len(st.Parallel.Branches))
+		}
 		if st.ForEach != nil {
 			perVisit *= ir.MaxItems
 		}

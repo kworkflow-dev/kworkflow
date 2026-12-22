@@ -357,6 +357,7 @@ func TestBudgetRefusesBeforeTheGraphChecks(t *testing.T) {
 		{"a long chain", shape(5000, 0, 0, 1, ""), "the workflow has 5000 stages, and at most 200 fit in a run's history"},
 		{"wide parallels", shape(200, 50, 1, 1, ""), "the stages may add about 400000 events"},
 		{"wider parallels", shape(200, 50, 10, 1, ""), "the stages may add about 4000000 events"},
+		{"many empty branches", shape(200, 1000, 0, 1, ""), "the stages may add about 8000000 events"},
 		{"many transitions with when", shape(200, 0, 0, 1000, "true"), `stage "s1": next has 1000 transitions`},
 		{"many transitions", shape(200, 0, 0, 20000, ""), `stage "s1": next has 20000 transitions`},
 	}

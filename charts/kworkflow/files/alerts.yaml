@@ -93,7 +93,9 @@ groups:
         # misses a series that appears, whether new or after the worker restarted in place.
         # The third term catches it, because such a series has fewer samples in the hour than
         # the worker had successful scrapes. The second term catches a count that went up
-        # during a scrape outage of an hour or more. charts/kworkflow/tests/alerts.promtool.yaml has the cases.
+        # during a scrape outage of an hour or more. The last term catches a series with no
+        # sample in the day before the hour, without up. charts/kworkflow/tests/alerts.promtool.yaml
+        # has the cases.
         expr: >-
           sum by (namespace, group) (
             (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
@@ -102,6 +104,7 @@ groups:
               kw_lane_events_total{outcome="abandoned"}
               and (count_over_time(kw_lane_events_total{outcome="abandoned"}[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))
             )
+            or (kw_lane_events_total{outcome="abandoned"} unless present_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
           ) > 0
         labels:
           severity: warning

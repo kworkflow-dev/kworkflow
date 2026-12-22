@@ -204,16 +204,34 @@ tests:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
             exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
       - {eval_time: 122m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # Without an up series for its job, a lane series new in an old worker still fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '_x60 1x120'
+    alert_rule_test:
+      - {eval_time: 59m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - eval_time: 62m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 119m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - {eval_time: 122m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # A lane count on an old series fires.
   - interval: 1m
     input_series:
       - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
-        values: '1x60 2x60'
+        values: '1x120 2x60'
       - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
-        values: '1x120'
+        values: '1x180'
     alert_rule_test:
-      - {eval_time: 59m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
-      - eval_time: 62m
+      - {eval_time: 119m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - eval_time: 122m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}

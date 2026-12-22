@@ -1327,8 +1327,11 @@ back. The alerts miss two cases:
 - After a scrape outage of an hour or more, a worker that restarted during it reads no more
   than before.
 
-So read the worker's ERROR lines after an outage. The lane alert compares a series' samples
-with `up{job="kworkflow"}`, the job the chart's PodMonitor sets.
+So read the worker's ERROR lines after an outage. A worker exports a lane series only from
+its first count, so the lane alert finds a series that appeared after a restart by comparing
+its samples with `up{job="kworkflow"}`, the job the chart's PodMonitor sets. With another
+job name it still fires for a series with no sample in the day before the hour, but it
+misses a worker's first count after a restart, and the lane panel misses it too.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
 cases, and CI runs it with `promtool test rules`. It also tests both counters' dashboard
 panels, which show a worker's first count, and `TestPanelsMatchTheirPromtoolCases` checks

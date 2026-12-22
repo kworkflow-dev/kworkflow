@@ -214,7 +214,7 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 		return Receipt{}, err
 	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
-		return Receipt{}, err
+		return Receipt{}, d.untake(ctx, &b.Workflow, &wf, err)
 	}
 	if d.auto != nil {
 		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
@@ -243,6 +243,18 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 		return Receipt{}, errors.Join(fmt.Errorf("applied suspended, but the approval could not be opened: %w", err), recorded)
 	}
 	return Receipt{Name: b.Name, Digest: b.Digest, State: StatePending, Detail: "suspended until " + approversOf(d.policy) + " approve it in the inbox"}, nil
+}
+
+// untake deletes the Workflow this call created when another author's trigger holds the
+// name, because neither agent could delete the pair, as
+// TestAWatchSplitBetweenTwoAgentsCannotHappen shows. read has no UID when write created
+// the Workflow.
+func (d *directApply) untake(ctx context.Context, wf, read *v1alpha1.Workflow, err error) error {
+	if !errors.Is(err, ErrNotYours) || read.UID != "" {
+		return err
+	}
+	uid := wf.UID
+	return errors.Join(err, client.IgnoreNotFound(d.kube.Delete(ctx, wf, client.Preconditions{UID: &uid})))
 }
 
 func (d *directApply) Check(ctx context.Context, b *Bundle) error {

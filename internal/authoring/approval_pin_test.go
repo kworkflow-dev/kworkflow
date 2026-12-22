@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,15 +21,11 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 func serve(t *testing.T, kube client.Client, approvals authoring.Approvals, auto *authoring.AutoApprove) *mcp.ClientSession {
 	t.Helper()
-	srv := authoring.NewDirect(kube, approvals, testNS, ir.Policy{Users: []string{"alice"}, Deadline: time.Hour}, auto, toolHosts, 0, slog.Default())
-	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
-	t.Cleanup(web.Close)
-	return connect(t, web.URL, "assistant-token")
+	return serveAs(t, kube, approvals, auto, "assistant")
 }
 
 type triggerWriteFails struct {

@@ -754,6 +754,12 @@ agent away from another agent's objects, with the policy or without it:
   that `Submit()` and `SubmitTool()` send before they write or open an approval, checks the
   same.
 - `Delete()` and `DeleteTool()` send that UID as a delete precondition.
+- When an apply created the Workflow and then finds another author's trigger under the name,
+  it deletes that Workflow, with its UID as a precondition, before it returns
+  `ErrNotYours`. Otherwise one agent's trigger would name another agent's Workflow, and
+  neither agent could delete the name. A server that stops between the two writes, or whose
+  delete fails, can still leave that split for a person to clean up. Test:
+  `TestAWatchSplitBetweenTwoAgentsCannotHappen`.
 - When the API server refuses a write or a delete because another agent took the name
   meanwhile, the server returns the same `ErrNotYours` error that `owned()` returns. An
   approved tool whose name another agent took that way isn't created, and its approval ends.

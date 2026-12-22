@@ -489,63 +489,62 @@ func TestAWatchSplitBetweenTwoAgentsCannotHappen(t *testing.T) {
 		values []string
 		auto   *authoring.AutoApprove
 	}{
-		{"approval", nil, nil},
-		{"auto-approve", []string{"authoring.autoApprove=true"}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute}},
+		{"approval with the policy", nil, nil},
+		{"approval without the policy", []string{"authoring.policy.enabled=false"}, nil},
+		{"auto-approve with the policy", []string{"authoring.autoApprove=true"}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			withAndWithoutThePolicy(t, func(t *testing.T, values ...string) {
-				admin, kube := cluster(t, append(values, mode.values...)...)
-				yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "adv-cross")
-				bParked, aTrigDone := make(chan struct{}), make(chan struct{})
-				bResult := make(chan string, 1)
+			admin, kube := cluster(t, mode.values...)
+			yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "adv-cross")
+			bParked, aTrigDone := make(chan struct{}), make(chan struct{})
+			bResult := make(chan string, 1)
 
-				deleterA := serveAs(t, kube, &starts{}, mode.auto, "assistant")
-				racerB := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
-					close(bParked)
-					<-aTrigDone
-				}}}
-				sessionB := serveAs(t, racerB, &starts{}, mode.auto, "agent-b")
+			deleterA := serveAs(t, kube, &starts{}, mode.auto, "assistant")
+			racerB := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				close(bParked)
+				<-aTrigDone
+			}}}
+			sessionB := serveAs(t, racerB, &starts{}, mode.auto, "agent-b")
 
-				innerA := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
-					_, msg := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
-					assert.Empty(t, msg, "A's own delete")
-					go func() {
-						res, err := sessionB.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow", Arguments: map[string]any{"yaml": yaml}})
-						if err != nil {
-							bResult <- "transport: " + err.Error()
-							return
-						}
-						if res.IsError {
-							bResult <- res.Content[0].(*mcp.TextContent).Text
-							return
-						}
-						bResult <- ""
-					}()
-					<-bParked
-				}}}
-				racerA := &racer{Client: innerA, kind: "WorkflowTrigger", writes: map[int]func(){1: func() { close(aTrigDone) }}}
-				sessionA := serveAs(t, racerA, &starts{}, mode.auto, "assistant")
-
-				rA, msgA := call(t, sessionA, "applyWorkflow", map[string]any{"yaml": yaml})
-				t.Logf("A's receipt: %+v, error: %q", rA, msgA)
-				msgB := <-bResult
-				t.Logf("B's error: %q", msgB)
-
-				wfLabel, trigLabel := labelOf(t, admin, "adv-cross", &v1alpha1.Workflow{}), labelOf(t, admin, "adv-cross", &v1alpha1.WorkflowTrigger{})
-				t.Logf("end state: Workflow authored-by=%q, WorkflowTrigger authored-by=%q", wfLabel, trigLabel)
-				if wfLabel != "" && trigLabel != "" {
-					require.Equal(t, wfLabel, trigLabel, "one agent's trigger points at the other agent's Workflow")
-				}
-				_, delA := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
-				_, delB := call(t, sessionB, "deleteWorkflow", map[string]any{"name": "adv-cross"})
-				t.Logf("afterwards A's delete: %q; B's delete: %q", delA, delB)
-				require.EventuallyWithT(t, func(c *assert.CollectT) {
-					for _, obj := range []client.Object{&v1alpha1.Workflow{}, &v1alpha1.WorkflowTrigger{}} {
-						err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "adv-cross"}, obj)
-						assert.True(c, apierrors.IsNotFound(err), "the agents' deletes leave %T behind: %v", obj, err)
+			innerA := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				_, msg := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+				assert.Empty(t, msg, "A's own delete")
+				go func() {
+					res, err := sessionB.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow", Arguments: map[string]any{"yaml": yaml}})
+					if err != nil {
+						bResult <- "transport: " + err.Error()
+						return
 					}
-				}, 10*time.Second, 100*time.Millisecond)
-			})
+					if res.IsError {
+						bResult <- res.Content[0].(*mcp.TextContent).Text
+						return
+					}
+					bResult <- ""
+				}()
+				<-bParked
+			}}}
+			racerA := &racer{Client: innerA, kind: "WorkflowTrigger", writes: map[int]func(){1: func() { close(aTrigDone) }}}
+			sessionA := serveAs(t, racerA, &starts{}, mode.auto, "assistant")
+
+			rA, msgA := call(t, sessionA, "applyWorkflow", map[string]any{"yaml": yaml})
+			t.Logf("A's receipt: %+v, error: %q", rA, msgA)
+			msgB := <-bResult
+			t.Logf("B's error: %q", msgB)
+
+			wfLabel, trigLabel := labelOf(t, admin, "adv-cross", &v1alpha1.Workflow{}), labelOf(t, admin, "adv-cross", &v1alpha1.WorkflowTrigger{})
+			t.Logf("end state: Workflow authored-by=%q, WorkflowTrigger authored-by=%q", wfLabel, trigLabel)
+			if wfLabel != "" && trigLabel != "" {
+				require.Equal(t, wfLabel, trigLabel, "one agent's trigger points at the other agent's Workflow")
+			}
+			_, delA := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+			_, delB := call(t, sessionB, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+			t.Logf("afterwards A's delete: %q; B's delete: %q", delA, delB)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				for _, obj := range []client.Object{&v1alpha1.Workflow{}, &v1alpha1.WorkflowTrigger{}} {
+					err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "adv-cross"}, obj)
+					assert.True(c, apierrors.IsNotFound(err), "the agents' deletes leave %T behind: %v", obj, err)
+				}
+			}, 10*time.Second, 100*time.Millisecond)
 		})
 	}
 }

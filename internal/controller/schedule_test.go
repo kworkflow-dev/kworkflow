@@ -709,6 +709,49 @@ func TestAStaleReadNeverRecreatesAScheduleTheEditReplaced(t *testing.T) {
 	}
 }
 
+// A read taken after an edit dropped the schedule source, and before the controller removed
+// its finalizer, arrives after the user put the source back. It must not delete the
+// schedule that status reports as Scheduled.
+func TestAStaleReadNeverDeletesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	dropped := h.get(t)
+	h.edit(t, dropped, func() { dropped.Spec.Sources = dropped.Spec.Sources[:1] })
+	stale := h.get(t)
+	h.reconcile(t)
+	back := h.get(t)
+	h.edit(t, back, func() {
+		back.Spec.Sources = append(back.Spec.Sources, v1alpha1.TriggerSource{Schedule: &v1alpha1.ScheduleSource{Cron: "*/10 * * * *", TimeZone: "Europe/Paris"}})
+	})
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if _, ok := h.schedules.stored[tenMinutesID]; !ok {
+		t.Errorf("the stale read deleted the live schedule %s (calls %v)", tenMinutesID, h.schedules.calls)
+	}
+}
+
+// Same, for a read taken while the trigger named a missing Workflow: it must not pause the
+// schedule of the fixed trigger.
+func TestAStaleReadNeverPausesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	broken := h.get(t)
+	h.edit(t, broken, func() { broken.Spec.WorkflowRef.Name = "missing" })
+	stale := h.get(t)
+	h.reconcile(t)
+	fixed := h.get(t)
+	h.edit(t, fixed, func() { fixed.Spec.WorkflowRef.Name = "wf" })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused {
+		t.Errorf("the stale read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
 // TestAStaleReadNeverDropsAScheduleID races a reconcile that read the trigger before an
 // edit removed a source against one that read the edit but not the first one's writes.
 // If both wrote, the second would replace status.schedules with a list missing a

@@ -11,8 +11,9 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
-// startRunOptions keep trying for a day: a Temporal outage must delay runs, not drop
-// the events that should have started them. Deliveries use them too.
+// startRunOptions keep trying for a day, so a shorter Temporal outage delays runs and
+// doesn't drop the events that should have started them. Deliveries use them too. After the
+// day, the dispatch drops what failed and reports each with dropped.
 var startRunOptions = workflow.ActivityOptions{
 	ScheduleToCloseTimeout: 24 * time.Hour,
 	StartToCloseTimeout:    30 * time.Second,
@@ -83,6 +84,7 @@ func EventDispatch(ctx workflow.Context, in DispatchInput) (*DispatchResult, err
 		for i, t := range b.targets {
 			if msg, ok := failed[i]; ok {
 				res.Failed[t.Trigger] = msg
+				dropped(ctx, in.EventID, "start", in.Definitions[t.Definition].Namespace, t.Trigger, msg)
 				continue
 			}
 			res.Started = append(res.Started, t.WorkflowID)
@@ -93,6 +95,7 @@ func EventDispatch(ctx workflow.Context, in DispatchInput) (*DispatchResult, err
 		for i, k := range in.Mailboxes {
 			if msg, ok := failed[i]; ok {
 				res.Failed[k.ID()] = msg
+				dropped(ctx, in.EventID, "delivery", k.Namespace, k.ID(), msg)
 				continue
 			}
 			res.Delivered = append(res.Delivered, k.ID())
@@ -152,6 +155,7 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 	for i, f := range starts {
 		if err := f.Get(ctx, nil); err != nil {
 			res.Failed[in.Targets[i].Trigger] = err.Error()
+			dropped(ctx, in.EventID, "start", in.Targets[i].Run.Definition.Namespace, in.Targets[i].Trigger, err.Error())
 			continue
 		}
 		res.Started = append(res.Started, in.Targets[i].WorkflowID)
@@ -159,11 +163,22 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 	for i, f := range deliveries {
 		if err := f.Get(ctx, nil); err != nil {
 			res.Failed[in.Mailboxes[i].ID()] = err.Error()
+			dropped(ctx, in.EventID, "delivery", in.Mailboxes[i].Namespace, in.Mailboxes[i].ID(), err.Error())
 			continue
 		}
 		res.Delivered = append(res.Delivered, in.Mailboxes[i].ID())
 	}
 	return res.settle(len(in.Targets) + len(in.Mailboxes))
+}
+
+// dropped logs at ERROR a start or delivery the dispatch gave up on, and counts it under
+// kw_dispatch_dropped_total. A dispatch where something else succeeded still completes, so
+// the log line and the counter are the only record of the loss. The dispatch's ID,
+// evt/<namespace>/<source>/..., names the EventSource.
+func dropped(ctx workflow.Context, eventID, kind, namespace, target, msg string) {
+	workflow.GetLogger(ctx).Error("event dropped: a "+kind+" the dispatch gave up on",
+		"event", eventID, "dispatch", workflow.GetInfo(ctx).WorkflowExecution.ID, "namespace", namespace, "target", target, "error", msg)
+	count(ctx, "kw_dispatch_dropped_total", map[string]string{"namespace": namespace, "kind": kind})
 }
 
 // settle fails the dispatch when nothing of the asked starts and deliveries happened.

@@ -1289,6 +1289,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
+| `kw_dispatch_dropped_total` | counter | `namespace`, `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts once, whether or not the rest of the dispatch succeeded. The worker logs `event dropped` at ERROR with the event's ID, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
@@ -1314,6 +1315,8 @@ So `KworkflowHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` ho
 10 minutes. `KworkflowEventWaitsOverdue` does the same for `kw_event_waits_overdue`.
 `KworkflowLaneEventAbandoned` fires when a concurrency lane drops an event because
 no start of its run landed in a day, so the event never ran.
+`KworkflowDispatchDropped` fires when an event's dispatch drops a start or a delivery
+after a day of failed retries. The sender got a 202, so it doesn't send the event again.
 
 ### Many triggers on one source
 
@@ -1381,7 +1384,11 @@ workflow tasks. An attempt ends 5 seconds before its 30-second timeout, even whi
 delivery hangs, and records which runs started or which mailboxes got the event, and the
 retry tries only the others. A trigger whose start or a mailbox whose delivery keeps
 failing holds its activity, and that activity's share of the 2 MiB, for the 24 hours of
-retries, and the dispatch stays open until then. When only one activity fits the 2 MiB,
+retries, and the dispatch stays open until then. After that the dispatch drops it. The
+worker logs `event dropped` at ERROR with the event's ID, the dispatch's ID
+`evt/<namespace>/<source>/...` as `dispatch`, and the trigger or mailbox as `target`, and counts it under `kw_dispatch_dropped_total`, also when the rest of
+the dispatch succeeded. The gateway answers a resend with the same event ID as a
+`duplicate`, so a resend needs a new ID. When only one activity fits the 2 MiB,
 the others wait behind it, so their runs start up to 24 hours late.
 
 Each trigger with `concurrency` sends its run, with the whole event and its Workflow, to

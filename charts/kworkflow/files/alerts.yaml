@@ -105,3 +105,21 @@ groups:
             The lane tried to start the event's run for a day and no start landed, so the event
             never ran. Find the run ID in the worker's ERROR line "run abandoned" under
             WorkflowID=lane/... .
+
+      - alert: KworkflowDispatchDropped
+        # Written like KworkflowLaneEventAbandoned, so a series new within the hour fires too.
+        expr: >-
+          sum by (namespace, kind) (
+            (increase(kw_dispatch_dropped_total[1h]) > 0)
+            or (kw_dispatch_dropped_total unless kw_dispatch_dropped_total offset 1h)
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "An accepted event in {{ $labels.namespace }} lost a {{ $labels.kind }}"
+          description: >-
+            The event's dispatch tried the {{ $labels.kind }} for a day and it never succeeded, so
+            a run never started or a waiting run never got the event. The sender got a 202 and
+            won't send it again. Find the event ID in the worker's ERROR line "event dropped".
+            A dropped start's run can still exist when the start landed and every reply was lost,
+            so check for the run before you send the event again.

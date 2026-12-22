@@ -474,7 +474,7 @@ Temporal outage, a tick fires at most one minute late. A tick later than that is
 An `at` fires only if its schedule exists and the trigger isn't suspended at that time. An
 `at` that has already passed when the controller creates the schedule never fires. The
 trigger's `Fired` condition turns `True` once the run has started, or `False` with
-reason `Missed` one minute after `at` if it didn't. It is `Unknown` after an edit
+reason `Missed` two minutes after `at` if it didn't. It is `Unknown` after an edit
 whose schedule the controller couldn't check. The trigger and its schedule stay
 until you delete the trigger.
 

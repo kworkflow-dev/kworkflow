@@ -288,7 +288,7 @@ func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {
 	case (s.Cron == "") == (s.At == nil):
 		errs = append(errs, errors.New("set exactly one of cron or at"))
 	case s.At != nil:
-		sched.At = s.At.UTC()
+		sched.At = s.At.UTC().Truncate(time.Second) // the one-shot cron names whole seconds
 	default:
 		if _, err := cronParser.Parse(s.Cron); err != nil {
 			errs = append(errs, fmt.Errorf("cron: %w", err))

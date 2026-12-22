@@ -26,6 +26,8 @@ type stubInbox struct {
 	mu        sync.Mutex
 	list      []inbox.RunItem
 	truncated bool
+	// hiddenFrom is a reader whose list is empty.
+	hiddenFrom string
 	details   map[string]inbox.RunDetail
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
@@ -43,9 +45,13 @@ const stubRun = "run/team-a/w/1"
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	s := &stubInbox{details: map[string]inbox.RunDetail{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if r.Header.Get("Impersonate-User") == s.hiddenFrom {
+			writeJSON(w, map[string]any{"runs": []inbox.RunItem{}, "truncated": true})
+			return
+		}
 		writeJSON(w, map[string]any{"runs": s.list, "truncated": s.truncated})
 	})
 	mux.HandleFunc("GET /v1/runs/{rest...}", func(w http.ResponseWriter, r *http.Request) {
@@ -321,4 +327,22 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	texts := threadTexts(fs)
 	require.Equal(t, []string{"Stage *ship*, visit 1.", "Three?", "Run completed."}, texts[len(texts)-3:],
 		"a task past the end of a cut-short list, or in a closed run, isn't called decided")
+}
+
+// TestPollReadsARunOnlyAnotherChannelListed reads a run its own channel's list left out,
+// though another channel's reader listed it.
+func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	b.config.Channels = append(b.config.Channels, Channel{Namespace: "team-a", Name: "w", Channel: "C2", Reader: Person{User: "w-reader"}})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("build")
+	})
+	b.pollOnce(t.Context())
+	s.update(func() {
+		s.hiddenFrom = "w-reader"
+		s.details[stubRun] = running("test")
+	})
+	b.pollOnce(t.Context())
+	require.Contains(t, threadTexts(fs), "Stage *test*, visit 1.")
 }

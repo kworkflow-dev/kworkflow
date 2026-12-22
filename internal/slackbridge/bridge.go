@@ -97,10 +97,10 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			b.logger.WarnContext(ctx, "the inbox listed only some runs, so the bridge misses the others", "reader", ch.Reader.User)
 		}
 		for _, run := range list.Runs {
-			listed[run.ID] = true
 			if owner, _ := b.config.channel(run.ID); owner.Namespace != ch.Namespace || owner.Name != ch.Name || owner.Channel != ch.Channel {
 				continue
 			}
+			listed[run.ID] = true
 			b.mu.Lock()
 			t := b.threads[run.ID]
 			closed := t != nil && t.posted[closedKey]
@@ -414,13 +414,10 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	b.mu.Lock()
 	b.answering[a.ID]++
 	b.mu.Unlock()
-	err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision)
-	b.mu.Lock()
-	if b.answering[a.ID]--; b.answering[a.ID] == 0 {
-		delete(b.answering, a.ID)
-	}
-	b.mu.Unlock()
-	if err != nil {
+	if err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision); err != nil {
+		b.mu.Lock()
+		b.answered(a.ID)
+		b.mu.Unlock()
 		b.refused(ctx, channel, thread, cb.User.ID, "The inbox didn't take your answer", err)
 		return
 	}
@@ -439,6 +436,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	// The inbox answers an identical retry as it answered the first, so the bridge says who
 	// decided once, in the thread it posted the task to, as TestBridge shows.
 	b.mu.Lock()
+	b.answered(a.ID)
 	t := b.taskThread(a.ID)
 	repeat := t != nil && t.posted["answer/"+a.ID]
 	if t != nil && !repeat {
@@ -454,6 +452,13 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		b.tell(ctx, channel, thread, cb.User.ID, note)
 	default:
 		b.postNote(ctx, t, a.ID)
+	}
+}
+
+// answered ends a click's wait on the inbox for task. The caller holds b.mu.
+func (b *Bridge) answered(task string) {
+	if b.answering[task]--; b.answering[task] == 0 {
+		delete(b.answering, task)
 	}
 }
 

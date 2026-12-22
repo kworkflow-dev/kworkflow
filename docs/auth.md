@@ -206,7 +206,8 @@ The gateway reads the source and its Secret before it knows who sent a request. 
 who can't authenticate can make it call the API server only within a fixed budget:
 
 - It reads the `EventSource` from its watch cache.
-- It keeps a source's Secret data for 10 seconds (`gateway.go:Gateway.secrets`). When the
+- It keeps a source's Secret data for 10 seconds from when the read returns
+  (`gateway.go:Gateway.secrets`). When the
   Secret is missing or not shared with the source, it keeps that answer for 10 seconds too,
   and the source answers 503. When the API server fails the read or throttles it, the
   gateway keeps that error for 1 second. Requests that arrive while the gateway reads the
@@ -229,7 +230,8 @@ who can't authenticate can make it call the API server only within a fixed budge
 The gateway doesn't keep a review that the API server fails or throttles. The sender gets
 503 with `Retry-After`. Test: `TestAFailedReviewIsNotKept`.
 
-Keeping these answers has a cost. For up to 10 seconds after a change:
+Keeping these answers has a cost. For up to 10 seconds after a change, and up to 8 seconds
+more for a Secret whose read is slow to return:
 
 - A key removed from the Secret, or a Secret changed or deleted, still works.
 - A key added to the Secret doesn't work yet. Neither does a Secret created, or shared

@@ -218,7 +218,7 @@ func (c *kafkaConsumer) settle(r *kgo.Record, result *Result, err error, logger 
 }
 
 // commit commits the offset after r. A failed commit is only logged. A later commit covers
-// r, and without one the partition's next owner fetches r again as a duplicate.
+// r, and without one the partition's next owner fetches r again and handles it as new.
 func (c *kafkaConsumer) commit(r *kgo.Record, logger *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acceptTimeout)
 	defer cancel()

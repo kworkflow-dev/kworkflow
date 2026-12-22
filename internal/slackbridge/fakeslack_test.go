@@ -26,6 +26,8 @@ type fakeSlack struct {
 	replies []string
 	acks    map[string]bool
 	next    int
+	// fail, when set, makes each Web API call it returns true for answer ok:false.
+	fail func(post) bool
 }
 
 // post is a message the bridge sent: in a channel, in a thread, only to user, or a
@@ -105,6 +107,11 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.mu.Lock()
+	if f.fail != nil && f.fail(p) {
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
+		return
+	}
 	f.next++
 	if p.method != "reactions.add" {
 		p.ts = fmt.Sprintf("1700000000.%06d", f.next)

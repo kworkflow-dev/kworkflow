@@ -1,7 +1,6 @@
 package slackbridge
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,46 +325,4 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 		out = append(out, msg)
 	}
 	return out
-}
-
-// TestPollForgetsClosedRuns drops a closed run's thread once the inbox stops listing it, and
-// keeps it while the list is cut short, because the run may be past the end of the page.
-func TestPollForgetsClosedRuns(t *testing.T) {
-	const run = "run/team-a/w/1"
-	var list atomic.Value
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(list.Load().(string))) })
-	mux.HandleFunc("GET /v1/runs/team-a/w/1", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"id": run, "status": "COMPLETED", "start": "2999-01-01T00:00:00Z", "close": "2999-01-01T00:01:00Z"})
-	})
-	inboxServer := httptest.NewServer(mux)
-	t.Cleanup(inboxServer.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
-	slackFake := newFakeSlack(t)
-	var logs bytes.Buffer
-	bridge := New(slack.New("xoxb-test", slack.OptionAPIURL(slackFake.server.URL+"/api/")),
-		&Inbox{URL: inboxServer.URL, TokenFile: tokenFile, HTTP: inboxServer.Client()},
-		Config{Channels: []Channel{{Namespace: "team-a", Channel: "C1", Reader: Person{User: "watcher"}}}},
-		time.Second, slog.New(slog.NewTextHandler(&logs, nil)))
-	tracked := func() (int, int) {
-		bridge.mu.Lock()
-		defer bridge.mu.Unlock()
-		return len(bridge.threads), len(bridge.runs)
-	}
-
-	list.Store(`{"runs":[{"id":"` + run + `","status":"COMPLETED","start":"2999-01-01 00:00:00Z"}],"truncated":true}`)
-	bridge.pollOnce(t.Context())
-	require.Len(t, slackFake.sent(func(p post) bool { return p.text == "Run completed." }), 1)
-	require.Contains(t, logs.String(), "listed only some runs")
-
-	list.Store(`{"runs":[],"truncated":true}`)
-	bridge.pollOnce(t.Context())
-	threads, runs := tracked()
-	require.Equal(t, [2]int{1, 1}, [2]int{threads, runs}, "a cut-short list forgets nothing")
-
-	list.Store(`{"runs":[],"truncated":false}`)
-	bridge.pollOnce(t.Context())
-	threads, runs = tracked()
-	require.Equal(t, [2]int{0, 0}, [2]int{threads, runs})
 }

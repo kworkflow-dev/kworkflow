@@ -585,6 +585,10 @@ type RunItem struct {
 
 const maxPrefixes = 50
 
+// ClosedRunsListed is how long GET /v1/runs lists a run after it closes, as
+// TestListRunsReadsRunningAndRecentlyClosedRuns shows.
+const ClosedRunsListed = 24 * time.Hour
+
 // listRuns reads one page of running runs and one page of runs closed in the last day for each
 // group of up to maxPrefixes readable namespaces, however many runs Temporal retains, as
 // TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show.
@@ -609,7 +613,7 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 		}
 	}
 	all := fmt.Sprintf("WorkflowType = '%s'", engine.RunWorkflowName)
-	closed := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	closed := time.Now().Add(-ClosedRunsListed).UTC().Format(time.RFC3339Nano)
 	// A run that closes between the two calls is in both pages, so key them by run ID.
 	byRun := map[string]*workflowpb.WorkflowExecutionInfo{}
 	truncated := false

@@ -35,8 +35,8 @@ func condition(typ string, generation int64, err error, failReason, okMessage st
 }
 
 // ignoreStale drops a conflict or NotFound on a status or finalizer write. The read was
-// stale, so nothing was written: the event for the newer write reconciles again, or the
-// object is gone.
+// stale, so the API server rejected the write, though Temporal calls made before it stand.
+// The event for the newer write reconciles again, or the object is gone.
 func ignoreStale(err error) error {
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 		return nil

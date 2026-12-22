@@ -28,7 +28,9 @@ type access struct {
 	until    time.Time
 }
 
-// accessTTL bounds how long a removed RoleBinding still shows a namespace's runs.
+// accessTTL is how long a removed RoleBinding still shows a namespace's runs. It counts from
+// when the SubjectAccessReviews that read the binding finish. A review in flight during the
+// removal adds its own time.
 const accessTTL = time.Minute
 
 func (a *Access) readable(ctx context.Context, id Identity) (map[string]bool, error) {

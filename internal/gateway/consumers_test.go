@@ -19,6 +19,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,10 +36,49 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
-type stubConsumer struct{ stopped bool }
+type stubConsumer struct {
+	stopped bool
+	// settled, when set, holds wait until it is closed.
+	settled chan struct{}
+}
 
-func (s *stubConsumer) stop()        { s.stopped = true }
+func (s *stubConsumer) stop() { s.stopped = true }
+
+func (s *stubConsumer) wait() {
+	if s.settled != nil {
+		<-s.settled
+	}
+}
+
 func (s *stubConsumer) closed() bool { return false }
+
+// Run returns only once each consumer it stopped has settled, including one a reconcile
+// pass stopped before the shutdown.
+func TestRunWaitsForAConsumerStoppedEarlier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kube := newKube(t)
+		s := &Consumers{Gateway: &Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler)}, Status: kube.Status(), Namespaces: []string{ns}, Interval: time.Hour}
+		c := &stubConsumer{settled: make(chan struct{})}
+		s.reconcile(t.Context(), map[ctrlclient.ObjectKey]running{{Namespace: ns, Name: "gone"}: {consumer: c}})
+		require.True(t, c.stopped, "the deleted source's consumer kept running")
+
+		ctx, shutdown := context.WithCancel(t.Context())
+		shutdown()
+		returned := make(chan struct{})
+		go func() {
+			_ = s.Run(ctx)
+			close(returned)
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("Run returned before the stopped consumer settled")
+		default:
+		}
+		close(c.settled)
+		<-returned
+	})
+}
 
 // Without the full list of sources, a running consumer can't be told from a deleted one, so
 // a failed list stops nothing. Once the list succeeds without its source, it stops.
@@ -293,6 +335,7 @@ func TestDeadLetterDue(t *testing.T) {
 		{"context deadline, 59 minutes of delays", context.DeadlineExceeded, 66, false},
 		{"connection refused, 59 minutes of delays", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, 66, false},
 		{"canceled by a shutdown, on attempt maxDeliver", context.Canceled, 5, false},
+		{"start canceled by a shutdown, on attempt maxDeliver", serviceerror.NewCanceled("context canceled"), 5, false},
 		{"lane overfill on attempt maxDeliver", httpx.Error(http.StatusServiceUnavailable, "lane"), 5, true},
 		{"invalid argument on attempt maxDeliver", serviceerror.NewInvalidArgument("too large"), 5, true},
 		{"plain error before maxDeliver", errors.New("boom"), 4, false},
@@ -402,4 +445,36 @@ func TestASlowKubernetesReadIsAnOutage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// hungFrontend is a Temporal frontend that holds every start until its caller gives up.
+type hungFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+	starts atomic.Int32
+}
+
+func (*hungFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (f *hungFrontend) StartWorkflowExecution(ctx context.Context, _ *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	f.starts.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// hungTemporal is a real Temporal client whose frontend holds every start.
+func hungTemporal(t *testing.T) (client.Client, *hungFrontend) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	front := &hungFrontend{}
+	srv := grpc.NewServer()
+	workflowservice.RegisterWorkflowServiceServer(srv, front)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default"})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	return c, front
 }

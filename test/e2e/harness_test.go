@@ -273,7 +273,7 @@ func startPlatform(t *testing.T, kubeconfig string) *platform {
 	p.server = &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "server.log"), args: []string{
 		"--inbox-tokens", tokensFile, "--event-namespaces", testNS,
 	}}
-	p.controller = &process{t: t, bin: bin, name: "controller", log: filepath.Join(logs, "controller.log")}
+	p.controller = &process{t: t, bin: bin, name: "controller", log: filepath.Join(logs, "controller.log"), args: []string{"--leader-election-namespace", testNS}}
 	p.authoring = &process{t: t, bin: bin, name: "authoring", log: filepath.Join(logs, "authoring.log"), args: []string{
 		"--namespace", testNS, "--approvers", "users=alice", "--tool-hosts", "mcp.example.com", "--agent-tokens", agentTokensFile,
 	}}

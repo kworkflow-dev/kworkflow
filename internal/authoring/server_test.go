@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +48,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const (
@@ -66,6 +69,8 @@ type starts struct {
 	attempts map[string]int32
 	// activities are each approval's pending activities.
 	activities map[string][]*workflowpb.PendingActivityInfo
+	// updateErr fails every update to an open run.
+	updateErr error
 }
 
 func (s *starts) ExecuteWorkflow(_ context.Context, opts temporalclient.StartWorkflowOptions, _ any, args ...any) (temporalclient.WorkflowRun, error) {
@@ -103,12 +108,29 @@ func (s *starts) DescribeWorkflow(_ context.Context, id, _ string) (*temporalcli
 
 func (s *starts) TerminateWorkflow(_ context.Context, id, run, _ string, _ ...any) error {
 	s.terminated = append(s.terminated, id)
-	if !s.open[id] || (run != "" && s.runs[id] != run) {
+	if !s.open[id] || (run != "" && s.runs[id] != "" && s.runs[id] != run) {
 		return serviceerror.NewNotFound("workflow not found")
 	}
 	delete(s.open, id)
 	return nil
 }
+
+// UpdateWorkflow completes an update to an open run at once.
+func (s *starts) UpdateWorkflow(_ context.Context, opts temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	if !s.open[opts.WorkflowID] {
+		return nil, serviceerror.NewNotFound("workflow not found")
+	}
+	return completedUpdate{run: cmp.Or(s.runs[opts.WorkflowID], "run-of-"+opts.WorkflowID)}, s.updateErr
+}
+
+type completedUpdate struct {
+	temporalclient.WorkflowUpdateHandle
+	run string
+}
+
+func (completedUpdate) Get(context.Context, any) error { return nil }
+
+func (u completedUpdate) RunID() string { return u.run }
 
 // ListWorkflow lists the open runs for a query for running ones, and nothing for any other.
 func (s *starts) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -729,9 +751,10 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.True(t, trig.Spec.Suspend)
 	})
 	t.Run("the author deletes both objects and the open approval", func(t *testing.T) {
+		before := len(approvals.terminated)
 		r, _ := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
 		require.Equal(t, authoring.StateDeleted, r.State)
-		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated)
+		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated[before:])
 		require.Empty(t, list(t, assistant).Items)
 		require.NoError(t, settle(ctx, worker, approvals, approvals.started[1], yes), "a decision on a deleted watch has nothing to settle and nothing to retry")
 		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
@@ -1256,4 +1279,88 @@ func TestDeletingAWatchWhoseTriggerAPersonHoldsSaysSo(t *testing.T) {
 	_, msg = call(t, assistant, "deleteWorkflow", map[string]any{"name": key.Name})
 	require.Contains(t, msg, authoring.ErrNotYours.Error())
 	require.NoError(t, admin.Get(ctx, key, &v1alpha1.Workflow{}))
+}
+
+// afterTriggerList runs hook once, after the first List of WorkflowTriggers.
+type afterTriggerList struct {
+	client.Client
+	once sync.Once
+	hook func()
+}
+
+func (l *afterTriggerList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := l.Client.List(ctx, list, opts...)
+	if _, ok := list.(*v1alpha1.WorkflowTriggerList); ok {
+		l.once.Do(l.hook)
+	}
+	return err
+}
+
+// Two applies of new watches at once, with room for one more live trigger, land one. The
+// other counts the first and is refused.
+func TestConcurrentAutoAppliesStayWithinMaxTriggers(t *testing.T) {
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	hooked := &afterTriggerList{Client: kube}
+	agent := serve(t, hooked, &starts{}, &authoring.AutoApprove{MaxTriggers: 1, MinInterval: time.Minute})
+	second := make(chan string, 1)
+	hooked.hook = func() {
+		go func() {
+			res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow",
+				Arguments: map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "two")}})
+			assert.NoError(t, err)
+			second <- res.Content[0].(*mcp.TextContent).Text
+		}()
+		// Without a lock the second apply counts the triggers before the first writes.
+		select {
+		case msg := <-second:
+			second <- msg
+		case <-time.After(testutil.Scale(2 * time.Second)):
+		}
+	}
+	r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "one")})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
+	require.Contains(t, <-second, "you have 1 live workflows, the most an agent may have")
+
+	var triggers v1alpha1.WorkflowTriggerList
+	require.NoError(t, admin.List(t.Context(), &triggers, client.InNamespace(testNS), client.MatchingLabels{authoring.AuthoredBy: "assistant"}))
+	live := 0
+	for _, tr := range triggers.Items {
+		if !tr.Spec.Suspend {
+			live++
+		}
+	}
+	require.Equal(t, 1, live)
+}
+
+// With auto-approve, an approval that a direct-mode apply left open holds one of the agent's
+// trigger slots, since a person can still approve it. A decision carried out while an apply
+// counts doesn't free the slot either.
+func TestAnApprovalLeftOpenHoldsATriggerSlot(t *testing.T) {
+	for name, settleDuringCount := range map[string]bool{"waiting": false, "settled during the count": true} {
+		t.Run(name, func(t *testing.T) {
+			admin, kube := cluster(t, "authoring.autoApprove=true")
+			approvals := &starts{}
+			applyPending(t, serve(t, kube, approvals, nil), strings.ReplaceAll(watch, "jira-dashboard-watch", "left-open"))
+			open := approvals.started[len(approvals.started)-1]
+			hooked := &afterTriggerList{Client: kube, hook: func() {}}
+			if settleDuringCount {
+				hooked.hook = func() { assert.NoError(t, settle(context.Background(), kube, approvals, open, yes)) }
+			}
+			auto := serve(t, hooked, approvals, &authoring.AutoApprove{MaxTriggers: 1, MinInterval: time.Minute})
+
+			_, msg := call(t, auto, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "auto-one")})
+			require.Contains(t, msg, "the most an agent may have")
+			require.NoError(t, settle(t.Context(), kube, approvals, open, yes))
+			var triggers v1alpha1.WorkflowTriggerList
+			require.NoError(t, admin.List(t.Context(), &triggers, client.InNamespace(testNS), client.MatchingLabels{authoring.AuthoredBy: "assistant"}))
+			live := 0
+			for _, tr := range triggers.Items {
+				if !tr.Spec.Suspend {
+					live++
+				}
+			}
+			require.Equal(t, 1, live)
+		})
+	}
 }

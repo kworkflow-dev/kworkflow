@@ -89,7 +89,7 @@ workflow. One image runs as five Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
-| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source | Status writes, Temporal |
+| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
 | `worker` | Runs workflows, calls kagent, and carries out direct-mode approvals | The kagent credential. Trusts the response public keys. Reads kagent Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, and mints tenant tokens. With direct-mode authoring, reads Workflows, patches WorkflowTriggers, and creates and patches RemoteMCPServers in the authoring namespace. No other Kubernetes API |
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
 | `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |
@@ -137,7 +137,11 @@ of a GitHub delivery's signed body, a Standard Webhooks delivery's signed ID, a 
 Alertmanager notification's group, status and the alerts in that status, the CloudEvents `source` and `id`,
 or the stream position. The
 server acknowledges JetStream messages and commits Kafka offsets only after the durable
-start, and sends poison messages to a dead-letter subject or topic. A trigger with a
+start, and sends poison messages to a dead-letter subject or topic. While the dead-letter
+publish fails, as when no stream captures the subject, the server retries the message, and
+a Kafka partition waits behind it. The retries go on until the publish succeeds. A stream
+or topic can delete the message first, as a JetStream [`MaxAge`](runtime.md#jetstream-sources)
+does, and then the message has no run and no dead letter. A trigger with a
 concurrency key sends its runs through a per-key lane workflow, which runs them one at a
 time, skips an event, or replaces the running run, so a push and a comment on one pull
 request can't both post a review. A `waitEvent` step waits for a correlated event, such as
@@ -243,6 +247,7 @@ a real Kubernetes API server.
 | A 50-item fan-out holds at most its concurrency in kagent sessions | `TestFanOutRespectsLimits` |
 | A 1 MB agent reply stays out of history | `TestLargePayloadsStayOutOfHistory` |
 | One run trace from webhook to the agent step's activities, and a linked trace per agent message | `TestTraceFromWebhookToKagent` |
+| A conversation turn runs in the trace of the message that asked for it | `TestTraceFromAConversationMessageToKagent` |
 | A Kafka message starts one run and its offset commits after the durable start | `TestKafkaMessageStartsARun` |
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |
 | A machine sends events as its own identity, limited by RBAC | `TestCallersAskTheAPIServer` |

@@ -444,6 +444,36 @@ authoring:
     # tls. Empty means agents can author no tools.
     toolHosts: []
 
+slack:
+  # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets mapped
+  # people reply, answer tasks and use /kw as themselves. It connects to Slack over Socket
+  # Mode, so it needs no inbound route. It signs in to the inbox with a projected
+  # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
+  # impersonate on the users and groups that people and channels name, and on no one else.
+  # See docs/slack.md.
+  enabled: false
+  # -- The Secret holding the Slack app's bot token under botToken (xoxb-) and its app-level
+  # token with connections:write under appToken (xapp-).
+  tokensSecret: ""
+  # -- How often the bridge reads each channel's runs from the inbox, as a Go duration. The
+  # bridge misses a stage that starts and ends between two reads.
+  pollInterval: 5s
+  # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
+  # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
+  # server.oidc.groupsPrefix. Anyone else can read threads but not act.
+  people: {}
+  # -- Where runs go: each item posts the runs whose IDs start with
+  # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,
+  # or a Workflow's for runs started through the inbox. Leave it out to take the
+  # namespace's other runs. The bridge reads runs as reader, {user, groups}, and posts
+  # only the tasks assigned to that person or their groups. No two items may share a
+  # namespace and name. Invite the bot to each channel.
+  channels: []
+  # -- The bridge's container resources.
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
 # -- These need the Prometheus Operator CRDs.
 podMonitor:
   # -- Adds a PodMonitor that scrapes every process's metrics port.

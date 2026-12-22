@@ -1,6 +1,10 @@
 # Carrying a Slack user's identity to kagent and the inbox
 
-Status: design, decided 2026-11-13, not built. Work items are at the end.
+Status: design, decided 2026-11-13. The [Slack bridge](slack.md) that kworkflow ships uses a
+simpler design for the inbox: it signs in with its ServiceAccount token and impersonates the
+mapped person, as [auth.md](auth.md#who-may-send-a-run-a-message) describes, rather than
+issuing its own tokens. It doesn't call kagent, so the kagent half of this design isn't
+built. Work items are at the end.
 
 ## The problem
 
@@ -182,8 +186,9 @@ Claude and Codex harnesses.
 
 ## Work items
 
-1. A Slack bridge in kworkflow: Socket Mode, DMs and threads, person table, OIDC
-   issuer, Approve and Reject buttons that call the inbox, routing a person to their agent.
+1. Partly done. [The Slack bridge](slack.md) has Socket Mode, a thread per run, a person
+   table, and Approve and Reject buttons that call the inbox. Not built: DMs, the OIDC
+   issuer, and routing a person to their agent.
 2. The inbox accepts more than one OIDC issuer.
 3. Done. A spike in a disposable cluster ran oauth2-proxy in front of kagent with Dex as the
    issuer and the network rule. kagent took people's identities from Dex and still

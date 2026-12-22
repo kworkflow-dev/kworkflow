@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Re-records the histories that internal/engine's TestReplayRecordedHistories replays, from
-# real runs. The dispatch, audited human task, lane retry and stage loop histories need only
-# Temporal at TEMPORAL_ADDRESS. The review loop history needs Temporal and KUBEBUILDER_ASSETS
-# pointing at the envtest API server. The others need the e2e environment in
+# real runs. The dispatch, audited human task, lane retry, stage loop and conversation
+# histories need only Temporal at TEMPORAL_ADDRESS. The review loop history needs Temporal and
+# KUBEBUILDER_ASSETS pointing at the envtest API server. The others need the e2e environment in
 # test/e2e/README.md: Temporal, the kind cluster and a kagent gateway. For those, KUBECONFIG's
 # current context must be the kind cluster. With dev, it records only the histories that need
 # no kind cluster. No test re-records
@@ -16,7 +16,7 @@ if [[ "${1:-}" != dev ]]; then
 fi
 : "${KUBEBUILDER_ASSETS:?set KUBEBUILDER_ASSETS to the output of setup-envtest use -p path}"
 export KW_E2E_RECORD_DIR="$PWD/internal/engine/testdata"
-TEMPORAL_ADDRESS="${TEMPORAL_ADDRESS:-localhost:7233}" go test -count=1 ./internal/engine -run '^(TestEventDispatchHistoryReplays|TestAPersonsDecisionIsAuditedOnTheDevServer|TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer|TestAStageLoopOnTheDevServer|TestAContinuedStageLoopSurvivesAWorkerRestart)$'
+TEMPORAL_ADDRESS="${TEMPORAL_ADDRESS:-localhost:7233}" go test -count=1 ./internal/engine -run '^(TestEventDispatchHistoryReplays|TestAPersonsDecisionIsAuditedOnTheDevServer|TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer|TestAStageLoopOnTheDevServer|TestAContinuedStageLoopSurvivesAWorkerRestart|TestAConversationOnTheDevServer)$'
 go test -tags e2e -count=1 ./test/e2e -run '^TestReviewLoopThroughTheBinaries$'
 if [[ "${1:-}" != dev ]]; then
 	go test -tags e2e -count=1 ./test/e2e -run 'TestRealTemporalSemantics|TestEventToAgentToHuman|TestWaitEventRace|TestFanOutRespectsLimits|TestOneShotScheduleFiresOnce|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled'

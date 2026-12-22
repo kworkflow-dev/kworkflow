@@ -189,11 +189,11 @@ Temporal. `test` and `e2e-temporal` each start their own Temporal dev server.
 
 The `scope` job in `ci.yaml` reads the files a pull request changes and picks what runs:
 
-| Pull request changes | End-to-end tests in `e2e-temporal` | `chart-install` |
-| --- | --- | --- |
-| Only `docs/`, `skills/`, `hack/`, `.github/`, or `*.md` outside `charts/` | None | Skipped |
-| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` |
-| `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs |
+| Pull request changes | End-to-end tests in `e2e-temporal` | `chart-install` | `quickstart` |
+| --- | --- | --- | --- |
+| Only `docs/`, `skills/`, `hack/`, `.github/`, or `*.md` outside `charts/` | None | Skipped | Only if it changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json` |
+| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` | When `chart-install` runs, or it changes `README.md` |
+| `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs | Runs |
 
 A push to `main`, the release-please pull request, a manual run and the nightly run at 06:00
 UTC run everything. So does a pull request whose changed files `scope` can't list. When
@@ -208,6 +208,113 @@ changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tes
 cost-limit tests under `-race`, so `test` runs that package a second time without it. The
 nightly run also runs the lane tests against a second dev server that suggests
 continue-as-new after 24 history events.
+
+### The quickstart gate
+
+The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind
+cluster, through the composite action in `.github/actions/quickstart`.
+`hack/readme_shell.py` reads the ```` ```sh ```` blocks under `## Quickstart` from the
+README, so a change to them changes what the job runs. It fails on any other code block in
+the section, fenced or indented, except ```` ```yaml ````, so a step can't drop out unseen.
+`hack/test_readme_shell.py` pins the number of shell blocks at five.
+
+The job changes four things in the README's commands, each with a `--replace` that fails
+when the README no longer has the text it changes:
+
+- It gives kagent the key `mock`.
+- It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
+  with the replies in `hack/quickstart-mockllm.json` only to a request that sends
+  `Authorization: Bearer mock`. `platform-agent` hands the question off to its `kubernetes`
+  subagent, which calls kagent-tools' `k8s_get_resources`, and the mock replies only to a
+  tool result that lists `kube-system`. So kagent-tools and its RBAC run as they do for a
+  user.
+- It installs the chart from `charts/` with the image it built.
+- It runs the port-forward in the background instead of in a second terminal, restarts it
+  when it drops, and waits up to 60 seconds for the inbox to answer before the run starts.
+
+The job then approves the task through the inbox API, as the README says to do in the
+browser. It checks the browser step only by loading `localhost:8080`. The job checks that
+the task's title holds the mock's reply, which shows that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
+ends without a task. Then it starts a run with `{"input": {"skipAgent": true}}` and checks
+it the same way.
+
+`scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
+changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
+
+### Releases
+
+release-please keeps a release pull request open from the Conventional Commits on `main`.
+Merging it starts `release.yaml`, which publishes no tag, Release, image or chart for the
+version until the README's Quickstart passes. Its jobs run in this order:
+
+1. The `pending` job runs `hack/release-version.sh`, which reads the version when the commit
+   merges the release pull request. It fails when another merged pull request is also
+   labelled `autorelease: pending`, because release-please would tag that one too. At the
+   same time, the `image` job pushes the image `sha-<short>` and the chart
+   `0.1.0-sha-<short>`, as it does for every commit on `main`.
+2. `published-quickstart` runs the README's Quickstart against that chart and image from
+   ghcr.io, on amd64 and arm64, with Helm 3.8.0, the oldest the README supports, and Helm
+   4.3.3. It changes what [the quickstart gate](#the-quickstart-gate) changes, except that
+   it replaces `<version>` with `0.1.0-sha-<short>` instead of installing from `charts/`.
+3. The `release` job runs `hack/release-version.sh` again, so a rerun after the label
+   changed publishes nothing. Then it runs `hack/release_gate.py`, which waits for the
+   `quickstart` job of CI's push run on `main` for the same commit and fails unless it
+   passed, or at once when that run finished without the job. A pull request's run doesn't
+   count, because it tests the pull request's merge commit.
+4. The `release` job tags the image `<version>` and publishes the chart at `<version>`.
+5. The `tag` job runs `hack/release-version.sh` again and has release-please tag
+   `v<version>` and create the GitHub Release.
+   release-please then labels the release pull request `autorelease: tagged`.
+
+release-please finds the release from the merged pull request labelled
+`autorelease: pending`, and tags that pull request's merge commit. While that label stays,
+it opens no new release pull request. Every job before `tag` can run again, so when one
+fails, do one of these:
+
+- When the failure is a flake or an outage, such as a runner, ghcr.io or the GitHub API,
+  rerun it. If CI's `quickstart` failed, rerun that job in CI's push run for the release
+  commit first. Then rerun the failed jobs of the Release image run for that commit. If
+  that run skipped `published-quickstart` even though the commit merges the release pull
+  request, rerun all its jobs.
+- When the release commit is broken and `release` hasn't started, it must not ship. If
+  `release` has started, the image or chart for `<version>` may already be public. Let the
+  run finish, rerunning `tag` as the next bullet says, and ship the fix as the next
+  version. Otherwise cancel the Release image run for
+  that commit if it is still running, and don't rerun it. Merge a pull request that
+  reverts the release commit, which puts the last released version back in
+  `.release-please-manifest.json`, and the fix. Only then remove the `autorelease: pending`
+  label from the merged release pull request, so release-please won't tag it. While the
+  label stays, release-please opens no release pull request. Without it, a push before the
+  revert would open one whose changelog lists every commit since the first, because no tag
+  matches the version in the manifest. On the next push to `main` after you remove the
+  label, release-please opens a new release pull request, for the same version unless the
+  fix changes the bump. Merge it when its CI passes.
+- When `tag` fails after `release` passed, the image and chart for `<version>` are already
+  public. Rerun `tag`. Don't revert the release commit or remove the label, because the
+  version is out and still needs its tag and Release. If release-please created the Release
+  but failed before it relabelled the pull request, the rerun finds the Release, moves the
+  label to `autorelease: tagged` and then fails. That failure is harmless. If the rerun
+  fails at its first step with "no longer merges the only pull request", the pull request
+  lost its `autorelease: pending` label without getting `autorelease: tagged`. Add
+  `autorelease: tagged` to it by hand. The tag and Release already exist.
+- When `pending` fails because another merged pull request is labelled
+  `autorelease: pending`, find out why that one has the label. If it is an old release
+  that shipped, label it `autorelease: tagged` instead. Then rerun all jobs of the run.
+
+Two things are left for a repository admin:
+
+1. CI doesn't run on the release-please pull request, because a pull request that
+   `GITHUB_TOKEN` opens starts no workflows. Create a fine-grained personal access token
+   for this repository with **Contents**, **Pull requests** and **Issues** set to read and
+   write, and save it as the Actions secret `RELEASE_PLEASE_TOKEN`. `release.yaml` passes
+   it to the `release-please` job, which keeps the release pull request, and falls back to
+   `GITHUB_TOKEN` while it's missing. No release job needs that job, so an expired token
+   blocks no release. A GitHub App works too, but its tokens expire within an hour, so it
+   needs a step that makes one with `actions/create-github-app-token` before release-please
+   runs.
+2. `main` has no protection. Add a ruleset for `main` that requires the status checks
+   `scope` and `quickstart` from GitHub Actions. Requiring `scope` matters because a
+   failed `scope` skips `quickstart`, and GitHub counts a skipped required check as passed.
 
 ## Sign-off
 

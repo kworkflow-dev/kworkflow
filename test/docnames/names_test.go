@@ -50,6 +50,7 @@ var external = map[string][]string{
 	"hack/coverage.sh and the CI workflow": {"COVERAGE_FLOOR"},
 	"hack/check.sh":                        {"--allow-missing"},
 	"test/e2e/send-github-*.sh":            {"GITHUB_WEBHOOK_SECRET"},
+	"GitHub Actions and release.yaml":      {"GITHUB_TOKEN", "RELEASE_PLEASE_TOKEN"},
 	"Helm":                                 {"--set-file"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},

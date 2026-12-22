@@ -278,12 +278,13 @@ func TestListMineReportsALiveTriggerThatRunsNothingAsSuperseded(t *testing.T) {
 	admin, kube := cluster(t, "authoring.autoApprove=true")
 	g := &gate{Client: kube}
 	agent := serve(t, g, &starts{}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute})
+	rollout := serve(t, g, &starts{}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute})
 	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "crossed")
 	other := strings.Replace(report, "report the changes.", "report the changes to #platform.", 1)
 	key := client.ObjectKey{Namespace: testNS, Name: "crossed"}
 
 	g.afterNextWrite(func() {
-		r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": other})
+		r, msg := call(t, rollout, "applyWorkflow", map[string]any{"yaml": other})
 		assert.Empty(t, msg)
 		assert.Equal(t, authoring.StateLive, r.State)
 	})

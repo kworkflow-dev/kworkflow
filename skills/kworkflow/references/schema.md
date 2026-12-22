@@ -104,6 +104,13 @@ with `at` sources also has a `Fired` condition. It is `True` once each has fired
 Moving an `at` later sets `Fired` back to `Waiting` until the new time. Reordering or
 deleting sources doesn't change it for the others. After an edit whose schedules the
 controller couldn't read from Temporal, `Fired` is `Unknown` with reason `NotChecked`.
+While the controller can't read the trigger's Workflow, `Compiled` is `Unknown`. Its reason
+is `WorkflowReadRefused` when the API server refuses the read, as for a denied `get`, and
+`WorkflowReadFailed` for an error that can pass, such as a server error or a timeout. Its
+message is the first error with that reason since the trigger last changed. The schedules
+keep their last definition, and `suspend: true` still pauses them. Other edits, such as
+setting `suspend` back to `false`, wait for a read that succeeds, and until then `Scheduled`
+is `Unknown` with reason `NotApplied`.
 `SeparationOfDutiesUnenforced` is `True`, with reason `InitiatorUnmapped`, when the
 Workflow has a policy with `separationOfDuties: excludeInitiator` and one of the trigger's
 sources gives runs an initiator the inbox can't map. Its message names the policies and the
@@ -167,7 +174,7 @@ topic or stream. A source edited into a `webhook` or `direct` source loses `Read
 | `spec.nats.credentialsRef` | object | Optional | A Secret with a `creds` key, or `username` and `password` keys. Its `kworkflow.dev/event-sources` annotation must list this source. |
 | `spec.nats.credentialsRef.name` | DNS name | Required | The Secret's name |
 | `spec.nats.maxDeliver` | integer | At least 1, default 5 | Failed deliveries before a message is dead-lettered. A malformed message is dead-lettered at once. When the server can't reach Temporal or Kubernetes, it redelivers the message for an hour and at least `maxDeliver` times. With a `deadLetterSubject`, it dead-letters such a message sooner if its next delivery would come after the message is half the stream's `MaxAge` old. It reads `MaxAge` from the stream's info. When the login may not read it, the server dead-letters the message on delivery `maxDeliver`. |
-| `spec.nats.deadLetterSubject` | string | Optional | Receives malformed and undeliverable messages with a `Kw-Error` header. A stream must capture this subject, or every dead-letter publish fails and the message is redelivered without end. Without the field, those messages are dropped. |
+| `spec.nats.deadLetterSubject` | string | Optional | Receives malformed and undeliverable messages with a `Kw-Error` header. A stream must capture this subject, or every dead-letter publish fails and the message is redelivered until the publish succeeds or the stream deletes the message, as its `MaxAge` does. Without the field, those messages are dropped. |
 | `spec.kafka` | object | One of four | A Kafka topic the server consumes as a consumer group |
 | `spec.kafka.brokers` | list of strings | Required, at least one | Bootstrap brokers as `host:port`, such as `kafka.kafka.svc:9092` |
 | `spec.kafka.topic` | string | Required, `^[A-Za-z0-9._-]+$` | The topic |

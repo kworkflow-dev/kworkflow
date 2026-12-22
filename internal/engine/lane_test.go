@@ -623,7 +623,7 @@ func TestLaneOutlivesTheRetryOfAnEventItDecidedOn(t *testing.T) {
 	at(env, 3*time.Hour, engine.StartSignal, e2)
 	runLane(t, env)
 	if want := []string{e1.WorkflowID}; !slices.Equal(r.started, want) {
-		t.Errorf("started %v, want %v: a skipped event ran when StartRun's retry delivered it again", r.started, want)
+		t.Errorf("started %v, want %v: a skipped event ran when StartRuns's retry delivered it again", r.started, want)
 	}
 	if open, want := env.Now().Sub(start), 3*time.Hour+engine.LaneLinger; open < want || open > want+time.Minute {
 		t.Errorf("the lane completed %v after its first event, want %v: the retry window after its last event", open, want)

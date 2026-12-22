@@ -30,6 +30,7 @@ var external = map[string][]string{
 	"Home Assistant secret in examples/home-assistant-approvals": {"kw_notify_webhook_id"},
 	"a CRD docs/other-engines.md proposes":                       {"WorkflowEngine"},
 	"an interface docs/identity-and-auth.md proposes":            {"TokenStore"},
+	"kworkflow 0.27.0 and earlier":                               {"EventDispatch_v1"},
 
 	"AWS SDK":                    {"AWS_", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_ENDPOINT_URL_S3"},
 	"OpenTelemetry SDK":          {"OTEL_SERVICE_NAME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},

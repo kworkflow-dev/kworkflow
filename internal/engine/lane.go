@@ -17,7 +17,7 @@ const StartSignal = "start"
 // saying so. A terminated run never says.
 var runCheckInterval = 15 * time.Minute
 
-// laneLinger is how long an idle lane waits for a retried StartRun to deliver an event
+// laneLinger is how long an idle lane waits for a retried StartRuns to deliver an event
 // again: the dispatch's retry window, with slack for a Signal-With-Start sent just before
 // the window ends to land, since Temporal cancels the attempt but not the request.
 var laneLinger = startRunOptions.ScheduleToCloseTimeout + startRunOptions.StartToCloseTimeout

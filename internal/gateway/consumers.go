@@ -207,15 +207,19 @@ func deadLetterDue(err error, attempts, maxDeliver int, expiring func() bool) bo
 }
 
 // outage reports whether err is what Temporal or Kubernetes being down produces: a
-// connection that fails or times out, or an API server that is overloaded. A shutdown, as
+// connection that fails or times out, or a server that is overloaded. A shutdown, as
 // in a node drain, counts too. The Temporal client reports one as *serviceerror.Canceled
 // (TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted, TestJetStreamShutdownDuringAStartRedeliversTheMessage).
+// A start over gRPC's message size limit isn't an outage, and the Temporal client reports
+// it as a GrpcMessageTooLargeError, not a ResourceExhausted (TestTemporalThrottlingIsAnOutage,
+// TestAnOversizedStartIsNotAnOutage).
 func outage(err error) bool {
 	_, unavailable := errors.AsType[*serviceerror.Unavailable](err)
 	_, deadline := errors.AsType[*serviceerror.DeadlineExceeded](err)
 	_, canceled := errors.AsType[*serviceerror.Canceled](err)
+	_, throttled := errors.AsType[*serviceerror.ResourceExhausted](err)
 	_, network := errors.AsType[net.Error](err)
-	return unavailable || deadline || canceled || network || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	return unavailable || deadline || canceled || throttled || network || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsTooManyRequests(err)
 }
 

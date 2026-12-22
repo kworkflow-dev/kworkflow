@@ -162,8 +162,8 @@ server settles it the way it would answer an HTTP sender:
 | Temporal or Kubernetes is unavailable, or the dead-letter publish fails | Nak'd, and redelivered after 5 seconds for each delivery so far, at most one minute. |
 | A malformed CloudEvent, or any other failure on delivery `maxDeliver` (default 5) that isn't an outage | Published to `deadLetterSubject` with `Kw-Error`, `Kw-Stream`, `Kw-Sequence` and `Kw-Subject` headers, then terminated. Without a dead-letter subject, the message is dropped. |
 
-An outage is a call to Temporal or Kubernetes that can't connect or times out, as while
-Temporal restarts, or the server shutting down. The server redelivers a message that fails
+An outage is a call to Temporal or Kubernetes that can't connect, times out or is
+throttled, as while Temporal restarts, or the server shutting down. The server redelivers a message that fails
 that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
 it has had at least `maxDeliver` deliveries. Then it dead-letters the message.
 
@@ -244,8 +244,8 @@ answer an HTTP sender:
 | Temporal or Kubernetes is unavailable, or the dead-letter produce fails | Not committed. The partition pauses and the same message is retried after 5 seconds for each attempt so far, at most one minute. Later messages on that partition wait for it. |
 | A malformed CloudEvent, or any other failure on attempt `maxDeliver` (default 5) that isn't an outage | Produced to `deadLetterTopic` with the original key and headers, plus `kw-error`, `kw-topic`, `kw-partition` and `kw-offset` headers, then committed. Without a dead-letter topic, the message is dropped and committed. |
 
-An outage is a call to Temporal or Kubernetes that can't connect or times out, or the
-server shutting down. The server retries a message that fails that way until the delays
+An outage is a call to Temporal or Kubernetes that can't connect, times out or is
+throttled, or the server shutting down. The server retries a message that fails that way until the delays
 between its attempts add up to an hour, about 67 attempts, and it has had at least
 `maxDeliver` attempts. Then the server dead-letters it. For that hour, the later messages on
 its partition wait. The server counts the hour from the attempts and never reads the record

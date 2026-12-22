@@ -55,7 +55,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    check that the namespace, agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
-   step retries the agent for 15 minutes and then fails the attempt. Check too that no
+   step retries the agent for 15 minutes, or until the step's `timeout` when that comes
+   first, and then fails the attempt. Check too that no
    `RemoteMCPServer` or `ModelConfig` the agent reaches sets `tokenPassthrough`, and that
    its `READY` column is `True`. kagent would hand such a server or model the worker's
    token, so the worker reads the agent before each call and fails the step with
@@ -1433,7 +1434,9 @@ When asked where a run is or what it waits on, call `runStatus` with its ID. Whe
 a workflow fails, or to fix one, call `listRuns` with its name. Read
 `failedStep` and `failure` of the failed runs, change that step, compile, and land the
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
-`timeout` or give it less work. `OpeningRefused` means kagent refused the last attempt
+`timeout` or give it less work. When `failure` ends with another error, as in
+`step exceeded its 10m0s timeout: gateway returned HTTP 502`, the step ran out of time
+sending its first message, so look at that error first. `OpeningRefused` means kagent refused the last attempt
 of the agent's first message, which no change to the workflow fixes. Tell the person to
 check the credentials the worker uses to call the agent. If `failure` says the message
 ID was already used with a different request, the agent changed between retries of its
@@ -1449,8 +1452,9 @@ the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, 
 session gone, because kagent deleted it after its idle TTL or the worker now calls kagent
 as another identity. Start the run again, or use `onMissing: fresh` when the agent can
 start over. `SessionBusy` means another turn ran in the session a `continueFrom` step
-continues, for all 15 minutes the step had to send its message. `retry.maxAttempts` retries
-in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
+continues, for the 15 minutes the step had to send its message. When its `timeout` ends
+first, the step fails with `StepTimedOut` instead, and `failure` ends with kagent's refusal,
+such as `resource conflict`. `retry.maxAttempts` retries both in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the

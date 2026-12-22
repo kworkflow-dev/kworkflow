@@ -1077,6 +1077,53 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 	}
 }
 
+// A step's timeout caps the opening's send to an agent that can't take the message (#107).
+// The test environment stops retrying an activity after 10 attempts, about 3 minutes here,
+// so the test uses a 2-minute timeout, which ends first.
+func TestAStepTimeoutCapsTheOpening(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	env := newEnv(t, fake)
+	var gaveUp time.Time
+	env.SetOnActivityCompletedListener(func(info *activity.Info, _ converter.EncodedValue, err error) {
+		if info.ActivityType.Name == "SendOpening" && err != nil && gaveUp.IsZero() {
+			gaveUp = env.Now()
+		}
+	})
+	step := agentStep("review", "PR 1")
+	step.Timeout = 2 * time.Minute
+	start := env.Now()
+	if _, err := run(t, env, definition(step), nil); err == nil {
+		t.Fatal("the step must fail")
+	}
+	if took := gaveUp.Sub(start); took > step.Timeout {
+		t.Errorf("the opening gave up after %s, past the step's %s timeout", took, step.Timeout)
+	}
+}
+
+func TestAStepWithNoTimeLeftSendsNothing(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	step := agentStep("review", "PR 1")
+	step.Timeout = 0
+	_, err := run(t, env, definition(step), nil)
+	if got := engine.ErrorType(err); got != engine.ErrTimedOut {
+		t.Errorf("the step failed as %q, want %q: %v", got, engine.ErrTimedOut, err)
+	}
+	if opens := fake.Opens(); len(opens) != 0 {
+		t.Errorf("kagent got %d openings, want none", len(opens))
+	}
+}
+
 // loseFirstOpening makes kagent create the first opening's task and lose the reply, then
 // calls lost, as when a worker rollout stops the worker mid-call. kagent v1.1.0 keys an
 // opening's session by its creator, so the fake keys a send from the tenant's token apart.

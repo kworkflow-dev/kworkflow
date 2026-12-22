@@ -561,3 +561,47 @@ func TestAnEarlyWaitOutlastsTheAttemptsBeforeIt(t *testing.T) {
 		t.Errorf("two more attempts of a one-hour step kept the subscription %s longer, want %s", got, want)
 	}
 }
+
+// Two parallel waits share a mailbox. The second joins while the first's Subscribe is in
+// flight. When that Subscribe fails, the first wait fails with it, and the second subscribes
+// itself and gets the event, rather than wait out its timeout with no subscription.
+func TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails(t *testing.T) {
+	env := newEnv(t, nil)
+	var a *engine.Activities
+	var mu sync.Mutex
+	subscribes := 0
+	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(2 * time.Hour).Return(func(context.Context, engine.SubscribeInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if subscribes++; subscribes == 1 {
+			return temporal.NewNonRetryableApplicationError("the mailbox was unreachable for a day", "Unavailable", nil)
+		}
+		return nil
+	})
+	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+	wait := func(name string) ir.Step {
+		return ir.Step{Name: name, Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: 48 * time.Hour, WaitEvent: &ir.WaitEventStep{
+			Source: "github", Key: "commit", Value: "${{ input.sha }}", Filter: success,
+		}}
+	}
+	par := parallelStep(true, []ir.Step{wait("a")}, []ir.Step{approveAfter(env, time.Minute), wait("b")})
+	par.Timeout = 72 * time.Hour
+	forwardTo(env, 5*time.Hour, "a", ciEvent("e1", "success"))
+	start := env.Now()
+	res, err := runWith(t, env, definition(par))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := env.Now().Sub(start); took > 6*time.Hour {
+		t.Errorf("the run took %s, want it to end with the event at 5h", took)
+	}
+	if subscribes != 2 {
+		t.Errorf("Subscribe ran %d times, want twice: the first wait's, then the joined wait's own", subscribes)
+	}
+	if got := res.Steps["a"].Status; got != engine.StatusFailed {
+		t.Errorf("wait a = %s, want %s with its Subscribe", got, engine.StatusFailed)
+	}
+	if got := res.Steps["b"].Status; got != engine.StatusSucceeded {
+		t.Errorf("wait b = %s, want %s with the event", got, engine.StatusSucceeded)
+	}
+}

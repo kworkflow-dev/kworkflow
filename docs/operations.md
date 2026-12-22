@@ -970,8 +970,8 @@ current worker returns. Runs that took no message replay on either worker.
 
 **Tool approvals and rollback.** `deleteTool`, and an `applyTool` that replaces a waiting
 tool, send the tool approval a `withdraw` update. A worker from a release before the update
-rejects it, and the server then terminates the approval, as the earlier server did, so a
-rollout can run the new authoring server beside old workers, as
+rejects it, and the server then terminates the approval, as the earlier server did. So the
+new authoring server works beside old workers during a rollout, as
 `TestDeleteToolWithAnOldWorker` shows. The older worker can't replay a run that accepted a
 withdrawal. No open run holds one, because the approval closes in the workflow task that
 accepts it, as `TestAWithdrawnToolApprovalClosesAtOnce` shows. So a rollback needs no

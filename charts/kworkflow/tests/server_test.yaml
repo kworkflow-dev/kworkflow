@@ -35,6 +35,18 @@ tests:
           content: {name: INBOX_TOKEN_AUDIENCE}
           any: true
 
+  - it: may read the ServiceAccount issuer's keys
+    documentSelector:
+      path: metadata.name
+      value: kw-server-issuer-discovery
+    asserts:
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:service-account-issuer-discovery"}
+      - contains:
+          path: subjects
+          content: {kind: ServiceAccount, name: kw-server, namespace: kworkflow}
+
   - it: accepts ServiceAccount tokens in the inbox when enabled
     set:
       server.inboxTokenReview.enabled: true

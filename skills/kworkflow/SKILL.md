@@ -472,7 +472,7 @@ Each rule prevents a failure that the schema alone does not catch.
     each Kubernetes token's answer, for 10 seconds. A changed key or RoleBinding takes
     effect up to 10 seconds later, so wait that long before you test it. A Kubernetes
     token the gateway hasn't checked in the last 10 seconds can get 503 while many new
-    tokens arrive at once. Send the event again after the seconds its `Retry-After`
+    valid tokens arrive at once. Send the event again after the seconds its `Retry-After`
     header names.
 
 ## Schedules

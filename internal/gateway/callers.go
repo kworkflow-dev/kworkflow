@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -28,11 +30,14 @@ import (
 // send to a source is ordinary RBAC in the source's namespace. Callers keeps each answer
 // for answerTTL, so a revoked token or a removed binding still works until it ends
 // (TestAKeptAnswerExpires). Tokens without a kept answer share one budget of reviews
-// (TestNewTokensShareOneReviewBudget). Review checks a token the same way without a source,
-// for the inbox.
+// (TestNewTokensShareOneReviewBudget). When Keys is set, Callers refuses a token the cluster's
+// ServiceAccount issuer didn't sign for Audience before it spends the budget, with no API
+// call (TestBadTokensCostNoReviews). Review checks a token the same way without a source, for
+// the inbox.
 type Callers struct {
 	Kube     ctrlclient.Client
 	Audience string
+	Keys     *ServiceAccountKeys
 
 	once    sync.Once
 	clock   cache.Clock
@@ -50,6 +55,8 @@ const (
 	reviewsPerSec = 50
 	reviewBurst   = 100
 )
+
+var tokenChecks, _ = meter.Int64Counter("kw_kubernetes_tokens_total", metric.WithDescription("Kubernetes bearer tokens checked, by audience and outcome."))
 
 var errReviewsSpent = httpx.Error(http.StatusServiceUnavailable, "too many new tokens")
 
@@ -92,17 +99,34 @@ func (c *Callers) cached(ctx context.Context, token, scope string, check func(co
 	})
 	hash := sha256.Sum256([]byte(token))
 	key := string(hash[:]) + scope
+	count := func(outcome string) {
+		tokenChecks.Add(ctx, 1, metric.WithAttributes(attribute.String("audience", c.Audience), attribute.String("outcome", outcome)))
+	}
 	if v, ok := c.answers.Get(key); ok {
+		count("kept")
 		a := v.(answer)
 		return a.user, a.err
 	}
+	if c.Keys != nil {
+		if err := c.Keys.verify(ctx, token, c.Audience); err != nil {
+			outcome := "invalid"
+			if err == errNoKeys {
+				outcome = "noKeys"
+			}
+			count(outcome)
+			return authenticationv1.UserInfo{}, err
+		}
+	}
 	v, _, _ := c.inflight.Do(key, func() (any, error) {
 		if v, ok := c.answers.Get(key); ok {
+			count("kept")
 			return v, nil
 		}
 		if !c.reviews.Allow() {
+			count("throttled")
 			return answer{err: errReviewsSpent}, nil
 		}
+		count("reviewed")
 		start := c.clock.Now()
 		// The review outlives a caller that hangs up, because other callers wait on it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), acceptTimeout)

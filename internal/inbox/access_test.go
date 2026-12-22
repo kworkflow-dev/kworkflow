@@ -330,11 +330,14 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 		require.NoError(t, kube.SubResource("token").Create(ctx, bridgeSA, req))
 		return req.Status.Token
 	}
+	keys, err := gateway.NewServiceAccountKeys(cfg, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	go keys.Run(t.Context())
 	// inbox is a fresh inbox, so no answer is kept from an earlier review.
 	inbox := func(review bool) http.Handler {
 		b := &Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{}, Impersonation: Impersonators{Kube: kube}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
 		if review {
-			b.TokenReview = &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox"}
+			b.TokenReview = &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox", Keys: keys}
 		}
 		mux := http.NewServeMux()
 		b.Routes(mux)
@@ -386,7 +389,7 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/codec/decode", nil)
 	r.Header.Set("Authorization", "Bearer "+valid)
 	r.Header.Set("Impersonate-User", "alice@example.com")
-	codec := &Inbox{Tokens: Tokens{}, TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox"}, Logger: slog.New(slog.DiscardHandler)}
+	codec := &Inbox{Tokens: Tokens{}, TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox", Keys: keys}, Logger: slog.New(slog.DiscardHandler)}
 	_, err = codec.Authorize(r, ir.Policy{Users: []string{"alice@example.com"}})
 	se, ok := errors.AsType[*httpx.StatusError](err)
 	require.True(t, ok, "%v", err)

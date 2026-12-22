@@ -659,10 +659,16 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 
+	keys, err := gateway.NewServiceAccountKeys(cfg, logger)
+	if err != nil {
+		return err
+	}
+	g.Go(func() error { keys.Run(ctx); return nil })
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	gw := &gateway.Gateway{Kube: kube, Cache: triggers, Temporal: tc, Logger: logger, SessionIdleBudget: f.idleBudget,
-		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience}}
+		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience, Keys: keys}}
 	gw.Routes(mux)
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
 	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: inbox.Impersonators{Kube: kube},
@@ -681,7 +687,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer), GroupsClaim: f.groupsClaim, GroupsPrefix: inbox.GroupsPrefix(f.groupsPrefix), AccountClaims: claims}
 	}
 	if f.inboxAudience != "" {
-		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience}
+		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
 	gw.Maps = ib.Maps
 	if f.tenancy {

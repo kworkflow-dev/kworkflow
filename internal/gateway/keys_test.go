@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -146,7 +147,10 @@ func junk(n int) string {
 func TestBadTokensCostNoReviews(t *testing.T) {
 	issuer := newTestIssuer(t)
 	other := issuer.newKey(t)
-	c := &Callers{Kube: issuer.kube(), Audience: "kworkflow-inbox"}
+	keys, err := NewServiceAccountKeys(issuer.config(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NoError(t, keys.refresh(t.Context()))
+	c := &Callers{Kube: issuer.kube(), Audience: "kworkflow-inbox", Keys: keys}
 	src := &v1alpha1.EventSource{Namespace: ns, Name: "api"}
 	bad := []string{
 		issuer.mint(t, other, issuer.server.URL, "kworkflow-inbox", time.Hour),
@@ -168,4 +172,43 @@ func TestBadTokensCostNoReviews(t *testing.T) {
 	user, err := c.Review(t.Context(), issuer.token(t, "kworkflow-inbox"))
 	require.NoError(t, err, "a real token after the flood")
 	require.Equal(t, "system:serviceaccount:kw:bridge", user.Username)
+}
+
+// TestServiceAccountKeysRefresh rotates the issuer's keys. Before the first read every token
+// gets 503. A refresh picks up an added key and drops a removed one, and a failed refresh
+// keeps the keys from the last good one.
+func TestServiceAccountKeysRefresh(t *testing.T) {
+	issuer := newTestIssuer(t)
+	keys, err := NewServiceAccountKeys(issuer.config(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	old, next := issuer.key, issuer.newKey(t)
+	signed := func(key *rsa.PrivateKey) error {
+		return keys.verify(t.Context(), issuer.mint(t, key, issuer.server.URL, "kworkflow-inbox", time.Hour), "kworkflow-inbox")
+	}
+	serve := func(failing bool, keys ...*rsa.PrivateKey) {
+		issuer.mu.Lock()
+		defer issuer.mu.Unlock()
+		issuer.failing, issuer.served = failing, keys
+	}
+
+	serve(true, old)
+	require.Error(t, keys.refresh(t.Context()))
+	require.ErrorIs(t, signed(old), errNoKeys, "no read has succeeded")
+	serve(false, old)
+	require.NoError(t, keys.refresh(t.Context()))
+	require.NoError(t, signed(old))
+	require.ErrorIs(t, signed(next), errBadToken, "a key the issuer hasn't published")
+
+	serve(false, old, next)
+	require.ErrorIs(t, signed(next), errBadToken, "a key published since the last refresh")
+	require.NoError(t, keys.refresh(t.Context()))
+	require.NoError(t, signed(next), "a key published before the refresh")
+
+	serve(false, next)
+	require.NoError(t, keys.refresh(t.Context()))
+	require.ErrorIs(t, signed(old), errBadToken, "a key removed before the refresh")
+
+	serve(true, next)
+	require.Error(t, keys.refresh(t.Context()))
+	require.NoError(t, signed(next), "a failed refresh keeps the keys")
 }

@@ -18,6 +18,23 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-server
     namespace: {{ .Release.Namespace }}
+---
+# The built-in role for reading the ServiceAccount issuer's keys, which the server checks
+# Kubernetes tokens against before it asks for a TokenReview.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-server-issuer-discovery
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:service-account-issuer-discovery
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-server
+    namespace: {{ .Release.Namespace }}
 {{- range .Values.server.namespaces }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

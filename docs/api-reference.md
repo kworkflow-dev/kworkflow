@@ -138,8 +138,8 @@ _Appears in:_
 
 
 DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
-Secret's keys, or a Kubernetes token for an identity allowed to create
-eventsources/events on this source.
+Secret's keys, or a token the cluster's ServiceAccount issuer signed for an identity
+allowed to create eventsources/events on this source.
 
 
 

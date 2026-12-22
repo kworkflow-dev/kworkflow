@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -37,12 +38,15 @@ type Consumers struct {
 	Status     ctrlclient.SubResourceWriter
 	Namespaces []string
 	Interval   time.Duration
+	stopped    sync.WaitGroup
 }
 
 // consumer is a running nats or kafka source.
 type consumer interface {
 	// stop lets the message in hand finish and settle, then disconnects.
 	stop()
+	// wait returns once a stopped consumer has settled its message.
+	wait()
 	// closed reports that the consumer ended by itself.
 	closed() bool
 }
@@ -53,13 +57,16 @@ type running struct {
 	generation int64
 }
 
-// Run consumes until ctx is done.
+// Run consumes until ctx is done. It returns once every consumer it stopped has settled its
+// message, so the process doesn't exit before the settle reaches the broker
+// (TestJetStreamAckAfterAShutdownDuringAnOutageLands).
 func (s *Consumers) Run(ctx context.Context) error {
 	current := map[ctrlclient.ObjectKey]running{}
 	defer func() {
 		for _, c := range current {
-			c.stop()
+			s.stop(c)
 		}
+		s.stopped.Wait()
 	}()
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()
@@ -98,7 +105,7 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		if src, ok := want[key]; ok && src.UID == c.uid && src.Generation == c.generation && !c.closed() {
 			continue
 		}
-		c.stop()
+		s.stop(c)
 		delete(current, key)
 	}
 	for key, src := range want {
@@ -119,6 +126,11 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		}
 		current[key] = running{c, src.UID, src.Generation}
 	}
+}
+
+func (s *Consumers) stop(c consumer) {
+	c.stop()
+	s.stopped.Go(c.wait)
 }
 
 // report sets src's Ready condition from the outcome of starting it, when that changed it.

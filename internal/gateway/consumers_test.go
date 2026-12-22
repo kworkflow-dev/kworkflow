@@ -33,10 +33,49 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
-type stubConsumer struct{ stopped bool }
+type stubConsumer struct {
+	stopped bool
+	// settled, when set, holds wait until it is closed.
+	settled chan struct{}
+}
 
-func (s *stubConsumer) stop()        { s.stopped = true }
+func (s *stubConsumer) stop() { s.stopped = true }
+
+func (s *stubConsumer) wait() {
+	if s.settled != nil {
+		<-s.settled
+	}
+}
+
 func (s *stubConsumer) closed() bool { return false }
+
+// Run returns only once each consumer it stopped has settled, including one a reconcile
+// pass stopped before the shutdown.
+func TestRunWaitsForAConsumerStoppedEarlier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kube := newKube(t)
+		s := &Consumers{Gateway: &Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler)}, Status: kube.Status(), Namespaces: []string{ns}, Interval: time.Hour}
+		c := &stubConsumer{settled: make(chan struct{})}
+		s.reconcile(t.Context(), map[ctrlclient.ObjectKey]running{{Namespace: ns, Name: "gone"}: {consumer: c}})
+		require.True(t, c.stopped, "the deleted source's consumer kept running")
+
+		ctx, shutdown := context.WithCancel(t.Context())
+		shutdown()
+		returned := make(chan struct{})
+		go func() {
+			_ = s.Run(ctx)
+			close(returned)
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("Run returned before the stopped consumer settled")
+		default:
+		}
+		close(c.settled)
+		<-returned
+	})
+}
 
 // Without the full list of sources, a running consumer can't be told from a deleted one, so
 // a failed list stops nothing. Once the list succeeds without its source, it stops.

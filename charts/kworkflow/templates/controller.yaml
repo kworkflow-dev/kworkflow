@@ -46,7 +46,7 @@ metadata:
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    resourceNames: [kworkflow-controller]
+    resourceNames: [{{ .Release.Name }}-controller]
     verbs: [get, update]
   # A create request carries no name for resourceNames to match.
   - apiGroups: [coordination.k8s.io]
@@ -79,9 +79,10 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
 spec:
-  # Controllers in one namespace elect a leader through the Lease kworkflow-controller, and
-  # only the leader reconciles. Two releases in different namespaces each elect their own, so
-  # their controllers still overwrite each other's schedules and status. maxSurge 0 creates
+  # A release's controllers elect a leader through the Lease <release>-controller, and only the
+  # leader reconciles (TestOneControllerReconcilesAtATime). Each release elects its own and
+  # reconciles every namespace, so two releases' controllers still overwrite each other's
+  # schedules and status. maxSurge 0 creates
   # the new pod only once the old one is terminating. Recreate would wait for it to exit, but
   # a server-side apply can't switch a Deployment that 0.10.0 or earlier created to Recreate.
   replicas: 1
@@ -104,6 +105,8 @@ spec:
           {{- include "kworkflow.container" (dict "root" $ "name" "controller") | nindent 10 }}
           env:
             {{- include "kworkflow.env" (dict "root" $ "name" "controller") | nindent 12 }}
+            - name: LEADER_ELECTION_ID
+              value: {{ .Release.Name }}-controller
             {{- with .Values.kagent.sessionIdleBudget }}
             - name: SESSION_IDLE_BUDGET
               value: {{ . | quote }}

@@ -21,9 +21,15 @@ tests:
         documentSelector:
           path: kind
           value: ClusterRoleBinding
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEADER_ELECTION_ID, value: kw-controller}
+        documentSelector:
+          path: kind
+          value: Deployment
       - equal:
           path: rules[0]
-          value: {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [kworkflow-controller], verbs: [get, update]}
+          value: {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [kw-controller], verbs: [get, update]}
         documentSelector:
           path: kind
           value: Role

@@ -197,6 +197,7 @@ var flagEnv = map[string]string{
 	"kagent-token-file":           "KAGENT_TOKEN_FILE",
 	"kagent-url":                  "KAGENT_URL",
 	"kagent-user-id":              "KAGENT_USER_ID",
+	"leader-election-id":          "LEADER_ELECTION_ID",
 	"leader-election-namespace":   "LEADER_ELECTION_NAMESPACE",
 	"listen":                      "LISTEN",
 	"mapped-systems":              "MAPPED_SYSTEMS",
@@ -359,6 +360,7 @@ type controllerFlags struct {
 	commonFlags
 	idleBudget    time.Duration
 	mappedSystems string
+	leaseID       string
 	leaseNS       string
 }
 
@@ -366,6 +368,7 @@ func (f *controllerFlags) register(fs *flag.FlagSet) {
 	f.commonFlags.register(fs)
 	idleBudgetFlag(fs, &f.idleBudget)
 	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
+	fs.StringVar(&f.leaseID, "leader-election-id", "kworkflow-controller", "Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own")
 	fs.StringVar(&f.leaseNS, "leader-election-namespace", "", "Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it")
 }
 
@@ -381,7 +384,7 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer tc.Close()
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controllerOptions(f.leaseNS))
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controllerOptions(f.leaseID, f.leaseNS))
 	if err != nil {
 		return err
 	}
@@ -402,12 +405,12 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 // the next one takes over in seconds, not after the 15-second lease runs out
 // (TestOneControllerReconcilesAtATime). The manager's own metrics server stays off: its
 // registry is served by metrics.Serve.
-func controllerOptions(leaseNamespace string) ctrl.Options {
+func controllerOptions(leaseID, leaseNamespace string) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                        v1alpha1.Scheme,
 		Metrics:                       metricsserver.Options{BindAddress: "0"},
 		LeaderElection:                true,
-		LeaderElectionID:              "kworkflow-controller",
+		LeaderElectionID:              leaseID,
 		LeaderElectionNamespace:       leaseNamespace,
 		LeaderElectionReleaseOnCancel: true,
 	}

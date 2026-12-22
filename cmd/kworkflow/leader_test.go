@@ -46,7 +46,7 @@ func TestOneControllerReconcilesAtATime(t *testing.T) {
 	other := map[string]string{"a": "b", "b": "a"}
 	stop := map[string]func() error{}
 	for name := range reconciles {
-		mgr, err := ctrl.NewManager(cfg, controllerOptions("default"))
+		mgr, err := ctrl.NewManager(cfg, controllerOptions("kworkflow-controller", "default"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +99,37 @@ func TestOneControllerReconcilesAtATime(t *testing.T) {
 		t.Errorf("%s stopped still holding the Lease, so %s waits for it to expire", first, other[first])
 	}
 	waitUntil(t, other[first]+" to take over", func() bool { return reconciles[other[first]].Load() > 0 })
+}
+
+// Two releases' controllers in one namespace each name their own Lease, so each leads.
+func TestControllersWithTheirOwnLeasesBothLead(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	for _, id := range []string{"a-controller", "b-controller"} {
+		mgr, err := ctrl.NewManager(cfg, controllerOptions(id, "default"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Start(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		select {
+		case <-mgr.Elected():
+		case <-time.After(testutil.Scale(30 * time.Second)):
+			t.Fatalf("the controller with Lease %s never led", id)
+		}
+	}
 }
 
 func holder(t *testing.T, kube ctrlclient.Client) string {

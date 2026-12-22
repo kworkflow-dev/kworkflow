@@ -299,8 +299,9 @@ Each rule prevents a failure that the schema alone does not catch.
    engine parses a reply that is only a JSON object, or only one fenced code block
    holding one, into `output.data`. Any prose around it leaves `data` empty, so ask for
    the JSON object alone. Read `data` fields behind `has()` and fall back to
-   `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning,
-   and an agent with an output schema puts no reply in `text`.
+   `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
+   An agent with an output schema replies with JSON that matches the schema. `text`
+   holds that JSON, and `data` holds it when it is an object.
 3. **Put untrusted content in `data`, not `message`.** Event payloads, PR titles,
    alert text and ticket bodies come from outside. `data` follows the message as a
    fenced JSON block labelled as content rather than instructions. When the worker

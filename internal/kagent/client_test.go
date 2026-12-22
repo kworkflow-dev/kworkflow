@@ -85,8 +85,9 @@ const claudeHarnessReply = `{"id":"t1","contextId":"c1","status":{"state":"TASK_
       {"text":"ff. I read no"},{"text":" other files."}]}]}`
 
 // structuredOutputReply is a task from an agent with an output schema on kagent v1.1.0,
-// marshalled with its a2a-go: the go ADK executor's transformStructuredOutput replaces the
-// final artifact's parts with the one part NewStructuredOutputPart builds.
+// marshalled with the a2a-go version kagent pins. The Go ADK executor's
+// transformStructuredOutput replaces the final artifact's parts with the one part that
+// NewStructuredOutputPart builds.
 const structuredOutputReply = `{"id":"t1","artifacts":[{"artifactId":"a1","parts":[{"text":"Let me read the issue first."}]},
   {"artifactId":"a2","parts":[{"data":{"files":["internal/x.go"],"plan":"Add a retry."},"mediaType":"application/json",
     "metadata":{"kagent.dev/a2a/output-schema-sha256":"9f2c"}}]}],"contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"}}`

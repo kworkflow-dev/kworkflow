@@ -384,14 +384,17 @@ run in this order. Test: `TestSendMessage`.
    when any answer is no, and when the server
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
-   `TestImpersonationIsRefusedWithoutAChecker`. The inbox drops repeated group names and
-   refuses more than 32 distinct groups with 400, before it sends any review. It keeps each
+   `TestImpersonationIsRefusedWithoutAChecker`. The inbox drops repeated group names. Before
+   it sends any review, it refuses with 400 more than 32 distinct groups, and any user or
+   group name over 1,024 bytes. That is about three times the longest ServiceAccount username. It keeps each
    answer, allow or deny, for 10 seconds from when the review began. The key is the caller's
    user and groups and the name the review checked. It keeps at most 4,096 answers, and never
-   keeps a failed review or one with an evaluation error. Concurrent requests that
-   need the same answer wait for one review. So a request costs at most 33 reviews, and a
+   keeps a failed review or one with an evaluation error. It keeps a hash of the key, not
+   the names. Concurrent requests that need the same answer wait for one review, and a
+   request whose caller hung up starts no more reviews. So a request costs at most 33 reviews, and a
    repeat costs none. Tests:
-   `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`.
+   `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`,
+   `TestImpersonatedNamesAreBounded`, `TestImpersonationStopsWhenTheCallerHangsUp`.
    `kw_inbox_impersonation_reviews_total` counts the reviews it sends. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Seven routes honour
    the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`,

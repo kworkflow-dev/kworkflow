@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,9 @@ const (
 	impersonationTimeout    = 10 * time.Second
 	maxImpersonationAnswers = 4096
 	maxImpersonatedGroups   = 32
+	// maxImpersonatedName is about three times the longest ServiceAccount username, which is
+	// 339 bytes. It is a quarter of a message's 4 KiB, which counts the sender.
+	maxImpersonatedName = 1024
 )
 
 var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_impersonation_reviews_total",
@@ -75,9 +79,15 @@ func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, use
 		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
 	})
 	check := func(resource, name string) (bool, error) {
-		key := fmt.Sprintf("%q", append([]string{resource, name, caller.User}, caller.Groups...))
+		// The key is a hash, so a kept answer holds no copy of the names (TestImpersonatedNamesAreBounded).
+		sum := sha256.Sum256(fmt.Appendf(nil, "%q", append([]string{resource, name, caller.User}, caller.Groups...)))
+		key := string(sum[:])
 		if v, ok := i.answers.Get(key); ok {
 			return v.(bool), nil
+		}
+		// A caller that hung up starts no more reviews (TestImpersonationStopsWhenTheCallerHangsUp).
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 		v, err, _ := i.inflight.Do(key, func() (any, error) {
 			if v, ok := i.answers.Get(key); ok {
@@ -148,6 +158,9 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("at most %d distinct Impersonate-Group headers", maxImpersonatedGroups))
 	}
 	for _, name := range append([]string{user}, groups...) {
+		if len(name) > maxImpersonatedName {
+			return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("an Impersonate-User or Impersonate-Group name is over %d bytes", maxImpersonatedName))
+		}
 		if name == "" || strings.HasPrefix(name, "system:") {
 			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")
 		}

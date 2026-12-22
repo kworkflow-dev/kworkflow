@@ -3,6 +3,7 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,6 +391,68 @@ func TestImpersonationAnswersAreKeptPerCaller(t *testing.T) {
 	require.False(t, may(Identity{User: "flaky"}))
 	require.False(t, may(Identity{User: "flaky"}))
 	require.EqualValues(t, 4, n.Load(), "a deny with an evaluation error is not kept")
+}
+
+// A name over maxImpersonatedName bytes is refused before any review, and a kept answer's
+// key is a fixed-size hash, so long names can't grow the cache.
+func TestImpersonatedNamesAreBounded(t *testing.T) {
+	var n atomic.Int32
+	impersonators := &Impersonators{Kube: countedGrants(&n)}
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{"stranger-token": {User: "stranger"}},
+		Impersonation: impersonators, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+	tasks := func(user string, groups ...string) int {
+		r := httptest.NewRequest(http.MethodGet, "/v1/tasks", nil)
+		r.Header.Set("Authorization", "Bearer stranger-token")
+		r.Header.Set("Impersonate-User", user)
+		for _, g := range groups {
+			r.Header.Add("Impersonate-Group", g)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+	long := strings.Repeat("a", maxImpersonatedName+1)
+	require.Equal(t, http.StatusBadRequest, tasks(long))
+	require.Equal(t, http.StatusBadRequest, tasks("alice", long))
+	require.Zero(t, n.Load(), "reviews for names over the limit")
+
+	for i := range 20 {
+		require.Equal(t, http.StatusForbidden, tasks(fmt.Sprintf("%0*d", maxImpersonatedName, i)))
+	}
+	require.EqualValues(t, 20, n.Load())
+	for _, key := range impersonators.answers.Keys() {
+		require.Len(t, key, sha256.Size)
+	}
+}
+
+// TestImpersonationStopsWhenTheCallerHangsUp cancels the request during its first review.
+// The review finishes for anyone waiting on it, and no other review starts.
+func TestImpersonationStopsWhenTheCallerHangsUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var n atomic.Int32
+	i := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(reviewCtx context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			n.Add(1)
+			cancel()
+			if reviewCtx.Err() != nil {
+				return reviewCtx.Err()
+			}
+			obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = true
+			return nil
+		},
+	}).Build()}
+	var groups []string
+	for g := range 32 {
+		groups = append(groups, fmt.Sprintf("team-%d", g))
+	}
+	_, err := i.mayImpersonate(ctx, Identity{User: "bridge"}, "alice", groups)
+	require.ErrorIs(t, err, context.Canceled)
+	require.EqualValues(t, 1, n.Load())
+	ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.EqualValues(t, 1, n.Load(), "the review the caller left still kept its answer")
 }
 
 // reviews counts the tokens it is asked to review, and refuses each.

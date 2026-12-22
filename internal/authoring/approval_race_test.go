@@ -401,7 +401,7 @@ func (noSchedules) LastAction(context.Context, string) (time.Time, error)       
 
 func reconcileTrigger(t *testing.T, admin client.Client, key client.ObjectKey) {
 	t.Helper()
-	rec := &controller.WorkflowTriggerReconciler{Client: admin, Schedules: noSchedules{}}
+	rec := &controller.WorkflowTriggerReconciler{Client: admin, APIReader: admin, Schedules: noSchedules{}}
 	_, err := rec.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
 	require.NoError(t, err)
 }

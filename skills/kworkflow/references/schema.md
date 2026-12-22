@@ -104,6 +104,13 @@ with `at` sources also has a `Fired` condition. It is `True` once each has fired
 Moving an `at` later sets `Fired` back to `Waiting` until the new time. Reordering or
 deleting sources doesn't change it for the others. After an edit whose schedules the
 controller couldn't read from Temporal, `Fired` is `Unknown` with reason `NotChecked`.
+While the controller can't read the trigger's Workflow, `Compiled` is `Unknown`. Its reason
+is `WorkflowReadRefused` when the API server refuses the read, as for a denied `get`, and
+`WorkflowReadFailed` for an error that can pass, such as a server error or a timeout. Its
+message is the first error with that reason since the trigger last changed. The schedules
+keep their last definition, and `suspend: true` still pauses them. Other edits, such as
+setting `suspend` back to `false`, wait for a read that succeeds, and until then `Scheduled`
+is `Unknown` with reason `NotApplied`.
 `SeparationOfDutiesUnenforced` is `True`, with reason `InitiatorUnmapped`, when the
 Workflow has a policy with `separationOfDuties: excludeInitiator` and one of the trigger's
 sources gives runs an initiator the inbox can't map. Its message names the policies and the

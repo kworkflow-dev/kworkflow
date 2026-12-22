@@ -999,6 +999,22 @@ response, because the signature no longer verifies. Upgrade the workers before a
 answers. `TestRespond` shows that the signature doesn't verify once `via` is cleared, as an
 older worker reads it.
 
+**The controller's Lease.** A release's controllers elect a leader through the Lease
+`<release>-controller`, and only the leader reconciles. In an upgrade between releases that
+both elect, the new controller waits until the old one stops and releases the Lease
+(`TestOneControllerReconcilesAtATime`). The first upgrade to a release that elects has no such
+wait, because the old controller takes no Lease. Both controllers reconcile until the old pod
+exits, as old and new controllers did in every rollout before. While they overlap, they can
+leave a deleted trigger's schedule in Temporal, delete or pause a live one, or roll a schedule
+back to an older definition when the old controller's update lands after the new one's. If
+the new controller can't read a Workflow while the old one can, the two rewrite the
+trigger's `Compiled` condition at most once a minute
+(`TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan`). The chart's
+`maxSurge: 0` creates the new pod only once the old one is terminating. No test shows that this
+order removes the overlap. To remove it, scale `<release>-controller` to 0 replicas
+and wait for its pod to exit before you upgrade. Schedules keep firing while no controller
+runs.
+
 **Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
 kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
 install:
@@ -2174,6 +2190,8 @@ generates the table from the code. After you change a flag, run
 | `--kagent-token-file` | `KAGENT_TOKEN_FILE` |  | worker | File holding the kagent bearer token. With a token, the worker reads each agent from the Kubernetes API before it calls it |
 | `--kagent-url` | `KAGENT_URL` | `http://kagent-controller.kagent.svc:8083` | worker | kagent gateway URL |
 | `--kagent-user-id` | `KAGENT_USER_ID` |  | worker | X-User-Id to send. Only insecure-mode kagent trusts it; development only |
+| `--leader-election-id` | `LEADER_ELECTION_ID` | `kworkflow-controller` | controller | Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own |
+| `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops | Listen address |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |

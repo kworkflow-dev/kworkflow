@@ -8,7 +8,7 @@ tests:
   - it: renders the controller by default
     asserts:
       - hasDocuments:
-          count: 4
+          count: 6
       - equal:
           path: spec.template.spec.serviceAccountName
           value: kw-controller
@@ -21,6 +21,36 @@ tests:
         documentSelector:
           path: kind
           value: ClusterRoleBinding
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEADER_ELECTION_ID, value: kw-controller}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: rules[0]
+          value: {apiGroups: [kworkflow.dev], resources: [workflows, workflowtriggers, eventsources], verbs: [get, list, watch]}
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: rules[0]
+          value: {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [kw-controller], verbs: [get, update]}
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: rules[1]
+          value: {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create]}
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: subjects[0]
+          value: {kind: ServiceAccount, name: kw-controller, namespace: kworkflow}
+        documentSelector:
+          path: kind
+          value: RoleBinding
 
   - it: renders nothing when disabled
     set:

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	temporalclient "go.temporal.io/sdk/client"
@@ -34,16 +36,24 @@ const finalizer = "kworkflow.dev/schedules"
 // Temporal Schedules equal to the spec.
 type WorkflowTriggerReconciler struct {
 	client.Client
+	// APIReader reads the Workflow from the API server, not the cache, so a reconcile never
+	// applies an older definition than the one before it
+	// (TestAStaleWorkflowReadNeverRollsBackTheDefinition).
+	APIReader         client.Reader
 	Schedules         Schedules
 	SessionIdleBudget time.Duration
 	// MappedSystems are the systems the inbox knows people's accounts in.
 	MappedSystems []string
+	// readFailures holds, for each trigger, when Reconcile last changed its Compiled
+	// condition to report a failed Workflow read.
+	readFailures sync.Map
 }
 
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
 func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var t v1alpha1.WorkflowTrigger
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
+		r.readFailures.Delete(req.NamespacedName)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	deleting := !t.DeletionTimestamp.IsZero()
@@ -52,6 +62,11 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, ignoreStale(r.Update(ctx, &t))
 	}
 	if !owns && controllerutil.ContainsFinalizer(&t, finalizer) {
+		// A stale read conflicts here, before it deletes a schedule that a newer spec put
+		// back (TestAStaleReadNeverDeletesALiveSchedule).
+		if err := r.Status().Update(ctx, &t); err != nil {
+			return ctrl.Result{}, ignoreStale(err)
+		}
 		if err := forEachExisting(ctx, t.Status.Schedules, r.Schedules.Delete); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -64,10 +79,59 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	trig, err := compiler.CompileTrigger(&t)
 	var def *ir.Definition
+	var readErr error
 	if err == nil {
-		def, err = compiler.CompileRef(ctx, r, &t, r.SessionIdleBudget)
+		var wf v1alpha1.Workflow
+		name := t.Spec.WorkflowRef.Name
+		err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: name}, &wf)
+		switch {
+		case workflowGone(err, name):
+			err = fmt.Errorf("workflow %q: %w", name, err)
+		case err != nil:
+			readErr = err
+			err = fmt.Errorf("can't read workflow %q: %w", name, err)
+		default:
+			def, err = compiler.CompileApproved(&t, &wf, r.SessionIdleBudget)
+		}
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, condition("Compiled", t.Generation, err, "CompileFailed", "compiled"))
+	compiled := condition("Compiled", t.Generation, err, "CompileFailed", "compiled")
+	if readErr == nil {
+		r.readFailures.Delete(req.NamespacedName)
+	} else {
+		compiled.Status, compiled.Reason = metav1.ConditionUnknown, readFailureReason(readErr)
+		// Each status write is an event that reconciles at once, past the retry backoff.
+		// Keeping the first message of a reason stops errors that differ each time from
+		// looping (TestAWorkflowReadStormWritesStatusOnce). A controller that turned a result
+		// to Unknown in the last minute leaves the result another controller wrote since, so
+		// the two don't loop (TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan).
+		old := meta.FindStatusCondition(t.Status.Conditions, "Compiled")
+		current := old != nil && old.ObservedGeneration == t.Generation
+		last, ok := r.readFailures.Load(req.NamespacedName)
+		switch {
+		case current && old.Reason == compiled.Reason:
+			compiled.Message = old.Message
+		case current && old.Status != metav1.ConditionUnknown && ok && time.Since(last.(time.Time)) < time.Minute:
+			compiled = *old
+		default:
+			r.readFailures.Store(req.NamespacedName, time.Now())
+		}
+		if s := meta.FindStatusCondition(t.Status.Conditions, "Scheduled"); s != nil && s.ObservedGeneration != t.Generation {
+			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
+		}
+	}
+	meta.SetStatusCondition(&t.Status.Conditions, compiled)
+	if readErr != nil {
+		// A failed read says nothing about the Workflow. The schedules stay as they are
+		// unless the trigger is suspended, and the error comes back for a retry
+		// (TestAFailedLiveWorkflowReadIsRetriedNotPaused, TestASuspendedTriggerPausesWhileTheWorkflowReadFails).
+		// A stale read conflicts at the status write, before the pause
+		// (TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses).
+		err := r.Status().Update(ctx, &t)
+		if err == nil && t.Spec.Suspend {
+			err = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		}
+		return ctrl.Result{}, errors.Join(readErr, ignoreStale(err))
+	}
 	r.checkSeparationOfDuties(ctx, &t)
 	var temporalErr error
 	var recheck time.Duration
@@ -86,13 +150,38 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		meta.RemoveStatusCondition(&t.Status.Conditions, "Fired")
 		t.Status.Schedules = nil
 	}
-	// temporalErr is a conflict when recordBeforeCreating wrote from a stale read, and
-	// this Update repeats it. controller-runtime ignores RequeueAfter when there is an
-	// error, and warns about it.
+	// temporalErr is a conflict when the status write before a Temporal call came from a
+	// stale read, and this Update repeats it. controller-runtime ignores RequeueAfter when
+	// there is an error, and warns about it.
 	if err = errors.Join(ignoreStale(r.Status().Update(ctx, &t)), ignoreStale(temporalErr)); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: recheck}, nil
+}
+
+// workflowGone says whether err is the API server's NotFound for the Workflow name. A 404
+// that names no object, or that client-go built from a body that isn't a Status, such as
+// the API server's plain-text answer for a resource it doesn't serve, isn't
+// (TestANotFoundThatNamesNoWorkflowIsRetriedNotPaused).
+func workflowGone(err error, name string) bool {
+	var status apierrors.APIStatus
+	if !apierrors.IsNotFound(err) || !errors.As(err, &status) {
+		return false
+	}
+	d := status.Status().Details
+	return d != nil && d.Group == v1alpha1.GroupVersion.Group && d.Kind == "workflows" && d.Name == name && len(d.Causes) == 0
+}
+
+// readFailureReason tells a read the API server refused, which lasts until someone acts,
+// from one that can pass on its own, such as a server error or a timeout.
+func readFailureReason(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		if code := status.Status().Code; code >= 400 && code < 500 && code != http.StatusTooManyRequests {
+			return "WorkflowReadRefused"
+		}
+	}
+	return "WorkflowReadFailed"
 }
 
 // reportFired sets the Fired condition from the trigger's one-shot schedules: True once
@@ -154,7 +243,10 @@ func (r *WorkflowTriggerReconciler) syncSchedules(ctx context.Context, t *v1alph
 		temporalErr = r.applySchedules(ctx, t, want)
 		err = temporalErr
 	} else {
-		temporalErr = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		// The same check before a pause (TestAStaleReadNeverPausesALiveSchedule).
+		if temporalErr = r.Status().Update(ctx, t); temporalErr == nil {
+			temporalErr = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		}
 		err = fmt.Errorf("%d schedules paused: %w", len(t.Status.Schedules), errors.Join(err, temporalErr))
 	}
 	return condition("Scheduled", t.Generation, err, "ScheduleFailed", fmt.Sprintf("%d schedules", len(want))), temporalErr
@@ -188,18 +280,16 @@ func (r *WorkflowTriggerReconciler) applySchedules(ctx context.Context, t *v1alp
 	return nil
 }
 
-// recordBeforeCreating saves to status any ID it doesn't list yet, before the create. If the
-// status write after the create is lost, status still lists the schedule
-// (TestAStaleReadNeverDropsAScheduleID).
+// recordBeforeCreating saves the wanted IDs to status before any Temporal call. The API
+// server refuses the write from a stale read, so a reconcile from an old read, such as a new
+// leader's lagging cache, never creates a schedule
+// (TestAStaleReadNeverRecreatesTheScheduleOfADeletedTrigger). If the status write after
+// the create is lost, status still lists the schedule (TestAStaleReadNeverDropsAScheduleID).
 func (r *WorkflowTriggerReconciler) recordBeforeCreating(ctx context.Context, t *v1alpha1.WorkflowTrigger, ids []string) error {
-	recorded := len(t.Status.Schedules)
 	for _, id := range ids {
 		if !slices.Contains(t.Status.Schedules, id) {
 			t.Status.Schedules = append(t.Status.Schedules, id)
 		}
-	}
-	if len(t.Status.Schedules) == recorded {
-		return nil
 	}
 	return r.Status().Update(ctx, t)
 }
@@ -217,7 +307,7 @@ func forEachExisting(ctx context.Context, ids []string, op func(context.Context,
 // policy that excludes the initiator and a source's runs carry an initiator the inbox
 // can't map, so their tasks under that policy fail, and removes it otherwise. A failed
 // read leaves the condition as it was, so the warning never holds back compiling or
-// scheduling (TestAFailedWorkflowReadStillPausesTheSchedules).
+// scheduling (TestAFailedSeparationCheckNeverHoldsBackScheduling).
 func (r *WorkflowTriggerReconciler) checkSeparationOfDuties(ctx context.Context, t *v1alpha1.WorkflowTrigger) {
 	var wf v1alpha1.Workflow
 	err := r.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &wf)

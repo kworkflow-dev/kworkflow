@@ -909,13 +909,18 @@ time, so Renovate can't tell which is newer.
 
 ## Compile in CI
 
-`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. For each
+`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It checks
+how the file splits into objects and each `kworkflow.dev` object. When either makes
+`kubectl create -f` refuse the file or create only part of it, compile fails. compile also
+refuses a few rare forms that `kubectl` accepts, and the list below names each one. For each
 `kworkflow.dev` object it runs the steps the API server runs on a create, and the
 controller's compiler:
 
 1. It splits the file into objects as `kubectl` does. A duplicate key keeps its last
-   value, because `kubectl` and Flux parse the YAML and send the API server JSON. An
-   object with an `items` list is a `List`, whatever its `kind`.
+   value, because `kubectl` and Flux parse the YAML and send the API server JSON. A
+   `v1` `List`, or a `WorkflowList`, `WorkflowTriggerList` or `EventSourceList`, holds
+   objects. An item of a typed list with no `kind` and no `apiVersion` takes them from the
+   list, as `kubectl` fills them in.
 2. It refuses an unknown field. Helm by default only warns about one.
 3. It drops each null the CRD schema doesn't allow, such as `timeout:` with an empty value,
    and applies the CRD defaults.
@@ -930,10 +935,13 @@ controller's compiler:
    under the limit can still fail.
 
 `TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
-server. It checks that compile accepts exactly what the server stores and the controller
-compiles. The cases include mutations of each example, and files that `kubectl create`
-reads, such as ones with duplicate keys or a `List`. The command reports at
-most 20 schema errors for an object. It cuts each object's error at 8 KiB, and an object's
+server. For an object posted alone, it checks that compile accepts exactly what the server
+stores and the controller compiles. The cases include mutations of each example. It also
+runs `kubectl create` on each file in `cmd/kworkflow/testdata/kubectl`, such as ones with
+duplicate keys or a `List`. When `kubectl` refuses a file, or creates fewer objects than
+compile prints, compile must fail. When both accept it, the digests must match. compile
+may refuse a file that `kubectl` creates only when the test's `compileRefuses` names it.
+The command reports at most 20 schema errors for an object. It cuts each object's error at 8 KiB, and an object's
 ID or apiVersion at 512 bytes. Each cut ends with the number of bytes it left out. It
 prints one line for each object, and escapes each character that isn't printable, such as
 a newline or a terminal escape, as Go does in a string:
@@ -950,14 +958,40 @@ It exits with status 1 when any object fails, and when the input holds no `kwork
 object, so a pipeline that renders nothing doesn't pass.
 
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
-group prints `skip`, and an empty document is ignored, so you can pipe in the output of
-`helm template`. A document that is a YAML sequence or a scalar fails, and so does a
-`List` inside a `List`. So does an object with no
-`kind` or `apiVersion`, an `apiVersion` that doesn't parse, or the group `kworkflow.dev`
-spelled in another case, because `kubectl` refuses the whole file. compile stops at the
-first document that isn't YAML or JSON, as `kubectl` does. `-n` sets the
-namespace of each object that names none, as `kubectl` and `helm` do, and defaults to
-`default`. Logs go to standard error. To compile
+group, or in the core group with a kind kworkflow doesn't define, prints `skip`, and an
+empty document is ignored, so you can pipe in the output of `helm template`. compile
+doesn't check a skipped object. `kubectl` can still refuse it, for example a kind whose
+CRD the cluster lacks, or an invalid ConfigMap. compile stops at the first document that
+isn't YAML or JSON, as `kubectl` does. Each of these fails:
+
+- A document that is a YAML sequence or a scalar.
+- An object with no `kind` or `apiVersion`, or an `apiVersion` that doesn't parse.
+- A group that isn't a DNS subdomain, such as `KWorkflow.dev` or ` kworkflow.dev` with a
+  leading space, or a version that isn't a DNS label.
+- A `Workflow`, `WorkflowTrigger` or `EventSource` in the core group, such as
+  `apiVersion: v1`.
+- An object with an `items` field in the core group or `kworkflow.dev`, other than the
+  lists above. `kubectl` reads it as a list of that kind, and either can't map the kind or
+  creates none of its items.
+- A list whose `items` isn't a list, or that holds a null item or another list. So does a
+  list with a field other than `apiVersion`, `kind`, `items` and `metadata`, or with
+  `metadata` that isn't a valid `ListMeta`.
+- An object that names a namespace other than the one `-n` names, as `kubectl create -n`
+  refuses it.
+
+compile refuses these forms, which `kubectl` creates:
+
+- A `List` in `kworkflow.dev/v1alpha1`, or a typed list of another kind, such as a
+  `ConfigMapList`.
+- A `Workflow` or other `kworkflow.dev` object with a list in `items`, which `kubectl`
+  reads as a list of that kind.
+- A `v1` `List` with a field `kubectl` ignores, or with `metadata` that isn't a valid
+  `ListMeta`, such as a `name`.
+
+`-n` sets the namespace of each object that names none, as `kubectl` and `helm` do. Without
+`-n` it is `default`. With `-n`, an object that names another namespace fails, though
+`helm` and Flux would create it there. Leave `-n` out for such a file. Logs go to standard
+error. To compile
 with the cluster's compiler, run the image of the release the cluster runs:
 
 ```shell
@@ -2159,7 +2193,7 @@ generates the table from the code. After you change a flag, run
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored schedule. Over 24h refuses every schedule |
-| `--n` | `COMPILE_NAMESPACE` | `default` | compile | Namespace of each object that names none, as kubectl and helm fill it in. The digest depends on it |
+| `--n` | `COMPILE_NAMESPACE` |  | compile | Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |

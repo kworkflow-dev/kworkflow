@@ -126,10 +126,10 @@ metadata:
 			wantErr: true,
 		},
 		{
-			name:    "an apiVersion that doesn't parse, or names the group in the wrong case",
+			name:    "an apiVersion that doesn't parse, or isn't a valid group and version",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "kworkflow.dev/v1alpha1", "kworkflow.dev/v1alpha1/x", 1) + "---\n" + strings.Replace(hello, "kworkflow.dev", "KWorkflow.dev", 1) + "---\n" + strings.Replace(hello, "kworkflow.dev", "example.com", 1),
-			want:    []string{`fail - document 1: unexpected GroupVersion string: kworkflow.dev/v1alpha1/x$`, `fail - document 2: the group is kworkflow.dev, not KWorkflow.dev$`, `skip example.com/v1alpha1 workflow/team-a/hello$`},
+			want:    []string{`fail - document 1: unexpected GroupVersion string: kworkflow.dev/v1alpha1/x$`, `fail - document 2: the group "KWorkflow.dev" is not a DNS subdomain$`, `skip example.com/v1alpha1 workflow/team-a/hello$`},
 			wantErr: true,
 		},
 		{
@@ -320,8 +320,8 @@ func TestCompileFillsTheNamespace(t *testing.T) {
 	if inline != filled {
 		t.Errorf("-n team-a printed %q, the namespace in the file %q", filled, inline)
 	}
-	if other := digest(hello, "-n", "team-b"); other != inline {
-		t.Errorf("-n changed the namespace the file names: %q, want %q", other, inline)
+	if out, err := runCompile(t, hello, "-n", "team-b", "-f", "-"); err == nil {
+		t.Errorf("-n team-b passed an object in team-a, which kubectl create -n team-b refuses: %q", out)
 	}
 }
 

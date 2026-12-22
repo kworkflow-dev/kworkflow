@@ -8,16 +8,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/util/validation"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -44,7 +48,7 @@ func (l *fileList) Set(s string) error {
 
 func (f *compileFlags) register(fs *flag.FlagSet) {
 	fs.Var(&f.files, "f", "YAML file to compile, or - for standard input. Repeat it for more files")
-	fs.StringVar(&f.namespace, "n", "default", "Namespace of each object that names none, as kubectl and helm fill it in. The digest depends on it")
+	fs.StringVar(&f.namespace, "n", "", "Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it")
 	idleBudgetFlag(fs, &f.idleBudget)
 }
 
@@ -107,13 +111,17 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 	}
 }
 
+var kworkflowKinds = []string{"Workflow", "WorkflowTrigger", "EventSource"}
+
 // compileValue checks one document, or one item of a List, and prints one line for each
-// object in it.
+// object in it. It refuses an object or list whose handling by kubectl it doesn't model.
+// TestCompileAgreesWithTheAPIServer checks that it passes no file in testdata/kubectl that
+// kubectl refuses, and lists the files kubectl creates and it refuses.
 func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, failed int) {
 	o, ok := v.(map[string]any)
 	if !ok {
 		// helm template prints an empty document for a template that renders nothing.
-		if v == nil {
+		if v == nil && !inList {
 			return 0, 0
 		}
 		f.print(fmt.Sprintf("fail %s: a %T is not an object", where, v))
@@ -121,38 +129,38 @@ func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, fai
 	}
 	u := &unstructured.Unstructured{Object: o}
 	gv, err := schema.ParseGroupVersion(u.GetAPIVersion())
+	_, hasItems := o["items"]
 	switch {
 	case u.GetKind() == "":
 		err = errors.New("the object has no kind")
 	case u.GetAPIVersion() == "":
 		err = errors.New("the object has no apiVersion")
-	case err == nil && gv.Group != v1alpha1.GroupVersion.Group && strings.EqualFold(gv.Group, v1alpha1.GroupVersion.Group):
-		err = fmt.Errorf("the group is %s, not %s", v1alpha1.GroupVersion.Group, gv.Group)
+	case err != nil:
+	case gv.Group != "" && len(validation.IsDNS1123Subdomain(gv.Group)) > 0:
+		err = fmt.Errorf("the group %q is not a DNS subdomain", gv.Group)
+	case len(validation.IsDNS1123Label(gv.Version)) > 0:
+		err = fmt.Errorf("the version %q is not a DNS label", gv.Version)
+	case gv.Group == "" && slices.ContainsFunc(kworkflowKinds, func(k string) bool { return strings.EqualFold(k, u.GetKind()) }):
+		err = fmt.Errorf("%s is in the group %s, not the core group", u.GetKind(), v1alpha1.GroupVersion.Group)
+	case hasItems && inList:
+		err = errors.New("a List inside a List")
+	case hasItems && isList(gv, u.GetKind()):
+		return f.compileList(where, u)
+	case hasItems && (gv.Group == "" || gv.Group == v1alpha1.GroupVersion.Group):
+		err = fmt.Errorf("kubectl reads an object with items as a List, and %s %s is not one", gv, u.GetKind())
+	case u.GetNamespace() != "" && f.namespace != "" && u.GetNamespace() != f.namespace:
+		err = fmt.Errorf("the object's namespace %s is not %s, the namespace -n names", u.GetNamespace(), f.namespace)
 	}
 	if err != nil {
 		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
 		return 0, 1
-	}
-	// kubectl reads any object with a list of items as a List, whatever its kind, as the
-	// items-with-object case of TestCompileAgreesWithTheAPIServer shows.
-	if items, ok := o["items"].([]any); ok {
-		if inList {
-			f.print("fail " + where + ": a List inside a List")
-			return 0, 1
-		}
-		for _, item := range items {
-			s, n := f.compileValue(where, item, true)
-			seen += s
-			failed += n
-		}
-		return seen, failed
 	}
 	if gv.Group != v1alpha1.GroupVersion.Group {
 		f.print("skip " + truncate(u.GetAPIVersion(), 512) + " " + objectID(u))
 		return 0, 0
 	}
 	if u.GetNamespace() == "" {
-		u.SetNamespace(f.namespace)
+		u.SetNamespace(cmp.Or(f.namespace, "default"))
 	}
 	id := objectID(u)
 	digest, err := f.compile(u)
@@ -162,6 +170,55 @@ func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, fai
 	}
 	f.print("ok " + id + digest)
 	return 1, 0
+}
+
+// isList reports whether compile reads an object of this kind as a List: a v1 List, or a
+// WorkflowList, WorkflowTriggerList or EventSourceList.
+func isList(gv schema.GroupVersion, kind string) bool {
+	if gv == v1alpha1.GroupVersion {
+		item, ok := strings.CutSuffix(kind, "List")
+		return ok && slices.Contains(kworkflowKinds, item)
+	}
+	return gv == schema.GroupVersion{Version: "v1"} && kind == "List"
+}
+
+// compileList checks a List and each of its items. An item with no kind and no apiVersion
+// takes them from a typed List, as kubectl's decoder fills them in.
+func (f *compileFlags) compileList(where string, list *unstructured.Unstructured) (seen, failed int) {
+	var err error
+	items, ok := list.Object["items"].([]any)
+	if !ok {
+		err = fmt.Errorf("the items of a List are a %T, not a list", list.Object["items"])
+	}
+	for _, key := range slices.Sorted(maps.Keys(list.Object)) {
+		switch value := list.Object[key]; key {
+		case "apiVersion", "kind", "items":
+		case "metadata":
+			meta, isMap := value.(map[string]any)
+			if !isMap || runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(meta, &metav1.ListMeta{}, true) != nil {
+				err = errors.New("the metadata of a List is not a valid ListMeta")
+			}
+		default:
+			err = fmt.Errorf("a List has no field %q", key)
+		}
+	}
+	if err != nil {
+		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
+		return 0, 1
+	}
+	for _, item := range items {
+		if o, ok := item.(map[string]any); ok {
+			u := &unstructured.Unstructured{Object: o}
+			if u.GetKind() == "" && u.GetAPIVersion() == "" {
+				u.SetKind(strings.TrimSuffix(list.GetKind(), "List"))
+				u.SetAPIVersion(list.GetAPIVersion())
+			}
+		}
+		s, n := f.compileValue(where, item, true)
+		seen += s
+		failed += n
+	}
+	return seen, failed
 }
 
 // print writes line with each byte that is not a printable character escaped, so each

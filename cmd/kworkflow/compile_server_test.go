@@ -159,14 +159,15 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 	}
 }
 
-// requestSizeCases writes Workflows whose create request from kubectl -n namespace is
-// exactly the API server's limit of 3 MiB, and one byte over it. The padding is in a field
-// the API server drops: status in YAML with a character that JSON escapes, and
-// managedFields in JSON.
+// requestSizeCases writes Workflows that are exactly the API server's limit of 3 MiB as JSON
+// with the namespace kubectl -n fills in, and one byte over it, each followed by a Workflow
+// with the same name. The padding is in a field the API server drops: status in YAML with
+// a character that JSON escapes, and managedFields in JSON. Or it is in a resourceVersion,
+// which kubectl clears before it sends the object.
 func requestSizeCases(t *testing.T, namespace string) []string {
 	var files []string
 	for _, over := range []int{0, 1} {
-		for _, field := range []string{"status", "managedFields"} {
+		for _, field := range []string{"status", "managedFields", "resourceVersion"} {
 			name := fmt.Sprintf("%s-%d", strings.ToLower(field), over)
 			meta := map[string]any{"name": name, "namespace": namespace}
 			o := map[string]any{
@@ -174,8 +175,12 @@ func requestSizeCases(t *testing.T, namespace string) []string {
 				"spec": map[string]any{"steps": []any{map[string]any{"name": "greet", "agent": map[string]any{"agentRef": map[string]any{"name": "greeter"}, "message": "hi"}}}},
 			}
 			pad := func(n int) {
-				if field == "status" {
+				switch field {
+				case "status":
 					o["status"] = map[string]any{"latestRevision": strings.Repeat("<", n/6) + strings.Repeat("x", n%6)}
+					return
+				case "resourceVersion":
+					meta["resourceVersion"] = strings.Repeat("1", n)
 					return
 				}
 				meta["managedFields"] = []any{map[string]any{
@@ -183,7 +188,8 @@ func requestSizeCases(t *testing.T, namespace string) []string {
 					"fieldsV1": map[string]any{"f:metadata": map[string]any{"f:labels": map[string]any{"f:" + strings.Repeat("x", n): map[string]any{}}}},
 				}}
 			}
-			// kubectl sends the object as JSON, with the namespace it fills in and a newline.
+			// body counts the JSON kubectl sends, with the namespace it fills in and a newline,
+			// plus any resourceVersion, which kubectl clears first.
 			body := func() int {
 				b, err := json.Marshal(o)
 				if err != nil {
@@ -195,7 +201,7 @@ func requestSizeCases(t *testing.T, namespace string) []string {
 			want := 3<<20 + over
 			pad(want - body())
 			if got := body(); got != want {
-				t.Fatalf("%s: the request is %d bytes, want %d", name, got, want)
+				t.Fatalf("%s: the object is %d bytes, want %d", name, got, want)
 			}
 			delete(meta, "namespace")
 			var raw []byte
@@ -208,8 +214,19 @@ func requestSizeCases(t *testing.T, namespace string) []string {
 			if err != nil {
 				t.Fatal(err)
 			}
+			delete(o, "status")
+			delete(meta, "managedFields")
+			delete(meta, "resourceVersion")
+			dup, err := json.Marshal(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			separator := "\n"
+			if field == "status" {
+				separator = "---\n"
+			}
 			file := filepath.Join(t.TempDir(), name+".yaml")
-			if err := os.WriteFile(file, raw, 0o600); err != nil {
+			if err := os.WriteFile(file, slices.Concat(raw, []byte(separator), dup), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			files = append(files, file)
@@ -272,6 +289,10 @@ func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), n
 		for i := 0; ; i++ {
 			var doc runtime.RawExtension
 			if err := decoder.Decode(&doc); err != nil {
+				// compile prints a fail line for the document it can't parse.
+				if !errors.Is(err, io.EOF) {
+					line++
+				}
 				break
 			}
 			var v any

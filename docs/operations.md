@@ -940,11 +940,15 @@ controller's compiler:
    `managedFields` too, and `kubectl apply` adds its own annotation, so an object a little
    under the limit can still fail. It also refuses an object that `kubectl` would send as
    more than 3 MiB, the most the API server reads of a request. That counts `status` and
-   `managedFields`, which step 4 drops, and `kubectl` sends JSON even for a YAML file.
+   `managedFields`, which step 4 drops, and `kubectl` sends JSON even for a YAML file. It
+   doesn't count a `resourceVersion`. `kubectl create` clears it before it sends the
+   object, and so does compile.
 8. It refuses a second object with the group, kind, namespace and name of one the API
    server stores before it, in the same file or another `-f` file, because the API server
    refuses to create it again. The first object counts even when compile fails it, such
-   as one the controller can't compile or an item of a List.
+   as one the controller can't compile or an item of a List. An item with no `kind` and no
+   `apiVersion` counts as its List's kind without `List`, in the List's `apiVersion`, as
+   `kubectl` reads it.
 
 `TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
 server. For an object posted alone, it checks that compile passes exactly what the server
@@ -956,9 +960,10 @@ that `kubectl` sends as exactly 3 MiB, and as one byte more. Each `kworkflow.dev
 the file. Then the test creates each document alone, in order, and each `ok` line must
 name an object `kubectl` creates from that line's document, with the printed digest.
 
-The command reports at most 20 schema errors for an object. It cuts each object's error at
-8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with the number of
-bytes it left out. It prints one line for each object on standard output, and escapes each
+The command reports at most 20 schema errors for an object, and doesn't look for the rest,
+so an object with an error in each of thousands of list items stays fast. It cuts each
+object's error at 8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with
+the number of bytes it left out. It prints one line for each object on standard output, and escapes each
 character that isn't printable, such as a newline or a terminal escape, as Go does in a
 string. Logs go to standard error.
 
@@ -1030,8 +1035,9 @@ An `ok` doesn't cover these:
   `Compiled` to `False` and publishes no revision.
 - An object that already exists in the cluster. `kubectl create` refuses it, and
   `kubectl apply` updates it.
-- A `resourceVersion`. compile passes it, though the API server refuses it on a create and
-  compares it with the stored one on an update.
+- A `resourceVersion` that another client sends. compile drops it, as `kubectl create`
+  does. The API server refuses one on a create, and `kubectl apply` sends it on an update,
+  where the API server compares it with the stored one.
 - An object near etcd's size limit, as step 7 says.
 
 ## Give an agent a skill

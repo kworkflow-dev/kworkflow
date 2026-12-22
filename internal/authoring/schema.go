@@ -3,6 +3,8 @@ package authoring
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -31,7 +33,9 @@ import (
 // anything else in the directory.
 type crdSchema struct {
 	gvk        schema.GroupVersionKind
+	props      *apiextensions.JSONSchemaProps
 	schema     apiservervalidation.SchemaValidator
+	items      map[*apiextensions.JSONSchemaProps]apiservervalidation.SchemaValidator
 	structural *structuralschema.Structural
 	rules      *cel.Validator
 }
@@ -135,7 +139,7 @@ const maxErrors = 20
 func refusal(errs field.ErrorList) error {
 	switch {
 	case len(errs) > maxErrors:
-		return fmt.Errorf("the API server would refuse it: %w, and %d more", errs[:maxErrors].ToAggregate(), len(errs)-maxErrors)
+		return fmt.Errorf("the API server would refuse it: %w, and more", errs[:maxErrors].ToAggregate())
 	case len(errs) > 0:
 		return fmt.Errorf("the API server would refuse it: %w", errs.ToAggregate())
 	}
@@ -159,12 +163,84 @@ func mustSchema(file string) crdSchema {
 	if err != nil {
 		panic(err)
 	}
+	items := map[*apiextensions.JSONSchemaProps]apiservervalidation.SchemaValidator{}
+	itemValidators(&props, items)
 	structural, err := structuralschema.NewStructural(&props)
 	if err != nil {
 		panic(err)
 	}
 	gvk := schema.GroupVersionKind{Group: crd.Spec.Group, Version: crd.Spec.Versions[0].Name, Kind: crd.Spec.Names.Kind}
-	return crdSchema{gvk: gvk, schema: validator, structural: structural, rules: cel.NewValidator(structural, true, celconfig.PerCallLimit)}
+	return crdSchema{gvk: gvk, props: &props, schema: validator, items: items, structural: structural, rules: cel.NewValidator(structural, true, celconfig.PerCallLimit)}
+}
+
+// itemValidators builds a validator for the schema of each list's items and each map's
+// values under p.
+func itemValidators(p *apiextensions.JSONSchemaProps, out map[*apiextensions.JSONSchemaProps]apiservervalidation.SchemaValidator) {
+	for _, sub := range p.Properties {
+		itemValidators(&sub, out)
+	}
+	for _, item := range []*apiextensions.JSONSchemaProps{itemSchema(p), valueSchema(p)} {
+		if item == nil {
+			continue
+		}
+		v, _, err := apiservervalidation.NewSchemaValidator(item)
+		if err != nil {
+			panic(err)
+		}
+		out[item] = v
+		itemValidators(item, out)
+	}
+}
+
+func itemSchema(p *apiextensions.JSONSchemaProps) *apiextensions.JSONSchemaProps {
+	if p.Items == nil {
+		return nil
+	}
+	return p.Items.Schema
+}
+
+func valueSchema(p *apiextensions.JSONSchemaProps) *apiextensions.JSONSchemaProps {
+	if p.AdditionalProperties == nil {
+		return nil
+	}
+	return p.AdditionalProperties.Schema
+}
+
+// itemErrors validates each list item and map value in v on its own, deepest first, and
+// stops after maxErrors. The schema validator's cost grows with the square of the errors it
+// holds at once, so validateMap runs it on the whole object only when the items are valid.
+// TestAdmitIsLinear times it.
+func (s crdSchema) itemErrors(path *field.Path, v any, p *apiextensions.JSONSchemaProps, errs field.ErrorList) field.ErrorList {
+	check := func(path *field.Path, v any, item *apiextensions.JSONSchemaProps) {
+		n := len(errs)
+		errs = s.itemErrors(path, v, item, errs)
+		if len(errs) == n {
+			errs = append(errs, apiservervalidation.ValidateCustomResource(path, v, s.items[item])...)
+		}
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if sub, ok := p.Properties[k]; ok {
+				errs = s.itemErrors(path.Child(k), v[k], &sub, errs)
+			} else if item := valueSchema(p); item != nil {
+				check(path.Key(k), v[k], item)
+			}
+			if len(errs) > maxErrors {
+				break
+			}
+		}
+	case []any:
+		if item := itemSchema(p); item != nil {
+			for i, x := range v {
+				check(path.Index(i), x, item)
+				if len(errs) > maxErrors {
+					break
+				}
+			}
+		}
+	}
+	return errs
 }
 
 // validate checks a Workflow or WorkflowTrigger as the API server checks a create.
@@ -190,6 +266,9 @@ func (s crdSchema) validate(obj runtime.Object) error {
 // any, because the object is refused either way.
 func (s crdSchema) validateMap(u *unstructured.Unstructured) field.ErrorList {
 	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
+	if items := s.itemErrors(nil, u.Object, s.props, nil); len(items) > 0 {
+		return append(errs, items...)
+	}
 	errs = append(errs, apiservervalidation.ValidateCustomResource(nil, u.Object, s.schema)...)
 	errs = append(errs, schemaobjectmeta.Validate(context.Background(), nil, u.Object, s.structural, false)...)
 	errs = append(errs, structurallisttype.ValidateListSetsAndMaps(nil, s.structural, u.Object)...)

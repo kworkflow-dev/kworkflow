@@ -9,9 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const compileWorkflow = `apiVersion: kworkflow.dev/v1alpha1
@@ -239,7 +242,7 @@ metadata:
 			name:    "many schema errors",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "namespace: team-a", "namespace: team-a\n  labels: {"+manyLabels(26)+"}", 1),
-			want:    []string{`fail workflow/team-a/hello: the API server would refuse it: .*, and 6 more$`},
+			want:    []string{`fail workflow/team-a/hello: the API server would refuse it: .*, and more$`},
 			wantErr: true,
 		},
 		{
@@ -292,6 +295,14 @@ func TestCompileBoundsItsErrors(t *testing.T) {
 	// has to refuse these first, in a short message.
 	if out, err := runCompile(t, emptyBranches(5, 1000), "-f", "-"); err == nil || len(out) > 10<<10 {
 		t.Errorf("compile printed %d bytes for 5000 empty branches and returned %v, want an error in at most 10 KiB", len(out), err)
+	}
+	start := time.Now()
+	ints := `{"apiVersion": "kworkflow.dev/v1alpha1", "kind": "Workflow", "metadata": {"name": "hello"}, "spec": {"steps": [` + strings.Repeat("5,", 80000) + `5]}}`
+	if out, err := runCompile(t, ints, "-f", "-"); err == nil || len(out) > 10<<10 {
+		t.Errorf("compile printed %d bytes for 80001 steps that are numbers and returned %v, want an error in at most 10 KiB", len(out), err)
+	}
+	if took, limit := time.Since(start), testutil.Scale(10*time.Second); took > limit {
+		t.Errorf("compile took %v for 80001 steps that are numbers, want at most %v", took, limit)
 	}
 	var badCEL strings.Builder
 	badCEL.WriteString("apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello}\nspec:\n  steps:\n")

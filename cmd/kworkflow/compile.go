@@ -171,10 +171,19 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 // kubectl creates.
 func (f *compileFlags) storeItems(where string, list map[string]any) {
 	items, _ := list["items"].([]any)
+	l := unstructured.Unstructured{Object: list}
 	for _, item := range items {
 		o, ok := item.(map[string]any)
 		if !ok {
 			continue
+		}
+		// kubectl gives an item with neither a kind nor an apiVersion its List's kind without
+		// List and its List's apiVersion: decodeToList in k8s.io/apimachinery v0.37.3
+		// pkg/apis/meta/v1/unstructured/helpers.go:505. The kubectl case
+		// wflist-inferred-dup.yaml checks it.
+		if i := (unstructured.Unstructured{Object: o}); i.GetKind() == "" && i.GetAPIVersion() == "" {
+			i.SetKind(strings.TrimSuffix(l.GetKind(), "List"))
+			i.SetAPIVersion(l.GetAPIVersion())
 		}
 		u, gv, err := f.identify(o)
 		switch {
@@ -272,6 +281,12 @@ const maxRequest = 3 << 20
 // compile runs the API server's create and the controller's compiler on u. stored reports
 // whether the API server stores u, whether or not the controller compiles it.
 func (f *compileFlags) compile(u *unstructured.Unstructured) (digest string, stored bool, err error) {
+	// kubectl create clears a resourceVersion before it sends the object:
+	// Helper.CreateWithOptions in k8s.io/cli-runtime v0.37.0 pkg/resource/helper.go:230.
+	// The resourceVersion cases of requestSizeCases check it.
+	if u.GetResourceVersion() != "" {
+		u.SetResourceVersion("")
+	}
 	// kubectl sends u as JSON with a newline, status and managedFields included. The cases of
 	// requestSizeCases in TestCompileAgreesWithTheAPIServer check the limit.
 	body, err := json.Marshal(u.Object)

@@ -752,6 +752,51 @@ func TestAStaleReadNeverPausesALiveSchedule(t *testing.T) {
 	}
 }
 
+// The trigger read is current, and only the Workflow comes from a lagging cache, as a new
+// leader's can be. It read the Workflow while it didn't compile, so it must not pause the
+// schedule of the fixed one.
+func TestAStaleWorkflowReadNeverPausesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	wf := &v1alpha1.Workflow{}
+	wf.Namespace, wf.Name = "ns", "wf"
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Policy = "nope" })
+	stale := wf.DeepCopy()
+	h.reconcile(t)
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Policy = "p" })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	r := *h.r
+	r.Client = servingStale(h.kube, stale)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused {
+		t.Errorf("the stale Workflow read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
+// Same, for a Workflow edit that compiles: the schedule must keep the newer definition.
+func TestAStaleWorkflowReadNeverRollsBackTheDefinition(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	wf := &v1alpha1.Workflow{}
+	if err := h.kube.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "ns", Name: "wf"}, wf); err != nil {
+		t.Fatal(err)
+	}
+	stale := wf.DeepCopy()
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Title = "T2" })
+	h.reconcile(t)
+	_, want := h.stored(t, tenMinutesID)
+	r := *h.r
+	r.Client = servingStale(h.kube, stale)
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := h.stored(t, tenMinutesID); !reflect.DeepEqual(got, want) {
+		t.Errorf("the stale Workflow read rolled the schedule back to the old definition")
+	}
+}
+
 // TestAStaleReadNeverDropsAScheduleID races a reconcile that read the trigger before an
 // edit removed a source against one that read the edit but not the first one's writes.
 // If both wrote, the second would replace status.schedules with a list missing a

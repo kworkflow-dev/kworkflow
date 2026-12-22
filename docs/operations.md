@@ -976,7 +976,9 @@ fail workflow/kagent/triage: step "assess": message: ...
 ```
 
 It exits with status 1 when any object fails, and when the input holds no `kworkflow.dev`
-object, so a pipeline that renders nothing doesn't pass.
+object, so a pipeline that renders nothing doesn't pass. It also exits with status 1 on
+SIGTERM or SIGINT, even while it waits for standard input. Each `ok` line it printed before
+then is for an object it finished checking.
 
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
 group, or in the core group with a kind kworkflow doesn't define, prints `skip`, and an
@@ -1000,6 +1002,8 @@ fails:
 - An object that names a namespace other than the one `-n` names, as `kubectl create -n`
   refuses it.
 - The same object twice, as step 8 says.
+- An object that compile doesn't finish checking in 10 seconds. The API server gives a
+  create at most 34 seconds.
 
 The output of `kubectl get -o yaml` for more than one object is a `v1` `List`, so it
 fails. Split it into documents first, for example with `yq`:
@@ -1039,6 +1043,13 @@ An `ok` doesn't cover these:
   does. The API server refuses one on a create, and `kubectl apply` sends it on an update,
   where the API server compares it with the stored one.
 - An object near etcd's size limit, as step 7 says.
+- An object that the API server takes more than 34 seconds to check. The API server
+  refuses it with a timeout. compile passes it when it finishes in under 10 seconds on a
+  machine faster than the API server's. A validation rule that runs over a whole list
+  takes time that grows with the square of the list's length. An EventSource with 85,000
+  `correlation.keys` took 21 seconds to check offline, and the API server timed out on it.
+  Until the CRDs bound that map and a trigger's `sources`, keep each to a few dozen
+  entries.
 
 ## Give an agent a skill
 

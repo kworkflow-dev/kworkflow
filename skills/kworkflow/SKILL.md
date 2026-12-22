@@ -48,7 +48,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    check an object outside `kworkflow.dev`, which can still make `kubectl` refuse the
    file. It exits non-zero when an object fails, or when the file holds no kworkflow
    object. A List fails, so write each object as its own document. An object that names
-   a namespace other than `-n` fails, and so does the same object twice. It doesn't
+   a namespace other than `-n` fails, and so does the same object twice, and an object
+   compile can't check in 10 seconds. It doesn't
    check that the namespace, agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the

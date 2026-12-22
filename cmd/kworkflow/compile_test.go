@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -400,5 +404,76 @@ func TestCompileEscapesItsOutput(t *testing.T) {
 	}
 	if lines := strings.Count(out, "\n"); lines != 2 || strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "\nok") {
 		t.Errorf("compile printed %q, want two lines with the control characters escaped", out)
+	}
+}
+
+func TestCompileFailsAnObjectThatTakesTooLong(t *testing.T) {
+	var out strings.Builder
+	f := &compileFlags{files: fileList{"-"}, in: strings.NewReader(emptyBranches(50, 50)), out: &out, objectLimit: time.Nanosecond}
+	if err := f.run(t.Context(), nil); err == nil {
+		t.Errorf("compile passed an object it stopped checking: %q", out.String())
+	}
+	if want := "fail workflow/a/big: compile stopped checking it after 1ns"; !strings.HasPrefix(out.String(), want) {
+		t.Errorf("compile printed %q, want a line that starts %q", out.String(), want)
+	}
+}
+
+// A CI job that stops compile gets a failure, even while compile waits for input.
+func TestCompileStopsOnSIGTERM(t *testing.T) {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "KW_TEST_MAIN_ARGS=compile -f -")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	lines := make(chan string)
+	exited := make(chan error, 1)
+	go func() {
+		scan := bufio.NewScanner(stdout)
+		for scan.Scan() {
+			lines <- scan.Text()
+		}
+		close(lines)
+		exited <- cmd.Wait()
+	}()
+	// The decoder reads 4096 bytes before the first document, so a comment pads the second.
+	hello := strings.Replace(compileWorkflow, "%s", "Say hello", 1)
+	if _, err := io.WriteString(stdin, hello+"---\n# "+strings.Repeat("x", 4096)+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(testutil.Scale(30 * time.Second))
+	select {
+	case line := <-lines:
+		if !strings.HasPrefix(line, "ok workflow/team-a/hello") {
+			t.Fatalf("compile printed %q for a valid Workflow", line)
+		}
+	case <-deadline:
+		t.Fatal("compile printed nothing for a valid Workflow")
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case line, ok := <-lines:
+			if ok {
+				t.Errorf("compile printed %q after SIGTERM", line)
+				continue
+			}
+			if err := <-exited; err == nil {
+				t.Error("compile exited 0 after SIGTERM, before it read all its input")
+			}
+			return
+		case <-deadline:
+			t.Fatal("compile kept running after SIGTERM")
+		}
 	}
 }

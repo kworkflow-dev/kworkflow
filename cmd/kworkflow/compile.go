@@ -34,8 +34,10 @@ type compileFlags struct {
 	// stored maps each named object the API server stores, whether or not the controller
 	// compiles it, to the document that holds it.
 	stored map[string]string
-	in     io.Reader
-	out    io.Writer
+	// objectLimit is how long compile checks one object, objectTimeout when zero.
+	objectLimit time.Duration
+	in          io.Reader
+	out         io.Writer
 }
 
 type fileList []string
@@ -53,10 +55,24 @@ func (f *compileFlags) register(fs *flag.FlagSet) {
 	idleBudgetFlag(fs, &f.idleBudget)
 }
 
-func (f *compileFlags) run(context.Context, *slog.Logger) error {
+// run fails as soon as ctx ends, such as on SIGTERM, even while it reads input or checks an
+// object.
+// TestCompileStopsOnSIGTERM checks it.
+func (f *compileFlags) run(ctx context.Context, _ *slog.Logger) error {
 	if len(f.files) == 0 {
 		return errors.New("compile needs -f <file>, or -f - for standard input")
 	}
+	done := make(chan error, 1)
+	go func() { done <- f.compileFiles() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("compile stopped before it checked every object: %w", context.Cause(ctx))
+	}
+}
+
+func (f *compileFlags) compileFiles() error {
 	f.stored = map[string]string{}
 	seen, failed := 0, 0
 	for _, name := range f.files {
@@ -155,7 +171,7 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 		f.print("fail " + id + ": " + truncate(fmt.Sprintf("%s names the same object as %s, which the API server creates first", where, first), 8<<10))
 		return 1, 1
 	}
-	digest, stored, err := f.compile(u)
+	digest, stored, err := f.compileWithin(u)
 	if stored && named {
 		f.stored[key] = where
 	}
@@ -273,6 +289,34 @@ func objectID(u *unstructured.Unstructured) string {
 		id += ns + "/"
 	}
 	return truncate(id+cmp.Or(u.GetName(), u.GetGenerateName()), 512)
+}
+
+// objectTimeout is how long compile checks one object, well under the 34 s the API server
+// gives a create, its requestTimeoutUpperBound.
+const objectTimeout = 10 * time.Second
+
+// compileWithin runs compile on u and fails u when that takes longer than the object limit.
+// TestCompileFailsAnObjectThatTakesTooLong checks it.
+func (f *compileFlags) compileWithin(u *unstructured.Unstructured) (digest string, stored bool, err error) {
+	type result struct {
+		digest string
+		stored bool
+		err    error
+	}
+	done := make(chan result, 1)
+	// shortcut: a check that runs out of time keeps running and takes CPU from the objects
+	// after it. Pass a context into the checks if a slow check stays reachable.
+	go func() {
+		digest, stored, err := f.compile(u)
+		done <- result{digest, stored, err}
+	}()
+	limit := cmp.Or(f.objectLimit, objectTimeout)
+	select {
+	case r := <-done:
+		return r.digest, r.stored, r.err
+	case <-time.After(limit):
+		return "", false, fmt.Errorf("compile stopped checking it after %s, and the API server can time out on it", limit)
+	}
 }
 
 // maxRequest is the most bytes of a request body the API server reads.

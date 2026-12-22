@@ -178,7 +178,7 @@ workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
          '{namespace="$namespace", container="worker"} | json | audit="true" | line_format "{{.workflow}}/{{.step}} {{.kind}} by {{.responder}} approved={{.approved}} timedOut={{.timedOut}}"',
          "Who decided what. The audit line is the record of human decisions."),
     series("Concurrency lanes", 0, 30, 24, 8,
-           [target('sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))', "{{namespace}}/{{group}} {{outcome}}")],
+           [target('sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))', "{{namespace}}/{{group}} {{outcome}}")],
            desc="What lanes did with keyed events, per hour. abandoned is an event whose run never started after a day of tries."),
 ], [workflow_var])
 

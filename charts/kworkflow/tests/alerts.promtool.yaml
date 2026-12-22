@@ -436,6 +436,41 @@ tests:
         values: '1x60 _x90 1x90'
     alert_rule_test:
       - {eval_time: 152m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A new pod takes an old pod's IP:port, so up has two series for one job and instance in the
+  # hour. The old pod's count doesn't fire at the swap. The new pod's first count fires, and so
+  # does a count on another worker.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team",group="g",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-old"}'
+        values: '1x1500'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-old"}'
+        values: '1x1500'
+      - series: 'kw_lane_events_total{namespace="team",group="g",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-new"}'
+        values: '_x1510 1x100'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-new"}'
+        values: '_x1501 1x109'
+      - series: 'kw_lane_events_total{namespace="other",group="h",outcome="abandoned",job="kworkflow",instance="10.0.0.3:9090",pod="kworkflow-c"}'
+        values: '2x1520 3x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.3:9090",pod="kworkflow-c"}'
+        values: '1x1610'
+    alert_rule_test:
+      - {eval_time: 1499m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 1503m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - eval_time: 1525m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: other, group: h}
+            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+          - exp_labels: {severity: warning, namespace: team, group: g}
+            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 1560m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: other, group: h}
+            exp_annotations: {summary: "A lane in other/h dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+          - exp_labels: {severity: warning, namespace: team, group: g}
+            exp_annotations: {summary: "A lane in team/g dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - {eval_time: 1585m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # The panels. internal/metrics TestPanelsMatchTheirPromtoolCases checks these are
   # the expressions dashboards/generate.py writes. A lane series that appears shows its whole count.
   - interval: 1m
@@ -455,7 +490,7 @@ tests:
         eval_time: 30m
         exp_samples:
           - {labels: '{kind="start"}', value: 0}
-      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))'
         eval_time: 30m
         exp_samples:
           - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 1}
@@ -471,11 +506,32 @@ tests:
       - series: 'up{job="kworkflow",instance="10.0.0.2:9090"}'
         values: '1x60 0x70 1x60'
     promql_expr_test:
-      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))'
         eval_time: 75m
         exp_samples:
           - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 1}
-      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))'
         eval_time: 135m
+        exp_samples:
+          - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 0}
+  # A new pod takes an old pod's IP:port. The panel shows no increase at the swap, then the new
+  # pod's first count.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-old"}'
+        values: '1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-old"}'
+        values: '1x60'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-new"}'
+        values: '_x70 1x30'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-new"}'
+        values: '_x61 1x40'
+    promql_expr_test:
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))'
+        eval_time: 73m
+        exp_samples:
+          - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 1}
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))) or increase(kw_lane_events_total[1h]))'
+        eval_time: 63m
         exp_samples:
           - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 0}

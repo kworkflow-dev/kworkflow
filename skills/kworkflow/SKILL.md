@@ -1427,8 +1427,9 @@ of the agent's first message, which no change to the workflow fixes. Tell the pe
 check the credentials the worker uses to call the agent. If `failure` says the message
 ID was already used with a different request, the agent changed between retries of its
 first message, so start the run again. `UnanswerablePause` means the agent paused in a
-way the inbox can't answer, such as an MCP server's sign-in URL. Use an agent whose
-tools need no person to sign in. `SessionLocked` means kagent refused a person's answer to
+way the inbox can't answer, such as an MCP server's sign-in URL, or a question with no ID
+and no tool calls. Use an agent whose tools need no person to sign in. If `failure` says
+the request has no ID, fix the agent so its questions carry one. `SessionLocked` means kagent refused a person's answer to
 the agent for 30 minutes. `retry.maxAttempts` starts a new session and asks again, and
 when every attempt is locked, tell the person who runs kagent. `AgentForwardsToken` means
 the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and

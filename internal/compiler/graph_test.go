@@ -341,11 +341,12 @@ func TestBudgetRefusesBeforeTheGraphChecks(t *testing.T) {
 			t.Errorf("%d events, at the limit: %v", maxGraphEvents, err)
 		}
 	}
-	huge := shape(1, 0, 0, 1, "")
-	s := huge.Spec.Stages["s1"]
-	s.MaxVisits = math.MaxInt
-	huge.Spec.Stages["s1"] = s
-	if _, err := Compile(huge, 0); err == nil || !strings.Contains(err.Error(), "maxVisits is 9223372036854775807") {
+	huge := shape(5, 0, 0, 1, "")
+	for name, s := range huge.Spec.Stages {
+		s.MaxVisits = math.MaxInt
+		huge.Spec.Stages[name] = s
+	}
+	if _, err := Compile(huge, 0); err == nil || !strings.Contains(err.Error(), `stage "s5": maxVisits is 9223372036854775807`) {
 		t.Errorf("got %v, want maxVisits out of range", err)
 	}
 	tests := []struct {

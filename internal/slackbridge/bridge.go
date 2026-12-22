@@ -237,13 +237,16 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		posts = append(posts, post{"task/" + task.ID,
 			[]slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(taskBlocks(task)...)}})
 	}
+	// answered reads t.closed and t.tasks together, so they change in one b.mu section.
+	b.mu.Lock()
 	if !detail.Truncated {
 		b.decidedElsewhere(t, detail.Tasks)
 	}
 	if detail.Close != nil {
-		b.mu.Lock()
 		t.closed = *detail.Close
-		b.mu.Unlock()
+	}
+	b.mu.Unlock()
+	if detail.Close != nil {
 		text := fmt.Sprintf("Run %s.", strings.ToLower(detail.Status))
 		if detail.FailedStep != "" {
 			text = fmt.Sprintf("Run %s at step *%s*.", strings.ToLower(detail.Status), escape(detail.FailedStep))
@@ -251,21 +254,30 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		posts = append(posts, post{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}})
 	}
 	for _, p := range posts {
+		task, isTask := strings.CutPrefix(p.key, "task/")
+		// A person can click a task as soon as Slack has it, before the post returns, so the
+		// thread holds it first, as TestModelClickBeforeTheTaskIsRecorded shows.
 		b.mu.Lock()
 		posted := t.posted[p.key]
+		t.posted[p.key] = true
+		if isTask && !posted {
+			t.tasks[task] = titles[task]
+		}
 		b.mu.Unlock()
 		if posted {
 			continue
 		}
 		_, _, err := b.slack.PostMessageContext(ctx, channel, append(p.opts, slack.MsgOptionTS(t.ts))...)
+		if err == nil {
+			continue
+		}
+		b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
 		b.mu.Lock()
-		switch {
-		case err == nil:
-			t.posted[p.key] = true
-			if task, ok := strings.CutPrefix(p.key, "task/"); ok {
-				t.tasks[task] = titles[task]
-			}
-		case p.key == closedKey:
+		delete(t.posted, p.key)
+		if isTask {
+			delete(t.tasks, task)
+		}
+		if p.key == closedKey {
 			t.closeTries++
 			if t.closeTries >= maxCloseTries {
 				t.posted[closedKey] = true
@@ -273,26 +285,28 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 		}
 		b.mu.Unlock()
-		if err != nil {
-			b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
-		}
 	}
 }
 
 // decidedElsewhere notes each task the thread posted that open no longer lists and no click
 // in the thread noted, as TestTaskDecidedInTheInbox shows. A task a click is still
-// answering waits for the next poll.
+// answering waits for the next poll, or for answered when the run closed. The caller holds
+// b.mu.
 func (b *Bridge) decidedElsewhere(t *thread, open []inbox.TaskItem) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for task, title := range t.tasks {
-		if b.answering[task] > 0 || slices.ContainsFunc(open, func(item inbox.TaskItem) bool { return item.ID == task }) {
-			continue
+	for task := range t.tasks {
+		if b.answering[task] == 0 && !slices.ContainsFunc(open, func(item inbox.TaskItem) bool { return item.ID == task }) {
+			gone(t, task)
 		}
-		delete(t.tasks, task)
-		if _, noted := t.notes[task]; !noted && !t.posted["answer/"+task] {
-			t.notes[task] = fmt.Sprintf("*%s* is no longer open.", escape(title))
-		}
+	}
+}
+
+// gone notes that task left the thread's open tasks, unless a click noted it. The caller
+// holds b.mu.
+func gone(t *thread, task string) {
+	title := t.tasks[task]
+	delete(t.tasks, task)
+	if _, noted := t.notes[task]; !noted && !t.posted["answer/"+task] {
+		t.notes[task] = fmt.Sprintf("*%s* is no longer open.", escape(title))
 	}
 }
 
@@ -467,7 +481,6 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	// The inbox answers an identical retry as it answered the first, so the bridge says who
 	// decided once, in the thread it posted the task to, as TestBridge shows.
 	b.mu.Lock()
-	b.answered(a.ID)
 	t := b.taskThread(a.ID)
 	repeat := t != nil && t.posted["answer/"+a.ID]
 	if t != nil && !repeat {
@@ -475,6 +488,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 			t.notes[a.ID] = note
 		}
 	}
+	b.answered(a.ID)
 	b.mu.Unlock()
 	switch {
 	case repeat:
@@ -486,10 +500,18 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	}
 }
 
-// answered ends a click's wait on the inbox for task. The caller holds b.mu.
+// answered ends a click's wait on the inbox for task. A closed run isn't read again, so the
+// last click on its task notes what decidedElsewhere skipped, as
+// TestModelRunClosesWhileAClickWaits shows. The caller holds b.mu.
 func (b *Bridge) answered(task string) {
-	if b.answering[task]--; b.answering[task] == 0 {
-		delete(b.answering, task)
+	if b.answering[task]--; b.answering[task] > 0 {
+		return
+	}
+	delete(b.answering, task)
+	if t := b.taskThread(task); t != nil && !t.closed.IsZero() {
+		if _, open := t.tasks[task]; open {
+			gone(t, task)
+		}
 	}
 }
 

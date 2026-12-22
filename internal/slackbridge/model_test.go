@@ -1,0 +1,128 @@
+package slackbridge
+
+import (
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+)
+
+// approveOn is alice's click on Approve of the task message p.
+func approveOn(p post) slack.InteractionCallback {
+	button := p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
+	var cb slack.InteractionCallback
+	cb.Type = slack.InteractionTypeBlockActions
+	cb.Team.ID, cb.User.ID = "T1", "UALICE"
+	cb.Container.ChannelID, cb.Container.ThreadTs = "C1", p.thread
+	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
+	return cb
+}
+
+func (b *Bridge) waitingOn(task string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.answering[task]
+}
+
+// TestModelClickBeforeTheTaskIsRecorded replays the model's SlackDecisionNeverNoLongerOpen
+// trace. Slack shows the task, and alice's click is applied and handled before the task
+// post returns. The thread says alice approved, not that the task is no longer open.
+func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	responded := make(chan struct{}, 1)
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+		s.responding = func() {
+			s.update(func() { s.details[stubRun] = running("review") })
+			responded <- struct{}{}
+		}
+	})
+	var click sync.WaitGroup
+	fired := false
+	fs.mu.Lock()
+	fs.fail = func(p post) bool {
+		if fired || p.text != "One?" || len(p.blocks.BlockSet) != 2 {
+			return false
+		}
+		fired = true
+		// Slack has the message, and the post hasn't returned.
+		click.Go(func() { b.HandleInteraction(t.Context(), approveOn(p)) })
+		<-responded
+		for deadline := time.Now().Add(5 * time.Second); b.waitingOn("task/1") > 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		return false
+	}
+	fs.mu.Unlock()
+	b.pollOnce(t.Context())
+	click.Wait()
+	b.pollOnce(t.Context())
+
+	texts := threadTexts(fs)
+	require.Zero(t, count(texts, "*One?* is no longer open."), "alice decided in Slack: %q", texts)
+	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
+}
+
+// TestModelRunClosesWhileAClickWaits replays the model's SlackDecisionNoted trace. Alice's
+// click is applied but the inbox answers 503, and the run closes and is read while the click
+// waits. The closed run isn't read again, so the click notes the task.
+func TestModelRunClosesWhileAClickWaits(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	wrapInbox(t, b, func(r *http.Request) int {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/tasks/respond" {
+			s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
+			b.pollOnce(t.Context())
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	b.pollOnce(t.Context())
+	clickApprove(t, b, fs, "One?")
+	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: "COMPLETED", Start: "2020-01-01 00:00:00Z"}} })
+	for range 3 {
+		b.pollOnce(t.Context())
+	}
+
+	texts := threadTexts(fs)
+	require.Contains(t, texts, "Run completed.")
+	require.Equal(t, 1, count(texts, "*One?* is no longer open.")+count(texts, "<@UALICE> approved."),
+		"the inbox applied alice's decision, so the thread says the task was decided: %q", texts)
+}
+
+// TestModelRunClosesWhileARefusedClickWaits replays the model's PostedTaskNoted trace. The
+// run closes with its task open while a click the inbox refuses waits. The thread says the
+// task is no longer open, as it does for a closed run's task in TestTaskDecidedInTheInbox.
+func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	wrapInbox(t, b, func(r *http.Request) int {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/tasks/respond" {
+			s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
+			b.pollOnce(t.Context())
+			return http.StatusConflict
+		}
+		return 0
+	})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	b.pollOnce(t.Context())
+	clickApprove(t, b, fs, "One?")
+	for range 3 {
+		b.pollOnce(t.Context())
+	}
+
+	texts := threadTexts(fs)
+	require.Contains(t, texts, "Run completed.")
+	require.Equal(t, 1, count(texts, "*One?* is no longer open."), "%q", texts)
+}

@@ -151,6 +151,10 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   row. After that it ignores replies in the thread. If notes are still waiting when it
   forgets a thread, it logs an error that names their tasks. When Slack refuses the run's
   end note 10 times, the bridge logs an error and stops trying.
+- **Lost answers from Slack.** The bridge counts a post as failed when Slack's answer to it
+  is lost, such as on a timeout, even if Slack stored the message. It tries the post again,
+  so a lost answer to the run's first post opens a second thread at the next poll, and a
+  lost answer to a task or a note shows it twice.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

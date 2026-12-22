@@ -1323,7 +1323,7 @@ worker whose counter resets in place during a gap over an hour, and comes back a
 above zero, doesn't fire them either, so read the worker's ERROR lines after a long outage.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
 cases, and CI runs it with `promtool test rules`. The dashboard panels for both counters show
-a worker's first drop too.
+a worker's first drop too, and a scrape gap shorter than a day doesn't show as one.
 
 ### Many triggers on one source
 

@@ -525,7 +525,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1h] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))",
+          "expr": "sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))",
           "refId": "C",
           "legendFormat": "dropped {{kind}}"
         }

@@ -406,7 +406,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1h] offset 1h)) or increase(kw_lane_events_total[1h]))",
+          "expr": "sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1d] offset 1h)) or increase(kw_lane_events_total[1h]))",
           "refId": "A",
           "legendFormat": "{{namespace}}/{{group}} {{outcome}}"
         }

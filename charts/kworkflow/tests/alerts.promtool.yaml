@@ -105,17 +105,33 @@ tests:
       - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="started",pod="w1"}'
         values: '_x10 1x60'
     promql_expr_test:
-      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1h] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
+      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
         eval_time: 12m
         exp_samples:
           - {labels: '{kind="start"}', value: 0.0033333333333333335}
           - {labels: '{kind="delivery"}', value: 0}
-      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1h] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
+      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
         eval_time: 22m
         exp_samples:
           - {labels: '{kind="start"}', value: 0}
           - {labels: '{kind="delivery"}', value: 0.01}
-      - expr: sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1h] offset 1h)) or increase(kw_lane_events_total[1h]))
+      - expr: sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1d] offset 1h)) or increase(kw_lane_events_total[1h]))
         eval_time: 30m
         exp_samples:
           - {labels: '{namespace="team-a",group="deploy",outcome="started"}', value: 1}
+  # A 2-hour scrape gap with no new drop or event shows nothing. A gap over a day would show as a drop.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
+        values: '3x60 _x120 3x60'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="started",pod="w1"}'
+        values: '5x60 _x120 5x60'
+    promql_expr_test:
+      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
+        eval_time: 183m
+        exp_samples:
+          - {labels: '{kind="start"}', value: 0}
+      - expr: sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1d] offset 1h)) or increase(kw_lane_events_total[1h]))
+        eval_time: 200m
+        exp_samples:
+          - {labels: '{namespace="team-a",group="deploy",outcome="started"}', value: 0}

@@ -17,8 +17,6 @@ permissions:
   contents: read
 
 jobs:
-  # Keeps the release pull request open. The release jobs don't need this job, so a failed
-  # token here blocks no release.
   release-please:
     runs-on: ubuntu-latest
     permissions:

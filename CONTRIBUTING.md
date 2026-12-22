@@ -288,9 +288,12 @@ fails, do one of these:
   fix changes the bump. Merge it when its CI passes.
 - When `tag` fails after `release` passed, the image and chart for `<version>` are already
   public. Rerun `tag`. Don't revert the release commit or remove the label, because the
-  version is out and still needs its tag and Release. If release-please made the tag but failed
-  before it relabelled the pull request, the rerun moves the label to `autorelease: tagged`
-  and then fails on the duplicate tag. That failure is harmless.
+  version is out and still needs its tag and Release. If release-please created the Release
+  but failed before it relabelled the pull request, the rerun finds the Release, moves the
+  label to `autorelease: tagged` and then fails. That failure is harmless.
+- When `pending` fails because another merged pull request is labelled
+  `autorelease: pending`, find out why that one has the label. If it is an old release
+  that shipped, label it `autorelease: tagged` instead. Then rerun all jobs of the run.
 
 Two things are left for a repository admin:
 

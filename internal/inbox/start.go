@@ -35,10 +35,6 @@ const maxStartBody = 1 << 20
 // use hex digests and "sched", so none starts with it (testRunTools).
 const RunIDPrefix = "api"
 
-// AgentRunIDPrefix starts the last part of the ID of every run StartRun starts for agent. A
-// person's run has hex digits after RunIDPrefix, so none starts with it, as TestStartRun shows.
-func AgentRunIDPrefix(agent string) string { return RunIDPrefix + "-" + ids.Short(agent) + "-" }
-
 var (
 	errNoWorkflow   = httpx.Error(http.StatusNotFound, "no such workflow")
 	errBodyTooBig   = httpx.Error(http.StatusRequestEntityTooLarge, "the body is over 1 MiB")
@@ -140,16 +136,13 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 		}
 		suffix = c.scope(key)
 	}
-	prefix := RunIDPrefix
-	if c.agent != "" {
-		prefix = AgentRunIDPrefix(c.agent)
-	}
-	id = engine.RunID(ns, name, prefix+ids.Short(suffix))
+	id = engine.RunID(ns, name, RunIDPrefix+ids.Short(suffix))
 	_, err = b.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:                                       id,
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
+		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system()}},
 	}, engine.RunWorkflowName, engine.RunInput{
 		Definition:      *def,
 		Input:           input,

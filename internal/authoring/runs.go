@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/converter"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -36,6 +39,9 @@ type Run struct {
 // Runs is what listRuns returns.
 type Runs struct {
 	Runs []Run `json:"runs"`
+	// Incomplete is set when the agent may have started more runs than Runs shows and the limit
+	// didn't cut them: the search stopped at maxScanned runs, or couldn't read who started one.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 type runsInput struct {
@@ -45,47 +51,79 @@ type runsInput struct {
 
 const defaultRuns, maxRuns = 10, 50
 
+// maxScanned bounds how many runs listRuns looks through for the ones an agent started.
+const maxScanned = 500
+
 // scope refuses a name whose runs the agent may not read, and returns the prefix of the run
 // IDs it may read and the time from which it may. For a workflow and trigger the agent
 // authored, the prefix is every run of the trigger. For a workflow the agent may start with
-// startRun, it is every run the agent started, which no person and no trigger can start, as
-// testRunTools shows. In direct mode the time is the Workflow's creation,
-// which hides the runs an earlier holder of the name started before then (testListRuns,
-// testRunTools). A run that starts in the same second, or later from an event accepted
+// startRun, it is every run started through the inbox or startRun, and started is true,
+// because the agent may read only those it started, as testRunTools shows. In direct mode the
+// time is the Workflow's creation, which hides the runs an earlier holder of the name started
+// before then (testListRuns, testRunTools). A run that starts in the same second, or later from an event accepted
 // before the delete, still shows (#147). GitOps mode gives no time, so it hides none.
-func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Time, error) {
-	since, err := s.mode.Authored(ctx, agent, name)
+func (s *Server) scope(ctx context.Context, agent, name string) (prefix string, since time.Time, started bool, err error) {
+	since, err = s.mode.Authored(ctx, agent, name)
 	if err == nil || s.starter == nil {
-		return engine.RunID(s.namespace, name, ""), since, err
+		return engine.RunID(s.namespace, name, ""), since, false, err
 	}
 	refused := fmt.Errorf("%q isn't a Workflow whose runs you may read", name)
 	var wf v1alpha1.Workflow
 	if getErr := s.starter.Workflows.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, &wf); getErr != nil {
 		if apierrors.IsNotFound(getErr) {
-			return "", time.Time{}, refused
+			return "", time.Time{}, false, refused
 		}
-		return "", time.Time{}, getErr
+		return "", time.Time{}, false, getErr
 	}
 	// startRun refuses an agent's Workflow, so naming an agent there grants nothing (testRunTools).
 	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated || wf.Spec.AllowedStarters == nil || !slices.Contains(wf.Spec.AllowedStarters.Agents, agent) {
-		return "", time.Time{}, refused
+		return "", time.Time{}, false, refused
 	}
-	return engine.RunID(s.namespace, name, inbox.AgentRunIDPrefix(agent)), wf.CreationTimestamp.Time, nil
+	return engine.RunID(s.namespace, name, inbox.RunIDPrefix), wf.CreationTimestamp.Time, true, nil
 }
 
-// readable refuses run id unless scope covers its Workflow and its ID prefix, and returns the
-// time from which the agent may read that Workflow's runs.
+// startedBy says whether the agent started the run e with startRun. The server that starts a
+// run records the initiator in its memo, and a caller can't choose it, as testRunTools and
+// TestStartRun show. It fails when the memo is missing or can't be decoded.
+func (s *Server) startedBy(agent string, e *workflowpb.WorkflowExecutionInfo) (bool, error) {
+	if e.GetType().GetName() != engine.RunWorkflowName {
+		return false, nil
+	}
+	var m engine.RunMemo
+	err := cmp.Or(s.DataConverter, converter.GetDefaultDataConverter()).FromPayload(e.GetMemo().GetFields()[engine.RunMemoField], &m)
+	if err != nil || m.InitiatorSystem == "" {
+		return false, errors.New("can't read who started the run")
+	}
+	return m.InitiatorSystem == engine.SystemAgent && m.Initiator == agent, nil
+}
+
+// readable refuses run id unless the agent may read it, and returns the time from which the
+// agent may read that Workflow's runs.
 func (s *Server) readable(ctx context.Context, agent, id string) (time.Time, error) {
 	name, err := s.workflowOf(id)
 	if err != nil {
 		return time.Time{}, err
 	}
-	prefix, since, err := s.scope(ctx, agent, name)
+	prefix, since, started, err := s.scope(ctx, agent, name)
 	if err != nil {
 		return time.Time{}, err
 	}
+	noRun := fmt.Errorf("no run %s", id)
 	if !strings.HasPrefix(id, prefix) {
-		return time.Time{}, fmt.Errorf("no run %s", id)
+		return time.Time{}, noRun
+	}
+	if !started {
+		return since, nil
+	}
+	d, err := s.runs.DescribeWorkflow(ctx, id, "")
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return time.Time{}, noRun
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if mine, _ := s.startedBy(agent, d.RawResponse.GetWorkflowExecutionInfo()); !mine {
+		return time.Time{}, noRun
 	}
 	return since, nil
 }
@@ -96,7 +134,7 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 	if err := checkName(in.Name); err != nil {
 		return Runs{}, err
 	}
-	prefix, since, err := s.scope(ctx, agent, in.Name)
+	prefix, since, started, err := s.scope(ctx, agent, in.Name)
 	if err != nil {
 		return Runs{}, err
 	}
@@ -104,16 +142,47 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 	if limit <= 0 {
 		limit = defaultRuns
 	}
+	limit = min(limit, maxRuns)
 	query := fmt.Sprintf("WorkflowType = '%s' AND WorkflowId STARTS_WITH '%s'", engine.RunWorkflowName, prefix)
 	if !since.IsZero() {
 		query += " AND StartTime >= '" + since.UTC().Format(time.RFC3339) + "'"
 	}
-	resp, err := s.runs.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{PageSize: int32(min(limit, maxRuns)), Query: query})
-	if err != nil {
-		return Runs{}, err
+	req := &workflowservice.ListWorkflowExecutionsRequest{PageSize: int32(limit), Query: query}
+	if started {
+		req.PageSize = maxRuns
 	}
+	var found []*workflowpb.WorkflowExecutionInfo
 	runs := Runs{Runs: []Run{}}
-	for _, e := range resp.GetExecutions() {
+	for scanned := 0; ; {
+		resp, err := s.runs.ListWorkflow(ctx, req)
+		if err != nil {
+			return Runs{}, err
+		}
+		for _, e := range resp.GetExecutions() {
+			if started {
+				mine, err := s.startedBy(agent, e)
+				if err != nil {
+					runs.Incomplete = true
+				}
+				if !mine {
+					continue
+				}
+			}
+			if found = append(found, e); len(found) == limit {
+				break
+			}
+		}
+		scanned += len(resp.GetExecutions())
+		req.NextPageToken = resp.GetNextPageToken()
+		if !started || len(found) == limit || len(req.NextPageToken) == 0 {
+			break
+		}
+		if scanned >= maxScanned {
+			runs.Incomplete = true
+			break
+		}
+	}
+	for _, e := range found {
 		r := Run{
 			ID:     e.GetExecution().GetWorkflowId(),
 			Status: strings.ToLower(string(engine.StatusOf(e.GetStatus()))),

@@ -838,6 +838,7 @@ func (f *authoringFlags) run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	srv := authoring.NewDirect(kube, tc, f.authoringNamespace, policy, auto, commaList(f.toolHosts), f.idleBudget, logger)
+	srv.DataConverter = opts.DataConverter
 
 	logger.InfoContext(ctx, "starting", "namespace", f.authoringNamespace)
 	g, ctx := errgroup.WithContext(ctx)

@@ -575,14 +575,16 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
   an account in the system `agent`, so a task that excludes the initiator refuses everyone on
   a run an agent started. The start check keeps such a task out of these runs.
 - **Reads.** `listRuns` and `runStatus` let an agent that `allowedStarters.agents` names read
-  only the runs it started with `startRun`, whose IDs start with
-  `run/<namespace>/<workflow>/api-<agent hash>-`, and only those that started after the
-  Workflow was created. It can't read a run that a person, another agent or a trigger
-  started. These tools return failure messages, which the inbox's
-  `GET /v1/runs/{namespace}/{id}` leaves out, and every open task with its assignees, where
-  the inbox lists only the caller's own tasks. Test: `TestDirectMode`, its run tools
-  subtest. A Workflow that doesn't exist gets the same refusal as one that doesn't
-  name the agent.
+  only the runs it started with `startRun`, and only those that started after the Workflow
+  was created. It can't read a run that a person, another agent or a trigger started. The
+  server records who started a run in the run's memo, and the run tools read it there
+  (`Server.startedBy`). An agent whose `kworkflow.dev/authored-by` label is on the Workflow
+  reads every run of it. So a person who takes over an agent's Workflow removes the
+  label from the Workflow and its trigger. These tools return failure messages, which the
+  inbox's `GET /v1/runs/{namespace}/{id}` leaves out, and every open task with its assignees,
+  where the inbox lists only the caller's own tasks. Test: `TestDirectMode`, its run tools
+  subtest. A Workflow that doesn't exist gets the same refusal as one that doesn't name the
+  agent.
 
 Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 `TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`.
@@ -592,7 +594,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | A prompt makes an agent start runs | Each run uses a worker, agent calls and Temporal history | Only Workflows whose `allowedStarters.agents` names the agent, and none an agent applied. An operator removes the agent from the list |
 | The person who asked the agent approves the run | A four-eyes approval has one pair of eyes | `startRun` refuses a Workflow whose task policy sets `excludeInitiator` |
 | An agent names another agent in a Workflow it applies | The other agent could start its unapproved version, or read its runs | `startRun` refuses an approval-gated Workflow, and `listRuns` and `runStatus` ignore `agents` on one |
-| An agent that `allowedStarters.agents` names reads other callers' runs | It sees failure messages, which can quote step data, and who each open task waits on | `listRuns` and `runStatus` read only the runs the agent started, by their ID prefix |
+| An agent that `allowedStarters.agents` names reads other callers' runs | It sees failure messages, which can quote step data, and who each open task waits on | `listRuns` and `runStatus` read only the runs whose recorded initiator is the agent. An agent whose `kworkflow.dev/authored-by` label is on the Workflow still reads them all, so a person who takes the Workflow over removes the label |
 | An agent tries names to learn which Workflows exist | It learns names that other agents or people hold | The run tools, `deleteWorkflow` and `deleteTool` give a missing name and another author's name one refusal. A missing name still costs one more call to GitHub, Temporal or the API server, so a client that times the calls can tell them apart. The agent's model sees only the reply. `applyWorkflow` and `compileWorkflow` can't, because they create or compile a free name and refuse a taken one |
 
 ### Who sees run data

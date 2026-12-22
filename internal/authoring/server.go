@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+	"go.temporal.io/sdk/converter"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -32,8 +33,11 @@ var calls, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_authoring_
 // only landing tools, applyWorkflow and applyTool or proposeWorkflow and proposeTool, as
 // TestEachModeOffersOnlyItsLandingTool shows.
 type Server struct {
-	namespace  string
-	idleBudget time.Duration
+	// DataConverter reads who started a run. It should be the Temporal client's: with any other,
+	// an agent reads no encrypted run it started. Nil means Temporal's default.
+	DataConverter converter.DataConverter
+	namespace     string
+	idleBudget    time.Duration
 	// toolHosts are the hosts an authored tool may reach.
 	toolHosts []string
 	mode      mode
@@ -96,7 +100,7 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	mcp.AddTool(srv, &mcp.Tool{Name: "compileWorkflow", Description: "Compile a Workflow and its WorkflowTrigger without applying them. Returns the digest, or the errors to fix."}, tool(s, "compileWorkflow", s.compile))
 	mcp.AddTool(srv, s.land, tool(s, s.land.Name, s.submit))
 	mcp.AddTool(srv, &mcp.Tool{Name: "listMine", Description: "List the workflows and tools you authored and where each one stands."}, tool(s, "listMine", s.listMine))
-	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored or may start: when each started and ended, its status, and for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
+	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored or may start: when each started and ended, its status, and for a failed run the step that failed and why. If incomplete is true, you may have started runs that the list leaves out, whatever its length. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
 	mcp.AddTool(srv, &mcp.Tool{Name: "runStatus", Description: "Read where one run of a workflow you authored or may start stands: the stage or step it is in, each stage's visits and latest transitions, and its open human tasks while it runs, or for a failed run the step that failed and why. It shows no step's input or output. A person answers the human tasks in the inbox."}, tool(s, "runStatus", s.runStatus))
 	if s.starter != nil {
 		mcp.AddTool(srv, &mcp.Tool{Name: "startRun", Description: "Start a run of a workflow whose allowedStarters.agents names you. Returns the run's ID. Pass it to runStatus to follow the run, and to sendToRun to message it. Give an id of your own so a retry is safe. A second call with the same id returns the first run and starts nothing, while Temporal still keeps that run."}, tool(s, "startRun", s.startRun))

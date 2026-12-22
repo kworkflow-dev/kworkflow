@@ -192,14 +192,18 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
 	}
+	// The open approval closes before the trigger write. A decision on it that settled after
+	// the write would otherwise apply to what this call wrote, as
+	// TestADecisionSettledDuringAnApplyLeavesTheNewApprovalPending and
+	// TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive show.
+	err = d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "replaced by a new apply")
+	if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
+		return Receipt{}, err
+	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
 		return Receipt{}, err
 	}
 	if d.auto != nil {
-		err := d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "the watch landed live without approval")
-		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
-			return Receipt{}, err
-		}
 		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
 		d.logger.InfoContext(ctx, "trigger set live without approval", "audit", true, "namespace", b.Trigger.Namespace, "workflow", b.Name, "agent", agent,
 			"trigger_generation", b.Trigger.Generation, "workflow_generation", b.Workflow.Generation, "digest", b.Digest, "reason", why)

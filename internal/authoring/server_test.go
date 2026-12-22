@@ -729,9 +729,10 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.True(t, trig.Spec.Suspend)
 	})
 	t.Run("the author deletes both objects and the open approval", func(t *testing.T) {
+		before := len(approvals.terminated)
 		r, _ := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
 		require.Equal(t, authoring.StateDeleted, r.State)
-		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated)
+		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated[before:])
 		require.Empty(t, list(t, assistant).Items)
 		require.NoError(t, settle(ctx, worker, approvals, approvals.started[1], yes), "a decision on a deleted watch has nothing to settle and nothing to retry")
 		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})

@@ -141,9 +141,13 @@ pin does not allow the Workflow in place. It runs nothing. `listMine` asks Tempo
 about suspended triggers, so the detail gives the gate's reason and says to wait for the
 open approval, or to apply again if none is open. A Workflow with no trigger is
 `superseded` as well, with a detail that says to apply it again or delete it. Applying
-again is always the way back. A decision that settles between an apply's trigger write and
-the opening of its approval is recorded as superseded, and once that approval opens,
-`listMine` reports the watch pending on it.
+again is always the way back. An apply that writes closes the approval open for the name
+before it writes the trigger. A decision that the worker reads after the close changes
+nothing, even when the watch is identical. A decision the worker read just before the close
+can still set the trigger live, but only with the spec the person approved, and only until
+the apply's trigger write suspends it again. The new spec never runs on that decision. Once
+the apply's own approval opens, `listMine` reports the watch pending on it. If the trigger write then fails, no approval is open, and `listMine`
+says to apply again. Two applies at once can still cross, as described above.
 
 `deleteWorkflow` reads which approval run is open, terminates that run alone, then deletes
 the trigger and the Workflow. The approval closes even while the controller's finalizer
@@ -191,8 +195,10 @@ Workflow.
 
 With `authoring.autoApprove`, `applyWorkflow` marks the Workflow as in direct mode, applies
 the trigger live, pinned to the Workflow version it applied with it, and starts no approval.
-It closes an approval that a direct-mode apply of the same name left open, so nothing waits
-in the inbox for a decision that would change nothing. The admission policy's `agents`,
+Before it writes the trigger, it closes an approval that a direct-mode apply of the same
+name left open, so nothing waits in the inbox for a decision that would change nothing. A
+rejection of that approval then can't suspend the watch the agent was told is live. The
+admission policy's `agents`,
 `eventSources` and `assignees` lists are then the gate. The operator approves those agents,
 event sources and assignees once, in advance, so a change that uses only them lets the agent
 do nothing it could not already do. An authored Workflow's `humanPolicies`,

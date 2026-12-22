@@ -115,7 +115,9 @@ Every step below is a change in `internal/expr`, and the pull request needs all 
    within a tenth of `elapsedBound`, and an allocation bound.
 4. **Move the overload to the allowlist.** Delete its line from `excluded` and add it to
    `constantTime` or `linearIn` with the measure. A guard lists the overload in its `ids`
-   in `guards`, which makes it pre-charged without another line.
+   in `guards`, which makes it pre-charged without another line. An overload charged by a
+   function in `unmodeled`, such as `@distinct` or `@key`, still needs a `preChargedBy` row
+   written by hand.
    `TestEveryOverloadIsAllowedOrExcluded` fails while an overload is in neither list or in
    both, and `TestChargeClassesNameRealCharges` fails when a pre-charged overload names a
    guard that does not exist.

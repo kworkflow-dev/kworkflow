@@ -48,11 +48,19 @@ func TestChargeClassesNameRealCharges(t *testing.T) {
 			t.Errorf("guard %q does not replace cel-go's charge for %s", name, id)
 		}
 	}
-	for _, g := range guards {
-		for _, id := range g.ids {
-			if allowed[id].class != preCharged {
-				t.Errorf("%s has a guard but the allowlist does not call it pre-charged", id)
-			}
+	inTable := map[string]int{}
+	for _, id := range constantTime {
+		inTable[id]++
+	}
+	for id := range linearIn {
+		inTable[id]++
+	}
+	for id := range preChargedBy {
+		inTable[id]++
+	}
+	for id, n := range inTable {
+		if n > 1 {
+			t.Errorf("%s is in more than one of constantTime, linearIn and preChargedBy, so a guard may replace the charge of a function it doesn't wrap", id)
 		}
 	}
 }

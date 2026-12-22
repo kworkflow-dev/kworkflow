@@ -332,29 +332,66 @@ func toolApprovalID(namespace, agent, name string) string {
 func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 	var a *Activities
 	t, agent := req.Tool, req.Tool.Labels[AuthoredBy]
-	if err := checkNamespace(ctx, t.Namespace); err != nil {
+	withdrawn, creating := false, false
+	if err := workflow.SetUpdateHandlerWithOptions(ctx, withdrawToolUpdate, func(workflow.Context) error {
+		withdrawn = true
+		return nil
+	}, workflow.UpdateHandlerOptions{Validator: func() error {
+		if creating {
+			return temporal.NewApplicationError("the approved tool is being created", toolBeingCreated)
+		}
+		return nil
+	}}); err != nil {
 		return err
 	}
-	d, err := engine.ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:        toolApprovalID(t.Namespace, agent, t.Name) + "/" + workflow.GetInfo(ctx).WorkflowExecution.RunID,
-		TaskQueue:         engine.TaskQueue,
-		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_TERMINATE,
-	}, engine.TaskInput{
-		Namespace: t.Namespace,
-		Workflow:  t.Name,
-		Step:      "add-tool",
-		Kind:      engine.KindApproval,
-		Title:     "Add the tool " + t.Name + " for " + agent + "?",
-		Tools:     []kagent.Tool{{ID: t.Name, Name: toolGVK.Kind + " " + t.Name, Args: t.shown()}},
-		Policy:    req.Policy,
-		Deadline:  req.Policy.Deadline,
-		Initiator: agent,
+	var d engine.Decision
+	var err error
+	done := false
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		defer func() { done = true }()
+		if err = checkNamespace(ctx, t.Namespace); err != nil {
+			return
+		}
+		d, err = engine.ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
+			WorkflowID:        toolApprovalID(t.Namespace, agent, t.Name) + "/" + workflow.GetInfo(ctx).WorkflowExecution.RunID,
+			TaskQueue:         engine.TaskQueue,
+			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_TERMINATE,
+		}, engine.TaskInput{
+			Namespace: t.Namespace,
+			Workflow:  t.Name,
+			Step:      "add-tool",
+			Kind:      engine.KindApproval,
+			Title:     "Add the tool " + t.Name + " for " + agent + "?",
+			Tools:     []kagent.Tool{{ID: t.Name, Name: toolGVK.Kind + " " + t.Name, Args: t.shown()}},
+			Policy:    req.Policy,
+			Deadline:  req.Policy.Deadline,
+			Initiator: agent,
+		})
 	})
+	if err := workflow.Await(ctx, func() bool { return done || withdrawn }); err != nil {
+		return err
+	}
+	if withdrawn {
+		return nil
+	}
 	if err != nil || !d.Approved {
 		return err
 	}
+	creating = true
 	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, settleOptions), a.CreateTool, req).Get(ctx, nil)
 }
+
+// withdrawToolUpdate ends a tool approval before it creates the tool. The run closes in the
+// workflow task that accepts it, even while CheckNamespace runs, as
+// TestAWithdrawnToolApprovalClosesAtOnce and
+// TestAWithdrawalDuringCheckNamespaceClosesTheApproval show. While a
+// CreateTool runs, the approval rejects it as toolBeingCreated, so deleteTool and applyTool
+// retry and then read the tool the approval wrote, as
+// TestDeleteToolDuringAnApprovedWriteLeavesNoTool and
+// TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt show.
+const withdrawToolUpdate = "withdraw"
+
+const toolBeingCreated = "ToolBeingCreated"
 
 // CreateTool applies an approved tool. It leaves alone a tool of that name that another
 // author holds, even one created after the check, as TestDirectMode and

@@ -972,6 +972,27 @@ the lane finds the close at its next check.
 fails each workflow task of those runs as nondeterministic. They wait that way until a
 current worker returns. Runs that took no message replay on either worker.
 
+**Tool approvals and rollback.** `deleteTool`, and an `applyTool` that replaces a waiting
+tool, send the tool approval a `withdraw` update. A worker from a release before the update
+rejects it, and the server then terminates the approval, as the earlier server did. So the
+new authoring server works beside old workers during a rollout, as
+`TestDeleteToolWithAnOldWorker` shows. A terminate doesn't stop a tool write that the old
+worker already started, so the server first waits for such a write, as
+`TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool` shows. It also waits for a write you
+paused with `temporal activity pause` until the attempt stops, as
+`TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool` shows. When it can't read the
+approval from Temporal, it waits too, as
+`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. Two writes still land
+after `deleteTool` answers `deleted`, as they could on the earlier release. One is a write
+that starts between that check and the terminate. The other is a write whose attempt timed
+out after its request reached the API server, while the next attempt waits to retry. A deleted tool can come back until every worker runs the new release. Each
+release replays the other's open approvals, as
+`TestToolApprovalReplaysAcrossTheWithdrawUpdate` shows. The older worker can't replay a run
+that accepted a withdrawal. No open run holds one, because the approval closes in the
+workflow task that accepts it, even while it checks the namespace, as
+`TestAWithdrawnToolApprovalClosesAtOnce` and
+`TestAWithdrawalDuringCheckNamespaceClosesTheApproval` show. So a rollback needs no cleanup.
+
 **Answers through a bridge.** The inbox signs a response that a bridge sends for a person
 with the bridge as `via`. A worker from before `via` drops the field and refuses the
 response, because the signature no longer verifies. Upgrade the workers before a bridge

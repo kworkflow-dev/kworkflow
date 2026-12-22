@@ -19,6 +19,7 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -579,7 +580,9 @@ func failureOf(e *historypb.HistoryEvent) string {
 // SubmitTool refuses a takeover, dry-runs the tool so schema and policy errors come back
 // before a person sees it, returns live for an unchanged live tool, and otherwise opens an
 // approval that creates the tool once a person approves it. Nothing reaches the cluster
-// before then. Submitting again replaces the agent's open approval for the name.
+// before then. Submitting again replaces the agent's open approval for the name. It
+// withdraws that approval before it compares the specs, and starts over if the approval
+// changed the tool meanwhile, as TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt shows.
 func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Receipt, error) {
 	obj, err := t.object()
 	if err != nil {
@@ -599,28 +602,52 @@ func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Rec
 		return Receipt{}, lost(ctx, d.kube, agent, err, obj)
 	}
 	id := toolApprovalID(d.namespace, agent, t.Name)
+	run, err := d.withdrawTool(ctx, id)
+	if err != nil {
+		return Receipt{}, err
+	}
+	again := &unstructured.Unstructured{}
+	again.SetGroupVersionKind(toolGVK)
+	if _, err := owned(ctx, d.kube, agent, obj, again); err != nil {
+		return Receipt{}, err
+	}
+	if again.GetResourceVersion() != have.GetResourceVersion() {
+		return d.SubmitTool(ctx, agent, t)
+	}
 	if exists && equality.Semantic.DeepEqual(have.Object["spec"], obj.Object["spec"]) {
 		// Asking for the live spec withdraws a change still waiting, as TestDirectMode shows.
-		err := d.temporal.TerminateWorkflow(ctx, id, "", "the live spec was asked for again")
-		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
+		if err := d.closeTool(ctx, id, run, "the live spec was asked for again"); err != nil {
 			return Receipt{}, err
 		}
 		return Receipt{Name: t.Name, State: StateLive, Detail: "unchanged"}, nil
 	}
+	if err := d.closeTool(ctx, id, run, "a new request replaced it"); err != nil {
+		return Receipt{}, err
+	}
 	_, err = d.temporal.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{
 		ID:                       id,
 		TaskQueue:                engine.TaskQueue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_TERMINATE_EXISTING,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
 	}, ToolApprovalWorkflowName, ToolRequest{Tool: t, Policy: d.policy})
+	if _, opened := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); opened {
+		// Another call opened an approval after the withdrawal.
+		return d.SubmitTool(ctx, agent, t)
+	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("the approval could not be opened: %w", err)
 	}
 	return Receipt{Name: t.Name, State: StatePending, Detail: "created once " + approversOf(d.policy) + " approve it in the inbox"}, nil
 }
 
-// DeleteTool closes the agent's open approval for the tool and deletes the tool if the
-// agent authored it.
+// DeleteTool withdraws and closes the agent's open approval for the tool, then deletes the
+// tool if the agent authored it, including one the approval created before the withdrawal,
+// as TestDeleteToolDuringAnApprovedWriteLeavesNoTool shows.
 func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Receipt, error) {
+	id := toolApprovalID(d.namespace, agent, name)
+	run, err := d.withdrawTool(ctx, id)
+	if err != nil {
+		return Receipt{}, err
+	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(toolGVK)
 	obj.SetNamespace(d.namespace)
@@ -632,12 +659,10 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 	if err != nil && !meta.IsNoMatchError(err) {
 		return Receipt{}, err
 	}
-	err = d.temporal.TerminateWorkflow(ctx, toolApprovalID(d.namespace, agent, name), "", "tool deleted")
-	_, noApproval := errors.AsType[*serviceerror.NotFound](err)
-	if err != nil && !noApproval {
+	if err := d.closeTool(ctx, id, run, "tool deleted"); err != nil {
 		return Receipt{}, err
 	}
-	if !exists && noApproval {
+	if !exists && run == "" {
 		return Receipt{}, notYours(name)
 	}
 	if exists {
@@ -647,6 +672,85 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 		}
 	}
 	return Receipt{Name: name, State: StateDeleted}, nil
+}
+
+// withdrawTool sends withdrawToolUpdate to the tool approval id and returns the run it
+// reached, or "" when none is open. It fails after a minute, when no worker runs the
+// approval or its CreateTool runs or retries that long, as
+// TestADeleteToolNoWorkerAnswersSaysTryAgain and
+// TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
+// rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows.
+func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	creating := false
+	for {
+		h, err := d.temporal.UpdateWorkflow(ctx, temporalclient.UpdateWorkflowOptions{
+			WorkflowID: id, UpdateName: withdrawToolUpdate, WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
+		if err == nil {
+			err = h.Get(ctx, nil)
+		}
+		rejected, _ := errors.AsType[*temporal.ApplicationError](err)
+		_, none := errors.AsType[*serviceerror.NotFound](err)
+		switch {
+		case err == nil:
+			return h.RunID(), nil
+		case none:
+			return "", nil
+		case rejected != nil && rejected.Type() == toolBeingCreated:
+			creating = true
+		// The SDK rejects an update the workflow has no handler for with a plain error that
+		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
+		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
+			// A terminate doesn't stop a CreateTool the old worker started, so wait for it to
+			// end, and wait too when the describe fails, as
+			// TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool and
+			// TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool show.
+			run, err := d.temporal.DescribeWorkflow(ctx, id, h.RunID())
+			if err == nil && !writingTool(run) {
+				return h.RunID(), nil
+			}
+			creating = true
+		case ctx.Err() == nil:
+			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
+		case !creating:
+			return "", errors.New("no worker answered within a minute; try again")
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("the approved tool is still being created; try again")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// writingTool reports whether an attempt of the approval's CreateTool may be running on a
+// worker. That includes one an operator paused, as
+// TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool shows.
+func writingTool(run *temporalclient.WorkflowExecutionDescription) bool {
+	for _, a := range run.RawResponse.GetPendingActivities() {
+		if a.GetActivityType().GetName() != "CreateTool" {
+			continue
+		}
+		switch a.GetState() {
+		case enumspb.PENDING_ACTIVITY_STATE_STARTED, enumspb.PENDING_ACTIVITY_STATE_PAUSE_REQUESTED, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
+			return true
+		}
+	}
+	return false
+}
+
+// closeTool terminates run, a tool approval withdrawTool withdrew. An approval another call
+// opened after the withdrawal stays open.
+func (d *directApply) closeTool(ctx context.Context, id, run, reason string) error {
+	if run == "" {
+		return nil
+	}
+	err := d.temporal.TerminateWorkflow(ctx, id, run, reason)
+	if _, closed := errors.AsType[*serviceerror.NotFound](err); closed {
+		return nil
+	}
+	return err
 }
 
 // attempts is the attempt of the approval's pending workflow task, which climbs while the

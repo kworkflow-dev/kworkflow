@@ -1597,6 +1597,13 @@ kagent      the agent's spans
   sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- A message to a [conversation](runtime.md#conversations-with-an-agent) starts
+  `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
+  `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
+  the agent step's activities. `TestTraceFromAConversationMessageToKagent` checks this for
+  two messages sent from two traces. A turn that waits across continue-as-new runs in the
+  trace of the message that started the conversation instead. Find it by its
+  `temporalWorkflowID`, which ends in `t<turn>`.
 
 The Slack bridge starts a trace for each poll and for each event, click and command it
 takes from Slack. Its calls to the inbox and to Slack's Web API are client spans in that

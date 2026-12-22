@@ -4,6 +4,8 @@ import "time"
 
 const SettleChecks = settleChecks
 
+const MaxValueBytes = maxValueBytes
+
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
 
 func SetRunCheckInterval(d time.Duration) func() {

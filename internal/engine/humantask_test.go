@@ -754,7 +754,11 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 }
 
 func (c liveTemporal) history(id string) *historypb.History {
-	iter := c.GetWorkflowHistory(c.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	return c.runHistory(id, "")
+}
+
+func (c liveTemporal) runHistory(id, run string) *historypb.History {
+	iter := c.GetWorkflowHistory(c.t.Context(), id, run, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	h := &historypb.History{}
 	for iter.HasNext() {
 		e, err := iter.Next()
@@ -779,11 +783,15 @@ func (c liveTemporal) awaitTimer(id string, d time.Duration) {
 }
 
 func (c liveTemporal) record(id, name string) {
+	c.recordHistory(c.history(id), id, name)
+}
+
+func (c liveTemporal) recordHistory(h *historypb.History, id, name string) {
 	dir := os.Getenv("KW_E2E_RECORD_DIR")
 	if dir == "" {
 		return
 	}
-	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(c.history(id))
+	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
 	if err != nil {
 		c.t.Fatal(err)
 	}

@@ -39,6 +39,7 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 	w.RegisterWorkflowWithOptions(eventDispatchV1, workflow.RegisterOptions{Name: DispatchV1WorkflowName})
 	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
 	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
+	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: ConversationWorkflowName})
 	if activities, ok := w.(worker.ActivityRegistry); ok {
 		activities.RegisterActivity(a)
 	}

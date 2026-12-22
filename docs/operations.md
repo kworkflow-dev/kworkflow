@@ -1090,6 +1090,26 @@ finishes them on the current code. A change that fails either test leaves open r
 on a failed workflow task. A rollback is an upgrade too, so the old code must replay what
 the new code recorded.
 
+**Gates and rollback.** A `workflow.GetVersion` gate records a marker when a run first
+reaches it on the new code, and the run takes the new branch. The old code skips that
+marker and the search attribute update after it, so a run that recorded a gate replays on
+the old code until its first command that the old code doesn't issue, such as the new
+branch's timer or activity. There the workflow task fails with
+`[TMPRL1100] nondeterministic workflow`, and the run waits, still open, until a worker that
+knows the gate returns. This follows the Temporal Go SDK's replay check (v1.53.0,
+`matchReplayWithHistory`). A dev server showed it: histories recorded on the `forEach`
+path's gate failed to replay on code without the gate, with `a matching Timer command was
+expected`. A run that never reached the gate replays on either code.
+So does a run whose new branch issues the same commands as the old one. A rollback after a
+release that adds a gate is therefore safe only for the runs that never took the gate's
+new branch. Before you roll back, list the runs that did with the `TemporalChangeVersion`
+search attribute, which holds `<change ID>-<version>` for each gate a run recorded, for
+example `temporal workflow list --query 'TemporalChangeVersion = "foreach-timeout-subscribes-1"'`.
+Either wait for those runs to finish, or reset each one with `temporal workflow reset` to
+a workflow task before the gate. A reset run takes the old branch and loses what it did
+after that point, including a decision a person made. To find the gates a release adds,
+compare the `workflow.GetVersion` calls in `internal/engine` between the two releases.
+
 **Activities may change freely.** Replay reads an activity's result from history and never
 runs it, so what an activity does can change between releases without a version guard.
 `StartRun` routes a keyed target to its lane this way. A worker from before lanes given a

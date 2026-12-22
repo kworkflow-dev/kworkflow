@@ -388,7 +388,8 @@ run in this order. Test: `TestSendMessage`.
    refuses more than 32 distinct groups with 400, before it sends any review. It keeps each
    answer, allow or deny, for 10 seconds from when the review began. The key is the caller's
    user and groups and the name the review checked. It keeps at most 4,096 answers, and never
-   keeps a failed review. So a request costs at most 33 reviews, and a repeated one costs none. Tests:
+   keeps a failed review or one with an evaluation error. So a request costs at most 33
+   reviews, and a repeat after the first has finished costs none. Tests:
    `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`.
    `kw_inbox_impersonation_reviews_total` counts the reviews it sends. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Seven routes honour
@@ -493,7 +494,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 |---|---|---|
 | The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
 | A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people and groups it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
-| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 33 reviews a request, and a kept answer costs none. A caller that sends new names on each request still costs up to 33 reviews a request. Test: `TestImpersonationChecksAreBounded` |
+| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 33 reviews a request, and a kept answer costs none. A caller that sends new names on each request still costs up to 33 reviews a request, and a caller with no grant costs one review for each new user name. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
 | A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |

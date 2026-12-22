@@ -341,6 +341,36 @@ func TestAKeptImpersonationAnswerExpires(t *testing.T) {
 	require.EqualValues(t, 4, n.Load())
 }
 
+// A caller whose name ends in what another caller's next group looks like gets its own
+// answer, and a deny with an evaluation error isn't kept.
+func TestImpersonationAnswersAreKeptPerCaller(t *testing.T) {
+	var n atomic.Int32
+	kube := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			n.Add(1)
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			review.Status.Allowed = review.Spec.User == "bob" && slices.Contains(review.Spec.Groups, "admins")
+			if review.Spec.User == "flaky" {
+				review.Status.EvaluationError = "webhook timed out"
+			}
+			return nil
+		},
+	}).Build()
+	i := &Impersonators{Kube: kube}
+	may := func(caller Identity) bool {
+		ok, err := i.mayImpersonate(t.Context(), caller, "alice", nil)
+		require.NoError(t, err)
+		return ok
+	}
+	require.True(t, may(Identity{User: "bob", Groups: []string{"admins", "eng"}}))
+	require.False(t, may(Identity{User: "bob\x00admins", Groups: []string{"eng"}}))
+	require.EqualValues(t, 2, n.Load())
+
+	require.False(t, may(Identity{User: "flaky"}))
+	require.False(t, may(Identity{User: "flaky"}))
+	require.EqualValues(t, 4, n.Load(), "a deny with an evaluation error is not kept")
+}
+
 // reviews counts the tokens it is asked to review, and refuses each.
 type reviews struct{ n int }
 

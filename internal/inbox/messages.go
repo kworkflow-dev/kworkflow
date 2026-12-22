@@ -37,8 +37,10 @@ type impersonation interface {
 // peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
 // core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
 // cluster (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
-// for impersonationTTL from when the review began, and keeps no failed review
-// (TestImpersonationChecksAreBounded, TestAKeptImpersonationAnswerExpires).
+// for impersonationTTL from when the review began, under the caller's user and groups. It
+// keeps no failed review and no answer with an evaluation error
+// (TestImpersonationChecksAreBounded, TestAKeptImpersonationAnswerExpires,
+// TestImpersonationAnswersAreKeptPerCaller).
 type Impersonators struct {
 	Kube ctrlclient.Client
 
@@ -69,7 +71,7 @@ func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, use
 		}
 		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
 	})
-	who := caller.User + "\x00" + strings.Join(caller.Groups, "\x00")
+	who := fmt.Sprintf("%q", append([]string{caller.User}, caller.Groups...))
 	check := func(resource, name string) (bool, error) {
 		key := impersonationKey{who, resource, name}
 		if v, ok := i.answers.Get(key); ok {
@@ -89,7 +91,8 @@ func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, use
 			outcome = "allowed"
 		}
 		impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
-		if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 {
+		// A deny with an evaluation error may be a webhook authorizer's timeout.
+		if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
 			i.answers.Add(key, allowed, ttl)
 		}
 		return allowed, nil

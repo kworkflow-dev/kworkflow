@@ -1840,6 +1840,13 @@ The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies an
 commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
 `internal/slackbridge`.
 
+A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
+`slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
+restart, the first poll has one for each channel. Each thread it reuses has a
+`slack reuse thread` span, with `kworkflow.run`, `slack.channel`, `slack.thread` and
+`slack.posts`, the number of its own messages it found in the thread. Both have error status
+when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.
+
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,
 workflow and activity log lines carry `TraceID` and `SpanID`.

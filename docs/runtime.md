@@ -189,7 +189,9 @@ on delivery `maxDeliver`.
 
 Limits:
 
-- The server handles one message at a time per source.
+- The server handles one message at a time per source. A change to the source's spec is
+  the exception. The server starts the new consumer at once, and it can take the next
+  message while the old consumer still settles the message in hand.
 - The gateway identifies a message without a CloudEvent ID by stream and sequence. After
   you delete and recreate a stream, the gateway can take a new message for a duplicate of
   an old one until Temporal's retention expires.
@@ -268,8 +270,12 @@ Limits:
 - The topic's retention, such as `retention.ms`, can delete a record and the records behind
   it while their partition waits out an outage. The server then writes no dead letter for
   them.
-- A failed commit is only logged. The partition's next owner gets the message again, and the
-  gateway reports it as a duplicate.
+- A failed commit is only logged. The partition's next owner gets the message again and
+  handles it as new. An accepted event comes back as a duplicate, and an unmatched one is
+  unmatched again. A message that fails the same way on every attempt, such as a malformed
+  CloudEvent, goes to the dead-letter topic a second time. The next owner retries a message
+  dead-lettered after an hour of outage, and once the outage is over, it starts a run. That
+  message then has both a dead letter and a run.
 - The gateway identifies a message without a CloudEvent ID by topic, partition and offset.
   After you delete and recreate a topic, the gateway can take a new message for a duplicate
   of an old one until Temporal's retention expires.

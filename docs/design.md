@@ -137,7 +137,11 @@ of a GitHub delivery's signed body, a Standard Webhooks delivery's signed ID, a 
 Alertmanager notification's group, status and the alerts in that status, the CloudEvents `source` and `id`,
 or the stream position. The
 server acknowledges JetStream messages and commits Kafka offsets only after the durable
-start, and sends poison messages to a dead-letter subject or topic. A trigger with a
+start, and sends poison messages to a dead-letter subject or topic. While the dead-letter
+publish fails, as when no stream captures the subject, the server retries the message, and
+a Kafka partition waits behind it. The retries go on until the publish succeeds. A stream
+or topic can delete the message first, as a JetStream [`MaxAge`](runtime.md#jetstream-sources)
+does, and then the message has no run and no dead letter. A trigger with a
 concurrency key sends its runs through a per-key lane workflow, which runs them one at a
 time, skips an event, or replaces the running run, so a push and a comment on one pull
 request can't both post a review. A `waitEvent` step waits for a correlated event, such as

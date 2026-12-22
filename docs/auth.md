@@ -388,8 +388,9 @@ run in this order. Test: `TestSendMessage`.
    refuses more than 32 distinct groups with 400, before it sends any review. It keeps each
    answer, allow or deny, for 10 seconds from when the review began. The key is the caller's
    user and groups and the name the review checked. It keeps at most 4,096 answers, and never
-   keeps a failed review or one with an evaluation error. So a request costs at most 33
-   reviews, and a repeat after the first has finished costs none. Tests:
+   keeps a failed review or one with an evaluation error. Concurrent requests that
+   need the same answer wait for one review. So a request costs at most 33 reviews, and a
+   repeat costs none. Tests:
    `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`.
    `kw_inbox_impersonation_reviews_total` counts the reviews it sends. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Seven routes honour

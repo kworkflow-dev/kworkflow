@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -298,6 +299,26 @@ func TestImpersonationChecksAreBounded(t *testing.T) {
 	code, reviews = tasks("stranger-token")
 	require.Equal(t, http.StatusForbidden, code)
 	require.Zero(t, reviews, "a caller with no grant, again")
+
+	var slow atomic.Int32
+	i := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			slow.Add(1)
+			time.Sleep(5 * time.Millisecond)
+			obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = true
+			return nil
+		},
+	}).Build()}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			ok, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", names(32))
+			assert.NoError(t, err)
+			assert.True(t, ok)
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, 33, slow.Load(), "20 concurrent identical checks")
 }
 
 // A kept answer lasts impersonationTTL from when its review began, so a grant removed or

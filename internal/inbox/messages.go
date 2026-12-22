@@ -17,6 +17,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"golang.org/x/sync/singleflight"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/utils/clock"
@@ -47,6 +48,9 @@ type Impersonators struct {
 	once    sync.Once
 	clock   cache.Clock
 	answers *cache.LRUExpireCache
+	// inflight merges concurrent checks of one key into one review
+	// (TestImpersonationChecksAreBounded).
+	inflight singleflight.Group
 }
 
 // impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
@@ -55,14 +59,13 @@ const impersonationGroup = "inbox.kworkflow.dev"
 
 const (
 	impersonationTTL        = 10 * time.Second
+	impersonationTimeout    = 10 * time.Second
 	maxImpersonationAnswers = 4096
 	maxImpersonatedGroups   = 32
 )
 
 var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_impersonation_reviews_total",
 	metric.WithDescription("SubjectAccessReviews the inbox sent to check impersonation, by outcome."))
-
-type impersonationKey struct{ caller, resource, name string }
 
 func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
 	i.once.Do(func() {
@@ -71,31 +74,39 @@ func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, use
 		}
 		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
 	})
-	who := fmt.Sprintf("%q", append([]string{caller.User}, caller.Groups...))
 	check := func(resource, name string) (bool, error) {
-		key := impersonationKey{who, resource, name}
+		key := fmt.Sprintf("%q", append([]string{resource, name, caller.User}, caller.Groups...))
 		if v, ok := i.answers.Get(key); ok {
 			return v.(bool), nil
 		}
-		start := i.clock.Now()
-		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: caller.User, Groups: caller.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
-		}}
-		if err := i.Kube.Create(ctx, review); err != nil {
-			impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
-			return false, err
-		}
-		allowed, outcome := review.Status.Allowed, "denied"
-		if allowed {
-			outcome = "allowed"
-		}
-		impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
-		// A deny with an evaluation error may be a webhook authorizer's timeout.
-		if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
-			i.answers.Add(key, allowed, ttl)
-		}
-		return allowed, nil
+		v, err, _ := i.inflight.Do(key, func() (any, error) {
+			if v, ok := i.answers.Get(key); ok {
+				return v, nil
+			}
+			start := i.clock.Now()
+			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+				User: caller.User, Groups: caller.Groups,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
+			}}
+			// The review outlives a caller that hangs up, because other callers wait on it.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), impersonationTimeout)
+			defer cancel()
+			if err := i.Kube.Create(ctx, review); err != nil {
+				impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
+				return false, err
+			}
+			allowed, outcome := review.Status.Allowed, "denied"
+			if allowed {
+				outcome = "allowed"
+			}
+			impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+			// A deny with an evaluation error may be a webhook authorizer's timeout.
+			if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
+				i.answers.Add(key, allowed, ttl)
+			}
+			return allowed, nil
+		})
+		return v.(bool), err
 	}
 	if ok, err := check("people", user); !ok || err != nil {
 		return false, err

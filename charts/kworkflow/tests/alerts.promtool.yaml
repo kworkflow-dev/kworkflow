@@ -1,137 +1,463 @@
 # promtool test rules charts/kworkflow/tests/alerts.promtool.yaml
-# The pod label stands for the scrape's labels, which differ per worker pod.
+# Every series carries the scrape's job and instance. A gap (_) in up is a scrape outage, and
+# a gap in a counter while up is 1 is a worker that restarted and hasn't exported it yet.
 rule_files:
   - ../files/alerts.yaml
 evaluation_interval: 1m
 tests:
-  # One drop long ago, then a 10-minute scrape gap and no new drop.
+  # A worker exports kw_dispatch_dropped_total at 0 from its start. Its first drop fires for an hour.
   - interval: 1m
     input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
-        values: '3x60 _x10 3x120'
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 1x120'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x180'
     alert_rule_test:
-      - {eval_time: 100m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-      - {eval_time: 128m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-  # The same with a 2-hour gap.
-  - interval: 1m
-    input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
-        values: '3x60 _x120 3x120'
-    alert_rule_test:
-      - {eval_time: 190m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-      - {eval_time: 240m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-  # A worker's first drop starts its series at 1. It fires at once and resolves after an hour.
-  - interval: 1m
-    input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
-        values: '_x10 1x120'
-    alert_rule_test:
-      - {eval_time: 9m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-      - eval_time: 11m
+      - {eval_time: 59m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - eval_time: 62m
         alertname: KworkflowDispatchDropped
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: team-a, kind: start}
-            exp_annotations:
-              summary: "An accepted event in team-a lost a start"
-              description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."
-      - {eval_time: 75m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-  # A second drop on an old series fires. Two pods sum into one alert per namespace and kind.
-  - interval: 1m
-    input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="delivery",pod="w1"}'
-        values: '1x180 2x60'
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="delivery",pod="w2"}'
-        values: '_x185 1x60'
-    alert_rule_test:
-      - {eval_time: 150m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-      - eval_time: 190m
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+      - eval_time: 118m
         alertname: KworkflowDispatchDropped
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: team-a, kind: delivery}
-            exp_annotations:
-              summary: "An accepted event in team-a lost a delivery"
-              description: "The event's dispatch tried the delivery for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."
-  # A worker restart resets the counter on the same labels. The new 1 is a new drop.
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+      - {eval_time: 122m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A worker restarts in place: its counter goes from 1 back to 0, and the next drop fires.
   - interval: 1m
     input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-b",kind="start",pod="w1"}'
-        values: '3x120 1x60'
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x120 0x10 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x190'
     alert_rule_test:
-      - {eval_time: 110m, alertname: KworkflowDispatchDropped, exp_alerts: []}
-      - eval_time: 125m
+      - {eval_time: 125m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - eval_time: 132m
         alertname: KworkflowDispatchDropped
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: team-b, kind: start}
-            exp_annotations:
-              summary: "An accepted event in team-b lost a start"
-              description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."
-  # The same across a 10-minute scrape gap.
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # Two workers' drops sum into one alert per kind.
   - interval: 1m
     input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-b",kind="start",pod="w1"}'
-        values: '3x120 _x10 1x60'
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 1x60'
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '0x60 2x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x120'
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '1x120'
     alert_rule_test:
-      - eval_time: 135m
+      - eval_time: 70m
         alertname: KworkflowDispatchDropped
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: team-b, kind: start}
-            exp_annotations:
-              summary: "An accepted event in team-b lost a start"
-              description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."
-  # The lane alert has the same shape: a gap doesn't fire it, a new series does.
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # A 10-minute scrape outage with no drop doesn't fire.
   - interval: 1m
     input_series:
-      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",pod="w1"}'
-        values: '2x60 _x10 2x120'
-      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",pod="w2"}'
-        values: '_x150 1x60'
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x60'
     alert_rule_test:
-      - {eval_time: 128m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 72m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 101m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A drop during a 10-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 _x10 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x90'
+    alert_rule_test:
+      - eval_time: 72m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # A worker that restarts in place during a 10-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x60'
+    alert_rule_test:
+      - {eval_time: 72m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A 50-minute scrape outage with no drop doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x60'
+    alert_rule_test:
+      - {eval_time: 112m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 141m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A drop during a 50-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 _x50 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x90'
+    alert_rule_test:
+      - eval_time: 112m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # A worker that restarts in place during a 50-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x60'
+    alert_rule_test:
+      - {eval_time: 112m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A 70-minute scrape outage with no drop doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x60'
+    alert_rule_test:
+      - {eval_time: 132m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 161m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A drop during a 70-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 _x70 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x90'
+    alert_rule_test:
+      - eval_time: 132m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # A worker that restarts in place during a 70-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x60'
+    alert_rule_test:
+      - {eval_time: 132m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A 90-minute scrape outage with no drop doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x60'
+    alert_rule_test:
+      - {eval_time: 152m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 181m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A drop during a 90-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x60 _x90 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x90'
+    alert_rule_test:
+      - eval_time: 152m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+  # A worker that restarts in place during a 90-minute scrape outage and drops before the first scrape after it reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x60'
+    alert_rule_test:
+      - {eval_time: 152m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+  # A lane series new in an old worker fires for an hour.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '_x60 1x120'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x180'
+    alert_rule_test:
+      - {eval_time: 59m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - eval_time: 62m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 117m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - {eval_time: 122m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A lane count on an old series fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 2x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x120'
+    alert_rule_test:
+      - {eval_time: 59m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - eval_time: 62m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A worker restarts in place and has no lane series for 10 minutes, then abandons an event: 1 to 1 fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x160'
+    alert_rule_test:
+      - eval_time: 72m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 126m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A 10-minute scrape outage with no new count doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x10 1x90'
+    alert_rule_test:
+      - {eval_time: 72m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 126m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A count during a 10-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 2x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x10 1x90'
+    alert_rule_test:
+      - eval_time: 72m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A worker that restarts in place and abandons an event during a 10-minute scrape outage reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x10 1x90'
+    alert_rule_test:
+      - {eval_time: 72m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A worker restarts in place and has no lane series for 50 minutes, then abandons an event: 1 to 1 fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 112m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 166m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A 50-minute scrape outage with no new count doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x50 1x90'
+    alert_rule_test:
+      - {eval_time: 112m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 166m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A count during a 50-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 2x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x50 1x90'
+    alert_rule_test:
+      - eval_time: 112m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A worker that restarts in place and abandons an event during a 50-minute scrape outage reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x50 1x90'
+    alert_rule_test:
+      - {eval_time: 112m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A worker restarts in place and has no lane series for 70 minutes, then abandons an event: 1 to 1 fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x220'
+    alert_rule_test:
+      - eval_time: 132m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 186m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A 70-minute scrape outage with no new count doesn't fire.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x70 1x90'
+    alert_rule_test:
+      - {eval_time: 132m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 186m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A count during a 70-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 2x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x70 1x90'
+    alert_rule_test:
+      - eval_time: 132m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A worker that restarts in place and abandons an event during a 70-minute scrape outage reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x70 1x90'
+    alert_rule_test:
+      - {eval_time: 132m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A worker restarts in place and has no lane series for 90 minutes, then abandons an event: 1 to 1 fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x240'
+    alert_rule_test:
       - eval_time: 152m
         alertname: KworkflowLaneEventAbandoned
         exp_alerts:
           - exp_labels: {severity: warning, namespace: team-a, group: deploy}
-            exp_annotations:
-              summary: "A lane in team-a/deploy dropped an event whose run never started"
-              description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."
-  # The dashboard panels, copied from dashboards/generate.py. A worker's first drop or lane
-  # event shows, though rate() and increase() read 0 for a series that starts at 1.
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - eval_time: 206m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A 90-minute scrape outage with no new count doesn't fire.
   - interval: 1m
     input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x90 1x90'
+    alert_rule_test:
+      - {eval_time: 152m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+      - {eval_time: 206m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # A count during a 90-minute scrape outage fires when the scrapes come back.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 2x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 0x90 1x90'
+    alert_rule_test:
+      - eval_time: 152m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+  # A worker that restarts in place and abandons an event during a 90-minute scrape outage reads 1 before and after: missed.
+  - interval: 1m
+    input_series:
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x90'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x60 _x90 1x90'
+    alert_rule_test:
+      - {eval_time: 152m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # The panels. internal/metrics TestPanelsMatchTheirPromtoolCases checks these are
+  # the expressions dashboards/generate.py writes. A lane series that appears shows its whole count.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x10 1x60'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
         values: '_x10 1x60'
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="delivery",pod="w1"}'
-        values: '0+0x20 3x60'
-      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="started",pod="w1"}'
-        values: '_x10 1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x70'
     promql_expr_test:
-      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
+      - expr: 'sum by (kind) (rate(kw_dispatch_dropped_total[5m]))'
         eval_time: 12m
         exp_samples:
           - {labels: '{kind="start"}', value: 0.0033333333333333335}
-          - {labels: '{kind="delivery"}', value: 0}
-      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
-        eval_time: 22m
-        exp_samples:
-          - {labels: '{kind="start"}', value: 0}
-          - {labels: '{kind="delivery"}', value: 0.01}
-      - expr: sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1d] offset 1h)) or increase(kw_lane_events_total[1h]))
+      - expr: 'sum by (kind) (rate(kw_dispatch_dropped_total[5m]))'
         eval_time: 30m
         exp_samples:
-          - {labels: '{namespace="team-a",group="deploy",outcome="started"}', value: 1}
-  # A 2-hour scrape gap with no new drop or event shows nothing. A gap over a day would show as a drop.
+          - {labels: '{kind="start"}', value: 0}
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+        eval_time: 30m
+        exp_samples:
+          - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 1}
+  # A lane series that restarts in place shows its new count, and a scrape outage shows none.
   - interval: 1m
     input_series:
-      - series: 'kw_dispatch_dropped_total{namespace="team-a",kind="start",pod="w1"}'
-        values: '3x60 _x120 3x60'
-      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="started",pod="w1"}'
-        values: '5x60 _x120 5x60'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '3x60 _x10 1x60'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '5x60 _x70 5x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '1x130'
+      - series: 'up{job="kworkflow",instance="10.0.0.2:9090"}'
+        values: '1x60 0x70 1x60'
     promql_expr_test:
-      - expr: sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))
-        eval_time: 183m
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+        eval_time: 75m
         exp_samples:
-          - {labels: '{kind="start"}', value: 0}
-      - expr: sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1d] offset 1h)) or increase(kw_lane_events_total[1h]))
-        eval_time: 200m
+          - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 1}
+      - expr: 'sum by (namespace, group, outcome) ((kw_lane_events_total and (count_over_time(kw_lane_events_total[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))) or increase(kw_lane_events_total[1h]))'
+        eval_time: 135m
         exp_samples:
-          - {labels: '{namespace="team-a",group="deploy",outcome="started"}', value: 0}
+          - {labels: '{namespace="team-a",group="deploy",outcome="abandoned"}', value: 0}

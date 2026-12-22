@@ -1289,7 +1289,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
-| `kw_dispatch_dropped_total` | counter | `namespace`, `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts once, whether or not the rest of the dispatch succeeded. The worker logs `event dropped` at ERROR with the event's ID, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
+| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts once, whether or not the rest of the dispatch succeeded. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
@@ -1317,13 +1317,22 @@ So `KworkflowHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` ho
 no start of its run landed in a day, so the event never ran.
 `KworkflowDispatchDropped` fires when an event's dispatch drops a start or a delivery
 after a day of failed retries. The sender got a 202, so it doesn't send the event again.
-Each of these two fires for an hour after the counter goes up, and for an hour after a
-worker's first drop starts its series. A scrape gap shorter than a day doesn't fire them. A
-worker whose counter resets in place during a gap over an hour, and comes back already
-above zero, doesn't fire them either, so read the worker's ERROR lines after a long outage.
+Each of these two fires for about an hour after its counter goes up, including a worker's
+first count and the first count after it restarts. A scrape outage alone doesn't fire them,
+and a count that went up during an outage shorter than a day fires when the scrapes come
+back. The alerts miss two cases:
+
+- A worker restarts and counts again between two successful scrapes, so Prometheus never
+  sees the reset, and reads the same count as before.
+- After a scrape outage of an hour or more, a worker that restarted during it reads no more
+  than before.
+
+So read the worker's ERROR lines after an outage. The lane alert compares a series' samples
+with `up{job="kworkflow"}`, the job the chart's PodMonitor sets.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
-cases, and CI runs it with `promtool test rules`. The dashboard panels for both counters show
-a worker's first drop too, and a scrape gap shorter than a day doesn't show as one.
+cases, and CI runs it with `promtool test rules`. It also tests both counters' dashboard
+panels, which show a worker's first count, and `TestPanelsMatchTheirPromtoolCases` checks
+that the panels query those expressions.
 
 ### Many triggers on one source
 

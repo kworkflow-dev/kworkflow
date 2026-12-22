@@ -42,6 +42,7 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 	if activities, ok := w.(worker.ActivityRegistry); ok {
 		activities.RegisterActivity(a)
 	}
+	exportDrops()
 }
 
 // DataConverter encodes JSON and then applies codecs, for a worker's client. The SDK's

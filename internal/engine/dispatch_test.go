@@ -27,6 +27,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -404,7 +405,7 @@ func TestEventDispatchReportsATimedOutBatchByItsHeartbeat(t *testing.T) {
 	for _, name := range []string{"a", "b", "c"} {
 		in.Add(engine.Target{Trigger: "t-" + name, WorkflowID: "run/" + name}, definition())
 	}
-	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"namespace": "ns", "kind": "start"})
+	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"kind": "start"})
 	res, err := dispatch(t, env, in)
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +453,7 @@ func TestEventDispatchFailsOnlyWhenNoTargetStarted(t *testing.T) {
 	env.OnActivity(a.StartRuns, mock.Anything, mock.Anything).Return(temporal.NewNonRetryableApplicationError("down", "Down", nil))
 	in := engine.DispatchInput{EventID: "evt"}
 	in.Add(engine.Target{Trigger: "t", WorkflowID: "run/x"}, definition())
-	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"namespace": "ns", "kind": "start"})
+	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"kind": "start"})
 	_, err := dispatch(t, env, in)
 	if err == nil {
 		t.Fatal("expected the dispatch to fail")
@@ -496,7 +497,7 @@ func TestEventDispatchDeliversToEachMailbox(t *testing.T) {
 		Return(nil, nil).Once()
 	c.On("SignalWithStartWorkflow", mock.Anything, pr.ID(), mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, errors.New("mailbox is gone"))
-	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"namespace": "ns", "kind": "delivery"})
+	dropped := growth(t, "kw_dispatch_dropped_total", map[string]string{"kind": "delivery"})
 	res, err := dispatch(t, dispatchEnv(c), engine.DispatchInput{EventID: "evt", Event: event, Retention: time.Hour, Mailboxes: []engine.MailboxKey{commit, pr}})
 	if err != nil {
 		t.Fatalf("an event with only keys succeeds when one delivery does: %v", err)
@@ -560,5 +561,55 @@ func TestMailboxActivitiesSignalWithStart(t *testing.T) {
 		if state.Namespace != "ns" || state.Source != "github" || state.Key != "commit" || state.Retention != want[i].retention {
 			t.Errorf("call %d: start state %+v", i, state)
 		}
+	}
+}
+
+// droppedSeries maps each kw_dispatch_dropped_total series' labels to its value.
+func droppedSeries(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	series := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "kw_dispatch_dropped_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			var labels []string
+			for _, l := range m.GetLabel() {
+				labels = append(labels, l.GetName()+"="+l.GetValue())
+			}
+			series[strings.Join(labels, ",")] = m.GetCounter().GetValue()
+		}
+	}
+	return series
+}
+
+// A worker exports a series for each kind of drop from the start, so a restarted worker
+// reads 0 before its next drop and the drop is an increase. The drop adds to that series
+// rather than start another.
+func TestAWorkerExportsDropsAtZero(t *testing.T) {
+	env := newEnv(t, nil)
+	before := droppedSeries(t)
+	if len(before) != 2 {
+		t.Fatalf("series before a drop = %v, want kind=start and kind=delivery", before)
+	}
+	for _, kind := range []string{"kind=start", "kind=delivery"} {
+		if _, ok := before[kind]; !ok {
+			t.Fatalf("series before a drop = %v, want %s", before, kind)
+		}
+	}
+	var a *engine.Activities
+	env.OnActivity(a.StartRuns, mock.Anything, mock.Anything).Return(temporal.NewNonRetryableApplicationError("down", "Down", nil))
+	in := engine.DispatchInput{EventID: "evt"}
+	in.Add(engine.Target{Trigger: "t", WorkflowID: "run/x"}, definition())
+	if _, err := dispatch(t, env, in); err == nil {
+		t.Fatal("expected the dispatch to fail")
+	}
+	after := droppedSeries(t)
+	if len(after) != 2 || after["kind=start"] != before["kind=start"]+1 || after["kind=delivery"] != before["kind=delivery"] {
+		t.Errorf("series went from %v to %v, want kind=start one higher", before, after)
 	}
 }

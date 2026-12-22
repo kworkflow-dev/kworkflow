@@ -1,12 +1,16 @@
 package metrics
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // Every kw_ metric the chart's dashboards and alerts query is one the code names.
@@ -45,6 +49,69 @@ func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 			if base := series.ReplaceAllString(name, ""); !emitted[base] {
 				t.Errorf("%s queries %s, which no code emits", filepath.Base(f), name)
 			}
+		}
+	}
+}
+
+// The promtool file tests the panel expressions for the counters whose first count a plain
+// increase() misses. They are the ones the dashboards query, character for character.
+func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
+	var promtool struct {
+		Tests []struct {
+			PromQLExprTest []struct {
+				Expr string `json:"expr"`
+			} `json:"promql_expr_test"`
+		} `json:"tests"`
+	}
+	src, err := os.ReadFile("../../charts/kworkflow/tests/alerts.promtool.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(src, &promtool); err != nil {
+		t.Fatal(err)
+	}
+	var tested []string
+	for _, c := range promtool.Tests {
+		for _, e := range c.PromQLExprTest {
+			tested = append(tested, e.Expr)
+		}
+	}
+	files, err := filepath.Glob("../../charts/kworkflow/dashboards/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no dashboards found: %v", err)
+	}
+	var panels []string
+	for _, f := range files {
+		var dashboard struct {
+			Panels []struct {
+				Targets []struct {
+					Expr string `json:"expr"`
+				} `json:"targets"`
+			} `json:"panels"`
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(src, &dashboard); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range dashboard.Panels {
+			for _, target := range p.Targets {
+				if strings.Contains(target.Expr, "kw_dispatch_dropped_total") || strings.Contains(target.Expr, "kw_lane_events_total") {
+					panels = append(panels, target.Expr)
+				}
+			}
+		}
+	}
+	for _, expr := range panels {
+		if !slices.Contains(tested, expr) {
+			t.Errorf("no promtool case tests the panel expression %s", expr)
+		}
+	}
+	for _, expr := range tested {
+		if !slices.Contains(panels, expr) {
+			t.Errorf("the promtool case expression %s is no panel's", expr)
 		}
 	}
 }

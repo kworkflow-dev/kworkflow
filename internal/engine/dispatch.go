@@ -2,13 +2,18 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // startRunOptions keep trying for a day, so a shorter Temporal outage delays runs and
@@ -171,6 +176,18 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 	return res.settle(len(in.Targets) + len(in.Mailboxes))
 }
 
+var droppedTotal, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_dispatch_dropped_total",
+	metric.WithDescription("Starts and deliveries a dispatch dropped after a day of retries, by kind."))
+
+// exportDrops exports kw_dispatch_dropped_total at 0 for each kind, so a worker's first drop
+// after it starts reads as an increase (TestAWorkerExportsDropsAtZero). The counter has
+// only the kind label so that every series it can have is known here.
+func exportDrops() {
+	for _, kind := range []string{"start", "delivery"} {
+		droppedTotal.Add(context.Background(), 0, metric.WithAttributes(attribute.String("kind", kind)))
+	}
+}
+
 // dropped logs at ERROR a start or delivery the dispatch gave up on, and counts it under
 // kw_dispatch_dropped_total. A dispatch where something else succeeded still completes, so
 // its result's Failed, the log line and the counter record the loss. The dispatch's ID,
@@ -178,7 +195,9 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 func dropped(ctx workflow.Context, eventID, kind, namespace, target, msg string) {
 	workflow.GetLogger(ctx).Error("event dropped: a "+kind+" the dispatch gave up on",
 		"event", eventID, "dispatch", workflow.GetInfo(ctx).WorkflowExecution.ID, "namespace", namespace, "target", target, "error", msg)
-	count(ctx, "kw_dispatch_dropped_total", map[string]string{"namespace": namespace, "kind": kind})
+	if !workflow.IsReplaying(ctx) {
+		droppedTotal.Add(context.Background(), 1, metric.WithAttributes(attribute.String("kind", kind)))
+	}
 }
 
 // settle fails the dispatch when nothing of the asked starts and deliveries happened.

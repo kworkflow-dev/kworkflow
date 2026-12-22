@@ -89,16 +89,19 @@ groups:
             down. A few seconds over is normal while the timer fires.
 
       - alert: KworkflowLaneEventAbandoned
-        # The counter's first sample is already 1, and increase() needs two samples, so the
-        # second term catches a series that is new within the hour, which has no sample in the
-        # day before that hour. A scrape gap shorter than a day doesn't make a series look new.
-        # A counter that resets in place during a gap over an hour isn't caught. The first term
-        # is filtered to > 0 so its 0 for a new series doesn't hide the second term. The cases
-        # are in charts/kworkflow/tests/alerts.promtool.yaml.
+        # A worker exports a lane series only from its first count, at 1, so increase()
+        # misses a series that appears, whether new or after the worker restarted in place.
+        # The third term catches it, because such a series has fewer samples in the hour than
+        # the worker had successful scrapes. The second term catches a count that went up
+        # during a scrape outage of an hour or more. charts/kworkflow/tests/alerts.promtool.yaml has the cases.
         expr: >-
           sum by (namespace, group) (
             (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
-            or (kw_lane_events_total{outcome="abandoned"} unless present_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
+            or (kw_lane_events_total{outcome="abandoned"} > last_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
+            or (
+              kw_lane_events_total{outcome="abandoned"}
+              and (count_over_time(kw_lane_events_total{outcome="abandoned"}[1h]) < on(job, instance) group_left sum_over_time(up{job="kworkflow"}[1h]))
+            )
           ) > 0
         labels:
           severity: warning
@@ -110,19 +113,21 @@ groups:
             WorkflowID=lane/... .
 
       - alert: KworkflowDispatchDropped
-        # Written like KworkflowLaneEventAbandoned, so a series new within the hour fires too.
+        # The worker exports each kind at 0 from its start, so increase() sees a first drop
+        # and a drop after a restart. The second term catches a drop during a scrape outage of
+        # an hour or more. charts/kworkflow/tests/alerts.promtool.yaml has the cases.
         expr: >-
-          sum by (namespace, kind) (
+          sum by (kind) (
             (increase(kw_dispatch_dropped_total[1h]) > 0)
-            or (kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 1h))
+            or (kw_dispatch_dropped_total > last_over_time(kw_dispatch_dropped_total[1d] offset 1h))
           ) > 0
         labels:
           severity: warning
         annotations:
-          summary: "An accepted event in {{ $labels.namespace }} lost a {{ $labels.kind }}"
+          summary: "An accepted event lost a {{ $labels.kind }}"
           description: >-
             The event's dispatch tried the {{ $labels.kind }} for a day and it never succeeded, so
             a run never started or a waiting run never got the event. The sender got a 202 and
-            won't send it again. Find the event ID in the worker's ERROR line "event dropped".
-            A dropped start's run can still exist when the start landed and every reply was lost,
-            so check for the run before you send the event again.
+            won't send it again. Find the event ID and namespace in the worker's ERROR line
+            "event dropped". A dropped start's run can still exist when the start landed and
+            every reply was lost, so check for the run before you send the event again.

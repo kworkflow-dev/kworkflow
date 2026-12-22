@@ -1,0 +1,127 @@
+name: README Quickstart
+description: >-
+  Runs the README's Quickstart in a new kind cluster, with kagent's model pointed at a mock,
+  then a run that skips the agent. Without a version it builds the image and installs the
+  chart from charts/. With one it installs that release from ghcr.io, as a new user does.
+  CONTRIBUTING.md#the-quickstart-gate describes what it changes in the README's commands.
+inputs:
+  version:
+    description: The released chart version to install. Empty to build this commit.
+    default: ""
+  helm:
+    description: The Helm version to run.
+    default: v4.3.3
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      with:
+        go-version-file: go.mod
+    - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      with:
+        version: ${{ inputs.helm }}
+    - name: Install kubectl and kind
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        if [ "$ARCH" = ARM64 ]; then
+          arch=arm64 kubectl=ff749f4b78d9c4f1ec87307df9b50119ed819e2094aa9810cb9acffc3286c8c7 kind=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+        else
+          arch=amd64 kubectl=65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8 kind=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+        fi
+        curl -sSfLO "https://dl.k8s.io/release/v1.37.1/bin/linux/$arch/kubectl"
+        echo "$kubectl  kubectl" | sha256sum -c
+        curl -sSfL -o kind "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$arch"
+        echo "$kind  kind" | sha256sum -c
+        sudo install kubectl kind /usr/local/bin/
+    - name: Create a kind cluster
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        kind create cluster --name quickstart --wait 5m \
+          --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        if [ -z "$VERSION" ]; then
+          docker build -t kworkflow:quickstart .
+          kind load docker-image kworkflow:quickstart --name quickstart
+        fi
+    # kagent's egress allows the model's host by name, so the mock on the runner gets a
+    # Service name.
+    - name: Serve the mock model
+      shell: bash
+      run: |
+        set -euo pipefail
+        go install github.com/kagent-dev/mockllm/cmd/mockllm@v0.1.0
+        "$(go env GOPATH)/bin/mockllm" --config hack/quickstart-mockllm.json --listen-addr 0.0.0.0:8090 > "$RUNNER_TEMP/mockllm.log" 2>&1 &
+        kubectl apply -f - <<YAML
+        apiVersion: v1
+        kind: Service
+        metadata: {name: mockllm, namespace: default}
+        spec: {ports: [{name: http, port: 8090}]}
+        ---
+        apiVersion: discovery.k8s.io/v1
+        kind: EndpointSlice
+        metadata: {name: mockllm, namespace: default, labels: {kubernetes.io/service-name: mockllm}}
+        addressType: IPv4
+        ports: [{name: http, port: 8090}]
+        endpoints: [{addresses: ["$(hostname -I | cut -d' ' -f1)"]}]
+        YAML
+    # Every --replace is a difference from what a new user runs. The port-forward runs in the
+    # background and restarts when it drops. The approval, which the README does in the
+    # browser, goes through the inbox API.
+    - name: Run the README's Quickstart
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ -n "$VERSION" ]; then
+          chart=(--replace '<version>' "$VERSION")
+        else
+          chart=(--replace 'oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version>'
+            'charts/kworkflow --set image.repository=kworkflow --set image.tag=quickstart')
+        fi
+        python3 hack/readme_shell.py README.md Quickstart "${chart[@]}" \
+          --replace '<your key>' mock \
+          --replace '    values:' '    values:
+              providers: {openAI: {config: {baseUrl: "http://mockllm.default.svc.cluster.local:8090/v1"}}}' \
+          --replace 'kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080' \
+            '(while :; do kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080; sleep 1; done) &
+        timeout 60 bash -c "until curl -sf localhost:8080/ >/dev/null; do sleep 1; done"
+        kubectl -n kagent wait --for=condition=Compiled workflow/kworkflow-quickstart --timeout 2m' \
+          > "$RUNNER_TEMP/quickstart.sh"
+        cat "$RUNNER_TEMP/quickstart.sh"
+        source "$RUNNER_TEMP/quickstart.sh"
+        api() { curl -sS --fail-with-body -H "Authorization: Bearer $TOKEN" "$@"; }
+        next_task() {
+          local run
+          for _ in $(seq 120); do
+            run=$(api "localhost:8080/v1/runs/${1#run/}") || { sleep 5; continue; }
+            jq -e '.status == "Running"' <<<"$run" >/dev/null || { echo "the run ended: $run" >&2; return 1; }
+            jq -ec '.tasks[0] // empty' <<<"$run" && return
+            sleep 5
+          done
+          return 1
+        }
+        export TOKEN && export -f api
+        run=$(timeout 30 bash -c 'until api localhost:8080/v1/runs | jq -er ".runs[0].id // empty"; do sleep 1; done')
+        task=$(next_task "$run")
+        jq -e '.title | startswith("platform-agent replied: default, kagent, kworkflow")' <<<"$task"
+        api -d "$(jq -c '{id, approved: true}' <<<"$task")" localhost:8080/v1/tasks/respond
+        timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
+        run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
+        task=$(next_task "$run")
+        jq -e '.title | startswith("The agent step was skipped.")' <<<"$task"
+        api -d "$(jq -c '{id, approved: true}' <<<"$task")" localhost:8080/v1/tasks/respond
+        timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
+    - name: Show the cluster and the mock's log
+      if: failure()
+      shell: bash
+      run: |
+        kubectl get pods -A
+        kubectl -n kworkflow logs deploy/kworkflow-worker --tail 200 || true
+        cat "$RUNNER_TEMP/mockllm.log"

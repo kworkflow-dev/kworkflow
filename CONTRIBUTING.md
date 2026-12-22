@@ -192,7 +192,7 @@ The `scope` job in `ci.yaml` reads the files a pull request changes and picks wh
 | Pull request changes | End-to-end tests in `e2e-temporal` | `chart-install` | `quickstart` |
 | --- | --- | --- | --- |
 | Only `docs/`, `skills/`, `hack/`, `.github/`, or `*.md` outside `charts/` | None | Skipped | Only if it changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json` |
-| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` | Only if it changes `README.md` or `charts/` |
+| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` | When `chart-install` runs, or it changes `README.md` |
 | `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs | Runs |
 
 A push to `main`, the release-please pull request, a manual run and the nightly run at 06:00
@@ -212,19 +212,58 @@ continue-as-new after 24 history events.
 ### The quickstart gate
 
 The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind
-cluster. `hack/readme_shell.py` reads the shell blocks under `## Quickstart` from the README,
-so a change to them changes what the job runs. The job changes four things in them. It
-installs the chart from `charts/` with the image it built, and it gives kagent a fake key.
-It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
-with the replies in `hack/quickstart-mockllm.json`. It runs the port-forward in the
-background. Each change is a `--replace` in `ci.yaml`, and the job fails when the README no
-longer has the text that a `--replace` changes. The job then approves the task through the
-inbox API, as the README says to do in the browser. It checks that the task's title holds
-the mock's reply, which shows that the agent step ran, and that the run ends `Completed`.
+cluster, through the composite action in `.github/actions/quickstart`.
+`hack/readme_shell.py` reads the ```` ```sh ```` blocks under `## Quickstart` from the
+README, so a change to them changes what the job runs. It fails on any other code block in
+the section, fenced or indented, except ```` ```yaml ````, so a step can't drop out unseen.
+`hack/test_readme_shell.py` pins the number of shell blocks at five.
 
-`quickstart` must pass on the release-please pull request, so no release ships with a
-Quickstart that fails. Make it a required status check for `main`. A run that skips the job,
-as `scope` does on most pull requests, counts as passing.
+The job changes four things in the README's commands, each with a `--replace` that fails
+when the README no longer has the text it changes:
+
+- It gives kagent the key `mock`.
+- It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
+  with the replies in `hack/quickstart-mockllm.json` only to a request that sends
+  `Authorization: Bearer mock`. `platform-agent` hands the question off to its `kubernetes`
+  subagent, which calls kagent-tools' `k8s_get_resources`, and the mock replies only to a
+  tool result that lists `kube-system`. So kagent-tools and its RBAC run as they do for a
+  user.
+- It installs the chart from `charts/` with the image it built.
+- It runs the port-forward in the background, restarts it when it drops, and waits for the
+  inbox and for the Workflow's `Compiled` condition before the run starts.
+
+The job then approves the task through the inbox API, as the README says to do in the
+browser. It checks the browser step only by loading `localhost:8080`. The job checks that the task's title holds the mock's reply, which shows
+that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
+ends without a task. Then it starts a run with `{"input": {"skipAgent": true}}` and checks
+it the same way.
+
+`scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
+changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
+
+### Releases
+
+The release job in `release.yaml` waits for CI's `quickstart` check on the release commit
+and publishes the image and chart only when it passed. `hack/release_gate.py` does the
+check. A failed, skipped or cancelled check stops the release after release-please has
+tagged it and created the GitHub Release, so fix `main` and rerun the release workflow.
+Then `published-quickstart` runs the README against the published chart and image, with
+only the key, the model's URL and `<version>` changed. It runs on amd64 and arm64, with
+Helm 3.8.0, the oldest the README supports, and Helm 4.3.3. When it fails, the workflow
+fails and opens an issue.
+
+Two things are left for a repository admin:
+
+1. CI doesn't run on the release-please pull request, because a pull request that
+   `GITHUB_TOKEN` opens starts no workflows. Create a fine-grained personal access token
+   for this repository with **Contents**, **Pull requests** and **Issues** set to read and
+   write, and save it as the Actions secret `RELEASE_PLEASE_TOKEN`. `release.yaml` passes
+   it to release-please-action and falls back to `GITHUB_TOKEN` while it's missing. A
+   GitHub App works too, but its tokens expire within an hour, so it needs a step that
+   makes one with `actions/create-github-app-token` before release-please runs.
+2. `main` has no protection. Add a ruleset for `main` that requires the status checks
+   `scope` and `quickstart` from GitHub Actions. Requiring `scope` matters because a
+   failed `scope` skips `quickstart`, and GitHub counts a skipped required check as passed.
 
 ## Sign-off
 

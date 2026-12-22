@@ -71,8 +71,10 @@ doesn't have Secrets with these names, or Helm refuses to take them over. The ch
 `quickstart.enabled` with `temporal.address`, `temporal.proxy`, `temporal.tls` or
 `temporal.apiKey` set, because the dev server takes only plaintext.
 
-The quickstart needs Helm 3.5.0 or later, the first with sprig 3.2.0, which added Ed25519 to
-`genPrivateKey` and `genSelfSignedCertWithKey`.
+The quickstart needs Helm 3.8.0 or later. The README installs the chart from an OCI
+registry, which Helm supports without an experimental flag from 3.8.0. The chart also needs
+sprig 3.2.0, from Helm 3.5.0, which added Ed25519 to `genPrivateKey` and
+`genSelfSignedCertWithKey`.
 
 When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
 The step retries its first message for up to 15 minutes, whatever its `timeout`, and then
@@ -898,7 +900,9 @@ Conventional Commits on `main`. It keeps a release PR open with the next version
 breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
 release PR tags `v<version>`, creates a GitHub Release, and publishes the image
 `ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart at `<version>`, which installs
-that image. The
+that image. It publishes them only after the README's Quickstart passed in CI on that
+commit, and then runs the Quickstart against what it published, as
+[CONTRIBUTING.md](../CONTRIBUTING.md#releases) describes. The
 [agentevals regression example](../examples/agentevals-regression/README.md)'s scorer has
 its own repository and releases,
 [kworkflow-dev/agentevals-scorer](https://github.com/kworkflow-dev/agentevals-scorer).

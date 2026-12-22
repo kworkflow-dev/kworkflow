@@ -53,7 +53,7 @@ var external = map[string][]string{
 	"Helm":                                 {"--set-file"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},
-	"Kubernetes":                           {"ConfigMap", "ConfigMapList", "RoleBinding", "ValidatingAdmissionPolicy", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"},
+	"Kubernetes":                           {"ConfigMap", "RoleBinding", "ValidatingAdmissionPolicy", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"},
 	"k3s":                                  {"--disable-network-policy"},
 	"kagent":                               {"AgentIdentityService", "RevertSession", "EgressPolicy", "ParseOrigin", "Accepted", "DiscoveryFailed", "DiscoveryDisabled"},
 	"Playwright MCP":                       {"--blocked-origins", "--idle-timeout"},

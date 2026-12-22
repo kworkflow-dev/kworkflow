@@ -55,6 +55,7 @@ func TestCompile(t *testing.T) {
 		return path
 	}
 	badCEL := write("bad-cel.yaml", strings.Replace(compileWorkflow, "%s", "Say hello to ${{ input.name + }}", 1))
+	helloFile := write("hello.yaml", hello)
 	badEnum := write("bad-enum.yaml", `apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:
@@ -139,10 +140,39 @@ metadata:
 			want:  []string{`ok workflow/team-a/hello digest=`, `skip v1 configmap/c$`},
 		},
 		{
-			name:  "a List",
-			args:  []string{"-f", "-"},
-			stdin: "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSpace(hello), "\n", "\n  ") + "\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: c}}\n",
-			want:  []string{`ok workflow/team-a/hello digest=`, `skip v1 configmap/c$`},
+			name:    "Lists and objects with items",
+			args:    []string{"-f", "-"},
+			stdin:   "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSpace(hello), "\n", "\n  ") + "\n---\napiVersion: kworkflow.dev/v1alpha1\nkind: WorkflowList\n---\napiVersion: apps/v1\nkind: Deployment\nitems: []\n",
+			want:    []string{`fail - document 1: compile doesn't read Lists`, `fail - document 2: compile doesn't read Lists`, `fail - document 3: compile doesn't read Lists`},
+			wantErr: true,
+		},
+		{
+			name:    "a kind, apiVersion, name or namespace that isn't a string",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "kind: Workflow", "kind: [Workflow]", 1) + "---\n" + strings.Replace(hello, "apiVersion: kworkflow.dev/v1alpha1", "apiVersion: {}", 1) + "---\n" + strings.Replace(hello, "name: hello", "name: 5", 1) + "---\n" + strings.Replace(hello, "name: hello", "generateName: true", 1) + "---\n" + strings.Replace(hello, "namespace: team-a", "namespace: 5", 1) + "---\n" + strings.Replace(hello, "namespace: team-a", "namespace:", 1),
+			want:    []string{`fail - document 1: kind is a \[\]interface \{\}, not a string$`, `fail - document 2: apiVersion is a map\[string\]interface \{\}, not a string$`, `fail - document 3: metadata.name is a int64, not a string$`, `fail - document 4: metadata.generateName is a bool, not a string$`, `fail - document 5: metadata.namespace is a int64, not a string$`, `ok workflow/default/hello digest=`},
+			wantErr: true,
+		},
+		{
+			name:    "the same object twice",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "  namespace: team-a\n", "", 1) + "---\n" + strings.Replace(hello, "namespace: team-a", "namespace: default", 1),
+			want:    []string{`ok workflow/default/hello digest=`, `fail workflow/default/hello: - document 2 names the same object as - document 1`},
+			wantErr: true,
+		},
+		{
+			name:    "the same object in two files",
+			args:    []string{"-f", "-", "-f", helloFile},
+			stdin:   hello,
+			want:    []string{`ok workflow/team-a/hello digest=`, `fail workflow/team-a/hello: .*hello.yaml document 1 names the same object as - document 1`},
+			wantErr: true,
+		},
+		{
+			name:    "an object with no namespace beside one in default, with -n",
+			args:    []string{"-n", "team-a", "-f", "-"},
+			stdin:   strings.Replace(hello, "  namespace: team-a\n", "", 1) + "---\n" + hello + "---\n" + strings.Replace(hello, "namespace: team-a", "namespace: default", 1),
+			want:    []string{`ok workflow/team-a/hello digest=`, `fail workflow/team-a/hello: - document 2 names the same object as - document 1`, `fail - document 3: the object's namespace default is not team-a`},
+			wantErr: true,
 		},
 		{
 			name:    "explicit zero retries",

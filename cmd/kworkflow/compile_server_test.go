@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -90,6 +92,15 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		{"negative generation", meta("  generation: -1\n")},
 		{"self link", meta("  selfLink: /x\n")},
 		{"invalid finalizer", meta("  finalizers: [\"a b\"]\n")},
+		{"null namespace", meta("  namespace:\n")},
+		{"namespace that is a number", meta("  namespace: 5\n")},
+		{"namespace that is a bool", meta("  namespace: true\n")},
+		{"namespace that is a map", meta("  namespace: {}\n")},
+		{"namespace that is a list", meta("  namespace: []\n")},
+		{"generate name that is a number", strings.Replace(wf, "name: hello", "generateName: 5", 1)},
+		{"null generate name", meta("  generateName:\n")},
+		{"kind that is a list", strings.Replace(wf, "kind: Workflow", "kind: [Workflow]", 1)},
+		{"apiVersion that is a map", strings.Replace(wf, "apiVersion: kworkflow.dev/v1alpha1", "apiVersion: {}", 1)},
 		{"message of 1 MiB", message(1 << 20)},
 		{"message over etcd's limit", message(1638400)},
 		{"body over the API server's limit", message(3 << 20)},
@@ -129,79 +140,112 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, file := range files {
-		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, fmt.Sprintf("kubectl-%d", i), file) })
+		namespace := fmt.Sprintf("kubectl-%d", i)
+		if strings.HasPrefix(filepath.Base(file), "no-n-") {
+			namespace = "default"
+		}
+		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, namespace, file) })
 	}
 }
 
-// compileRefuses names the files in testdata/kubectl that kubectl creates in full and
-// compile refuses. docs/operations.md lists these shapes.
-var compileRefuses = []string{
-	"a08-kind-list-kworkflow.yaml",
-	"d04-configmaplist-inferred-plus-valid.yaml",
-	"e01-v1-list-metadata-name.yaml",
-	"e02-v1-list-unknown-field.yaml",
-	"items-with-object.yaml",
-	"p6-wflist-holds-v1-list.yaml",
-}
-
-// kubectlRefusesASkip names the files in testdata/kubectl where kubectl refuses an object
-// in another group, which compile skips without checking.
-var kubectlRefusesASkip = []string{"b11-foreign-group-plus-valid.yaml"}
-
-// kubectlAgrees creates a file's objects with kubectl create in a namespace of their own.
-// kubectl parses the YAML on the client and sends JSON, as Flux and Argo CD do, so these
-// cases cover how a file splits into objects: duplicate keys, apiVersions and Lists. When
-// kubectl refuses the file or creates fewer objects than compile prints, compile has to
-// fail. When both accept it, compile prints the stored Workflows' digests. compile may
-// refuse a file kubectl creates only when compileRefuses names it.
+// kubectlAgrees checks compile's verdict on each object of a file against kubectl create.
+// kubectl parses the YAML on the client and sends JSON, as Flux and Argo CD do, so the file
+// covers how it splits into objects: duplicate keys, BOMs and line endings.
+//
+// kubectl must create each ok object with the digest compile printed. It gets the whole file
+// first. When it refuses the file for an object compile skips or fails, the test empties the
+// namespace and creates each document alone, in order, and every ok object must be among
+// those. Each kworkflow.dev object kubectl creates from the whole file must have an ok line,
+// unless compile refused a List in the file. compile runs with -n, except on a file whose
+// name starts with no-n-, which kubectl creates in default.
 func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) {
-	if _, err := kubectl("create", "namespace", namespace); err != nil {
+	args := []string{"-n", namespace, "-f", file}
+	if namespace == "default" {
+		args = args[2:]
+		t.Cleanup(func() { _, _ = kubectl("delete", "-n", namespace, "workflows,workflowtriggers,eventsources", "--all") })
+	} else if _, err := kubectl("create", "namespace", namespace); err != nil {
 		t.Fatal(err)
 	}
-	out, compileErr := runCompile(t, "", "-n", namespace, "-f", file)
-	names, stored := kubectl("create", "-n", namespace, "-f", file, "-o", "name")
-	var digests []string
+	out, _ := runCompile(t, "", args...)
+	var passed []string
+	for _, m := range regexp.MustCompile(`(?m)^ok (\w+)/[^/\s]+/(\S+?)( digest=\S+)?$`).FindAllStringSubmatch(out, -1) {
+		passed = append(passed, m[1]+"/"+m[2]+m[3])
+	}
+	created, missing := match(passed, createdObjects(t, kubectl, namespace, file))
+	if len(created) > 0 && !strings.Contains(out, "compile doesn't read Lists") {
+		t.Errorf("kubectl created %q, which compile didn't pass: compile printed %.800q", created, out)
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if _, err := kubectl("delete", "-n", namespace, "workflows,workflowtriggers,eventsources", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var each []string
+	decoder := utilyaml.NewYAMLOrJSONDecoder(r, 4096)
+	for i := 0; ; i++ {
+		var doc runtime.RawExtension
+		if err := decoder.Decode(&doc); err != nil {
+			break
+		}
+		path := filepath.Join(t.TempDir(), fmt.Sprintf("%d.json", i))
+		if err := os.WriteFile(path, doc.Raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		each = append(each, createdObjects(t, kubectl, namespace, path)...)
+	}
+	if _, missing := match(passed, each); len(missing) > 0 {
+		t.Errorf("compile passed %q, which kubectl created neither from the file nor from its document alone: compile printed %.800q; kubectl created %q", missing, out, each)
+	}
+}
+
+// match pairs each ok line with one created object, and returns the objects and the lines
+// left over.
+func match(passed, created []string) (extra, missing []string) {
+	extra = slices.Clone(created)
+	for _, ok := range passed {
+		if i := slices.Index(extra, ok); i >= 0 {
+			extra = slices.Delete(extra, i, i+1)
+		} else {
+			missing = append(missing, ok)
+		}
+	}
+	return extra, missing
+}
+
+// createdObjects runs kubectl create on a file and returns each kworkflow.dev object it
+// creates that the controller compiles, as kind/name with its digest. An object with a
+// generateName is named by its prefix.
+func createdObjects(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) []string {
+	names, _ := kubectl("create", "-n", namespace, "-f", file, "-o", "name")
+	var created []string
 	for name := range strings.FieldsSeq(names) {
+		if !strings.Contains(name, ".kworkflow.dev/") {
+			continue
+		}
 		body, err := kubectl("get", "-n", namespace, name, "-o", "json")
 		if err != nil {
 			t.Fatal(err)
 		}
-		var head struct{ Kind string }
+		var head struct {
+			Kind     string
+			Metadata struct{ Name, GenerateName string }
+		}
 		if err := json.Unmarshal([]byte(body), &head); err != nil {
 			t.Fatal(err)
 		}
 		digest, err := controllerReads(head.Kind, []byte(body))
-		stored = cmp.Or(stored, err)
-		if digest != "" {
-			digests = append(digests, digest)
+		if err != nil {
+			continue
 		}
+		created = append(created, strings.ToLower(head.Kind)+"/"+cmp.Or(head.Metadata.GenerateName, head.Metadata.Name)+digest)
 	}
-	if printed := len(regexp.MustCompile(`(?m)^(ok|skip|fail) `).FindAllString(out, -1)); stored == nil && len(strings.Fields(names)) < printed {
-		stored = fmt.Errorf("kubectl created %d of the %d objects compile printed", len(strings.Fields(names)), printed)
-	}
-	base := filepath.Base(file)
-	switch {
-	case slices.Contains(kubectlRefusesASkip, base):
-		if compileErr != nil || stored == nil {
-			t.Fatalf("want compile to pass and kubectl to refuse the object compile skips; compile printed %.800q; kubectl created %q and returned %v", out, names, stored)
-		}
-	case slices.Contains(compileRefuses, base):
-		if compileErr == nil || stored != nil {
-			t.Fatalf("want kubectl to create the file and compile to refuse it; compile printed %.800q; kubectl created %q and returned %v", out, names, stored)
-		}
-	case stored != nil && compileErr == nil:
-		t.Fatalf("compile passed a file kubectl refuses: compile printed %.800q; kubectl created %q and returned %v", out, names, stored)
-	case stored == nil && compileErr != nil:
-		t.Fatalf("compile refused a file kubectl creates, and compileRefuses doesn't name it: compile printed %.800q; kubectl created %q", out, names)
-	case compileErr == nil:
-		var got []string
-		for _, m := range regexp.MustCompile(`(?m)^ok \S+( digest=\S+)$`).FindAllStringSubmatch(out, -1) {
-			got = append(got, m[1])
-		}
-		if !slices.Equal(got, digests) {
-			t.Errorf("compile printed %q, want the stored objects' digests %q", out, digests)
-		}
-	}
+	return created
 }
 
 type serverCase struct{ name, yaml string }

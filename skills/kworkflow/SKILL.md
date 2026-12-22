@@ -43,8 +43,13 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    `kubectl describe` shows the compiler's message.
    Without a cluster, or in CI, `kworkflow compile -n <namespace> -f <file>` checks the
    metadata and schema as the API server would and compiles every Workflow and
-   WorkflowTrigger in the file. It exits non-zero on an error, or when the file holds no
-   kworkflow object. An object that names a namespace other than `-n` fails. It doesn't check that agents, sources or the referenced Workflow exist.
+   WorkflowTrigger in the file. It prints `ok`, `skip` or `fail` for each object. `ok`
+   means the API server creates that object as written. `skip` means compile didn't
+   check an object outside `kworkflow.dev`, which can still make `kubectl` refuse the
+   file. It exits non-zero when an object fails, or when the file holds no kworkflow
+   object. A List fails, so write each object as its own document. An object that names
+   a namespace other than `-n` fails, and so does the same object twice. It doesn't
+   check that agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
    step retries the agent for 15 minutes and then fails the attempt. Check too that no

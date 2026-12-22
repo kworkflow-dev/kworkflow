@@ -909,18 +909,24 @@ time, so Renovate can't tell which is newer.
 
 ## Compile in CI
 
-`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It checks
-how the file splits into objects and each `kworkflow.dev` object. When either makes
-`kubectl create -f` refuse the file or create only part of it, compile fails. compile also
-refuses a few rare forms that `kubectl` accepts, and the list below names each one. For each
+`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It prints a
+verdict for each object, and each verdict is a claim about that object alone.
+
+- `ok` means the API server, with kworkflow's CRDs installed, creates the object as
+  written. For a Workflow with a name, the printed digest is the one the controller
+  computes.
+- `skip` means compile didn't check the object, because it isn't in `kworkflow.dev`. A
+  skipped object can still make `kubectl` refuse the whole file, and then `kubectl`
+  creates none of the file's objects, including those compile passed.
+- `fail` means the API server refuses the object, the controller can't compile it, or
+  compile refuses its form.
+
+compile doesn't promise what `kubectl create -f` does with the whole file. For each
 `kworkflow.dev` object it runs the steps the API server runs on a create, and the
 controller's compiler:
 
-1. It splits the file into objects as `kubectl` does. A duplicate key keeps its last
-   value, because `kubectl` and Flux parse the YAML and send the API server JSON. A
-   `v1` `List`, or a `WorkflowList`, `WorkflowTriggerList` or `EventSourceList`, holds
-   objects. An item of a typed list with no `kind` and no `apiVersion` takes them from the
-   list, as `kubectl` fills them in.
+1. It splits the file into documents as `kubectl` does. A duplicate key keeps its last
+   value, because `kubectl` and Flux parse the YAML and send the API server JSON.
 2. It refuses an unknown field. Helm by default only warns about one.
 3. It drops each null the CRD schema doesn't allow, such as `timeout:` with an empty value,
    and applies the CRD defaults.
@@ -933,18 +939,24 @@ controller's compiler:
 7. It refuses an object over 1.5 MiB as JSON, etcd's default limit. The API server stores
    `managedFields` too, and `kubectl apply` adds its own annotation, so an object a little
    under the limit can still fail.
+8. It refuses a second object with the group, kind, namespace and name of one it passed,
+   in the same file or another `-f` file, because the API server refuses to create it
+   again.
 
 `TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
-server. For an object posted alone, it checks that compile accepts exactly what the server
+server. For an object posted alone, it checks that compile passes exactly what the server
 stores and the controller compiles. The cases include mutations of each example. It also
 runs `kubectl create` on each file in `cmd/kworkflow/testdata/kubectl`, such as ones with
-duplicate keys or a `List`. When `kubectl` refuses a file, or creates fewer objects than
-compile prints, compile must fail. When both accept it, the digests must match. compile
-may refuse a file that `kubectl` creates only when the test's `compileRefuses` names it.
-The command reports at most 20 schema errors for an object. It cuts each object's error at 8 KiB, and an object's
-ID or apiVersion at 512 bytes. Each cut ends with the number of bytes it left out. It
-prints one line for each object, and escapes each character that isn't printable, such as
-a newline or a terminal escape, as Go does in a string:
+duplicate keys, a byte order mark or the same object twice. Each object compile passes
+must be created with the printed digest, from the whole file or from its document alone.
+Each `kworkflow.dev` object `kubectl` creates from the file must have an `ok` line, unless
+compile refused a List in the file.
+
+The command reports at most 20 schema errors for an object. It cuts each object's error at
+8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with the number of
+bytes it left out. It prints one line for each object on standard output, and escapes each
+character that isn't printable, such as a newline or a terminal escape, as Go does in a
+string. Logs go to standard error.
 
 ```text
 ok eventsource/kagent/github
@@ -960,45 +972,39 @@ object, so a pipeline that renders nothing doesn't pass.
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
 group, or in the core group with a kind kworkflow doesn't define, prints `skip`, and an
 empty document is ignored, so you can pipe in the output of `helm template`. compile
-doesn't check a skipped object. `kubectl` can still refuse it, for example a kind whose
-CRD the cluster lacks, or an invalid ConfigMap. compile stops at the first document that
-isn't YAML or JSON, as `kubectl` does. Each of these fails:
+stops at the first document that isn't YAML or JSON, as `kubectl` does. Each of these
+fails:
 
 - A document that is a YAML sequence or a scalar.
 - An object with no `kind` or `apiVersion`, or an `apiVersion` that doesn't parse.
+- A `kind`, `apiVersion`, `metadata.name`, `metadata.generateName` or `metadata.namespace`
+  that isn't a string, such as `namespace: 5`. A null counts as absent, as it does for
+  the API server.
 - A group that isn't a DNS subdomain, such as `KWorkflow.dev` or ` kworkflow.dev` with a
   leading space, or a version that isn't a DNS label.
 - A `Workflow`, `WorkflowTrigger` or `EventSource` in the core group, such as
   `apiVersion: v1`.
-- An object with an `items` field in the core group or `kworkflow.dev`, other than the
-  lists above. `kubectl` reads it as a list of that kind, and either can't map the kind or
-  creates none of its items.
-- A list with no `items`, or whose `items` isn't a list, or that holds a null item or
-  another list. So does a list with a field other than `apiVersion`, `kind`, `items` and
-  `metadata`, or with `metadata` that isn't a valid `ListMeta`.
-- An item of a `WorkflowList`, `WorkflowTriggerList` or `EventSourceList` of another kind.
-  `kubectl` checks each item against the schema of the list's kind.
+- A List. compile doesn't read Lists. That covers a `v1` `List`, a kind that ends in
+  `List` in the core group or `kworkflow.dev`, and an object in any group with an `items`
+  field, which `kubectl` reads as a List and whose items it creates. `kubectl` checks the
+  items of a List against the OpenAPI schema on the client, which compile doesn't model.
 - An object that names a namespace other than the one `-n` names, as `kubectl create -n`
   refuses it.
+- The same object twice, as step 8 says.
 
-compile refuses these forms, which `kubectl` creates:
+The output of `kubectl get -o yaml` for more than one object is a `v1` `List`, so it
+fails. Split it into documents first, for example with `yq`:
 
-- A `List` in `kworkflow.dev/v1alpha1`, or a typed list of a core kind, such as a
-  `ConfigMapList`. A typed list in another group prints `skip`, and compile doesn't check
-  the objects in it.
-- A typed list that holds an object of another kind that its schema allows, such as a
-  ConfigMap in a `WorkflowList`.
-- A `Workflow` or other `kworkflow.dev` object with a list in `items`, which `kubectl`
-  reads as a list of that kind.
-- A `v1` `List` with a field `kubectl` ignores, or with `metadata` that isn't a valid
-  `ListMeta`, such as a `name`.
+```shell
+kubectl get workflows -n kagent -o yaml | yq '.items[] | split_doc' | kworkflow compile -n kagent -f -
+```
 
 `-n` sets the namespace of each object that names none, as `kubectl` and `helm` do. Without
 `-n` it is `default`. With `-n`, an object that names another namespace fails, though
 `helm` and Flux would create it there. Leave `-n` out for such a file. Without `-n`, an
 object that names no namespace compiles in `default`, so its digest matches the
-controller's only if it lands there. Logs go to standard error. To compile
-with the cluster's compiler, run the image of the release the cluster runs:
+controller's only if it lands there. To compile with the cluster's compiler, run the image
+of the release the cluster runs:
 
 ```shell
 helm template blueprint ./chart --namespace kagent |
@@ -1008,11 +1014,18 @@ helm template blueprint ./chart --namespace kagent |
 The digest covers the name and the namespace. It equals the controller's when the
 object's namespace is the one it lands in and `--session-idle-budget` equals the chart's
 `kagent.sessionIdleBudget`. An object with only `generateName` prints its prefix and no
-digest, because the API server picks its name. The command doesn't check what needs the
-cluster: that each `agentRef` names an Agent, that a trigger's Workflow and EventSources
-exist, and that an approval pins the trigger to its Workflow's version. It accepts a
-`resourceVersion`, which the API server refuses when it creates the object and compares
-with the stored one when it updates it.
+digest, because the API server picks its name.
+
+An `ok` doesn't cover these:
+
+- What needs the cluster: that each `agentRef` names an Agent, that a trigger's Workflow
+  and EventSources exist, that an approval pins the trigger to its Workflow's version, and
+  the cluster's admission policies.
+- An object that already exists in the cluster. `kubectl create` refuses it, and
+  `kubectl apply` updates it.
+- A `resourceVersion`. compile passes it, though the API server refuses it on a create and
+  compares it with the stored one on an update.
+- An object near etcd's size limit, as step 7 says.
 
 ## Give an agent a skill
 

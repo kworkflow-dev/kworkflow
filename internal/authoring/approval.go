@@ -332,6 +332,13 @@ func toolApprovalID(namespace, agent, name string) string {
 func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 	var a *Activities
 	t, agent := req.Tool, req.Tool.Labels[AuthoredBy]
+	withdrawn, creating := false, false
+	if err := workflow.SetUpdateHandler(ctx, withdrawToolUpdate, func(ctx workflow.Context) error {
+		withdrawn = true
+		return workflow.Await(ctx, func() bool { return !creating })
+	}); err != nil {
+		return err
+	}
 	if err := checkNamespace(ctx, t.Namespace); err != nil {
 		return err
 	}
@@ -350,11 +357,21 @@ func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 		Deadline:  req.Policy.Deadline,
 		Initiator: agent,
 	})
-	if err != nil || !d.Approved {
+	if err != nil || !d.Approved || withdrawn {
 		return err
 	}
-	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, settleOptions), a.CreateTool, req).Get(ctx, nil)
+	creating = true
+	err = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, settleOptions), a.CreateTool, req).Get(ctx, nil)
+	creating = false
+	return errors.Join(err, workflow.Await(ctx, func() bool { return workflow.AllHandlersFinished(ctx) }))
 }
+
+// withdrawToolUpdate stops a tool approval from creating the tool, and returns once a
+// CreateTool already started has finished. deleteTool and applyTool send it before they read
+// the tool, so they see any write the approval made, as
+// TestDeleteToolDuringAnApprovedWriteLeavesNoTool and
+// TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt show.
+const withdrawToolUpdate = "withdraw"
 
 // CreateTool applies an approved tool. It leaves alone a tool of that name that another
 // author holds, even one created after the check, as TestDirectMode and

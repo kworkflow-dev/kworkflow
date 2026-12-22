@@ -324,7 +324,11 @@ the ID `approve-tool/<ns>/<agent>/<name>`. The ID names the agent because no obj
 the name yet. The approver sees the URL and the description. On approval the workflow
 creates the object from the spec in its input, so what was approved is what lands. A
 rejection or a timeout creates nothing. A change waits for a new approval while the old spec
-stays live, and applying the live spec again withdraws a waiting change. `listMine` reads
+stays live, and applying the live spec again withdraws a waiting change. A withdrawal, by
+`deleteTool` or by applying the live spec, first tells the approval to create nothing. If the
+worker is already creating the approved tool, the call waits for that write to finish, so
+`deleteTool` deletes what it wrote and the apply asks for approval of the live spec again.
+If no worker answers within a minute, the call fails and says to try again. `listMine` reads
 live tools from the cluster and waiting ones from Temporal's visibility store. It also reads
 from there each tool approval that closed without a decision, if it is the latest approval
 of the name and Temporal still keeps it. A failed approval, as when the admission

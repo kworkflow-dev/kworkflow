@@ -27,8 +27,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
-// toolWriteGate holds the worker's first tool write after arm until release closes, and
-// closes writing when that write starts.
+// toolWriteGate holds the worker's first tool write after armed is set until release
+// closes, and closes writing when that write starts.
 type toolWriteGate struct {
 	client.Client
 	armed            atomic.Bool
@@ -63,7 +63,7 @@ func toolApprovals(t *testing.T, agent string) (admin client.Client, cs *mcp.Cli
 	w := worker.New(tc, engine.TaskQueue, worker.Options{})
 	authoring.Register(w, &authoring.Activities{Kube: gate, Temporal: tc, Namespace: testNS})
 	w.RegisterWorkflowWithOptions(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-		// Approvals other tests left in the namespace get a no.
+		// The person rejects approvals that other tests left in the namespace.
 		return &engine.Decision{Responder: "alice", Approved: in.Initiator == agent}, nil
 	}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
 	require.NoError(t, w.Start())
@@ -155,4 +155,20 @@ func TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt(t *testing.T) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Equal(c, "https://mcp.example.com/jira", url(), "the withdrawn change stayed")
 	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+}
+
+// With no worker to withdraw a waiting tool approval, deleteTool fails and leaves the
+// approval open, since a worker that comes back could still be creating the tool.
+func TestDeleteToolFailsWhenTheApprovalCannotBeWithdrawn(t *testing.T) {
+	_, kube := cluster(t)
+	approvals := &starts{}
+	agent := serve(t, kube, approvals, nil)
+	r, msg := call(t, agent, "applyTool", map[string]any{"yaml": jiraTool})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StatePending, r.State)
+
+	approvals.updateErr = context.DeadlineExceeded
+	_, msg = call(t, agent, "deleteTool", map[string]any{"name": "jira"})
+	require.Contains(t, msg, "the waiting approval could not be withdrawn; try again")
+	require.True(t, approvals.open["approve-tool/"+testNS+"/assistant/jira"])
 }

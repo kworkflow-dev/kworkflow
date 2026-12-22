@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,8 @@ type starts struct {
 	attempts map[string]int32
 	// activities are each approval's pending activities.
 	activities map[string][]*workflowpb.PendingActivityInfo
+	// updateErr fails every update to an open run.
+	updateErr error
 }
 
 func (s *starts) ExecuteWorkflow(_ context.Context, opts temporalclient.StartWorkflowOptions, _ any, args ...any) (temporalclient.WorkflowRun, error) {
@@ -103,12 +106,29 @@ func (s *starts) DescribeWorkflow(_ context.Context, id, _ string) (*temporalcli
 
 func (s *starts) TerminateWorkflow(_ context.Context, id, run, _ string, _ ...any) error {
 	s.terminated = append(s.terminated, id)
-	if !s.open[id] || (run != "" && s.runs[id] != run) {
+	if !s.open[id] || (run != "" && s.runs[id] != "" && s.runs[id] != run) {
 		return serviceerror.NewNotFound("workflow not found")
 	}
 	delete(s.open, id)
 	return nil
 }
+
+// UpdateWorkflow completes an update to an open run at once.
+func (s *starts) UpdateWorkflow(_ context.Context, opts temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	if !s.open[opts.WorkflowID] {
+		return nil, serviceerror.NewNotFound("workflow not found")
+	}
+	return completedUpdate{run: cmp.Or(s.runs[opts.WorkflowID], "run-of-"+opts.WorkflowID)}, s.updateErr
+}
+
+type completedUpdate struct {
+	temporalclient.WorkflowUpdateHandle
+	run string
+}
+
+func (completedUpdate) Get(context.Context, any) error { return nil }
+
+func (u completedUpdate) RunID() string { return u.run }
 
 // ListWorkflow lists the open runs for a query for running ones, and nothing for any other.
 func (s *starts) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {

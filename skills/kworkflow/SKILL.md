@@ -1357,7 +1357,7 @@ modes.
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
 | `proposeTool(yaml)` | GitOps mode. Opens a pull request that adds a `RemoteMCPServer` under the calling agent's name. It exists once a person merges it. |
-| `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting request or pull request for one, the same way `deleteWorkflow` does. |
+| `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting request or pull request for one, the same way `deleteWorkflow` does. In direct mode, if the worker is already creating an approved tool, it waits for that and deletes the tool. If no worker answers within a minute, it fails and says to try again. |
 
 The workflow YAML holds exactly one `Workflow` and one `WorkflowTrigger`, up to 256 KiB.
 Leave `metadata.namespace` empty, because the server sets its own. The tools cannot create

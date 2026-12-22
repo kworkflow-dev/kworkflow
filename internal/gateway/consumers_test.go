@@ -19,6 +19,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -293,6 +296,7 @@ func TestDeadLetterDue(t *testing.T) {
 		{"context deadline, 59 minutes of delays", context.DeadlineExceeded, 66, false},
 		{"connection refused, 59 minutes of delays", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, 66, false},
 		{"canceled by a shutdown, on attempt maxDeliver", context.Canceled, 5, false},
+		{"start canceled by a shutdown, on attempt maxDeliver", serviceerror.NewCanceled("context canceled"), 5, false},
 		{"lane overfill on attempt maxDeliver", httpx.Error(http.StatusServiceUnavailable, "lane"), 5, true},
 		{"invalid argument on attempt maxDeliver", serviceerror.NewInvalidArgument("too large"), 5, true},
 		{"plain error before maxDeliver", errors.New("boom"), 4, false},
@@ -402,4 +406,36 @@ func TestASlowKubernetesReadIsAnOutage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// hungFrontend is a Temporal frontend that holds every start until its caller gives up.
+type hungFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+	starts atomic.Int32
+}
+
+func (*hungFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (f *hungFrontend) StartWorkflowExecution(ctx context.Context, _ *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	f.starts.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// hungTemporal is a real Temporal client whose frontend holds every start.
+func hungTemporal(t *testing.T) (client.Client, *hungFrontend) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	front := &hungFrontend{}
+	srv := grpc.NewServer()
+	workflowservice.RegisterWorkflowServiceServer(srv, front)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default"})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	return c, front
 }

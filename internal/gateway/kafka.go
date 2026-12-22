@@ -140,7 +140,8 @@ func (c *kafkaConsumer) closed() bool {
 }
 
 // stop lets the message in hand finish and settle, then leaves the group. At shutdown the
-// context is already done, so that message fails and is fetched again by the next owner.
+// context is already done, so that message fails and is fetched again by the next owner
+// (TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted).
 func (c *kafkaConsumer) stop() {
 	c.cancel()
 	<-c.done

@@ -59,7 +59,9 @@ func say(env *testsuite.TestWorkflowEnvironment, at time.Duration, ms ...engine.
 	return outs
 }
 
-func from(text string) engine.Message { return engine.Message{From: "alice", Text: text} }
+func from(text string) engine.Message {
+	return engine.Message{From: "alice", System: engine.SystemInbox, Text: text}
+}
 
 // converse runs the conversation from in until it ends, and returns its turns.
 func converse(t *testing.T, env *testsuite.TestWorkflowEnvironment, in engine.ConversationInput) []engine.Turn {
@@ -108,8 +110,8 @@ func allTaken(t *testing.T, outs []*said) {
 func TestTwoTurnsContinueOneSession(t *testing.T) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage { return []fakea2a.Stage{{State: completed, Text: fmt.Sprint("reply ", i)}} })
 	env := newEnv(t, fake)
-	first := say(env, time.Second, engine.Message{From: "alice", Via: "slack-bridge", Text: "deploy x"})
-	second := say(env, time.Minute, engine.Message{From: "bob", Text: "and y"})
+	first := say(env, time.Second, engine.Message{From: "alice", Via: "slack-bridge", System: engine.SystemInbox, Text: "deploy x"})
+	second := say(env, time.Minute, engine.Message{From: "bob", System: engine.SystemInbox, Text: "and y"})
 	turns := converse(t, env, engine.ConversationInput{})
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("an idle conversation should end cleanly: %v", err)
@@ -251,17 +253,18 @@ func TestTheConversationRefusesWhatItCantTake(t *testing.T) {
 	}
 	flood := say(env, 2*time.Second, tooMany...)
 	bad := say(env, 3*time.Second,
-		engine.Message{From: "alice", Text: " \n "},
-		engine.Message{Text: "who?"},
+		engine.Message{From: "alice", System: engine.SystemInbox, Text: " \n "},
+		engine.Message{System: engine.SystemInbox, Text: "who?"},
 		from(strings.Repeat("x", engine.MaxMessageSize)),
 		engine.Message{From: "helper", System: engine.SystemAgent, Text: "hi"},
+		engine.Message{From: "alice", Text: "hi"},
 	)
 	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
 	allTaken(t, flood[:engine.MaxWaiting])
 	if got := rejectionType(t, &outcome{rejected: flood[engine.MaxWaiting].rejected}); got != engine.ErrNoMoreMessages {
 		t.Errorf("message %d was refused with %s, want %s", engine.MaxWaiting+1, got, engine.ErrNoMoreMessages)
 	}
-	for i, want := range []string{engine.ErrInvalidResponse, engine.ErrIneligible, engine.ErrInvalidResponse, engine.ErrIneligible} {
+	for i, want := range []string{engine.ErrInvalidResponse, engine.ErrIneligible, engine.ErrInvalidResponse, engine.ErrIneligible, engine.ErrIneligible} {
 		if got := rejectionType(t, &outcome{rejected: bad[i].rejected}); got != want {
 			t.Errorf("bad message %d refused with %s, want %s", i, got, want)
 		}
@@ -601,14 +604,15 @@ func TestAConversationOnTheDevServer(t *testing.T) {
 	}
 	first, _ := c.conversationRun()
 	_, tasks := read(func(_ []engine.Turn, tasks []engine.OpenTask) bool { return len(tasks) > 0 })
-	if task := tasks[0]; task.Kind != engine.KindToolApproval || task.Step != "turn" || !slices.Equal(task.Assignees, []string{"user:alice"}) {
-		t.Errorf("open task = %+v, want alice's tool approval", task)
+	if task := tasks[0]; task.Kind != engine.KindToolApproval || task.Step != "turn" || !slices.Equal(task.Assignees, []string{"user:alice"}) ||
+		!strings.Contains(task.ID, "/"+first+"/t1/") {
+		t.Errorf("open task = %+v, want alice's tool approval under turn 1's ID", task)
 	}
-	queued := engine.Message{From: "bob", Via: "slack-bridge", Text: "then tidy up"}
+	queued := engine.Message{From: "bob", Via: "slack-bridge", System: engine.SystemInbox, Text: "then tidy up"}
 	if n, again := send(queued, "m2"), send(queued, "m2"); n != 2 || again != 2 {
 		t.Errorf("a message during the turn is turn %d, and its retry %d, want 2 and 2", n, again)
 	}
-	// m3 waits before turn 1 ends, so it never races the idle timeout.
+	// m3 is sent while turn 1 is open, when no idle timer runs.
 	if n := send(from("and now"), "m3"); n != 3 {
 		t.Errorf("the third message is turn %d, want 3", n)
 	}

@@ -143,10 +143,8 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 	rec, tc := traced(t)
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
-	in := engine.ConversationInput{
-		ConversationKey: engine.ConversationKey{Namespace: "ns", Agent: "agent", Key: fmt.Sprint("trace-", time.Now().UnixNano())},
-		IdleTimeout:     time.Minute,
-	}
+	key := engine.ConversationKey{Namespace: "ns", Agent: "agent", Key: fmt.Sprint("trace-", time.Now().UnixNano())}
+	in := engine.ConversationInput{ConversationKey: key, IdleTimeout: time.Minute}
 	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), in.ID(), "", "test over") })
 	want := []string{
 		"UpdateWithStartWorkflow:message",
@@ -158,7 +156,7 @@ func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 	}
 	for _, text := range []string{"one", "two"} {
 		ctx, send := otel.Tracer("test").Start(t.Context(), "send "+text)
-		_, err := engine.SendConversationMessage(ctx, tc, in, engine.Message{From: "alice", Text: text}, text)
+		_, err := engine.SendConversationMessage(ctx, tc, in, engine.Message{From: "alice", System: engine.SystemInbox, Text: text}, text)
 		send.End()
 		if err != nil {
 			t.Fatal(err)

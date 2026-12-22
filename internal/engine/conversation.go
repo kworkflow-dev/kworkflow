@@ -44,8 +44,7 @@ const (
 	DefaultTurnsPerRun = 100
 	// conversationTail is how many finished turns a conversation carries into its next run.
 	conversationTail = 10
-	// sentWindow is how many message IDs a conversation remembers. It is over MaxWaiting, so
-	// it holds every waiting message.
+	// sentWindow is how many message IDs a conversation remembers.
 	sentWindow = 1000
 )
 
@@ -165,8 +164,10 @@ func (c *conversation) validate(ctx workflow.Context, m Message) error {
 	if strings.TrimSpace(m.Text) == "" {
 		return rejection(ErrInvalidResponse, "the message is blank")
 	}
-	if m.System != "" && m.System != SystemInbox {
-		return rejection(ErrIneligible, "a conversation takes messages from people, and the sender is a name in %s", m.System)
+	// A turn's tool approval goes to m.From as an inbox user
+	// (TestTheConversationRefusesWhatItCantTake).
+	if m.System != SystemInbox {
+		return rejection(ErrIneligible, "a conversation takes messages from inbox users, and the sender's system is %q", m.System)
 	}
 	if c.sent(ctx) == 0 && c.waiting() >= MaxWaiting {
 		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", MaxWaiting)

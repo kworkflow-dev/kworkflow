@@ -901,9 +901,10 @@ arrived:
 - A turn continues the session of the turn before it. When that session is gone, the turn
   opens a new one and has `newSession: true`. Test: `TestALostSessionFallsBackToANewOne`.
 - A tool approval or a question from the agent opens a human task for the turn's sender
-  alone. The task's workflow is the agent's name and its step is `turn`. The turn number is
-  in the task's workflow ID, which ends in `t<turn>`, and not in the step, because the step
-  is a label of `kw_human_tasks_total`. Test: `TestAToolApprovalAsksTheSender`.
+  alone. The task's workflow is the agent's name and its step is `turn`. The task's
+  workflow ID has the turn number, as `/t<turn>/`. The step doesn't, because the step is a
+  label of `kw_human_tasks_total`. Tests: `TestAToolApprovalAsksTheSender`,
+  `TestAConversationOnTheDevServer`.
 - A turn may take an hour, a person's answer included. A tool approval left unanswered past
   the turn's deadline is a "no", as in an agent step.
 - A turn that fails records the error, and the next turn continues the same session. Test:
@@ -913,9 +914,9 @@ arrived:
 - At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.
   It still answers a retry of a message that already waits
   (`TestAFullConversationStillAnswersARetry`). The conversation also refuses a message with
-  no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses a message
-  whose `system` is not `inbox` with `Ineligible`, because a tool approval goes to the
-  sender, who must be a person the inbox can authenticate. Test:
+  no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses with
+  `Ineligible` a message whose `system` is not `inbox`, such as an agent's or one that
+  names no system, because a tool approval goes to the sender as an inbox user. Test:
   `TestTheConversationRefusesWhatItCantTake`.
 
 The `turns` query returns the turns after a given turn number, oldest first, up to 1.5 MiB

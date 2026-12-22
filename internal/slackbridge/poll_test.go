@@ -28,7 +28,7 @@ type stubInbox struct {
 	truncated bool
 	// hiddenFrom is a reader whose list is empty.
 	hiddenFrom string
-	details   map[string]inbox.RunDetail
+	details    map[string]inbox.RunDetail
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
 }

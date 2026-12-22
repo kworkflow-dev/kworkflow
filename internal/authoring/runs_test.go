@@ -378,6 +378,15 @@ spec:
 		engine.RunInput{Definition: *personDef, Input: map[string]any{"issue": 1}, Initiator: "factory", InitiatorSystem: engine.SystemInbox})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byPerson, "", "test over") })
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		resp, err := tc.ListWorkflow(t.Context(), &workflowservice.ListWorkflowExecutionsRequest{Query: "WorkflowId = '" + byPerson + "'"})
+		assert.NoError(c, err)
+		assert.Len(c, resp.GetExecutions(), 1)
+	}, 10*time.Second, 200*time.Millisecond)
+	got, _, msg := listRuns(t, factory, map[string]any{"name": name})
+	require.Empty(t, msg)
+	require.Len(t, got.Runs, 1, "the agent lists only the runs it started")
+	require.Equal(t, id, got.Runs[0].ID)
 
 	const refused = "isn't a Workflow whose runs you may read"
 	for _, tt := range []struct {
@@ -413,6 +422,7 @@ spec:
 		{"a run a trigger's event started", factory, "runStatus", map[string]any{"id": byEvent}, "no run " + byEvent},
 		{"a run a trigger's schedule started", factory, "runStatus", map[string]any{"id": bySchedule}, "no run " + bySchedule},
 		{"a run from before the workflow", factory, "runStatus", map[string]any{"id": byEarlierHolder}, "no run " + byEarlierHolder},
+		{"a run a person started", factory, "runStatus", map[string]any{"id": byPerson}, "no run " + byPerson},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			res, err := tt.cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tt.tool, Arguments: tt.args})

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -665,14 +666,46 @@ func TestAStaleReadWritesNoStatus(t *testing.T) {
 	}
 }
 
-func TestAStaleReadStillReturnsTheTemporalError(t *testing.T) {
+// A reconcile from a read taken before the delete, which a new leader's lagging cache can
+// serve, runs after the schedule and the trigger are gone. It must not create the schedule
+// again.
+func TestAStaleReadNeverRecreatesTheScheduleOfADeletedTrigger(t *testing.T) {
 	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 	stale := h.reconcile(t)
-	h.edit(t, stale.DeepCopy(), func() {}) // any write leaves stale behind
-	delete(h.schedules.stored, tenMinutesID)
-	h.schedules.createErr = errors.New("temporal down")
-	if err := h.reconcileFrom(stale); !errors.Is(err, h.schedules.createErr) {
-		t.Errorf("err = %v, want the failed create alongside the status conflict", err)
+	if err := h.kube.Delete(context.Background(), stale.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.reconcile(t); got != nil {
+		t.Fatalf("the trigger should be gone: %v", got.Finalizers)
+	}
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if len(h.schedules.stored) != 0 {
+		t.Errorf("the trigger is gone, but Temporal holds %v (calls %v)", slices.Collect(maps.Keys(h.schedules.stored)), h.schedules.calls)
+	}
+}
+
+// Same, for an edit that changes when the source fires: the old schedule must not come back
+// beside the new one, where no status lists it and deleting the trigger would leave it.
+func TestAStaleReadNeverRecreatesAScheduleTheEditReplaced(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	stale := h.reconcile(t)
+	edited := h.get(t)
+	h.edit(t, edited, func() {
+		for _, src := range edited.Spec.Sources {
+			if src.Schedule != nil {
+				src.Schedule.Cron = "0 9 * * *"
+			}
+		}
+	})
+	h.reconcile(t)
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	got := h.reconcile(t)
+	if ids := slices.Collect(maps.Keys(h.schedules.stored)); len(ids) != 1 || !slices.Equal(got.Status.Schedules, ids) {
+		t.Errorf("Temporal holds %v, status.schedules = %v", ids, got.Status.Schedules)
 	}
 }
 

@@ -127,7 +127,7 @@ func TestAnEventSourceEditRechecksTheTriggersThatNameIt(t *testing.T) {
 	ticks.Name = "ticks"
 	ticks.Spec.Sources = []v1alpha1.TriggerSource{{Schedule: &v1alpha1.ScheduleSource{Cron: "0 9 * * *"}}}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(trigger(""), other, ticks).Build()
-	r := &WorkflowTriggerReconciler{Client: kube, APIReader: kube}
+	r := &WorkflowTriggerReconciler{Client: kube}
 	reqs := r.triggersOfSource(context.Background(), namedSource("src", v1alpha1.EventSourceSpec{}))
 	if len(reqs) != 1 || reqs[0].Name != "t" {
 		t.Errorf("requests = %v", reqs)

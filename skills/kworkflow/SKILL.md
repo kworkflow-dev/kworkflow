@@ -41,9 +41,10 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    `kubectl apply --dry-run=server -f <file>`, apply, and check that the `Compiled`
    column of `kubectl get workflows,workflowtriggers` is `True`. When it is `False`,
    `kubectl describe` shows the compiler's message.
-   Without a cluster, or in CI, `kworkflow compile -f <file>` checks the schema and
-   compiles every Workflow and WorkflowTrigger in the file, and exits non-zero on an
-   error. It doesn't check that agents, sources or the referenced Workflow exist.
+   Without a cluster, or in CI, `kworkflow compile -n <namespace> -f <file>` checks the
+   metadata and schema as the API server would and compiles every Workflow and
+   WorkflowTrigger in the file. It exits non-zero on an error, or when the file holds no
+   kworkflow object. It doesn't check that agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
    step retries the agent for 15 minutes and then fails the attempt. Check too that no

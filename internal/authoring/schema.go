@@ -8,12 +8,15 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
 
-	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/deploy/crds"
 )
 
@@ -32,17 +35,28 @@ var (
 	sourceSchema   = mustSchema("kworkflow.dev_eventsources.yaml")
 )
 
-// ValidateSchema checks a Workflow, WorkflowTrigger or EventSource against its CRD.
-func ValidateSchema(obj runtime.Object) error {
-	switch obj.(type) {
-	case *v1alpha1.Workflow:
-		return workflowSchema.validate(obj)
-	case *v1alpha1.WorkflowTrigger:
-		return triggerSchema.validate(obj)
-	case *v1alpha1.EventSource:
-		return sourceSchema.validate(obj)
+// Admit applies a Workflow's, WorkflowTrigger's or EventSource's CRD defaults to u, then
+// checks its metadata, schema and validation rules, as the API server does when it creates
+// u.
+func Admit(u *unstructured.Unstructured) error {
+	var s crdSchema
+	switch u.GetKind() {
+	case "Workflow":
+		s = workflowSchema
+	case "WorkflowTrigger":
+		s = triggerSchema
+	case "EventSource":
+		s = sourceSchema
+	default:
+		return fmt.Errorf("%s has no kworkflow.dev CRD", u.GetKind())
 	}
-	return fmt.Errorf("%T has no kworkflow.dev CRD", obj)
+	defaulting.Default(u.Object, s.structural)
+	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
+	errs = append(errs, s.validateMap(u.Object)...)
+	if len(errs) > 0 {
+		return fmt.Errorf("the API server would refuse it: %w", errs.ToAggregate())
+	}
+	return nil
 }
 
 func mustSchema(file string) crdSchema {
@@ -74,11 +88,14 @@ func (s crdSchema) validate(obj runtime.Object) error {
 	if err != nil {
 		return err
 	}
-	errs := apiservervalidation.ValidateCustomResource(nil, u, s.schema)
-	ruleErrs, _ := s.rules.Validate(context.Background(), nil, s.structural, u, nil, celconfig.RuntimeCELCostBudget)
-	errs = append(errs, ruleErrs...)
-	if len(errs) > 0 {
+	if errs := s.validateMap(u); len(errs) > 0 {
 		return fmt.Errorf("the API server would refuse it: %w", errs.ToAggregate())
 	}
 	return nil
+}
+
+func (s crdSchema) validateMap(u map[string]any) field.ErrorList {
+	errs := apiservervalidation.ValidateCustomResource(nil, u, s.schema)
+	ruleErrs, _ := s.rules.Validate(context.Background(), nil, s.structural, u, nil, celconfig.RuntimeCELCostBudget)
+	return append(errs, ruleErrs...)
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,7 +16,9 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/util/json"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -25,6 +29,7 @@ import (
 
 type compileFlags struct {
 	files      fileList
+	namespace  string
 	idleBudget time.Duration
 	in         io.Reader
 	out        io.Writer
@@ -41,6 +46,7 @@ func (l *fileList) Set(s string) error {
 
 func (f *compileFlags) register(fs *flag.FlagSet) {
 	fs.Var(&f.files, "f", "YAML file to compile, or - for standard input. Repeat it for more files")
+	fs.StringVar(&f.namespace, "n", "default", "Namespace of each object that names none, as kubectl and helm fill it in. The digest depends on it")
 	idleBudgetFlag(fs, &f.idleBudget)
 }
 
@@ -50,71 +56,93 @@ func (f *compileFlags) run(context.Context, *slog.Logger) error {
 	if len(f.files) == 0 {
 		return errors.New("compile needs -f <file>, or -f - for standard input")
 	}
-	failed := 0
+	seen, failed := 0, 0
 	for _, name := range f.files {
-		n, err := f.compileFile(name)
+		s, n, err := f.compileFile(name)
 		if err != nil {
 			return err
 		}
+		seen += s
 		failed += n
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d objects failed", failed)
 	}
+	if seen == 0 {
+		return errors.New("found no kworkflow.dev object to compile")
+	}
 	return nil
 }
 
-func (f *compileFlags) compileFile(name string) (int, error) {
+func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 	r := f.in
 	if name != "-" {
 		file, err := os.Open(name)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		defer file.Close()
 		r = file
 	}
-	failed := 0
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(r))
 	for i := 1; ; i++ {
 		doc, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			return failed, nil
+			return seen, failed, nil
 		}
 		if err != nil {
-			return failed, fmt.Errorf("%s: document %d: %w", name, i, err)
+			return seen, failed, fmt.Errorf("%s: document %d: %w", name, i, err)
 		}
-		u := &unstructured.Unstructured{}
-		if err := yaml.Unmarshal(doc, &u.Object); err != nil {
+		j, err := yaml.YAMLToJSON(doc)
+		if err != nil {
 			fmt.Fprintf(f.out, "fail %s document %d: %v\n", name, i, err)
 			failed++
 			continue
 		}
+		// An empty document, a list or a scalar is not an object.
+		if !bytes.HasPrefix(j, []byte("{")) {
+			continue
+		}
+		u := &unstructured.Unstructured{}
+		if err := json.Unmarshal(j, &u.Object); err != nil {
+			return seen, failed, fmt.Errorf("%s: document %d: %w", name, i, err)
+		}
 		if u.GetKind() == "" {
 			continue
 		}
-		id := strings.ToLower(u.GetKind()) + "/" + path.Join(u.GetNamespace(), u.GetName())
 		if u.GroupVersionKind().Group != v1alpha1.GroupVersion.Group {
-			fmt.Fprintf(f.out, "skip %s %s\n", u.GetAPIVersion(), id)
+			fmt.Fprintf(f.out, "skip %s %s\n", cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), objectID(u))
 			continue
 		}
-		digest, err := f.compile(doc)
+		seen++
+		if u.GetNamespace() == "" {
+			u.SetNamespace(f.namespace)
+		}
+		digest, err := f.compile(doc, u)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s: %v\n", id, err)
+			fmt.Fprintf(f.out, "fail %s: %v\n", objectID(u), err)
 			failed++
 			continue
 		}
-		fmt.Fprintf(f.out, "ok %s%s\n", id, digest)
+		fmt.Fprintf(f.out, "ok %s%s\n", objectID(u), digest)
 	}
 }
 
-// compile returns " digest=<digest>" for a Workflow and "" for other kinds.
-func (f *compileFlags) compile(doc []byte) (string, error) {
+func objectID(u *unstructured.Unstructured) string {
+	return strings.ToLower(u.GetKind()) + "/" + path.Join(u.GetNamespace(), u.GetName())
+}
+
+func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string, error) {
+	// Only the strict decode of doc sees an unknown field or a duplicate key.
 	obj, _, err := strictDecoder.Decode(doc, nil, nil)
 	if err != nil {
 		return "", err
 	}
-	if err := authoring.ValidateSchema(obj); err != nil {
+	if err := authoring.Admit(u); err != nil {
+		return "", err
+	}
+	// The controller compiles the object as stored, with its namespace and defaults.
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		return "", err
 	}
 	switch o := obj.(type) {

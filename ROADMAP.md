@@ -78,6 +78,8 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 **Start a run by hand.** Testing a Workflow today means a `direct` source, a trigger and a curl. Add `POST /v1/runs` to the inbox API, authorised by RBAC on a `workflows/run` subresource, and a button in the inbox UI.
 
+**Refuse a Workflow that doesn't compile.** The controller reports a compile error as a condition after the API server has stored the Workflow. A validating webhook that runs the compiler would refuse it at `kubectl apply`, as `kworkflow compile` does in CI.
+
 **Serve the skill to agents in the cluster.** The kworkflow authoring skill reaches only agents that run from a checkout. Embed it in the authoring server and serve it over MCP, so an agent always reads the version that matches the server's compiler.
 
 **Workflow and run views in chat clients.** MCP Apps let a tool result carry an interactive view. A spike rendered a workflow graph and a run view, but no host people use today can both render them and authenticate to the authoring server. Build read-only views once a person can reach a read-only MCP endpoint with their own token, or kagent's UI renders MCP Apps.

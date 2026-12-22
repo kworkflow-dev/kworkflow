@@ -1,12 +1,16 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 const compileWorkflow = `apiVersion: kworkflow.dev/v1alpha1
@@ -23,7 +27,24 @@ spec:
         message: %s
 `
 
+const compileSource = `apiVersion: kworkflow.dev/v1alpha1
+kind: EventSource
+metadata:
+  name: orders
+spec:
+  nats:
+    url: nats://nats:4222
+    stream: ORDERS
+    consumer: kworkflow
+    maxDeliver: 0
+`
+
 func TestCompile(t *testing.T) {
+	reviewLoop, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := strings.Replace(compileWorkflow, "%s", "Say hello", 1)
 	dir := t.TempDir()
 	write := func(name, content string) string {
 		path := filepath.Join(dir, name)
@@ -82,18 +103,79 @@ metadata:
 		{
 			name:    "schema error",
 			args:    []string{"-f", badEnum},
-			want:    []string{`fail workflow/hello: the API server would refuse it: .*separationOfDuties.*sometimes`},
+			want:    []string{`fail workflow/default/hello: the API server would refuse it: .*separationOfDuties.*sometimes`},
 			wantErr: true,
 		},
 		{
-			name: "other kinds",
-			args: []string{"-f", other},
-			want: []string{`skip v1 configmap/settings`},
+			name:    "only other kinds",
+			args:    []string{"-f", other},
+			want:    []string{`skip v1 configmap/settings`},
+			wantErr: true,
+		},
+		{
+			name:    "empty input",
+			args:    []string{"-f", "-"},
+			wantErr: true,
+		},
+		{
+			name:  "a list, a scalar and no apiVersion",
+			args:  []string{"-f", "-"},
+			stdin: "- a\n- b\n---\njust text\n---\nkind: Thing\nmetadata: {name: x}\n---\n" + hello,
+			want:  []string{`skip \(no apiVersion\) thing/x$`, `ok workflow/team-a/hello`},
+		},
+		{
+			name:    "explicit zero retries",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "      agent:\n", "      retry: {maxAttempts: 0}\n      agent:\n", 1),
+			want:    []string{`fail workflow/team-a/hello: .*maxAttempts.*greater than or equal to 1`},
+			wantErr: true,
+		},
+		{
+			name:    "explicit zero deliveries",
+			args:    []string{"-f", "-"},
+			stdin:   compileSource,
+			want:    []string{`fail eventsource/default/orders: .*maxDeliver.*greater than or equal to 1`},
+			wantErr: true,
+		},
+		{
+			name:    "empty condition on the last transition",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(string(reviewLoop), "        - to: stuck", "        - when: \"\"\n          to: stuck", 1),
+			want:    []string{`fail workflow/kagent/review-loop: .*when`},
+			wantErr: true,
+		},
+		{
+			name:    "no name",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "  name: hello\n", "", 1),
+			want:    []string{`fail workflow/team-a: .*metadata.name: Required`},
+			wantErr: true,
+		},
+		{
+			name:    "invalid name",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "name: hello", "name: Hello_X", 1),
+			want:    []string{`fail workflow/team-a/Hello_X: .*metadata.name: Invalid value`},
+			wantErr: true,
+		},
+		{
+			name:    "name too long",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "name: hello", "name: "+strings.Repeat("a", 254), 1),
+			want:    []string{`fail .*metadata.name: Invalid value: .*no more than 253`},
+			wantErr: true,
+		},
+		{
+			name:    "invalid namespace and label",
+			args:    []string{"-f", "-"},
+			stdin:   strings.Replace(hello, "namespace: team-a", "namespace: BAD_NS\n  labels: {'a b': c}", 1),
+			want:    []string{`fail workflow/BAD_NS/hello: .*metadata.namespace: Invalid value.*metadata.labels: Invalid value: "a b"`},
+			wantErr: true,
 		},
 		{
 			name:  "stdin and a file",
 			args:  []string{"-f", "-", "-f", other},
-			stdin: strings.Replace(compileWorkflow, "%s", "Say hello", 1),
+			stdin: hello,
 			want:  []string{`ok workflow/team-a/hello digest=sha256:[0-9a-f]{64}`, `skip v1 configmap/settings`},
 		},
 		{
@@ -123,6 +205,46 @@ metadata:
 				}
 			}
 		})
+	}
+}
+
+func TestCompileFillsTheNamespace(t *testing.T) {
+	hello := strings.Replace(compileWorkflow, "%s", "Say hello", 1)
+	digest := func(stdin string, args ...string) string {
+		i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == "compile" })
+		c, _, err := components[i].parse(append(args, "-f", "-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		cf := c.(*compileFlags)
+		cf.in, cf.out = strings.NewReader(stdin), &out
+		if err := cf.run(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	inline := digest(hello)
+	filled := digest(strings.Replace(hello, "  namespace: team-a\n", "", 1), "-n", "team-a")
+	if inline != filled {
+		t.Errorf("-n team-a printed %q, the namespace in the file %q", filled, inline)
+	}
+	if other := digest(hello, "-n", "team-b"); other != inline {
+		t.Errorf("-n changed the namespace the file names: %q, want %q", other, inline)
+	}
+}
+
+func TestCompileStartsNoTracing(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	path := filepath.Join(t.TempDir(), "wf.yaml")
+	if err := os.WriteFile(path, []byte(strings.Replace(compileWorkflow, "%s", "Say hello", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), "compile", []string{"-f", path}); err != nil {
+		t.Fatal(err)
+	}
+	if tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); ok {
+		t.Errorf("compile installed the tracer provider %v", tp)
 	}
 }
 

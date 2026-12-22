@@ -910,30 +910,36 @@ time, so Renovate can't tell which is newer.
 ## Compile in CI
 
 `kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It decodes
-each `kworkflow.dev` object strictly, so an unknown field fails. It checks the object
-against its CRD's schema and validation rules as the API server would, and compiles each
-Workflow and WorkflowTrigger with the controller's compiler. It prints a line for each
-object and exits with status 1 when any object fails:
+each `kworkflow.dev` object strictly, so an unknown field or a duplicate key fails. This is
+stricter than Helm, which by default only warns about an unknown field. It applies the
+object's CRD defaults and checks its metadata, schema and validation rules as the API
+server does when it creates the object. It then compiles each Workflow and WorkflowTrigger
+with the controller's compiler. It prints a line for each object:
 
 ```text
 ok eventsource/kagent/github
 ok workflow/kagent/review-loop digest=sha256:ce69a4417bd391ec1d907a5251799e4b228732c9396910cc6fc9418fc9857552
 ok workflowtrigger/kagent/issue-labelled
-skip v1 configmap/kagent/settings
+skip v1 configmap/settings
 fail workflow/kagent/triage: step "assess": message: ...
 ```
 
+It exits with status 1 when any object fails, and when the input holds no `kworkflow.dev`
+object, so a pipeline that renders nothing doesn't pass.
+
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
-group prints `skip`, so you can pipe in the output of `helm template`. Logs go to standard
-error. To compile with the cluster's compiler, run the image of the release the cluster
-runs:
+group prints `skip`, and a document with no `kind` is ignored, so you can pipe in the
+output of `helm template`. `-n` sets the namespace of each object that names none, as
+`kubectl` and `helm` do, and defaults to `default`. Logs go to standard error. To compile
+with the cluster's compiler, run the image of the release the cluster runs:
 
 ```shell
-helm template blueprint ./chart |
-  docker run -i --rm ghcr.io/kworkflow-dev/kworkflow:<version> compile -f -
+helm template blueprint ./chart --namespace kagent |
+  docker run -i --rm ghcr.io/kworkflow-dev/kworkflow:<version> compile -n kagent -f -
 ```
 
-The digest equals the controller's only when `--session-idle-budget` equals the chart's
+The digest covers the namespace. It equals the controller's when the object's namespace
+is the one it lands in and `--session-idle-budget` equals the chart's
 `kagent.sessionIdleBudget`. The command doesn't check what needs the cluster: that each
 `agentRef` names an Agent, that a trigger's Workflow and EventSources exist, and that an
 approval pins the trigger to its Workflow's version.
@@ -2108,6 +2114,7 @@ generates the table from the code. After you change a flag, run
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored schedule. Over 24h refuses every schedule |
+| `--n` | `COMPILE_NAMESPACE` | `default` | compile | Namespace of each object that names none, as kubectl and helm fill it in. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |

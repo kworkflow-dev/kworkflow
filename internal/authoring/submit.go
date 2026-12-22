@@ -622,12 +622,14 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 
 // withdrawTool sends withdrawToolUpdate to the tool approval id and returns the run it
 // reached, or "" when none is open. It fails after a minute, when no worker runs the
-// approval or its CreateTool keeps failing, as
-// TestDeleteToolFailsWhenTheApprovalCannotBeWithdrawn shows. A worker from before the update
+// approval or its CreateTool runs or retries that long, as
+// TestDeleteToolFailsWhenTheApprovalCannotBeWithdrawn and
+// TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
 // rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows.
 func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	creating := false
 	for {
 		h, err := d.temporal.UpdateWorkflow(ctx, temporalclient.UpdateWorkflowOptions{
 			WorkflowID: id, UpdateName: withdrawToolUpdate, WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
@@ -636,24 +638,48 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		}
 		rejected, _ := errors.AsType[*temporal.ApplicationError](err)
 		_, none := errors.AsType[*serviceerror.NotFound](err)
+		wait := false
 		switch {
 		case err == nil:
 			return h.RunID(), nil
 		case none:
 			return "", nil
 		case rejected != nil && rejected.Type() == toolBeingCreated:
+			wait = true
+		// The SDK rejects an update the workflow has no handler for with a plain error that
+		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
+		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
+			// A terminate doesn't stop a CreateTool the old worker started, so wait for it to
+			// end, as TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool shows.
+			run, err := d.temporal.DescribeWorkflow(ctx, id, h.RunID())
+			if err != nil || !writingTool(run) {
+				return h.RunID(), nil
+			}
+			wait = true
+		}
+		if wait {
+			creating = true
 			select {
 			case <-ctx.Done():
 			case <-time.After(100 * time.Millisecond):
 				continue
 			}
-		// The SDK rejects an update the workflow has no handler for with a plain error that
-		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
-		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
-			return h.RunID(), nil
+		}
+		if creating && ctx.Err() != nil {
+			return "", errors.New("the approved tool is still being created; try again")
 		}
 		return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
 	}
+}
+
+// writingTool reports whether a worker has started the approval's CreateTool.
+func writingTool(run *temporalclient.WorkflowExecutionDescription) bool {
+	for _, a := range run.RawResponse.GetPendingActivities() {
+		if a.GetActivityType().GetName() == "CreateTool" && a.GetState() == enumspb.PENDING_ACTIVITY_STATE_STARTED {
+			return true
+		}
+	}
+	return false
 }
 
 // closeTool terminates run, a tool approval withdrawTool withdrew. An approval another call

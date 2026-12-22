@@ -328,10 +328,14 @@ stays live, and applying the live spec again withdraws a waiting change. A withd
 `deleteTool` or by applying the live spec, first tells the approval to create nothing. If the
 worker is already creating the approved tool, the call waits for that write to finish, so
 `deleteTool` deletes what it wrote and the apply asks for approval of the live spec again.
-If no worker answers within a minute, the call fails and says to try again. The approval
-closes as it takes the withdrawal, and its task leaves the inbox, even if the call fails
-after that. A worker from a release before the withdrawal rejects it, and the call then
-terminates the approval, as that release's server did. `listMine` reads
+The call waits up to a minute. If no worker answers in that time, or the write takes
+longer, the call fails and says to try again. The approval closes as it takes the
+withdrawal, even while it still checks the namespace. Its task leaves the inbox, even if the
+call fails after that. A worker from a release before the withdrawal rejects it, and the
+call then terminates the approval, as that release's server did. If that worker is already
+creating the tool, the call first waits for the write as it does on a new worker. A write
+that starts between that check and the terminate still lands, so during a rollout a deleted
+tool can come back until every worker runs the new release. `listMine` reads
 live tools from the cluster and waiting ones from Temporal's visibility store. It also reads
 from there each tool approval that closed without a decision, if it is the latest approval
 of the name and Temporal still keeps it. A failed approval, as when the admission

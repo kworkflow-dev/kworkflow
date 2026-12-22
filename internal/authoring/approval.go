@@ -344,13 +344,14 @@ func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 	}}); err != nil {
 		return err
 	}
-	if err := checkNamespace(ctx, t.Namespace); err != nil || withdrawn {
-		return err
-	}
 	var d engine.Decision
 	var err error
-	asked := false
+	done := false
 	workflow.Go(ctx, func(ctx workflow.Context) {
+		defer func() { done = true }()
+		if err = checkNamespace(ctx, t.Namespace); err != nil {
+			return
+		}
 		d, err = engine.ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        toolApprovalID(t.Namespace, agent, t.Name) + "/" + workflow.GetInfo(ctx).WorkflowExecution.RunID,
 			TaskQueue:         engine.TaskQueue,
@@ -366,9 +367,8 @@ func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 			Deadline:  req.Policy.Deadline,
 			Initiator: agent,
 		})
-		asked = true
 	})
-	if err := workflow.Await(ctx, func() bool { return asked || withdrawn }); err != nil {
+	if err := workflow.Await(ctx, func() bool { return done || withdrawn }); err != nil {
 		return err
 	}
 	if withdrawn {
@@ -382,7 +382,9 @@ func ToolApproval(ctx workflow.Context, req ToolRequest) error {
 }
 
 // withdrawToolUpdate ends a tool approval before it creates the tool. The run closes in the
-// workflow task that accepts it, as TestAWithdrawnToolApprovalClosesAtOnce shows. While a
+// workflow task that accepts it, even while CheckNamespace runs, as
+// TestAWithdrawnToolApprovalClosesAtOnce and
+// TestAWithdrawalDuringCheckNamespaceClosesTheApproval show. While a
 // CreateTool runs, the approval rejects it as toolBeingCreated, so deleteTool and applyTool
 // retry and then read the tool the approval wrote, as
 // TestDeleteToolDuringAnApprovedWriteLeavesNoTool and

@@ -21,6 +21,7 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
@@ -75,12 +76,14 @@ func (f *failingGets) Get(ctx context.Context, key client.ObjectKey, obj client.
 }
 
 // toolRig serves the agent's MCP tools on a real worker that runs approval as ToolApproval, with
-// a person who decides once signalled "decide" and a CreateTool that only counts its calls.
+// a person who decides once signalled "decide", a CheckNamespace that waits for the test's end
+// while checking is set, and a CreateTool that only counts its calls.
 type toolRig struct {
-	tc      temporalclient.Client
-	agent   *mcp.ClientSession
-	kube    *failingGets
-	creates atomic.Int32
+	tc       temporalclient.Client
+	agent    *mcp.ClientSession
+	kube     *failingGets
+	creates  atomic.Int32
+	checking atomic.Bool
 }
 
 func newToolRig(t *testing.T, approval any) *toolRig {
@@ -94,7 +97,12 @@ func newToolRig(t *testing.T, approval any) *toolRig {
 		workflow.GetSignalChannel(ctx, "decide").Receive(ctx, &approved)
 		return &engine.Decision{Responder: "alice", Approved: approved}, nil
 	}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
-	w.RegisterActivityWithOptions(func(context.Context, string) error { return nil }, activity.RegisterOptions{Name: "CheckNamespace"})
+	w.RegisterActivityWithOptions(func(ctx context.Context, _ string) error {
+		if r.checking.Load() {
+			<-ctx.Done()
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "CheckNamespace"})
 	w.RegisterActivityWithOptions(func(context.Context, authoring.ToolRequest) error { r.creates.Add(1); return nil }, activity.RegisterOptions{Name: "CreateTool"})
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
@@ -146,6 +154,25 @@ func TestADeleteToolThatFailsAfterTheWithdrawalLeavesNoApproval(t *testing.T) {
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Empty(c, list(t, r.agent).Tools)
 	}, testutil.Scale(30*time.Second), 200*time.Millisecond)
+	require.Zero(t, r.creates.Load())
+}
+
+// A withdrawal the approval takes while CheckNamespace runs closes it at once, so a deleteTool
+// that then fails to read the tool leaves no open run.
+func TestAWithdrawalDuringCheckNamespaceClosesTheApproval(t *testing.T) {
+	r := newToolRig(t, authoring.ToolApproval)
+	r.checking.Store(true)
+	got, msg := call(t, r.agent, "applyTool", map[string]any{"yaml": jiraTool})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StatePending, got.State)
+	d, err := r.tc.DescribeWorkflow(t.Context(), jiraApproval, "")
+	require.NoError(t, err)
+
+	r.kube.fail.Store(true)
+	_, msg = call(t, r.agent, "deleteTool", map[string]any{"name": "jira"})
+	r.kube.fail.Store(false)
+	require.Contains(t, msg, "unreachable")
+	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, r.status(t, jiraApproval, d.WorkflowExecution.RunID))
 	require.Zero(t, r.creates.Load())
 }
 
@@ -219,4 +246,116 @@ func TestToolApprovalReplaysAnOldWorkersHistory(t *testing.T) {
 	require.NoError(t, r.tc.GetWorkflow(t.Context(), jiraApproval, run).Get(t.Context(), nil))
 	require.EqualValues(t, 1, r.creates.Load())
 	replay(run)
+}
+
+type openRun struct {
+	run     workflow.Execution
+	history *historypb.History
+}
+
+// openApprovals runs approval on a worker of its own into each state a run can hold open
+// while a worker of another release takes it over, and returns each state's run.
+func openApprovals(t *testing.T, approval any) map[string]openRun {
+	t.Helper()
+	tc := ownTemporal(t)
+	var checking atomic.Bool
+	creating := make(chan struct{}, 1)
+	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w.RegisterWorkflowWithOptions(approval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ engine.TaskInput) (*engine.Decision, error) {
+		var approved bool
+		workflow.GetSignalChannel(ctx, "decide").Receive(ctx, &approved)
+		return &engine.Decision{Responder: "alice", Approved: approved}, nil
+	}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
+	w.RegisterActivityWithOptions(func(ctx context.Context, _ string) error {
+		if checking.Load() {
+			<-ctx.Done()
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "CheckNamespace"})
+	w.RegisterActivityWithOptions(func(ctx context.Context, _ authoring.ToolRequest) error {
+		select {
+		case creating <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil
+	}, activity.RegisterOptions{Name: "CreateTool"})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	start := func(name string) workflow.Execution {
+		id := "approve-tool/" + testNS + "/assistant/" + name
+		req := authoring.ToolRequest{Tool: authoring.Tool{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNS,
+			Labels: map[string]string{authoring.AuthoredBy: "assistant"}}}, Policy: ir.Policy{Users: []string{"alice"}, Deadline: time.Hour}}
+		run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, authoring.ToolApprovalWorkflowName, req)
+		require.NoError(t, err)
+		return workflow.Execution{ID: id, RunID: run.GetRunID()}
+	}
+	asking := func(run workflow.Execution) {
+		require.Eventually(t, func() bool {
+			d, err := tc.DescribeWorkflow(t.Context(), run.ID+"/"+run.RunID, "")
+			return err == nil && d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+		}, testutil.Scale(30*time.Second), 50*time.Millisecond)
+	}
+	runs := map[string]openRun{}
+	held := func(state string, run workflow.Execution) {
+		require.Eventually(t, func() bool {
+			d, err := tc.DescribeWorkflow(t.Context(), run.ID, run.RunID)
+			return err == nil && d.RawResponse.GetPendingWorkflowTask() == nil
+		}, testutil.Scale(30*time.Second), 50*time.Millisecond)
+		d, err := tc.DescribeWorkflow(t.Context(), run.ID, run.RunID)
+		require.NoError(t, err)
+		require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, d.Status, state)
+		h := &historypb.History{}
+		it := tc.GetWorkflowHistory(t.Context(), run.ID, run.RunID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		for it.HasNext() {
+			e, err := it.Next()
+			require.NoError(t, err)
+			h.Events = append(h.Events, e)
+		}
+		runs[state] = openRun{run: run, history: h}
+	}
+
+	run := start("waiting")
+	asking(run)
+	held("waiting", run)
+
+	run = start("creating")
+	asking(run)
+	require.NoError(t, tc.SignalWorkflow(t.Context(), run.ID+"/"+run.RunID, "", "decide", true))
+	<-creating
+	h, err := tc.UpdateWorkflow(t.Context(), temporalclient.UpdateWorkflowOptions{WorkflowID: run.ID, UpdateName: "withdraw",
+		WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
+	if err == nil {
+		err = h.Get(t.Context(), nil)
+	}
+	require.Error(t, err, "a run creating the tool took a withdrawal")
+	held("creating", run)
+
+	checking.Store(true)
+	run = start("checking")
+	held("checking", run)
+	return runs
+}
+
+// A worker of either release replays the other's open tool approvals: one waiting for a person,
+// one creating the tool after it refused a withdrawal, and one checking the namespace.
+func TestToolApprovalReplaysAcrossTheWithdrawUpdate(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		ran, replays any
+	}{
+		{"an old worker's runs on a new worker", mainToolApproval, authoring.ToolApproval},
+		{"a new worker's runs on an old worker", authoring.ToolApproval, mainToolApproval},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for state, open := range openApprovals(t, c.ran) {
+				replayer := worker.NewWorkflowReplayer()
+				replayer.RegisterWorkflowWithOptions(c.replays, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
+				require.NoError(t, replayer.ReplayWorkflowHistoryWithOptions(nil, open.history, worker.ReplayWorkflowHistoryOptions{
+					OriginalExecution: open.run}), state)
+			}
+		})
+	}
 }

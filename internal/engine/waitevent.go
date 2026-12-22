@@ -37,14 +37,16 @@ type waits struct {
 
 // feed is the run's subscription to one mailbox and the events forwarded to it, in arrival
 // order and each ID once. The mailbox knows it as name, the path of the first wait that
-// subscribed, and keeps it until until. readers counts the waits on it.
+// subscribed, and keeps it until until. readers counts the waits on it. subscribed is the
+// last Subscribe sent for it.
 type feed struct {
-	key     MailboxKey
-	name    string
-	until   time.Time
-	readers int
-	seen    map[string]bool
-	events  []map[string]any
+	key        MailboxKey
+	name       string
+	until      time.Time
+	readers    int
+	seen       map[string]bool
+	events     []map[string]any
+	subscribed workflow.Future
 }
 
 // cursor is one wait's place in its mailbox's feed. Events before next have been tested
@@ -294,7 +296,10 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 
 // subscribe makes the wait at path a reader of value's mailbox for bound from now. The
 // first wait on a mailbox subscribes, and a later one subscribes again only to keep the
-// subscription longer. It returns that Subscribe, or nil when there is none.
+// subscription longer. It returns the Subscribe the wait must see succeed, or nil when
+// there is none. A wait that joins a Subscribe still in flight waits for it, and subscribes
+// itself when it fails, so it doesn't wait with no subscription
+// (TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails).
 func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value string, bound time.Duration) workflow.Future {
 	key := MailboxKey{Namespace: r.in.Definition.Namespace, Source: step.WaitEvent.Source, Key: step.WaitEvent.Key, Value: value}
 	f := r.feeds[key]
@@ -310,13 +315,30 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 	// Subscribe can retry for as long as its ScheduleToCloseTimeout before the mailbox has
 	// the subscription, so Until allows for that too.
 	until := workflow.Now(ctx).Add(bound + startRunOptions.ScheduleToCloseTimeout)
-	if !until.After(f.until) {
+	if until.After(f.until) {
+		return r.sendSubscribe(ctx, f, until)
+	}
+	joined := f.subscribed
+	if joined == nil || joined.IsReady() || workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 		return nil
 	}
+	done, settle := workflow.NewFuture(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		if joined.Get(ctx, nil) == nil {
+			settle.Set(nil, nil)
+			return
+		}
+		settle.Set(nil, r.sendSubscribe(ctx, f, workflow.Now(ctx).Add(bound+startRunOptions.ScheduleToCloseTimeout)).Get(ctx, nil))
+	})
+	return done
+}
+
+func (r *runner) sendSubscribe(ctx workflow.Context, f *feed, until time.Time) workflow.Future {
 	f.until = until
 	var a *Activities
 	sub := Subscriber{Run: r.id, Step: f.name, Until: until}
-	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, startRunOptions), a.Subscribe, SubscribeInput{MailboxKey: key, Subscriber: sub})
+	f.subscribed = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, startRunOptions), a.Subscribe, SubscribeInput{MailboxKey: f.key, Subscriber: sub})
+	return f.subscribed
 }
 
 // waitBound is the longest the run can take from now to the end of the named step: each

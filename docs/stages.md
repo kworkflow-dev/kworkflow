@@ -321,7 +321,7 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
   whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with
   one step, `maxVisits: 1` and no retry on its agent step.
 - **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
-  it. One round's outputs still count against Temporal's 2 MB payload limit. Without
+  it. A revisit of a `parallel` stage counts only that visit's outputs against the limit. One round's outputs still count against Temporal's 2 MB payload limit. Without
   external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run
   whose outputs pass 1.5 MiB fails with `ResultTooLarge`
   (see [Large payloads](operations.md#large-payloads)). A step that copies an

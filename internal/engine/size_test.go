@@ -15,6 +15,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -235,5 +236,61 @@ func TestAJSONReplyIsStoredOnce(t *testing.T) {
 	t.Logf("the result is %d bytes for three %d byte replies", len(b), len(reply))
 	if len(b) > 4*len(reply) {
 		t.Errorf("the result is %d bytes, want about 3 x %d", len(b), len(reply))
+	}
+}
+
+// A stage revisit counts only this visit's results against the limit. Visit 1 of P keeps a
+// at 10 KiB and b1..b6 at 220 KiB each. In visit 2, a ends first at 250 KiB and the bs end
+// later with "ok", so the result is about 250 KiB. Counting the bs' sizes from visit 1 as
+// well would pass the 1.5 MiB limit when a ends. A run recorded before the fix replays
+// with that count and fails.
+func TestARevisitCountsOnlyThisVisitsResults(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bigFirstVisit, recordedBefore bool
+	}{
+		"small first visit":                  {},
+		"large first visit":                  {bigFirstVisit: true},
+		"large first visit, recorded before": {bigFirstVisit: true, recordedBefore: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var polls atomic.Int32
+			fake := fakea2a.New(nil)
+			fake.PlanText = func(text string) []fakea2a.Stage {
+				switch {
+				case strings.HasPrefix(text, "v1 b") && tc.bigFirstVisit:
+					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 220<<10)}}
+				case text == "v1 a" && tc.bigFirstVisit:
+					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 10<<10)}}
+				case text == "v2 a":
+					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 250<<10)}}
+				case strings.HasPrefix(text, "v2 b"):
+					return []fakea2a.Stage{{State: working, Until: func() bool { return polls.Add(1) > 30 }}, {State: completed, Text: "ok"}}
+				}
+				return []fakea2a.Stage{{State: completed, Text: "ok"}}
+			}
+			branches := [][]ir.Step{{agentStep("a", "v${{ steps.P.visits }} a")}}
+			for i := 1; i <= 6; i++ {
+				b := fmt.Sprintf("b%d", i)
+				branches = append(branches, []ir.Step{agentStep(b, "v${{ steps.P.visits }} "+b)})
+			}
+			def := graph("P", stage(named("P", parallelStep(false, branches...)), 3, when("steps.P.visits < 2", "P"), to(ir.End)))
+			env := newEnv(t, fake)
+			if tc.recordedBefore {
+				env.OnGetVersion("forget-revisited-sizes", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+			}
+			res, err := run(t, env, def, nil)
+			if tc.recordedBefore {
+				if engine.ErrorType(err) != engine.ErrResultTooLarge {
+					t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the revisit failed: %v", err)
+			}
+			if got := len(res.Steps["a"].Output["text"].(string)); res.Steps["P"].Visits != 2 || got != 250<<10 {
+				t.Errorf("visits %d, a's text %d bytes, want 2 visits and %d bytes", res.Steps["P"].Visits, got, 250<<10)
+			}
+		})
 	}
 }

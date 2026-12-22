@@ -460,7 +460,8 @@ slack:
   pollInterval: 5s
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
-  # server.oidc.groupsPrefix. Anyone else can read threads but not act.
+  # server.oidc.groupsPrefix. The inbox takes at most 32 groups for one person. Anyone else
+  # can read threads but not act.
   people: {}
   # -- Where runs go: each item posts the runs whose IDs start with
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,

@@ -110,7 +110,8 @@ with `Impersonate-User` and `Impersonate-Group`
   Workflows, so give each channel's reader that permission in the namespace it reads
   ([who sees runs](auth.md#who-sees-run-data)).
 - **Acting.** A reply, a click or a `/kw` command runs as the person that `slack.people`
-  maps the Slack user to, with that person's groups. The key's team is the user's own
+  maps the Slack user to, with that person's groups. The inbox takes at most 32 groups for
+  one person and refuses the call with 400 past that. The key's team is the user's own
   workspace, which Slack sends as `user_team` in a reply and `user.team_id` in a click.
   Only members of the workspace that installed the app can run a command, so a command's
   `team_id` is theirs. A Slack Connect user from another workspace is unmapped unless

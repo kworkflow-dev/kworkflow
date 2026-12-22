@@ -77,7 +77,7 @@ than 0.25.0, and Helm 3.5.0 or later:
 
 ```sh
 helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version> \
-  -n kworkflow --create-namespace --set quickstart.enabled=true
+  -n kworkflow --create-namespace --set quickstart.enabled=true --wait
 ```
 
 In a second terminal, forward the inbox:

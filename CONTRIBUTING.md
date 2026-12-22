@@ -189,11 +189,11 @@ Temporal. `test` and `e2e-temporal` each start their own Temporal dev server.
 
 The `scope` job in `ci.yaml` reads the files a pull request changes and picks what runs:
 
-| Pull request changes | End-to-end tests in `e2e-temporal` | `chart-install` |
-| --- | --- | --- |
-| Only `docs/`, `skills/`, `hack/`, `.github/`, or `*.md` outside `charts/` | None | Skipped |
-| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` |
-| `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs |
+| Pull request changes | End-to-end tests in `e2e-temporal` | `chart-install` | `quickstart` |
+| --- | --- | --- | --- |
+| Only `docs/`, `skills/`, `hack/`, `.github/`, or `*.md` outside `charts/` | None | Skipped | Only if it changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json` |
+| Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` | Only if it changes `README.md` or `charts/` |
+| `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs | Runs |
 
 A push to `main`, the release-please pull request, a manual run and the nightly run at 06:00
 UTC run everything. So does a pull request whose changed files `scope` can't list. When
@@ -208,6 +208,23 @@ changes `internal/engine/`, `go.mod` or `go.sum`, or runs all the end-to-end tes
 cost-limit tests under `-race`, so `test` runs that package a second time without it. The
 nightly run also runs the lane tests against a second dev server that suggests
 continue-as-new after 24 history events.
+
+### The quickstart gate
+
+The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind
+cluster. `hack/readme_shell.py` reads the shell blocks under `## Quickstart` from the README,
+so a change to them changes what the job runs. The job changes four things in them. It
+installs the chart from `charts/` with the image it built, and it gives kagent a fake key.
+It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
+with the replies in `hack/quickstart-mockllm.json`. It runs the port-forward in the
+background. Each change is a `--replace` in `ci.yaml`, and the job fails when the README no
+longer has the text that a `--replace` changes. The job then approves the task through the
+inbox API, as the README says to do in the browser. It checks that the task's title holds
+the mock's reply, which shows that the agent step ran, and that the run ends `Completed`.
+
+`quickstart` must pass on the release-please pull request, so no release ships with a
+Quickstart that fails. Make it a required status check for `main`. A run that skips the job,
+as `scope` does on most pull requests, counts as passing.
 
 ## Sign-off
 

@@ -19,6 +19,7 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       chart: ${{ steps.scope.outputs.chart }}
       short: ${{ steps.scope.outputs.short }}
+      quickstart: ${{ steps.scope.outputs.quickstart }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,16 +31,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          e2e=full chart=true short=false
+          e2e=full chart=true short=false quickstart=true
           if [ "$EVENT" = pull_request ] && [ "$HEAD_REF" != release-please--branches--main ] &&
             files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] &&
             ! grep -qE '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)' <<<"$files"; then
-            e2e=none chart=false short=true
+            e2e=none chart=false short=true quickstart=false
             if grep -qvE '^(docs|skills|hack|\.github)/|\.md$' <<<"$files"; then e2e=smoke; fi
             if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true; fi
             if grep -qE '^internal/engine/|^go\.(mod|sum)$' <<<"$files"; then short=false; fi
+            if grep -qE '^(README\.md|charts/.*|hack/(readme_shell\.py|quickstart-mockllm\.json))$' <<<"$files"; then quickstart=true; fi
           fi
-          printf 'e2e=%s\nchart=%s\nshort=%s\n' "$e2e" "$chart" "$short" | tee -a "$GITHUB_OUTPUT"
+          printf 'e2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
 
   static:
     runs-on: ubuntu-latest
@@ -382,33 +384,6 @@ jobs:
           --set=imagePullSecrets[0].name=ghcr
           --set=temporal.address=$TEMPORAL_HOST:7233
           --set-file=responseSigning.publicKeys[0]=$RUNNER_TEMP/public.pem"
-      # The quickstart in a namespace with none of the chart's Secrets, as a new user runs it.
-      # No kagent runs here, so the run skips the agent step and goes to the approval.
-      - name: Run the quickstart demo
-        timeout-minutes: 10
-        env:
-          ACTOR: ${{ github.actor }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ns=kworkflow-quickstart
-          kubectl create namespace "$ns"
-          kubectl -n "$ns" create secret docker-registry ghcr \
-            --docker-server=ghcr.io --docker-username="$ACTOR" --docker-password="$TOKEN"
-          helm install kworkflow charts/kworkflow -n "$ns" --wait --timeout 5m \
-            --set quickstart.enabled=true --set image.repository="$IMAGE" --set image.tag="$TAG" \
-            --set 'imagePullSecrets[0].name=ghcr'
-          inbox=$(kubectl -n "$ns" get secret inbox-tokens -o jsonpath='{.data.token}' | base64 -d)
-          kubectl -n "$ns" port-forward svc/kworkflow-server 8080:8080 &
-          trap 'kill $!' EXIT
-          timeout 30 bash -c 'until curl -sf localhost:8080/ >/dev/null; do sleep 1; done'
-          api() { curl -sS --fail-with-body -H "Authorization: Bearer $inbox" "$@"; }
-          export inbox && export -f api
-          run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
-          task=$(timeout 60 bash -c "until api localhost:8080/v1/tasks | jq -er '.tasks[0].id // empty'; do sleep 2; done")
-          api -d "$(jq -n --arg id "$task" '{id: $id, approved: true}')" localhost:8080/v1/tasks/respond
-          timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
-          helm uninstall kworkflow -n "$ns" --wait
       # The chart is uninstalled by now, so no in-cluster worker takes the tests' tasks. The
       # tests refuse a kubeconfig whose context isn't a kind cluster or a vcluster.
       - name: Run the end-to-end tests that need the cluster
@@ -442,6 +417,83 @@ jobs:
           id=$(jq -r --arg tag "$TAG" 'select(length > 1) | .[] | select(.metadata.container.tags | index($tag)) | .id' <<<"$list")
           if [ -n "$id" ]; then curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $TOKEN" "$versions/$id"; fi
 
+  # The README's Quickstart, run from the README in a new kind cluster, with kagent's model
+  # pointed at a mock. A required check on the release pull request, so no release ships
+  # with a Quickstart that fails.
+  quickstart:
+    needs: scope
+    if: needs.scope.outputs.quickstart == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Install kubectl and kind
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -sSfLO https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl
+          echo "65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8  kubectl" | sha256sum -c
+          curl -sSfL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c
+          sudo install kubectl kind /usr/local/bin/
+      - name: Create a kind cluster with the image under test
+        run: |
+          docker build -t kworkflow:quickstart .
+          kind create cluster --name quickstart --wait 5m \
+            --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          kind load docker-image kworkflow:quickstart --name quickstart
+      # kagent's egress allows the model's host by name, so the mock on the runner gets a
+      # Service name.
+      - name: Serve the mock model
+        run: |
+          go install github.com/kagent-dev/mockllm/cmd/mockllm@v0.1.0
+          "$(go env GOPATH)/bin/mockllm" --config hack/quickstart-mockllm.json --listen-addr 0.0.0.0:8090 > "$RUNNER_TEMP/mockllm.log" 2>&1 &
+          kubectl apply -f - <<EOF
+          apiVersion: v1
+          kind: Service
+          metadata: {name: mockllm, namespace: default}
+          spec: {ports: [{name: http, port: 8090}]}
+          ---
+          apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: mockllm, namespace: default, labels: {kubernetes.io/service-name: mockllm}}
+          addressType: IPv4
+          ports: [{name: http, port: 8090}]
+          endpoints: [{addresses: ["$(hostname -I | cut -d' ' -f1)"]}]
+          EOF
+      # Every --replace is a difference from what a new user runs. The approval, which the
+      # README does in the browser, goes through the inbox API.
+      - name: Run the README's Quickstart
+        run: |
+          python3 hack/readme_shell.py README.md Quickstart \
+            --replace '<your key>' mock \
+            --replace '    values:' '    values:
+                providers: {openAI: {config: {baseUrl: "http://mockllm.default.svc.cluster.local:8090/v1"}}}' \
+            --replace 'oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version>' \
+              'charts/kworkflow --set image.repository=kworkflow --set image.tag=quickstart' \
+            --replace 'svc/kworkflow-server 8080:8080' \
+              "svc/kworkflow-server 8080:8080 &
+          timeout 30 bash -c 'until curl -sf localhost:8080/ >/dev/null; do sleep 1; done'" \
+            > "$RUNNER_TEMP/quickstart.sh"
+          cat "$RUNNER_TEMP/quickstart.sh"
+          source "$RUNNER_TEMP/quickstart.sh"
+          api() { curl -sS --fail-with-body -H "Authorization: Bearer $TOKEN" "$@"; }
+          export TOKEN && export -f api
+          task=$(timeout 300 bash -c "until api localhost:8080/v1/tasks | jq -ec '.tasks[0] // empty'; do sleep 5; done")
+          jq -e '.title | startswith("platform-agent replied: default, kagent, kworkflow")' <<<"$task"
+          api -d "$(jq -c '{id, approved: true}' <<<"$task")" localhost:8080/v1/tasks/respond
+          run=$(api localhost:8080/v1/runs | jq -r '.runs[0].id')
+          timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
+      - name: Show the cluster and the mock's log
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n kworkflow logs deploy/kworkflow-worker --tail 200 || true
+          cat "$RUNNER_TEMP/mockllm.log"
+
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:
@@ -460,7 +512,7 @@ jobs:
 
   nightly-issue:
     if: always() && github.event_name == 'schedule'
-    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, generated-docs]
+    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
     permissions:
       issues: write

@@ -1,0 +1,25 @@
+{
+  "openai_response": [
+    {
+      "name": "list-namespaces",
+      "match": {"match_type": "contains", "input": "List the namespaces"},
+      "response": {
+        "id": "resp_quickstart",
+        "object": "response",
+        "created_at": 1677652288,
+        "model": "mock",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_quickstart",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "default, kagent, kworkflow", "annotations": []}]
+          }
+        ],
+        "parallel_tool_calls": false,
+        "tools": []
+      }
+    }
+  ]
+}

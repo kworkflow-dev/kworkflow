@@ -1047,13 +1047,6 @@ An `ok` doesn't cover these:
   does. The API server refuses one on a create, and `kubectl apply` sends it on an update,
   where the API server compares it with the stored one.
 - An object near etcd's size limit, as step 7 says.
-- An object that the API server takes more than 34 seconds to check. The API server
-  refuses it with a timeout. compile passes it when it finishes in under 10 seconds on a
-  machine faster than the API server's. A validation rule that runs over a whole list
-  takes time that grows with the square of the list's length. An EventSource with 85,000
-  `correlation.keys` took 21 seconds to check offline, and the API server timed out on it.
-  Until the CRDs bound that map and a trigger's `sources`, keep each to a few dozen
-  entries.
 
 ## Give an agent a skill
 
@@ -1203,8 +1196,8 @@ compiled before, because 201 stages already went over the history budget.
 **Bounds on correlation keys and trigger sources.** An EventSource's `correlation.keys` may
 hold at most 64 keys, and a WorkflowTrigger at most 50 `sources`. The API server refuses a
 new object over either bound. An object stored over a bound keeps working. An update that
-leaves the list as it is succeeds, and an update that adds to the list fails until the list
-is at or under the bound.
+leaves the list alone succeeds. An update that changes the list fails with `Too many`
+until the list is at or under the bound, even if it only renames one entry.
 
 **Retries in the stage history budget.** The compiler now counts 40 history events for
 each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted

@@ -34,6 +34,10 @@ const finalizer = "kworkflow.dev/schedules"
 // Temporal Schedules equal to the spec.
 type WorkflowTriggerReconciler struct {
 	client.Client
+	// APIReader reads the Workflow from the API server, not the cache, so a reconcile never
+	// applies an older definition than the one before it
+	// (TestAStaleWorkflowReadNeverRollsBackTheDefinition).
+	APIReader         client.Reader
 	Schedules         Schedules
 	SessionIdleBudget time.Duration
 	// MappedSystems are the systems the inbox knows people's accounts in.
@@ -70,7 +74,7 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	trig, err := compiler.CompileTrigger(&t)
 	var def *ir.Definition
 	if err == nil {
-		def, err = compiler.CompileRef(ctx, r, &t, r.SessionIdleBudget)
+		def, err = compiler.CompileRef(ctx, r.APIReader, &t, r.SessionIdleBudget)
 	}
 	meta.SetStatusCondition(&t.Status.Conditions, condition("Compiled", t.Generation, err, "CompileFailed", "compiled"))
 	r.checkSeparationOfDuties(ctx, &t)

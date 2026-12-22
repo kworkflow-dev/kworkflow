@@ -388,7 +388,7 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if err := (&controller.WorkflowReconciler{Client: mgr.GetClient(), SessionIdleBudget: f.idleBudget}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems)}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems)}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	g, ctx := errgroup.WithContext(ctx)

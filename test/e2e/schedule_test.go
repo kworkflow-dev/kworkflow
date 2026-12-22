@@ -58,7 +58,7 @@ func TestScheduledTriggerStartsAPinnedRun(t *testing.T) {
 		},
 	}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, trig).WithStatusSubresource(wf, trig).Build()
-	r := &controller.WorkflowTriggerReconciler{Client: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
+	r := &controller.WorkflowTriggerReconciler{Client: kube, APIReader: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
 	reconcile := func() {
 		t.Helper()
 		for range 3 {
@@ -258,7 +258,7 @@ func TestOneShotScheduleFiresOnce(t *testing.T) {
 	soon, past := oneShot("soon", at), oneShot("past", at.Add(-5*time.Minute))
 	apply(t, ctx, kube, &corev1.Namespace{Name: testNS}, wf, soon, past)
 
-	r := &controller.WorkflowTriggerReconciler{Client: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
+	r := &controller.WorkflowTriggerReconciler{Client: kube, APIReader: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
 	reconcile := func(trig *v1alpha1.WorkflowTrigger) *metav1.Condition {
 		t.Helper()
 		for range 3 {
@@ -369,7 +369,7 @@ func TestFiredFollowsItsSourceAcrossAReorder(t *testing.T) {
 		},
 	}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, trig).WithStatusSubresource(wf, trig).Build()
-	r := &controller.WorkflowTriggerReconciler{Client: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
+	r := &controller.WorkflowTriggerReconciler{Client: kube, APIReader: kube, Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}}
 	reconcile := func() *metav1.Condition {
 		t.Helper()
 		for range 3 {

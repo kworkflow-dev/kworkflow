@@ -32,7 +32,7 @@ func TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), MappedSystems: []string{"kubernetes"}}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), MappedSystems: []string{"kubernetes"}}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = mgr.Start(ctx) }()

@@ -34,7 +34,7 @@ func reconcileTrigger(t *testing.T, mapped []string, trig *v1alpha1.WorkflowTrig
 	t.Helper()
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(append(objects, trig)...).WithStatusSubresource(trig).Build()
 	key := client.ObjectKeyFromObject(trig)
-	if _, err := (&WorkflowTriggerReconciler{Client: kube, MappedSystems: mapped}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+	if _, err := (&WorkflowTriggerReconciler{Client: kube, APIReader: kube, MappedSystems: mapped}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
 	var got v1alpha1.WorkflowTrigger
@@ -127,7 +127,7 @@ func TestAnEventSourceEditRechecksTheTriggersThatNameIt(t *testing.T) {
 	ticks.Name = "ticks"
 	ticks.Spec.Sources = []v1alpha1.TriggerSource{{Schedule: &v1alpha1.ScheduleSource{Cron: "0 9 * * *"}}}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(trigger(""), other, ticks).Build()
-	r := &WorkflowTriggerReconciler{Client: kube}
+	r := &WorkflowTriggerReconciler{Client: kube, APIReader: kube}
 	reqs := r.triggersOfSource(context.Background(), namedSource("src", v1alpha1.EventSourceSpec{}))
 	if len(reqs) != 1 || reqs[0].Name != "t" {
 		t.Errorf("requests = %v", reqs)
@@ -147,6 +147,7 @@ func TestAFailedWorkflowReadStillPausesTheSchedules(t *testing.T) {
 		}
 		return c.Get(ctx, key, obj, opts...)
 	}})
+	h.r.APIReader = h.r.Client
 	got := h.reconcile(t)
 	wantCondition(t, got, "Compiled", metav1.ConditionFalse, "forbidden")
 	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")

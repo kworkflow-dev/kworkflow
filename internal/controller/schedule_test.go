@@ -112,7 +112,7 @@ func newTriggerHarness(t *testing.T, wf *v1alpha1.Workflow, trig *v1alpha1.Workf
 	t.Helper()
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, trig).WithStatusSubresource(wf, trig).Build()
 	schedules := &fakeSchedules{stored: map[string]client.ScheduleOptions{}, fired: map[string]time.Time{}}
-	return &triggerHarness{kube: kube, schedules: schedules, r: &WorkflowTriggerReconciler{Client: kube, Schedules: schedules}, key: ctrlclient.ObjectKeyFromObject(trig)}
+	return &triggerHarness{kube: kube, schedules: schedules, r: &WorkflowTriggerReconciler{Client: kube, APIReader: kube, Schedules: schedules}, key: ctrlclient.ObjectKeyFromObject(trig)}
 }
 
 // reconcile runs three reconciles, enough for the finalizer, the schedules and one

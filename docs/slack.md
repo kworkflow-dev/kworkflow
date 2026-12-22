@@ -159,7 +159,10 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   at the next poll, and a lost answer to a task or a note shows it twice. A task whose post
   failed still counts as shown, because someone may click it. So a click on it gets its
   note, and when it leaves the open tasks the thread says it is no longer open, even if
-  Slack never showed it.
+  Slack never showed it. The bridge doesn't post a task again while a click on it waits
+  on the inbox, or once it has a note. The inbox lists a decided task until the task
+  finishes its notification and audit, which can take minutes. A second post would show
+  live buttons under the note that says who decided.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -325,4 +327,107 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 		out = append(out, msg)
 	}
 	return out
+}
+
+// onInbox starts a bridge on the real inbox handler, with alice of T1 mapped and watcher
+// reading channel C1 for the Workflow name, and a run of a one-approval graph assigned to
+// alice and watcher. The worker runs acts.
+func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, acts, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	name := strings.ToLower(queue)
+	ib := &inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}},
+		Impersonation: inbox.Impersonators{Kube: grant([]string{"alice", "watcher"}, nil)},
+		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
+	mux := http.NewServeMux()
+	ib.Routes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
+	fs := newFakeSlack(t)
+	b := New(slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/")),
+		&Inbox{URL: srv.URL, TokenFile: tokenFile, HTTP: srv.Client()},
+		Config{People: map[string]Person{"slack:T1/UALICE": {User: "alice"}},
+			Channels: []Channel{{Namespace: "team-a", Name: name, Channel: "C1", Reader: Person{User: "watcher"}}}},
+		time.Second, slog.New(slog.DiscardHandler))
+
+	review := ir.Stage{Name: "review", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "One?"},
+		Next:     []ir.Transition{{To: ir.End}}}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", Start: "review", Stages: []ir.Stage{review}}
+	_, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
+		engine.RunWorkflowName, engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
+	require.NoError(t, err)
+	return b, fs
+}
+
+// TestRunStartedBeforeTheBridge is a restart: the run started before the bridge and still
+// waits on a task, so the bridge opens its thread and posts the task.
+func TestRunStartedBeforeTheBridge(t *testing.T) {
+	b, fs := onInbox(t, &engine.Activities{})
+	b.started = time.Now().Add(time.Hour)
+	require.Eventually(t, func() bool {
+		b.pollOnce(t.Context())
+		return slices.Contains(threadTexts(fs), "One?")
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the task reaches Slack")
+}
+
+// TestNoTaskPostAfterItsDecision is a task post Slack stored though the call failed, and
+// alice's click on it. The HumanTask child stays open while Notify runs, so the inbox
+// still lists the task after the decision. The thread posts no live copy after the note.
+func TestNoTaskPostAfterItsDecision(t *testing.T) {
+	release := make(chan struct{})
+	notify := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(notify.Close)
+	defer close(release)
+	b, fs := onInbox(t, &engine.Activities{NotifyURL: notify.URL})
+
+	var mu sync.Mutex
+	var stored *post
+	fs.mu.Lock()
+	fs.fail = func(p post) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if stored != nil || len(p.blocks.BlockSet) != 2 {
+			return false
+		}
+		stored = &p
+		return true
+	}
+	fs.mu.Unlock()
+	require.Eventually(t, func() bool {
+		b.pollOnce(t.Context())
+		mu.Lock()
+		defer mu.Unlock()
+		return stored != nil
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "a task post")
+	b.HandleInteraction(t.Context(), approveOn(*stored))
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+
+	var texts []string
+	note, live := -1, 0
+	for i, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread != "" }) {
+		texts = append(texts, p.text)
+		if p.text == "<@UALICE> approved." {
+			note = i
+		}
+		if note >= 0 && len(p.blocks.BlockSet) == 2 {
+			live++
+		}
+	}
+	require.GreaterOrEqual(t, note, 0, "alice's click is noted: %q", texts)
+	require.Zero(t, live, "a live copy of the task after its decision: %q", texts)
 }

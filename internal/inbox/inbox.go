@@ -578,9 +578,9 @@ func classify(err error) *httpx.StatusError {
 
 // RunItem is one row in the runs list.
 type RunItem struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Start  string `json:"start"`
+	ID     string                 `json:"id"`
+	Status engine.ExecutionStatus `json:"status"`
+	Start  string                 `json:"start"`
 }
 
 const maxPrefixes = 50
@@ -642,7 +642,7 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 	for _, e := range execs {
 		runs = append(runs, RunItem{
 			ID:     e.Execution.WorkflowId,
-			Status: strings.TrimPrefix(e.Status.String(), "WORKFLOW_EXECUTION_STATUS_"),
+			Status: engine.StatusOf(e.Status),
 			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
 		})
 	}

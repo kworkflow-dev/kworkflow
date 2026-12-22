@@ -119,7 +119,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			b.mu.Unlock()
 			// Runs that closed before the bridge started get no thread, so a restart doesn't
 			// post a day of finished runs.
-			if t == nil && run.Status != "RUNNING" && !b.startedSince(run.Start) || closed {
+			if t == nil && run.Status != engine.ExecutionRunning && !b.startedSince(run.Start) || closed {
 				continue
 			}
 			b.read(ctx, ch, run.ID, t)
@@ -261,15 +261,21 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, p := range posts {
 		task, isTask := strings.CutPrefix(p.key, "task/")
 		// A person can click a task as soon as Slack has it, before the post returns, so the
-		// thread holds it first, as TestModelClickBeforeTheTaskIsRecorded shows.
+		// thread holds it first, as TestModelClickBeforeTheTaskIsRecorded shows. The inbox
+		// lists a decided task until its HumanTask closes. So the thread doesn't post a task
+		// again while a click on it waits or once it has a note, as
+		// TestNoTaskPostAfterItsDecision shows.
 		b.mu.Lock()
-		posted := t.posted[p.key]
-		t.posted[p.key] = true
-		if isTask && !posted {
-			t.tasks[task] = titles[task]
+		_, noted := t.notes[task]
+		skip := t.posted[p.key] || isTask && (noted || t.posted["answer/"+task] || b.answering[task] > 0)
+		if !skip {
+			t.posted[p.key] = true
+			if isTask {
+				t.tasks[task] = titles[task]
+			}
 		}
 		b.mu.Unlock()
-		if posted {
+		if skip {
 			continue
 		}
 		_, _, err := b.slack.PostMessageContext(ctx, channel, append(p.opts, slack.MsgOptionTS(t.ts))...)
@@ -562,7 +568,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		}
 		lines := []string{fmt.Sprintf("%d runs, newest first:", len(list.Runs))}
 		for _, r := range list.Runs[:min(len(list.Runs), 20)] {
-			lines = append(lines, fmt.Sprintf("`%s` %s, started %s", escape(r.ID), strings.ToLower(r.Status), r.Start))
+			lines = append(lines, fmt.Sprintf("`%s` %s, started %s", escape(r.ID), strings.ToLower(string(r.Status)), r.Start))
 		}
 		reply(strings.Join(lines, "\n"))
 		return

@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
@@ -41,7 +42,7 @@ func TestAClickIsOneTrace(t *testing.T) {
 	t.Cleanup(srv.Close)
 	b.inbox.URL, b.inbox.HTTP = srv.URL, &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 	})
 	b.pollOnce(t.Context())

@@ -11,6 +11,7 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
@@ -39,7 +40,7 @@ func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	responded := make(chan struct{}, 1)
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 		s.responding = func() {
 			s.update(func() { s.details[stubRun] = running("review") })
@@ -86,12 +87,12 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 		return 0
 	})
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 	})
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
-	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: "COMPLETED", Start: "2020-01-01 00:00:00Z"}} })
+	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: completed, Start: "2020-01-01 00:00:00Z"}} })
 	for range 3 {
 		b.pollOnce(t.Context())
 	}
@@ -116,7 +117,7 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 		return 0
 	})
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 	})
 	b.pollOnce(t.Context())
@@ -137,7 +138,7 @@ func TestClickOnATaskWhosePostErrored(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	responding, release := make(chan struct{}), make(chan struct{})
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 		s.responding = func() {
 			s.update(func() { s.details[stubRun] = running("review") })
@@ -193,7 +194,7 @@ func TestHungSlackPostIsCutShort(t *testing.T) {
 	t.Cleanup(slow.Close)
 	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(slow.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(200*time.Millisecond)))
 	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
 		s.details[stubRun] = running("review", approval("task/1", "One?"))
 		s.responding = func() { s.update(func() { s.details[stubRun] = running("review") }) }
 	})

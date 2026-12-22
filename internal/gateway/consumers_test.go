@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,7 +19,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/durationpb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -301,6 +308,8 @@ func TestDeadLetterDue(t *testing.T) {
 		{"API server server timeout, 59 minutes of delays", apierrors.NewServerTimeout(schema.GroupResource{Resource: "workflowtriggers"}, "list", 1), 66, false},
 		{"API server throttling, 59 minutes of delays", apierrors.NewTooManyRequests("slow down", 1), 66, false},
 		{"API server throttling, an hour of delays", apierrors.NewTooManyRequests("slow down", 1), 67, true},
+		{"Temporal throttling, 59 minutes of delays", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, "slow down"), 66, false},
+		{"Temporal throttling, an hour of delays", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, "slow down"), 67, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := deadLetterDue(tc.err, tc.attempts, 0, nil); got != tc.want {
@@ -402,4 +411,60 @@ func TestASlowKubernetesReadIsAnOutage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// throttlingFrontend is a Temporal frontend over its namespace's rate limit, with
+// frontend.resourceExhaustedRetryDelayFloor set. Like the server, it puts the retry delay
+// after the failure's cause.
+type throttlingFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+}
+
+func (throttlingFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (throttlingFrontend) StartWorkflowExecution(context.Context, *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	throttled := &serviceerror.ResourceExhausted{Cause: enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, Message: "namespace rate limit exceeded"}
+	st, err := throttled.Status().WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(time.Second)})
+	if err != nil {
+		return nil, err
+	}
+	return nil, st.Err()
+}
+
+// throttlingTemporal is a real Temporal client of a throttlingFrontend that takes requests
+// up to maxRequest bytes.
+func throttlingTemporal(t *testing.T, maxRequest int) client.Client {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequest))
+	workflowservice.RegisterWorkflowServiceServer(srv, throttlingFrontend{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default"})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	return c
+}
+
+// A real Temporal client gives up on a throttled start once the retry delay would pass its
+// deadline. The error it returns is an outage, as the API server's 429 is.
+func TestTemporalThrottlingIsAnOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := throttlingTemporal(t, 1<<20).ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "x", TaskQueue: "q"}, "wf")
+	require.IsType(t, &serviceerror.ResourceExhausted{}, err)
+	require.False(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "a throttled start dead-lettered on attempt maxDeliver: %v", err)
+}
+
+// A start over the frontend's message size limit fails the same way on every delivery, so it
+// isn't an outage. gRPC reports it with the ResourceExhausted code too.
+func TestAnOversizedStartIsNotAnOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := throttlingTemporal(t, 1<<10).ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "x", TaskQueue: "q"}, "wf", strings.Repeat("x", 4<<10))
+	require.Error(t, err)
+	require.True(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "an oversized start retried past maxDeliver: %v", err)
 }

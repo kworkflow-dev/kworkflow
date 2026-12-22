@@ -129,7 +129,12 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
 - **State.** The bridge keeps each run's thread in memory. When it restarts, it opens a new
   thread for each running run, and posts the run's current stage and tasks again there. It
   ignores replies in the old threads. Runs that closed before the restart get no new
-  thread. The chart restarts the bridge when its config changes.
+  thread. The chart restarts the bridge when its config changes. The inbox lists a decided
+  task until the task finishes its notify and audit steps, which can take minutes. If someone
+  decides a task in that time and the bridge then restarts, the new thread shows the task
+  again with live buttons.
+  The new thread later says it is no longer open, without saying who decided. The old
+  thread still names who decided. A click on the new copy gets the inbox's refusal.
 - **One replica.** Two bridges would each open a thread for every run. The chart runs one,
   and stops the old pod before it starts a new one.
 - **Socket Mode only.** The bridge's handlers take events, clicks and commands from any

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -966,6 +967,28 @@ func TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer(t *testing.T) {
 		t.Fatal("Consumers.Run waited out the ack deadline")
 	}
 	proxy.heal()
+}
+
+// A shutdown cancels the start in hand, and a real Temporal client reports that as
+// *serviceerror.Canceled. The message is redelivered, not terminated, even on delivery
+// maxDeliver and without a dead-letter subject.
+func TestJetStreamShutdownDuringAStartRedeliversTheMessage(t *testing.T) {
+	for _, subject := range []string{"", "dead.bus"} {
+		t.Run("dead-letter subject "+cmp.Or(subject, "none"), func(t *testing.T) {
+			temporal, front := hungTemporal(t)
+			unavailable, rejected := counted(t, "bus", "unavailable"), counted(t, "bus", "rejected")
+			b := newBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.NATSSource) {
+				s.MaxDeliver = 1
+				s.DeadLetterSubject = subject
+			}, trigger("on-bus", "bus", "review"))
+			b.publish("events.created", `{}`)
+			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
+			b.shutdown()
+			require.Eventually(t, func() bool { return unavailable()+rejected() == 1 }, wait, tick, "the message settled")
+			require.Zero(t, rejected(), "the message was terminated")
+			require.Empty(t, b.deadLetters())
+		})
+	}
 }
 
 // A Secret with a creds file logs in with it, again after a reconnect, and with a rotated

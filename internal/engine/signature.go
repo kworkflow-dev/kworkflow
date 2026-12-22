@@ -69,7 +69,9 @@ func LoadSigningKey(path string) (ed25519.PrivateKey, error) {
 
 // LoadResponseKeys reads the PEM PUBLIC KEYs in the files of dir, such as a mounted
 // ConfigMap, as openssl pkey -pubout writes them. It refuses a file that holds anything
-// else, so a key it can't read stops the worker rather than going untrusted.
+// else, so a key it can't read is an error and the worker doesn't start
+// (TestResponseKeysRefuseTextThatIsNotAKey and
+// TestStartupRefusesAnIncompleteConfiguration).
 func LoadResponseKeys(dir string) (ResponseKeys, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

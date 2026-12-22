@@ -220,7 +220,8 @@ func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, 
 }
 
 // humanTask holds one question or approval until it is decided or its deadline passes.
-// Temporal holds the decision, so concurrent responders resolve to exactly one. Only the
+// Temporal holds the decision, so a second responder gets the first's
+// (TestSecondResponderGetsTheFirstDecision). Only the
 // validator reads keys, and Temporal doesn't run validators on replay, so a change of keys
 // can't change a replay (TestReplayRecordedHistories).
 func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision, error) {

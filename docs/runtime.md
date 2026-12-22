@@ -7,8 +7,12 @@ designs behind them are in [`wait-event.md`](wait-event.md) and
 
 ## Schedules
 
-The controller turns each schedule source into one Temporal Schedule that it owns. Every
+The controller turns each schedule source into one Temporal Schedule that it owns. A
 reconcile rewrites the Schedule from the spec, which undoes edits made in Temporal directly.
+Nothing watches Temporal, so such an edit lasts until the next reconcile. That comes with a
+change to the trigger, its Workflow or its EventSource, a retry, a one-shot's recheck, a
+controller restart, or the informer resync, about every 10 hours. While the trigger doesn't
+compile, a reconcile only pauses its Schedules and leaves their action as it was.
 Each tick starts a run named for its scheduled time, so one tick can't start two runs.
 
 A Schedule's ID is `sched/<namespace>/<trigger>/<key>`, and its runs' IDs start with

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	temporalclient "go.temporal.io/sdk/client"
@@ -42,12 +44,16 @@ type WorkflowTriggerReconciler struct {
 	SessionIdleBudget time.Duration
 	// MappedSystems are the systems the inbox knows people's accounts in.
 	MappedSystems []string
+	// readFailures holds, for each trigger, when Reconcile last changed its Compiled
+	// condition to report a failed Workflow read.
+	readFailures sync.Map
 }
 
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
 func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var t v1alpha1.WorkflowTrigger
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
+		r.readFailures.Delete(req.NamespacedName)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	deleting := !t.DeletionTimestamp.IsZero()
@@ -89,13 +95,28 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 	}
 	compiled := condition("Compiled", t.Generation, err, "CompileFailed", "compiled")
-	if readErr != nil {
-		compiled.Status, compiled.Reason = metav1.ConditionUnknown, "WorkflowReadFailed"
-		// Keeping the first failure's message makes a retry's status write a no-op, so
-		// errors that differ each time don't make an event per retry
-		// (TestAWorkflowReadStormWritesStatusOnce).
-		if c := meta.FindStatusCondition(t.Status.Conditions, "Compiled"); c != nil && c.Reason == compiled.Reason && c.ObservedGeneration == t.Generation {
-			compiled.Message = c.Message
+	if readErr == nil {
+		r.readFailures.Delete(req.NamespacedName)
+	} else {
+		compiled.Status, compiled.Reason = metav1.ConditionUnknown, readFailureReason(readErr)
+		// Each status write is an event that reconciles at once, past the retry backoff.
+		// Keeping the first message of a reason stops errors that differ each time from
+		// looping (TestAWorkflowReadStormWritesStatusOnce). A controller that turned a result
+		// to Unknown in the last minute leaves the result another controller wrote since, so
+		// the two don't loop (TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan).
+		old := meta.FindStatusCondition(t.Status.Conditions, "Compiled")
+		current := old != nil && old.ObservedGeneration == t.Generation
+		last, ok := r.readFailures.Load(req.NamespacedName)
+		switch {
+		case current && old.Reason == compiled.Reason:
+			compiled.Message = old.Message
+		case current && old.Status != metav1.ConditionUnknown && ok && time.Since(last.(time.Time)) < time.Minute:
+			compiled = *old
+		default:
+			r.readFailures.Store(req.NamespacedName, time.Now())
+		}
+		if s := meta.FindStatusCondition(t.Status.Conditions, "Scheduled"); s != nil && s.ObservedGeneration != t.Generation {
+			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
 		}
 	}
 	meta.SetStatusCondition(&t.Status.Conditions, compiled)
@@ -139,7 +160,8 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 }
 
 // workflowGone says whether err is the API server's NotFound for the Workflow name. A 404
-// that names no object, such as one for a resource the server doesn't serve yet, isn't
+// that names no object, or that client-go built from a body that isn't a Status, such as
+// the API server's plain-text answer for a resource it doesn't serve, isn't
 // (TestANotFoundThatNamesNoWorkflowIsRetriedNotPaused).
 func workflowGone(err error, name string) bool {
 	var status apierrors.APIStatus
@@ -147,7 +169,19 @@ func workflowGone(err error, name string) bool {
 		return false
 	}
 	d := status.Status().Details
-	return d != nil && d.Group == v1alpha1.GroupVersion.Group && d.Kind == "workflows" && d.Name == name
+	return d != nil && d.Group == v1alpha1.GroupVersion.Group && d.Kind == "workflows" && d.Name == name && len(d.Causes) == 0
+}
+
+// readFailureReason tells a read the API server refused, which lasts until someone acts,
+// from one that can pass on its own, such as a server error or a timeout.
+func readFailureReason(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		if code := status.Status().Code; code >= 400 && code < 500 && code != http.StatusTooManyRequests {
+			return "WorkflowReadRefused"
+		}
+	}
+	return "WorkflowReadFailed"
 }
 
 // reportFired sets the Fired condition from the trigger's one-shot schedules: True once

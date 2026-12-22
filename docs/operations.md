@@ -980,7 +980,11 @@ both elect, the new controller waits until the old one stops and releases the Le
 (`TestOneControllerReconcilesAtATime`). The first upgrade to a release that elects has no such
 wait, because the old controller takes no Lease. Both controllers reconcile until the old pod
 exits, as old and new controllers did in every rollout before. While they overlap, they can
-leave a deleted trigger's schedule in Temporal, or delete or pause a live one. The chart's
+leave a deleted trigger's schedule in Temporal, delete or pause a live one, or roll a schedule
+back to an older definition when the old controller's update lands after the new one's. If
+the new controller can't read a Workflow while the old one can, the two rewrite the
+trigger's `Compiled` condition at most once a minute
+(`TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan`). The chart's
 `maxSurge: 0` creates the new pod only once the old one is terminating. No test shows that this
 order removes the overlap. To remove it, scale `<release>-controller` to 0 replicas
 and wait for its pod to exit before you upgrade. Schedules keep firing while no controller

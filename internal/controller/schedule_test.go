@@ -149,10 +149,14 @@ func (h *triggerHarness) reconcile(t *testing.T) *v1alpha1.WorkflowTrigger {
 
 // reconcileFrom reconciles once with the reconciler reading stale for the trigger.
 func (h *triggerHarness) reconcileFrom(stale *v1alpha1.WorkflowTrigger) error {
-	r := *h.r
-	r.Client = servingStale(h.kube, stale)
+	r := h.reading(servingStale(h.kube, stale))
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
 	return err
+}
+
+// reading returns a reconciler like the harness's that reads and writes through c.
+func (h *triggerHarness) reading(c ctrlclient.Client) *WorkflowTriggerReconciler {
+	return &WorkflowTriggerReconciler{Client: c, APIReader: h.r.APIReader, Schedules: h.r.Schedules}
 }
 
 func (h *triggerHarness) get(t *testing.T) *v1alpha1.WorkflowTrigger {
@@ -791,8 +795,7 @@ func TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses(t *testing.T) {
 	h.edit(t, resumed, func() { resumed.Spec.Suspend = false })
 	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
 	pauses := h.schedules.count("pause")
-	r := *h.r
-	r.Client = servingStale(h.kube, stale)
+	r := h.reading(servingStale(h.kube, stale))
 	r.APIReader = interceptor.NewClient(h.kube, interceptor.Funcs{Get: func(context.Context, ctrlclient.WithWatch, ctrlclient.ObjectKey, ctrlclient.Object, ...ctrlclient.GetOption) error {
 		return apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
 	}})
@@ -817,8 +820,7 @@ func TestAStaleWorkflowReadNeverPausesALiveSchedule(t *testing.T) {
 	h.reconcile(t)
 	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Policy = "p" })
 	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
-	r := *h.r
-	r.Client = servingStale(h.kube, stale)
+	r := h.reading(servingStale(h.kube, stale))
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
 		t.Fatal(err)
 	}
@@ -839,8 +841,7 @@ func TestAStaleWorkflowReadNeverRollsBackTheDefinition(t *testing.T) {
 	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Title = "T2" })
 	h.reconcile(t)
 	_, want := h.stored(t, tenMinutesID)
-	r := *h.r
-	r.Client = servingStale(h.kube, stale)
+	r := h.reading(servingStale(h.kube, stale))
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
 		t.Fatal(err)
 	}
@@ -965,14 +966,13 @@ func TestAStaleReadOfAFinalizerRemovalIsRetried(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 			remove(t, h, h.reconcile(t))
-			r := *h.r
-			r.Client = interceptor.NewClient(h.kube, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
+			r := h.reading(interceptor.NewClient(h.kube, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
 				if err := c.SubResource(sub).Update(ctx, obj, opts...); err != nil {
 					return err
 				}
 				h.bump(t)
 				return nil
-			}})
+			}}))
 			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
 				t.Fatalf("a conflict on the finalizer removal must not fail the reconcile: %v", err)
 			}

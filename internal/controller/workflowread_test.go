@@ -229,17 +229,23 @@ func TestASuspendedTriggerPausesWhileTheWorkflowReadFails(t *testing.T) {
 		if !s.stored[tenMinutesID].Paused {
 			t.Errorf("failed read %d: suspend: true never reached the schedule (calls %v)", i+1, s.calls)
 		}
+		if c := meta.FindStatusCondition(trig.Status.Conditions, "Scheduled"); c == nil || c.Status == metav1.ConditionTrue || c.ObservedGeneration != trig.Generation {
+			t.Errorf("failed read %d: Scheduled = %+v, want not True for generation %d", i+1, c, trig.Generation)
+		}
 	}
 }
 
-// A 404 whose details don't name the Workflow, as from a resource the API server doesn't
-// serve yet, says nothing about the Workflow, so it is retried like any other failed read.
+// A 404 that doesn't come from the Workflow, as from a resource the API server doesn't serve
+// yet or from a proxy, says nothing about the Workflow, so it is retried like any other
+// failed read. The Workflow's own NotFound still pauses the schedule.
 func TestANotFoundThatNamesNoWorkflowIsRetriedNotPaused(t *testing.T) {
 	cfg, kube := startAPIServer(t)
-	faults := &workflowGetFaults{respond: func(req *http.Request) (*http.Response, error) {
-		body := `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"the server could not find the requested resource","reason":"NotFound","details":{},"code":404}`
-		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	}}
+	notFound := func(contentType, body string) func(*http.Request) (*http.Response, error) {
+		return func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		}
+	}
+	faults := &workflowGetFaults{}
 	live, err := ctrlclient.New(faults.config(cfg), ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -252,12 +258,29 @@ func TestANotFoundThatNamesNoWorkflowIsRetriedNotPaused(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	faults.left.Store(1)
-	if _, err := r.Reconcile(t.Context(), req); err == nil {
-		t.Error("the reconcile hid the failed read, so nothing retries it")
+	for name, respond := range map[string]func(*http.Request) (*http.Response, error){
+		"empty details": notFound("application/json", `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"the server could not find the requested resource","reason":"NotFound","details":{},"code":404}`),
+		// What the API server sends for a version or group it doesn't serve.
+		"plain text": notFound("text/plain; charset=utf-8", "404 page not found\n"),
+	} {
+		faults.respond = respond
+		faults.left.Store(1)
+		if _, err := r.Reconcile(t.Context(), req); err == nil {
+			t.Errorf("%s: the reconcile hid the failed read, so nothing retries it", name)
+		}
+		if n := s.count("pause"); n != 0 || s.stored[tenMinutesID].Paused {
+			t.Fatalf("%s: a 404 that names no Workflow paused the live schedule %d times (calls %v)", name, n, s.calls)
+		}
 	}
-	if n := s.count("pause"); n != 0 || s.stored[tenMinutesID].Paused {
-		t.Errorf("a 404 that names no Workflow paused the live schedule %d times (calls %v)", n, s.calls)
+
+	if err := kube.Delete(t.Context(), workflow("p")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if !s.stored[tenMinutesID].Paused {
+		t.Errorf("the deleted Workflow's NotFound didn't pause the schedule (calls %v)", s.calls)
 	}
 }
 
@@ -346,7 +369,7 @@ func TestADeniedWorkflowReadIsReportedAndSuspendStillPauses(t *testing.T) {
 	}
 	waitFor(t, "Compiled to report the denied read", func() bool {
 		c, gen := compiled()
-		return c != nil && c.Status == metav1.ConditionUnknown && c.Reason == "WorkflowReadFailed" && c.ObservedGeneration == gen && strings.Contains(c.Message, "forbidden")
+		return c != nil && c.Status == metav1.ConditionUnknown && c.Reason == "WorkflowReadRefused" && c.ObservedGeneration == gen && strings.Contains(c.Message, "forbidden")
 	})
 	if d, paused := stored(); d != before || paused {
 		t.Errorf("the denied read changed the live schedule: digest %s (was %s), paused %v", d, before, paused)
@@ -417,5 +440,90 @@ func TestAWorkflowReadStormWritesStatusOnce(t *testing.T) {
 		if versions[1] != versions[3] {
 			t.Errorf("suspend %v: each failed read wrote status: resourceVersions %v", suspend, versions)
 		}
+	}
+}
+
+func forbidden(req *http.Request) (*http.Response, error) {
+	body := `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"workflows.kworkflow.dev \"wf\" is forbidden: User \"controller\" cannot get resource \"workflows\" in API group \"kworkflow.dev\" in the namespace \"ns\"","reason":"Forbidden","details":{"name":"wf","group":"kworkflow.dev","kind":"workflows"},"code":403}`
+	return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+// A read the API server refuses, which lasts until someone acts, replaces the message of a
+// failed read before it, so the status says what to fix.
+func TestARefusedReadReplacesTheMessageOfAFailedOne(t *testing.T) {
+	cfg, kube := startAPIServer(t)
+	var n atomic.Int32
+	faults := &workflowGetFaults{respond: func(req *http.Request) (*http.Response, error) {
+		if n.Add(1) == 1 {
+			return etcdTimeout(req)
+		}
+		return forbidden(req)
+	}}
+	live, err := ctrlclient.New(faults.config(cfg), ctrlclient.Options{Scheme: v1alpha1.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &WorkflowTriggerReconciler{Client: kube, APIReader: live, Schedules: &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}}}
+	req := ctrl.Request{Namespace: "ns", Name: "t"}
+	for range 2 {
+		if _, err := r.Reconcile(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	faults.until.Store(time.Now().Add(time.Hour).UnixNano())
+	var trig v1alpha1.WorkflowTrigger
+	for i := range 3 {
+		if _, err := r.Reconcile(t.Context(), req); err == nil {
+			t.Fatal("the reconcile hid the failed read")
+		}
+		if err := kube.Get(t.Context(), req.NamespacedName, &trig); err != nil {
+			t.Fatal(err)
+		}
+		c := meta.FindStatusCondition(trig.Status.Conditions, "Compiled")
+		if i == 0 && (c == nil || c.Reason != "WorkflowReadFailed" || !strings.Contains(c.Message, "etcdserver")) {
+			t.Errorf("after the 500: Compiled = %+v, want reason WorkflowReadFailed and the 500's message", c)
+		}
+		if i > 0 && (c == nil || c.Reason != "WorkflowReadRefused" || !strings.Contains(c.Message, "forbidden")) {
+			t.Errorf("after %d Forbidden reads: Compiled = %+v, want reason WorkflowReadRefused and the Forbidden message", i, c)
+		}
+	}
+}
+
+// When a controller that can't read the Workflow overlaps one that can, as in the first
+// upgrade to a release that elects a leader, each status write wakes the other at once.
+// The one that can't read turns Compiled back to Unknown at most once a minute, so the two
+// don't loop.
+func TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan(t *testing.T) {
+	cfg, _ := startAPIServer(t)
+	start := func(c *rest.Config, s *fakeSchedules) {
+		mgr, err := ctrl.NewManager(c, ctrl.Options{Scheme: v1alpha1.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: ctrlconfig.Controller{SkipNameValidation: new(true)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := (&WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: s}).SetupWithManager(mgr); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Start(ctx) }()
+		t.Cleanup(func() { cancel(); <-done })
+	}
+	reads := &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}}
+	start(cfg, reads)
+	waitFor(t, "the schedule", func() bool { reads.mu.Lock(); defer reads.mu.Unlock(); _, ok := reads.stored[tenMinutesID]; return ok })
+
+	faults := &workflowGetFaults{respond: forbidden}
+	faults.until.Store(time.Now().Add(time.Hour).UnixNano())
+	start(faults.config(cfg), &fakeSchedules{stored: map[string]temporalclient.ScheduleOptions{}, fired: map[string]time.Time{}})
+	waitFor(t, "a failed read", func() bool { return faults.failed.Load() > 0 })
+	time.Sleep(3 * time.Second)
+
+	reads.mu.Lock()
+	updates := reads.count("update")
+	reads.mu.Unlock()
+	t.Logf("in 3s: %d reconciles by the controller that reads, %d failed reads by the other", updates, faults.failed.Load())
+	// Without the hold, the two loop hundreds of times a second.
+	if updates > 10 || faults.failed.Load() > 50 {
+		t.Errorf("in 3s the controllers looped: %d reconciles by the one that reads, %d failed reads by the other", updates, faults.failed.Load())
 	}
 }

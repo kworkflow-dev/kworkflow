@@ -173,7 +173,7 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 
 // dropped logs at ERROR a start or delivery the dispatch gave up on, and counts it under
 // kw_dispatch_dropped_total. A dispatch where something else succeeded still completes, so
-// the log line and the counter are the only record of the loss. The dispatch's ID,
+// its result's Failed, the log line and the counter record the loss. The dispatch's ID,
 // evt/<namespace>/<source>/..., names the EventSource.
 func dropped(ctx workflow.Context, eventID, kind, namespace, target, msg string) {
 	workflow.GetLogger(ctx).Error("event dropped: a "+kind+" the dispatch gave up on",

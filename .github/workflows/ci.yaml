@@ -234,6 +234,7 @@ jobs:
           echo "6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  prometheus-3.15.1.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.1.linux-amd64.tar.gz --strip-components=1 prometheus-3.15.1.linux-amd64/promtool
           ./promtool check rules "$GITHUB_WORKSPACE/charts/kworkflow/files/alerts.yaml"
+          ./promtool test rules "$GITHUB_WORKSPACE/charts/kworkflow/tests/alerts.promtool.yaml"
       - name: Check the dashboards match their generator
         working-directory: charts/kworkflow
         run: python3 dashboards/generate.py dashboards && git diff --exit-code

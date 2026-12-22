@@ -90,12 +90,15 @@ groups:
 
       - alert: KworkflowLaneEventAbandoned
         # The counter's first sample is already 1, and increase() needs two samples, so the
-        # second term catches a series that is new within the hour. The first term is filtered
-        # to > 0 so its 0 for that new series doesn't hide the second term.
+        # second term catches a series that is new within the hour, which has no sample in the
+        # day before that hour. A scrape gap shorter than a day doesn't make a series look new.
+        # A counter that resets in place during a gap over an hour isn't caught. The first term
+        # is filtered to > 0 so its 0 for a new series doesn't hide the second term. The cases
+        # are in charts/kworkflow/tests/alerts.promtool.yaml.
         expr: >-
           sum by (namespace, group) (
             (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
-            or (kw_lane_events_total{outcome="abandoned"} unless kw_lane_events_total{outcome="abandoned"} offset 1h)
+            or (kw_lane_events_total{outcome="abandoned"} unless present_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
           ) > 0
         labels:
           severity: warning
@@ -111,7 +114,7 @@ groups:
         expr: >-
           sum by (namespace, kind) (
             (increase(kw_dispatch_dropped_total[1h]) > 0)
-            or (kw_dispatch_dropped_total unless kw_dispatch_dropped_total offset 1h)
+            or (kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 1h))
           ) > 0
         labels:
           severity: warning

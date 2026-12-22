@@ -178,7 +178,7 @@ workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
          '{namespace="$namespace", container="worker"} | json | audit="true" | line_format "{{.workflow}}/{{.step}} {{.kind}} by {{.responder}} approved={{.approved}} timedOut={{.timedOut}}"',
          "Who decided what. The audit line is the record of human decisions."),
     series("Concurrency lanes", 0, 30, 24, 8,
-           [target("sum by (namespace, group, outcome) (increase(kw_lane_events_total[1h]))", "{{namespace}}/{{group}} {{outcome}}")],
+           [target("sum by (namespace, group, outcome) ((kw_lane_events_total unless present_over_time(kw_lane_events_total[1h] offset 1h)) or increase(kw_lane_events_total[1h]))", "{{namespace}}/{{group}} {{outcome}}")],
            desc="What lanes did with keyed events, per hour. abandoned is an event whose run never started after a day of tries."),
 ], [workflow_var])
 
@@ -239,8 +239,8 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
     series("Dispatch retries and failures", 12, 31, 12, 8, [
         target(f"sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{{{DISPATCH}}}[5m]))", "{{activity_type}} {{failure_reason}}"),
         target(f"sum(rate(temporal_workflow_failed_total{{{DISPATCH}}}[5m]))", "dispatch failed", ref="B"),
-        target("sum by (kind) (rate(kw_dispatch_dropped_total[5m]))", "dropped {{kind}}", ref="C"),
-    ], "reqps", "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed."),
+        target("sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1h] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))", "dropped {{kind}}", ref="C"),
+    ], "reqps", "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed, and a worker's first drop too."),
     row("Correlation", 39),
     series("Mailbox events by source and outcome", 0, 40, 24, 8,
            [target(f"sum by (namespace, source, outcome) (rate(kw_correlated_events_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{outcome}}")], "reqps",

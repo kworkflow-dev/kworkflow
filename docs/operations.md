@@ -1317,6 +1317,13 @@ So `KworkflowHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` ho
 no start of its run landed in a day, so the event never ran.
 `KworkflowDispatchDropped` fires when an event's dispatch drops a start or a delivery
 after a day of failed retries. The sender got a 202, so it doesn't send the event again.
+Each of these two fires for an hour after the counter goes up, and for an hour after a
+worker's first drop starts its series. A scrape gap shorter than a day doesn't fire them. A
+worker whose counter resets in place during a gap over an hour, and comes back already
+above zero, doesn't fire them either, so read the worker's ERROR lines after a long outage.
+[`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
+cases, and CI runs it with `promtool test rules`. The dashboard panels for both counters show
+a worker's first drop too.
 
 ### Many triggers on one source
 

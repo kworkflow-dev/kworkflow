@@ -525,12 +525,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (kind) (rate(kw_dispatch_dropped_total[5m]))",
+          "expr": "sum by (kind) ((kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1h] offset 5m)) / 300 or rate(kw_dispatch_dropped_total[5m]))",
           "refId": "C",
           "legendFormat": "dropped {{kind}}"
         }
       ],
-      "description": "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed.",
+      "description": "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed, and a worker's first drop too.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps"

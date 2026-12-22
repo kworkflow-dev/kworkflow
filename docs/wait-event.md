@@ -128,7 +128,7 @@ the run, and the step succeeds as soon as it starts.
 
 | Field | Meaning |
 |---|---|
-| `keys` | A map from key name to a template over `event`, checked against `TriggerScope`. A string result is one key value. A list result gives one value per element, so a `check_suite` with two pull requests reaches both. A failed or empty result gives no key, as a failed trigger filter is a non-match. |
+| `keys` | A map from key name to a template over `event`, checked against `TriggerScope`. It holds 1 to 64 keys. A string result is one key value. A list result gives one value per element, so a `check_suite` with two pull requests reaches both. A failed or empty result gives no key, as a failed trigger filter is a non-match. |
 | `retention` | How long the mailbox keeps an event no run has subscribed to. Default and maximum `24h`. A change applies to events that arrive after it. |
 
 `Step` gains `waitEvent` as a third body. The CEL rule on `Step` becomes "exactly one of

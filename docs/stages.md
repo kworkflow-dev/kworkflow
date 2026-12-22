@@ -236,8 +236,9 @@ correlation:
 ## Branching on an agent's reply
 
 An agent's JSON reply is in `steps.<stage>.output.data`, and a reply that isn't a JSON
-object leaves `data` empty. Ask for an explicit verdict, and give every verdict you expect a
-transition of its own:
+object leaves `data` empty. An agent with an output schema in kagent replies with JSON that
+matches the schema, so the reply has every key the schema requires. Ask for an explicit
+verdict, and give every verdict you expect a transition of its own:
 
 ```yaml
 review:

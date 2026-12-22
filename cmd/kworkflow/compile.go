@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -12,13 +11,13 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/util/json"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
@@ -50,8 +49,6 @@ func (f *compileFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.namespace, "n", "default", "Namespace of each object that names none, as kubectl and helm fill it in. The digest depends on it")
 	idleBudgetFlag(fs, &f.idleBudget)
 }
-
-var strictDecoder = serializer.NewCodecFactory(v1alpha1.Scheme, serializer.EnableStrict).UniversalDeserializer()
 
 func (f *compileFlags) run(context.Context, *slog.Logger) error {
 	if len(f.files) == 0 {
@@ -94,58 +91,90 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		if err != nil {
 			return seen, failed, fmt.Errorf("%s: document %d: %w", name, i, err)
 		}
-		j, err := yaml.YAMLToJSON(doc)
+		where := fmt.Sprintf("%s document %d", name, i)
+		// The API server refuses a duplicate key, which only the strict conversion sees.
+		j, err := yaml.YAMLToJSONStrict(doc)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s document %d: %s\n", name, i, truncate(err.Error(), 8<<10))
+			f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
 			failed++
 			continue
 		}
-		// An empty document, a list or a scalar is not an object.
-		if !bytes.HasPrefix(j, []byte("{")) {
-			continue
+		var v any
+		if err := json.Unmarshal(j, &v); err != nil {
+			return seen, failed, fmt.Errorf("%s: %w", where, err)
 		}
-		u := &unstructured.Unstructured{}
-		if err := json.Unmarshal(j, &u.Object); err != nil {
-			return seen, failed, fmt.Errorf("%s: document %d: %w", name, i, err)
-		}
-		if u.GetKind() == "" {
-			continue
-		}
-		if u.GroupVersionKind().Group != v1alpha1.GroupVersion.Group {
-			fmt.Fprintf(f.out, "skip %s %s\n", truncate(cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), 512), objectID(u))
-			continue
-		}
-		seen++
-		if u.GetNamespace() == "" {
-			u.SetNamespace(f.namespace)
-		}
-		digest, err := f.compile(doc, u)
-		if err != nil {
-			fmt.Fprintf(f.out, "fail %s: %s\n", objectID(u), truncate(err.Error(), 8<<10))
-			failed++
-			continue
-		}
-		fmt.Fprintf(f.out, "ok %s%s\n", objectID(u), digest)
+		s, n := f.compileValue(where, v)
+		seen += s
+		failed += n
 	}
 }
 
-// truncate keeps the first 20 lines and maxBytes of msg. TestCompileBoundsItsErrors checks
-// that compile prints a short message for each kind of error.
-func truncate(msg string, maxBytes int) string {
-	const maxLines = 20
-	end, lines := 0, 0
-	for end < len(msg) && end < maxBytes && lines < maxLines {
-		if msg[end] == '\n' {
-			lines++
+// compileValue checks one document, or one item of a List, and prints one line for each
+// object in it.
+func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
+	o, ok := v.(map[string]any)
+	if !ok {
+		// helm template prints an empty document for a template that renders nothing.
+		if v == nil {
+			return 0, 0
 		}
-		end++
+		f.print(fmt.Sprintf("fail %s: a %T is not an object", where, v))
+		return 0, 1
 	}
-	if end == len(msg) {
+	u := &unstructured.Unstructured{Object: o}
+	if items, ok := o["items"].([]any); ok && strings.HasSuffix(u.GetKind(), "List") {
+		for _, item := range items {
+			s, n := f.compileValue(where, item)
+			seen += s
+			failed += n
+		}
+		return seen, failed
+	}
+	if u.GetKind() == "" {
+		f.print("fail " + where + ": the object has no kind")
+		return 0, 1
+	}
+	if u.GroupVersionKind().Group != v1alpha1.GroupVersion.Group {
+		f.print("skip " + truncate(cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), 512) + " " + objectID(u))
+		return 0, 0
+	}
+	if u.GetNamespace() == "" {
+		u.SetNamespace(f.namespace)
+	}
+	id := objectID(u)
+	digest, err := f.compile(u)
+	if err != nil {
+		f.print("fail " + id + ": " + truncate(err.Error(), 8<<10))
+		return 1, 1
+	}
+	f.print("ok " + id + digest)
+	return 1, 0
+}
+
+// print writes line with each byte that is not a printable character escaped, so each
+// object gets one line and no terminal escape sequence. TestCompileEscapesItsOutput checks it.
+func (f *compileFlags) print(line string) {
+	var b strings.Builder
+	for i, r := range line {
+		switch {
+		case r == utf8.RuneError && !strings.HasPrefix(line[i:], string(utf8.RuneError)):
+			fmt.Fprintf(&b, `\x%02x`, line[i])
+		case strconv.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		}
+	}
+	fmt.Fprintln(f.out, b.String())
+}
+
+// truncate keeps the first maxBytes of msg. TestCompileBoundsItsErrors checks that compile
+// prints a short message for each kind of error.
+func truncate(msg string, maxBytes int) string {
+	if len(msg) <= maxBytes {
 		return msg
 	}
-	if lines == maxLines {
-		return fmt.Sprintf("%s... and %d more lines", msg[:end], strings.Count(msg[end:], "\n")+1)
-	}
+	end := maxBytes
 	for !utf8.RuneStart(msg[end]) {
 		end--
 	}
@@ -156,17 +185,17 @@ func objectID(u *unstructured.Unstructured) string {
 	return truncate(strings.ToLower(u.GetKind())+"/"+path.Join(u.GetNamespace(), cmp.Or(u.GetName(), u.GetGenerateName())), 512)
 }
 
-func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string, error) {
-	// Only the strict decode of doc sees an unknown field or a duplicate key.
-	obj, _, err := strictDecoder.Decode(doc, nil, nil)
-	if err != nil {
-		return "", err
-	}
-	if err := authoring.Default(u); err != nil {
+func (f *compileFlags) compile(u *unstructured.Unstructured) (string, error) {
+	generated := u.GetName() == ""
+	if err := authoring.Decode(u); err != nil {
 		return "", err
 	}
 	// The controller compiles the object as stored, with its namespace and defaults.
 	// TestCompileAgreesWithTheAPIServer compares the digests.
+	obj, err := v1alpha1.Scheme.New(u.GroupVersionKind())
+	if err != nil {
+		return "", err
+	}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		return "", err
 	}
@@ -181,7 +210,7 @@ func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string
 		}
 		// The digest covers the name, which the API server picks for a generateName, as
 		// TestCompileAgreesWithTheAPIServer shows.
-		if u.GetName() != "" {
+		if !generated {
 			digest = " digest=" + def.Digest
 		}
 	case *v1alpha1.WorkflowTrigger:

@@ -261,8 +261,10 @@ the direct-mode ServiceAccount creates triggers suspended. The second policy hol
 third, on what they may change or delete. A refused file fails the whole Flux Kustomization
 that applies it, so give the directory a Kustomization of its own.
 
-GitOps mode cannot dry-run or read Agents, so `compileWorkflow` runs only the compiler, and
-schema and policy errors appear when Flux applies the merge. The reviewer checks these:
+GitOps mode cannot dry-run or read Agents, so `compileWorkflow` runs the compiler and the
+API server's checks on a create, as [`kworkflow compile`](operations.md#compile-in-ci)
+does, and admission policy errors appear when Flux applies the merge. The reviewer checks
+these:
 
 - Every agent step whose agent needs tool approvals has a `policy`.
 - No human policy's `remind` agent needs tool approvals.

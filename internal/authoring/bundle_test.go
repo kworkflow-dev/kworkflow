@@ -82,6 +82,8 @@ func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {
 		{"a step name the CRD's pattern refuses", strings.Replace(watch, "name: diff", "name: check-diff", 1), `spec.steps[0].name`},
 		{"a source the CRD's rule refuses", strings.Replace(watch, `- schedule: {cron: "*/10 * * * *"}`, `- {schedule: {cron: "*/10 * * * *"}, eventSourceRef: {name: hook}}`, 1), "exactly one of eventSourceRef or schedule"},
 		{"a value outside the CRD's enum", strings.Replace(watch, `{cron: "*/10 * * * *"}`, `{cron: "*/10 * * * *", overlap: sometimes}`, 1), `spec.sources[0].schedule.overlap`},
+		{"a duplicate in a set", strings.Replace(watch, "spec:\n  steps:", "spec:\n  allowedStarters: {users: [a, a]}\n  steps:", 1), `spec.allowedStarters.users[1]: Duplicate value`},
+		{"a label the API server refuses", strings.Replace(watch, "team: platform", "'a b': platform", 1), `metadata.labels: Invalid value: "a b"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

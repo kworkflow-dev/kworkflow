@@ -910,21 +910,31 @@ time, so Renovate can't tell which is newer.
 ## Compile in CI
 
 `kworkflow compile` checks YAML offline, with no cluster, Temporal or network. For each
-`kworkflow.dev` object it does these steps:
+`kworkflow.dev` object it runs the steps the API server runs on a create, and the
+controller's compiler:
 
-1. It decodes the object strictly, so an unknown field or a duplicate key fails. Helm by
-   default only warns about an unknown field.
-2. It drops each null the CRD schema doesn't allow, such as `filter:` with an empty value,
-   and applies the CRD defaults, as the API server does.
-3. It compiles each Workflow and WorkflowTrigger with the controller's compiler.
-4. It ignores `managedFields` and `generation`, which the API server sets itself, and fills
-   in a name for `generateName`.
-5. It checks the metadata, the schema and the CRD validation rules.
+1. It refuses a duplicate key, which the API server refuses in a YAML body, as server-side
+   apply sends it.
+2. It refuses an unknown field. Helm by default only warns about one.
+3. It drops each null the CRD schema doesn't allow, such as `timeout:` with an empty value,
+   and applies the CRD defaults.
+4. It fills in a name for `generateName`, and drops `status`, `managedFields` and
+   `generation`, which the API server sets itself.
+5. It compiles each Workflow and WorkflowTrigger with the controller's compiler, and
+   refuses an object the controller can't read, such as a `timeout` of `""`.
+6. It checks the metadata, the schema, each list that the CRD says holds no duplicates,
+   and the CRD validation rules.
+7. It refuses an object over 1.5 MiB as JSON, etcd's default limit. The API server stores
+   `managedFields` too, and `kubectl apply` adds its own annotation, so an object a little
+   under the limit can still fail.
 
-`TestCompileAgreesWithTheAPIServer` checks these steps against a real API server. The
-command reports at most 20 schema errors for an object. It cuts each object's error at 20
-lines or 8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with the
-number of lines or bytes it left out. It prints a line for each object:
+`TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
+server. It checks that compile accepts exactly what the server stores and the controller
+compiles. The cases include mutations of each example. The command reports at
+most 20 schema errors for an object. It cuts each object's error at 8 KiB, and an object's
+ID or apiVersion at 512 bytes. Each cut ends with the number of bytes it left out. It
+prints one line for each object, and escapes each character that isn't printable, such as
+a newline or a terminal escape, as Go does in a string:
 
 ```text
 ok eventsource/kagent/github
@@ -938,9 +948,11 @@ It exits with status 1 when any object fails, and when the input holds no `kwork
 object, so a pipeline that renders nothing doesn't pass.
 
 `-f` names a file, or `-` for standard input, and can repeat. An object in another API
-group prints `skip`, and a document with no `kind` is ignored, so you can pipe in the
-output of `helm template`. `-n` sets the namespace of each object that names none, as
-`kubectl` and `helm` do, and defaults to `default`. Logs go to standard error. To compile
+group prints `skip`, and an empty document is ignored, so you can pipe in the output of
+`helm template`. A document that is a list or a scalar fails, and so does an object with
+no `kind`. compile checks each item of a `List` as `kubectl` does. `-n` sets the
+namespace of each object that names none, as `kubectl` and `helm` do, and defaults to
+`default`. Logs go to standard error. To compile
 with the cluster's compiler, run the image of the release the cluster runs:
 
 ```shell

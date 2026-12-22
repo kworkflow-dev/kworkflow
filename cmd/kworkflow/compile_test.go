@@ -119,10 +119,17 @@ metadata:
 			wantErr: true,
 		},
 		{
-			name:  "a list, a scalar and no apiVersion",
+			name:    "a sequence, a scalar, no kind and no apiVersion",
+			args:    []string{"-f", "-"},
+			stdin:   "- a\n- b\n---\njust text\n---\napiVersion: kworkflow.dev/v1alpha1\nmetadata: {name: x}\n---\nkind: Thing\nmetadata: {name: x}\n---\n" + hello,
+			want:    []string{`fail - document 1: a \[\]interface \{\} is not an object$`, `fail - document 2: a string is not an object$`, `fail - document 3: the object has no kind$`, `skip \(no apiVersion\) thing/x$`, `ok workflow/team-a/hello`},
+			wantErr: true,
+		},
+		{
+			name:  "a List",
 			args:  []string{"-f", "-"},
-			stdin: "- a\n- b\n---\njust text\n---\nkind: Thing\nmetadata: {name: x}\n---\n" + hello,
-			want:  []string{`skip \(no apiVersion\) thing/x$`, `ok workflow/team-a/hello`},
+			stdin: "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSpace(hello), "\n", "\n  ") + "\n- {apiVersion: v1, kind: ConfigMap, metadata: {name: c}}\n",
+			want:  []string{`ok workflow/team-a/hello digest=`, `skip v1 configmap/c$`},
 		},
 		{
 			name:    "explicit zero retries",
@@ -250,7 +257,7 @@ func TestCompileBoundsItsErrors(t *testing.T) {
 			if len(out) > 10<<10 {
 				t.Errorf("compile printed %d bytes, want at most 10 KiB:\n%.2000s", len(out), out)
 			}
-			if !regexp.MustCompile(`\.\.\. and \d+ more (lines|bytes)\n$`).MatchString(out) {
+			if !regexp.MustCompile(`\.\.\. and \d+ more bytes\n$`).MatchString(out) {
 				t.Errorf("compile printed %.2000q, want it to say how much it left out", out)
 			}
 		})
@@ -316,5 +323,16 @@ func TestCompileStartsNoTracing(t *testing.T) {
 func TestCompileNeedsAFile(t *testing.T) {
 	if err := (&compileFlags{}).run(t.Context(), nil); err == nil {
 		t.Error("compile with no -f succeeded")
+	}
+}
+
+func TestCompileEscapesItsOutput(t *testing.T) {
+	forged := strings.Replace(strings.Replace(compileWorkflow, "%s", "hi", 1), "name: hello", "name: \"a\\nok workflow/x/y\\u001b[31m\\u202e\"", 1)
+	out, err := runCompile(t, forged+"---\n"+strings.Replace(forged, "message: hi", "message: '${{ \"\\u001b[2J\" + }}'", 1), "-f", "-")
+	if err == nil {
+		t.Fatal("compile accepted an invalid name")
+	}
+	if lines := strings.Count(out, "\n"); lines != 2 || strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "\nok") {
+		t.Errorf("compile printed %q, want two lines with the control characters escaped", out)
 	}
 }

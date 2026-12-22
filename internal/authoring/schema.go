@@ -9,10 +9,15 @@ import (
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
+	structurallisttype "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
+	schemaobjectmeta "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/objectmeta"
+	structuralpruning "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"k8s.io/apiserver/pkg/storage/names"
@@ -21,63 +26,106 @@ import (
 	"github.com/kworkflow-dev/kworkflow/deploy/crds"
 )
 
-// crdSchema checks an object against its CRD's schema and validation rules, as the API
-// server would. GitOps mode has no cluster to dry-run against, and a file the API server
-// refuses stops Flux from applying anything else in the directory.
+// crdSchema checks an object against its CRD as the API server would. GitOps mode has no
+// cluster to dry-run against, and a file the API server refuses stops Flux from applying
+// anything else in the directory.
 type crdSchema struct {
+	gvk        schema.GroupVersionKind
 	schema     apiservervalidation.SchemaValidator
 	structural *structuralschema.Structural
 	rules      *cel.Validator
 }
 
-var (
-	workflowSchema = mustSchema("kworkflow.dev_workflows.yaml")
-	triggerSchema  = mustSchema("kworkflow.dev_workflowtriggers.yaml")
-	sourceSchema   = mustSchema("kworkflow.dev_eventsources.yaml")
-)
-
-// Default drops the nulls the CRD schema doesn't allow from a Workflow, WorkflowTrigger or
-// EventSource and applies its defaults, as the API server does before it validates u.
-// TestCompileAgreesWithTheAPIServer checks this against a real API server.
-func Default(u *unstructured.Unstructured) error {
-	s, err := schemaFor(u)
-	if err != nil {
-		return err
-	}
-	defaulting.PruneNonNullableNullsWithoutDefaults(u.Object, s.structural)
-	defaulting.Default(u.Object, s.structural)
-	return nil
+var schemas = []crdSchema{
+	mustSchema("kworkflow.dev_workflows.yaml"),
+	mustSchema("kworkflow.dev_workflowtriggers.yaml"),
+	mustSchema("kworkflow.dev_eventsources.yaml"),
 }
 
-// Admit checks u's metadata, schema and validation rules as the API server does when it
-// creates u. TestCompileAgreesWithTheAPIServer checks this against a real API server.
-func Admit(u *unstructured.Unstructured) error {
-	s, err := schemaFor(u)
+var workflowSchema, triggerSchema = schemas[0], schemas[1]
+
+// Decode runs on u, a Workflow, WorkflowTrigger or EventSource as a create request carries
+// it, what the API server does before it validates it: refuse unknown fields, drop the
+// nulls the schema doesn't allow, apply the defaults, pick a name for a generateName, and
+// drop the status and managed fields. TestCompileAgreesWithTheAPIServer checks this
+// against a real API server.
+func Decode(u *unstructured.Unstructured) error {
+	s, err := schemaFor(u.GroupVersionKind())
 	if err != nil {
 		return err
 	}
-	// The API server sets these when it creates an object, whatever the request holds, as
-	// TestCompileAgreesWithTheAPIServer checks.
-	u = u.DeepCopy()
-	u.SetManagedFields(nil)
-	u.SetGeneration(1)
+	// The steps of unstructuredSchemaCoercer.apply in the apiextensions-apiserver.
+	meta, found, unknown, err := schemaobjectmeta.GetObjectMetaWithOptions(u.Object, schemaobjectmeta.ObjectMetaOptions{ReturnUnknownFieldPaths: true})
+	if err != nil {
+		return err
+	}
+	unknown = append(unknown, structuralpruning.PruneWithOptions(u.Object, s.structural, true, structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true})...)
+	defaulting.PruneNonNullableNullsWithoutDefaults(u.Object, s.structural)
+	fieldErr, paths := schemaobjectmeta.CoerceWithOptions(nil, u.Object, s.structural, false, schemaobjectmeta.CoerceOptions{ReturnUnknownFieldPaths: true})
+	if fieldErr != nil {
+		return fieldErr
+	}
+	unknown = append(unknown, paths...)
+	u.SetGroupVersionKind(s.gvk)
+	if found {
+		if err := schemaobjectmeta.SetObjectMeta(u.Object, meta); err != nil {
+			return err
+		}
+	}
+	if len(unknown) > 0 {
+		errs := make([]error, len(unknown))
+		for i, path := range unknown {
+			errs[i] = fmt.Errorf("unknown field %q", path)
+		}
+		return runtime.NewStrictDecodingError(errs)
+	}
+	defaulting.Default(u.Object, s.structural)
+
+	// Store.create in the apiserver, then customResourceStrategy.PrepareForCreate. The field
+	// manager replaces the managed fields.
 	if u.GetName() == "" && u.GetGenerateName() != "" {
 		u.SetName(names.SimpleNameGenerator.GenerateName(u.GetGenerateName()))
 	}
-	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
-	return refusal(append(errs, s.validateMap(u.Object)...))
+	delete(u.Object, "status")
+	u.SetGeneration(1)
+	u.SetManagedFields(nil)
+	return nil
 }
 
-func schemaFor(u *unstructured.Unstructured) (crdSchema, error) {
-	switch u.GetKind() {
-	case "Workflow":
-		return workflowSchema, nil
-	case "WorkflowTrigger":
-		return triggerSchema, nil
-	case "EventSource":
-		return sourceSchema, nil
+// maxStored is etcd's default request limit, which a real create hits and a dry run
+// doesn't.
+// shortcut: etcd also stores managedFields and the client's annotations, so an object a
+// little under maxStored can still fail. Count them when a chart gets that close.
+const maxStored = 3 << 19
+
+// Admit runs on u, as Decode leaves it, the API server's validation of a create:
+// customResourceStrategy.Validate in the apiextensions-apiserver and the size etcd allows.
+// TestCompileAgreesWithTheAPIServer checks this against a real API server.
+func Admit(u *unstructured.Unstructured) error {
+	s, err := schemaFor(u.GroupVersionKind())
+	if err != nil {
+		return err
 	}
-	return crdSchema{}, fmt.Errorf("%s has no kworkflow.dev CRD", u.GetKind())
+	if err := refusal(s.validateMap(u)); err != nil {
+		return err
+	}
+	stored, err := json.Marshal(u.Object)
+	if err != nil {
+		return err
+	}
+	if len(stored) > maxStored {
+		return fmt.Errorf("the object is %d bytes as JSON, and etcd stores at most %d", len(stored), maxStored)
+	}
+	return nil
+}
+
+func schemaFor(gvk schema.GroupVersionKind) (crdSchema, error) {
+	for _, s := range schemas {
+		if s.gvk == gvk {
+			return s, nil
+		}
+	}
+	return crdSchema{}, fmt.Errorf("no kworkflow.dev CRD serves %s %s", gvk.GroupVersion(), gvk.Kind)
 }
 
 // maxErrors bounds the errors refusal reports, because joining them costs the square of
@@ -115,19 +163,39 @@ func mustSchema(file string) crdSchema {
 	if err != nil {
 		panic(err)
 	}
-	return crdSchema{schema: validator, structural: structural, rules: cel.NewValidator(structural, true, celconfig.PerCallLimit)}
+	gvk := schema.GroupVersionKind{Group: crd.Spec.Group, Version: crd.Spec.Versions[0].Name, Kind: crd.Spec.Names.Kind}
+	return crdSchema{gvk: gvk, schema: validator, structural: structural, rules: cel.NewValidator(structural, true, celconfig.PerCallLimit)}
 }
 
+// validate checks a Workflow or WorkflowTrigger as the API server checks a create.
 func (s crdSchema) validate(obj runtime.Object) error {
-	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 	if err != nil {
 		return err
 	}
-	return refusal(s.validateMap(u))
+	u := &unstructured.Unstructured{Object: m}
+	u.SetGroupVersionKind(s.gvk)
+	// A file in a GitOps repository may leave the namespace to whoever applies it.
+	if u.GetNamespace() == "" {
+		u.SetNamespace("default")
+	}
+	if err := Decode(u); err != nil {
+		return err
+	}
+	return Admit(u)
 }
 
-func (s crdSchema) validateMap(u map[string]any) field.ErrorList {
-	errs := apiservervalidation.ValidateCustomResource(nil, u, s.schema)
-	ruleErrs, _ := s.rules.Validate(context.Background(), nil, s.structural, u, nil, celconfig.RuntimeCELCostBudget)
-	return append(errs, ruleErrs...)
+// validateMap runs the checks of customResourceStrategy.Validate in the
+// apiextensions-apiserver. That skips the validation rules after some errors, and this after
+// any, because the object is refused either way.
+func (s crdSchema) validateMap(u *unstructured.Unstructured) field.ErrorList {
+	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
+	errs = append(errs, apiservervalidation.ValidateCustomResource(nil, u.Object, s.schema)...)
+	errs = append(errs, schemaobjectmeta.Validate(context.Background(), nil, u.Object, s.structural, false)...)
+	errs = append(errs, structurallisttype.ValidateListSetsAndMaps(nil, s.structural, u.Object)...)
+	if len(errs) > 0 {
+		return errs
+	}
+	errs, _ = s.rules.Validate(context.Background(), nil, s.structural, u.Object, nil, celconfig.RuntimeCELCostBudget)
+	return errs
 }

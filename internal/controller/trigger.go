@@ -50,7 +50,9 @@ type WorkflowTriggerReconciler struct {
 }
 
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
-func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	ctx, end := startReconcile(ctx, "WorkflowTrigger", req)
+	defer func() { end(err) }()
 	var t v1alpha1.WorkflowTrigger
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		r.readFailures.Delete(req.NamespacedName)

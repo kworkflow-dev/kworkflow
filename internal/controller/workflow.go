@@ -51,7 +51,9 @@ type WorkflowReconciler struct {
 }
 
 // Reconcile compiles one Workflow and checks that every wait's source and key exist.
-func (r *WorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *WorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	ctx, end := startReconcile(ctx, "Workflow", req)
+	defer func() { end(err) }()
 	var wf v1alpha1.Workflow
 	if err := r.Get(ctx, req.NamespacedName, &wf); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

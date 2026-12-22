@@ -113,7 +113,16 @@ func budget(stages map[string]v1alpha1.Stage) error {
 			errs = append(errs, fmt.Errorf("stage %q: next has %d transitions, and a stage may have at most %d", name, len(st.Next), maxNext))
 		}
 		step := st.Step(name)
-		perVisit := len(step.Leaves())
+		perVisit := 0
+		for _, leaf := range step.Leaves() {
+			attempts := 1
+			if leaf.Agent != nil && leaf.Retry != nil {
+				// min keeps a huge maxAttempts from overflowing the sum
+				// (TestHistoryBudgetCountsEveryAgentAttempt). Past 200 the budget fails anyway.
+				attempts = min(max(leaf.Retry.MaxAttempts, 1), maxGraphEvents)
+			}
+			perVisit += attempts
+		}
 		if st.Parallel != nil {
 			// The CRD gives each branch a step, so an empty branch counts as one.
 			perVisit = max(perVisit, len(st.Parallel.Branches))
@@ -128,7 +137,7 @@ func budget(stages map[string]v1alpha1.Stage) error {
 		events += cmp.Or(st.MaxVisits, ir.DefaultMaxVisits) * eventsPerVisit * perVisit
 	}
 	if events > maxGraphEvents {
-		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit and %d items per forEach visit, and a run holds at most %d; lower maxVisits", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
+		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit or agent attempt and %d items per forEach visit, and a run holds at most %d; lower maxVisits or retry.maxAttempts", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
 	}
 	return errors.Join(errs...)
 }

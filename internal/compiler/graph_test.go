@@ -375,6 +375,50 @@ func TestBudgetRefusesBeforeTheGraphChecks(t *testing.T) {
 	}
 }
 
+// TestHistoryBudgetCountsEveryAgentAttempt checks that a retried agent step counts once per
+// attempt. Inside a parallel with onFailure continue, a failed branch doesn't fail the stage,
+// so every visit can use every attempt (#110).
+func TestHistoryBudgetCountsEveryAgentAttempt(t *testing.T) {
+	agent := &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "Go on."}
+	stage := func(attempts int) *v1alpha1.Workflow {
+		wf := &v1alpha1.Workflow{}
+		wf.Spec.HumanPolicies = map[string]v1alpha1.HumanPolicy{"maintainers": {Groups: []string{"maintainers"}}}
+		wf.Spec.Start, wf.Spec.Stages = "fan", map[string]v1alpha1.Stage{"fan": {
+			Parallel: &v1alpha1.ParallelStep{OnFailure: v1alpha1.OnFailureContinue, Branches: []v1alpha1.Branch{
+				{Steps: []v1alpha1.LeafStep{{Name: "try", Agent: agent, Retry: &v1alpha1.RetryPolicy{MaxAttempts: attempts}}}},
+				{Steps: []v1alpha1.LeafStep{{Name: "wait", Approval: &v1alpha1.ApprovalStep{Policy: "maintainers", Title: "Go on?"}, Retry: &v1alpha1.RetryPolicy{MaxAttempts: attempts}}}},
+			}},
+			Next:      []v1alpha1.Transition{{When: "steps.fan.visits < 50", To: "fan"}, {To: "end"}},
+			MaxVisits: 50,
+		}}
+		return wf
+	}
+	if _, err := Compile(stage(3), 0); err != nil {
+		t.Errorf("50 visits of 3 agent attempts and one approval are 8000 events, at the limit: %v", err)
+	}
+	if _, err := Compile(stage(4), 0); err == nil || !strings.Contains(err.Error(), "about 10000 events") {
+		t.Errorf("an agent step counts once per attempt, and an approval once: %v", err)
+	}
+	once := func(attempts int) *v1alpha1.Workflow {
+		wf := &v1alpha1.Workflow{}
+		wf.Spec.Start, wf.Spec.Stages = "try", map[string]v1alpha1.Stage{"try": {
+			LeafBody:  v1alpha1.LeafBody{Agent: agent, Retry: &v1alpha1.RetryPolicy{MaxAttempts: attempts}},
+			MaxVisits: 1,
+			Next:      []v1alpha1.Transition{{To: ir.End}},
+		}}
+		return wf
+	}
+	if _, err := Compile(once(200), 0); err != nil {
+		t.Errorf("one visit of 200 attempts is 8000 events, at the limit: %v", err)
+	}
+	if _, err := Compile(once(201), 0); err == nil || !strings.Contains(err.Error(), "about 8040 events") {
+		t.Errorf("one visit of 201 attempts is 8040 events: %v", err)
+	}
+	if _, err := Compile(once(math.MaxInt), 0); err == nil || !strings.Contains(err.Error(), "lower maxVisits or retry.maxAttempts") {
+		t.Errorf("the largest maxAttempts must not overflow the budget: %v", err)
+	}
+}
+
 func TestHistoryBudgetCountsEveryItemOfAForEachStage(t *testing.T) {
 	stage := func(maxVisits int) *v1alpha1.Workflow {
 		wf := &v1alpha1.Workflow{}

@@ -620,10 +620,11 @@ The compiler checks the graph:
 - stage names are unique with every step name inside them;
 - the history a run's stages may write is at most 8,000 events, which keeps it under
   Temporal's 10,240-event warning. The compiler counts 40 events for each step of a stage
-  on each visit, up to the stage's `maxVisits`. A `forEach` stage counts each step 200
-  times per visit, once for each item it may run. One visit of a one-step `forEach` stage
-  is the whole 8,000, so a `forEach` stage compiles only as the one stage of its
-  workflow, with one step and `maxVisits: 1`.
+  on each visit, up to the stage's `maxVisits`, and for an agent step 40 for each attempt
+  its `retry.maxAttempts` allows. A `forEach` stage counts each step 200 times per visit,
+  once for each item it may run. One visit of a one-step `forEach` stage is the whole
+  8,000, so a `forEach` stage compiles only as the one stage of its workflow, with one
+  step, `maxVisits: 1` and no retry on its agent step.
 
 ## Reminders
 

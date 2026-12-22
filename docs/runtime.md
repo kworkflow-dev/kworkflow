@@ -871,8 +871,26 @@ does, with each message continuing the agent's session. The worker runs it as a
 A namespace, an agent and a key, such as a chat thread, name a conversation. Its
 workflow ID is `conv/<namespace>/<agent>/<hash of the key>`.
 `SendConversationMessage` starts the conversation with Temporal's update-with-start, or sends
-the message to the one that is running. It returns the message's turn number. A retry with
-the same ID returns the same turn number while that run of the conversation is open.
+the message to the one that is running. It returns the message's turn number.
+
+Each message has an ID, which is its Temporal update ID. A message runs once, however many
+times the caller sends its ID, within these limits:
+
+- Temporal remembers an update ID only in the run that took it, so the conversation keeps
+  the IDs of the last 1,000 messages it accepted and carries them through continue-as-new.
+  A retry of one of them returns the same turn number and starts no turn, whether that turn
+  is waiting, working or finished. Tests: `TestARetriedMessageRunsOnceAcrossContinueAsNew`,
+  `TestARetriedWaitingMessageKeepsItsTurnAcrossContinueAsNew`.
+- At most 200 messages wait, so every waiting message is among the 1,000. A retry of an older
+  message, after 1,000 newer ones, runs again.
+- A retry that arrives after the conversation ended runs again, in a new conversation. A new
+  conversation starts from the caller's input and knows nothing of the one before. By
+  default that takes a retry 6 days late. A caller that sets a short idle timeout must stop
+  retrying within it. Test: `TestARetryAfterTheConversationEndedRunsAgain`.
+
+The caller need not retry a message it sends while a run closes. Temporal gives it to the
+next run after continue-as-new, or starts a new conversation with it after an idle end.
+Test: `TestAMessageSentWhileARunClosesGoesToTheNextOne`.
 
 The conversation runs one turn per message, one at a time, in the order the messages
 arrived:
@@ -883,19 +901,25 @@ arrived:
 - A turn continues the session of the turn before it. When that session is gone, the turn
   opens a new one and has `newSession: true`. Test: `TestALostSessionFallsBackToANewOne`.
 - A tool approval or a question from the agent opens a human task for the turn's sender
-  alone. The task's workflow is the agent's name and its step is `turn-<n>`. Test:
-  `TestAToolApprovalAsksTheSender`.
+  alone. The task's workflow is the agent's name and its step is `turn`. The turn number is
+  in the task's workflow ID, which ends in `t<turn>`, and not in the step, because the step
+  is a label of `kw_human_tasks_total`. Test: `TestAToolApprovalAsksTheSender`.
 - A turn may take an hour, a person's answer included. A tool approval left unanswered past
   the turn's deadline is a "no", as in an agent step.
-- A turn that fails, such as one whose session stays busy, records the error and keeps the
-  session for the next turn. Test: `TestAFailedTurnLeavesTheConversationOpen`.
+- A turn that fails records the error, and the next turn continues the same session. Test:
+  `TestAFailedTurnLeavesTheConversationOpen`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
 - At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.
-  It also refuses a message with no sender, a blank one, and one over 4 KiB as JSON, as a
-  run does. Test: `TestTheConversationRefusesWhatItCantTake`.
+  It still answers a retry of a message that already waits
+  (`TestAFullConversationStillAnswersARetry`). The conversation also refuses a message with
+  no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses a message
+  whose `system` is not `inbox` with `Ineligible`, because a tool approval goes to the
+  sender, who must be a person the inbox can authenticate. Test:
+  `TestTheConversationRefusesWhatItCantTake`.
 
-The `turns` query returns the turns after a given turn number. A query adds nothing to the
+The `turns` query returns the turns after a given turn number, oldest first, up to 1.5 MiB
+of them as JSON. A reader asks again from the last turn it got. A query adds nothing to the
 history. Each turn has these fields:
 
 | Field | Meaning |
@@ -915,11 +939,16 @@ to, as a run's read does.
 A turn adds about 16 events to the history, measured on the dev server. It adds at most about
 270 KB: the message in its update and in the turn's input, and a reply of up to 256 KiB. A
 conversation continues as new after 100 turns, about 1,600 events, or sooner when Temporal
-suggests it because the history is large. The new run gets the session, the waiting turns
-and the last 10 finished turns. When those turns pass 1.5 MiB as JSON, it drops the oldest
-finished ones. A reader more than 10 turns behind loses the replies it didn't read. Each run records how many turns
-it runs, so a later default doesn't change how an open conversation replays. Test:
-`TestAConversationContinuesAsNewWithItsSession`.
+suggests it because the history is large. The new run gets the session, the remembered
+message IDs, the waiting turns and the last 10 finished turns. When those turns pass 1.5 MiB
+as JSON, it drops the oldest finished ones. A reader more than 10 turns behind loses the
+replies it didn't read. Each run records how many turns it runs, so a later default doesn't
+change how an open conversation replays. Tests:
+`TestAConversationContinuesAsNewWithItsSession`,
+`TestALargeConversationCarriesAndReturnsWhatFits`.
+
+Each turn runs in the trace of the message that asked for it, as
+[Traces](operations.md#traces) describes.
 
 A conversation ends after 6 days with no turn waiting or running. kagent deletes a session
 after 7 days idle by default (`sessions.idleTtl`), and the agent step's session budget uses the

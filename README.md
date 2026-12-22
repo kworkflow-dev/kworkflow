@@ -129,7 +129,7 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/tenancy.md`](docs/tenancy.md) | How one namespace's runs stay apart from another's |
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
-| [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, stages, the inbox list, starting a run through the API, reading where a run is, and messages to a run |
+| [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, fan-out limits, stages, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations with an agent |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, and the limits |
 | [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |

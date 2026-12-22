@@ -1581,6 +1581,13 @@ kagent      the agent's spans
 - Each inbox request is a server span named by its route, in its own trace.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- A message to a [conversation](runtime.md#conversations-with-an-agent) starts
+  `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
+  `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
+  the agent step's activities. `TestTraceFromAConversationMessageToKagent` checks this for
+  two messages sent from two traces. A turn that waits across continue-as-new runs in the
+  trace of the message that started the conversation instead. Find it by its
+  `temporalWorkflowID`, which ends in `t<turn>`.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,

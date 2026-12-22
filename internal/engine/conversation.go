@@ -18,6 +18,16 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
+// conversationStep is the step name of every turn's human tasks. The turn number stays out
+// of it, because the step is a metric label.
+const conversationStep = "turn"
+
+type traceSpanKey struct{}
+
+// TraceSpanKey is the workflow context key the binary's tracing interceptor keeps its span
+// under, so a turn can run under the span of the message that asked for it.
+var TraceSpanKey any = traceSpanKey{}
+
 // ConversationWorkflowName is the workflow type of a conversation with an agent.
 const ConversationWorkflowName = "Conversation_v1"
 
@@ -34,6 +44,9 @@ const (
 	DefaultTurnsPerRun = 100
 	// conversationTail is how many finished turns a conversation carries into its next run.
 	conversationTail = 10
+	// sentWindow is how many message IDs a conversation remembers. It is over MaxWaiting, so
+	// it holds every waiting message.
+	sentWindow = 1000
 )
 
 // ConversationKey names one conversation: an agent in a namespace, and the caller's key,
@@ -70,6 +83,9 @@ type ConversationInput struct {
 	Turns []Turn `json:",omitempty"`
 	// Started is how many turns the conversation has numbered.
 	Started int `json:",omitempty"`
+	// Sent are the hashed update IDs of the last messages the conversation accepted, oldest
+	// first. The last one is turn Started's.
+	Sent []string `json:",omitempty"`
 }
 
 // TurnState is where a turn is.
@@ -103,12 +119,15 @@ type conversation struct {
 	// firstRun keeps child IDs unique across conversations that reuse a key after one ends
 	// (TestAConversationOnTheDevServer).
 	firstRun string
+	// spans holds the tracing span of each waiting turn's message, by turn number. It is
+	// not carried: a turn that waits across continue-as-new runs in the conversation's trace.
+	spans map[int]any
 }
 
 // Conversation runs a person's messages to one agent as turns, one at a time, each in the
 // session of the turn before it.
 func Conversation(ctx workflow.Context, in ConversationInput) error {
-	c := &conversation{ConversationInput: in, firstRun: workflow.GetInfo(ctx).FirstRunID}
+	c := &conversation{ConversationInput: in, firstRun: workflow.GetInfo(ctx).FirstRunID, spans: map[int]any{}}
 	if err := workflow.SetQueryHandler(ctx, TurnsQuery, c.after); err != nil {
 		return err
 	}
@@ -146,16 +165,37 @@ func (c *conversation) validate(ctx workflow.Context, m Message) error {
 	if strings.TrimSpace(m.Text) == "" {
 		return rejection(ErrInvalidResponse, "the message is blank")
 	}
-	if c.waiting() >= MaxWaiting {
+	if m.System != "" && m.System != SystemInbox {
+		return rejection(ErrIneligible, "a conversation takes messages from people, and the sender is a name in %s", m.System)
+	}
+	if c.sent(ctx) == 0 && c.waiting() >= MaxWaiting {
 		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", MaxWaiting)
 	}
 	return nil
 }
 
+// accept makes m a turn, unless a message with its update ID already is one. Temporal knows
+// an update ID only in the run that took it, so the conversation carries its own
+// (TestARetriedMessageRunsOnceAcrossContinueAsNew).
 func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
+	if n := c.sent(ctx); n > 0 {
+		return n, nil
+	}
 	c.Started++
 	c.Turns = append(c.Turns, Turn{N: c.Started, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting})
+	c.Sent = append(c.Sent, ids.Short(workflow.GetCurrentUpdateInfo(ctx).ID))
+	c.Sent = c.Sent[max(0, len(c.Sent)-sentWindow):]
+	c.spans[c.Started] = ctx.Value(TraceSpanKey)
 	return c.Started, nil
+}
+
+// sent is the turn that the update ctx handles already became, or 0.
+func (c *conversation) sent(ctx workflow.Context) int {
+	i := slices.Index(c.Sent, ids.Short(workflow.GetCurrentUpdateInfo(ctx).ID))
+	if i < 0 {
+		return 0
+	}
+	return c.Started - len(c.Sent) + 1 + i
 }
 
 // next is the index of the first waiting turn, or -1.
@@ -173,8 +213,8 @@ func (c *conversation) waiting() int {
 	return n
 }
 
-// run runs turn i through AgentStep. A failed turn keeps the session, so the next turn tries
-// it again.
+// run runs turn i through AgentStep. A failed turn keeps the session
+// (TestAFailedTurnLeavesTheConversationOpen).
 func (c *conversation) run(ctx workflow.Context, i int) error {
 	c.Turns[i].State = TurnWorking
 	t := c.Turns[i]
@@ -185,7 +225,7 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 	input := AgentStepInput{
 		Namespace:       c.Namespace,
 		Workflow:        c.Agent,
-		Step:            fmt.Sprintf("turn-%d", t.N),
+		Step:            conversationStep,
 		Agent:           c.Agent,
 		Message:         t.Text,
 		Data:            data,
@@ -196,7 +236,12 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 		ContextID:       c.ContextID,
 		Tenant:          c.Tenant,
 	}
-	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+	cctx := ctx
+	if span := c.spans[t.N]; span != nil {
+		cctx = workflow.WithValue(ctx, TraceSpanKey, span)
+	}
+	delete(c.spans, t.N)
+	cctx = workflow.WithChildOptions(cctx, workflow.ChildWorkflowOptions{
 		WorkflowID:          c.turnID(t.N),
 		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WaitForCancellation: true,
@@ -231,7 +276,8 @@ func failureText(err error) string {
 	return err.Error()
 }
 
-// after returns the turns numbered after n, up to maxValueBytes of them, and at least one.
+// after returns the turns numbered after n, up to maxValueBytes of them
+// (TestALargeConversationCarriesAndReturnsWhatFits).
 func (c *conversation) after(n int) ([]Turn, error) {
 	out := []Turn{}
 	size := 0
@@ -249,8 +295,7 @@ func (c *conversation) after(n int) ([]Turn, error) {
 }
 
 // carry is the next run's input: the waiting turns and the last finished ones, as many as
-// fit in maxValueBytes. Turns run in order, so the finished ones come first, and carry runs
-// between turns, so none is working.
+// fit in maxValueBytes (TestALargeConversationCarriesAndReturnsWhatFits).
 func (c *conversation) carry() ConversationInput {
 	next := c.ConversationInput
 	first := len(c.Turns) - c.waiting()
@@ -263,7 +308,8 @@ func (c *conversation) carry() ConversationInput {
 
 // SendConversationMessage sends m to the conversation in.ConversationKey names, and starts
 // it with in when it isn't running. It returns the message's turn number. A retry with the
-// same id sends nothing new while the conversation runs.
+// same id returns the same turn while the conversation remembers the id, as
+// docs/runtime.md describes.
 func SendConversationMessage(ctx context.Context, c client.Client, in ConversationInput, m Message, id string) (int, error) {
 	in.TurnsPerRun = cmp.Or(in.TurnsPerRun, DefaultTurnsPerRun)
 	start := c.NewWithStartWorkflowOperation(client.StartWorkflowOptions{

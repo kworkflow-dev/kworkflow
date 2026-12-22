@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -191,7 +193,7 @@ func TestAToolApprovalAsksTheSender(t *testing.T) {
 		t.Fatalf("asked %d times, want once", len(asked))
 	}
 	if a := asked[0]; a.Kind != engine.KindToolApproval || !slices.Equal(a.Policy.Users, []string{"alice"}) || len(a.Policy.Groups) != 0 ||
-		a.Workflow != "agent" || a.Step != "turn-1" || a.Initiator != "alice" {
+		a.Workflow != "agent" || a.Step != "turn" || a.Initiator != "alice" {
 		t.Errorf("task = %+v, want a tool approval for alice alone", a)
 	}
 	if answers := fake.Answers(); len(answers) != 1 {
@@ -204,7 +206,7 @@ func TestAToolApprovalAsksTheSender(t *testing.T) {
 
 func TestAFailedTurnLeavesTheConversationOpen(t *testing.T) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {
-		if i == 0 {
+		if i == 1 {
 			return []fakea2a.Stage{{State: failed}}
 		}
 		return []fakea2a.Stage{{State: completed, Text: "ok"}}
@@ -212,12 +214,16 @@ func TestAFailedTurnLeavesTheConversationOpen(t *testing.T) {
 	env := newEnv(t, fake)
 	say(env, time.Second, from("one"))
 	say(env, time.Minute, from("two"))
+	say(env, 2*time.Minute, from("three"))
 	turns := converse(t, env, engine.ConversationInput{})
-	if turns[0].State != engine.TurnFailed || !strings.HasPrefix(turns[0].Error, engine.ErrAgentFailed+": ") {
-		t.Errorf("first turn = %+v, want failed by the agent", turns[0])
+	if turns[1].State != engine.TurnFailed || !strings.HasPrefix(turns[1].Error, engine.ErrAgentFailed+": ") {
+		t.Errorf("second turn = %+v, want failed by the agent", turns[1])
 	}
-	if turns[1].State != engine.TurnDone {
-		t.Errorf("second turn = %+v, want done", turns[1])
+	if turns[2].State != engine.TurnDone || turns[2].NewSession {
+		t.Errorf("third turn = %+v, want done in the same session", turns[2])
+	}
+	if got, want := continued(fake), []any{"", "ctx-0", "ctx-0"}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
 	}
 }
 
@@ -248,16 +254,57 @@ func TestTheConversationRefusesWhatItCantTake(t *testing.T) {
 		engine.Message{From: "alice", Text: " \n "},
 		engine.Message{Text: "who?"},
 		from(strings.Repeat("x", engine.MaxMessageSize)),
+		engine.Message{From: "helper", System: engine.SystemAgent, Text: "hi"},
 	)
 	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
 	allTaken(t, flood[:engine.MaxWaiting])
 	if got := rejectionType(t, &outcome{rejected: flood[engine.MaxWaiting].rejected}); got != engine.ErrNoMoreMessages {
 		t.Errorf("message %d was refused with %s, want %s", engine.MaxWaiting+1, got, engine.ErrNoMoreMessages)
 	}
-	for i, want := range []string{engine.ErrInvalidResponse, engine.ErrIneligible, engine.ErrInvalidResponse} {
+	for i, want := range []string{engine.ErrInvalidResponse, engine.ErrIneligible, engine.ErrInvalidResponse, engine.ErrIneligible} {
 		if got := rejectionType(t, &outcome{rejected: bad[i].rejected}); got != want {
 			t.Errorf("bad message %d refused with %s, want %s", i, got, want)
 		}
+	}
+}
+
+func TestAFullConversationStillAnswersARetry(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working, Polls: 1}, fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	say(env, time.Second, from("first"))
+	full := make([]engine.Message, engine.MaxWaiting)
+	for i := range full {
+		full[i] = from(fmt.Sprint("m", i))
+	}
+	say(env, 2*time.Second, full...)
+	converse(t, env, engine.ConversationInput{TurnsPerRun: 1})
+	can, ok := errors.AsType[*workflow.ContinueAsNewError](env.GetWorkflowError())
+	if !ok {
+		t.Fatalf("error = %v, want continue-as-new", env.GetWorkflowError())
+	}
+	var next engine.ConversationInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next run starts turn 2, so one more message fills it again.
+	env = newEnv(t, fake)
+	outs := []*said{{}, {}, {}}
+	env.RegisterDelayedCallback(func() {
+		// say gave the last waiting message this update ID in the first run.
+		for i, id := range []string{"fills", "over", fmt.Sprint(2*time.Second, engine.MaxWaiting-1)} {
+			env.UpdateWorkflow(engine.MessageUpdate, id, turnCapture{outs[i]}, from("again"))
+		}
+	}, 500*time.Millisecond)
+	converse(t, env, next)
+	if outs[0].rejected != nil || outs[0].turn != engine.MaxWaiting+2 {
+		t.Fatalf("the message that fills the next run got turn %d, error %v", outs[0].turn, outs[0].rejected)
+	}
+	if got := rejectionType(t, &outcome{rejected: outs[1].rejected}); got != engine.ErrNoMoreMessages {
+		t.Errorf("a new message to the full conversation was refused with %s, want %s", got, engine.ErrNoMoreMessages)
+	}
+	if outs[2].rejected != nil || outs[2].turn != engine.MaxWaiting+1 {
+		t.Errorf("the retry of a waiting message got turn %d, error %v, want turn %d again", outs[2].turn, outs[2].rejected, engine.MaxWaiting+1)
 	}
 }
 
@@ -304,79 +351,269 @@ func TestAConversationContinuesAsNewWithItsSession(t *testing.T) {
 	}
 }
 
-// A conversation on the dev server, through the calls the inbox makes: a tool approval in the
-// first turn, a message that waits behind it, continue-as-new, an idle end, and a new
-// conversation under the same key. hack/record-histories.sh sets KW_E2E_RECORD_DIR to keep
-// the first run and the last one in testdata.
-func TestAConversationOnTheDevServer(t *testing.T) {
+func TestALargeConversationCarriesAndReturnsWhatFits(t *testing.T) {
+	const perRun = 8
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: strings.Repeat("x", 200<<10)}))
+	env := newEnv(t, fake)
+	ms := make([]engine.Message, perRun+1)
+	for i := range ms {
+		ms[i] = from(fmt.Sprint("m", i+1))
+	}
+	say(env, time.Second, ms...)
+	read := converse(t, env, engine.ConversationInput{TurnsPerRun: perRun})
+	can, ok := errors.AsType[*workflow.ContinueAsNewError](env.GetWorkflowError())
+	if !ok {
+		t.Fatalf("error = %v, want continue-as-new", env.GetWorkflowError())
+	}
+	var next engine.ConversationInput
+	if err := converter.GetDefaultDataConverter().FromPayloads(can.Input, &next); err != nil {
+		t.Fatal(err)
+	}
+	size := func(v any) int {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(b)
+	}
+	if got := size(read); len(read) == 0 || len(read) >= len(ms) || read[0].N != 1 || got > engine.MaxValueBytes {
+		t.Errorf("the query returned %d turns from turn %d in %d bytes, want the first ones that fit in %d", len(read), read[0].N, got, engine.MaxValueBytes)
+	}
+	carried := next.Turns
+	if got := size(next); len(carried) < 2 || len(carried) > perRun || got > engine.MaxValueBytes {
+		t.Fatalf("carried %d turns in %d bytes, want fewer than the %d finished and at most %d bytes", len(carried), got, perRun, engine.MaxValueBytes)
+	}
+	if last := carried[len(carried)-1]; last.N != perRun+1 || last.State != engine.TurnWaiting || carried[len(carried)-2].N != perRun {
+		t.Errorf("carried turns end with %+v, want the newest finished turn and the waiting one", last)
+	}
+}
+
+// conversationWorker runs the engine against a fake agent in a Temporal namespace of its own.
+func conversationWorker(t *testing.T, opts worker.Options, stages func(int) []fakea2a.Stage) (liveTemporal, *fakea2a.Server) {
+	t.Helper()
 	ns := "kworkflow-conv-" + strings.ToLower(rand.Text()[:8])
 	c := liveTemporal{t, testutil.Temporal(t, client.Options{Namespace: ns, DataConverter: engine.DataConverter()})}
 	if err := engine.RegisterSearchAttributes(t.Context(), c.OperatorService(), ns); err != nil {
 		t.Fatal(err)
 	}
-	fake := fakea2a.New(func(i int) []fakea2a.Stage {
-		if i == 0 {
-			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("call-1", "delete_file")}, {State: completed, Text: "deleted"}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: fmt.Sprint("reply ", i)}}
-	})
+	fake := fakea2a.New(stages)
 	t.Cleanup(fake.Close)
-	w := worker.New(c.Client, engine.TaskQueue, worker.Options{})
+	w := worker.New(c.Client, engine.TaskQueue, opts)
 	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer w.Stop()
+	t.Cleanup(w.Stop)
+	return c, fake
+}
+
+func replies(i int) []fakea2a.Stage {
+	return []fakea2a.Stage{{State: completed, Text: fmt.Sprint("reply ", i)}}
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(testutil.Scale(time.Minute)); !ok(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// conversationRun is the run ID and status of the conversation's latest run.
+func (c liveTemporal) conversationRun() (string, enumspb.WorkflowExecutionStatus) {
+	c.t.Helper()
+	d, err := c.DescribeWorkflow(c.t.Context(), chat.ID(), "")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return d.WorkflowExecution.RunID, d.Status
+}
+
+func (c liveTemporal) send(in engine.ConversationInput, m engine.Message, id string) int {
+	c.t.Helper()
+	n, err := engine.SendConversationMessage(c.t.Context(), c, in, m, id)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return n
+}
+
+// turnDone waits for turn n of the conversation that is open now to finish.
+func (c liveTemporal) turnDone(n int) {
+	c.t.Helper()
+	eventually(c.t, fmt.Sprint("turn ", n, " to finish"), func() bool {
+		turns, _, err := engine.ReadConversation(c.t.Context(), c, chat, n-1)
+		return err == nil && len(turns) > 0 && turns[0].State == engine.TurnDone
+	})
+}
+
+func TestARetriedMessageRunsOnceAcrossContinueAsNew(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, replies)
+	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Hour, TurnsPerRun: 1}
+	first := c.send(in, from("deploy x"), "m1")
+	run, _ := c.conversationRun()
+	eventually(t, "the conversation to continue as new", func() bool { next, _ := c.conversationRun(); return next != run })
+	if again := c.send(in, from("deploy x"), "m1"); again != first {
+		t.Errorf("the retry of m1 after continue-as-new is turn %d, want turn %d again", again, first)
+	}
+	// Turns run in order, so a second turn for m1 would have run before this one.
+	c.turnDone(c.send(in, from("and y"), "m2"))
+	if got := messages(fake); len(got) != 2 || !strings.HasPrefix(got[1], "and y") {
+		t.Errorf("the agent got %d messages, want m1 and m2 once each: %q", len(got), got)
+	}
+}
+
+func TestARetriedWaitingMessageKeepsItsTurnAcrossContinueAsNew(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("call-1", "delete_file")}, {State: completed, Text: "deleted"}}
+		}
+		return replies(i)
+	})
+	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Hour, TurnsPerRun: 1}
+	for i, id := range []string{"m1", "m2", "m3"} {
+		if n := c.send(in, from("msg "+id), id); n != i+1 {
+			t.Fatalf("%s is turn %d", id, n)
+		}
+	}
+	run, _ := c.conversationRun()
+	var tasks []engine.OpenTask
+	eventually(t, "turn 2 to ask for its approval in the next run", func() bool {
+		_, tasks, _ = engine.ReadConversation(t.Context(), c, chat, 0)
+		next, _ := c.conversationRun()
+		return len(tasks) > 0 && next != run
+	})
+	if working, waiting := c.send(in, from("msg m2"), "m2"), c.send(in, from("msg m3"), "m3"); working != 2 || waiting != 3 {
+		t.Errorf("the retries of the working m2 and the waiting m3 are turns %d and %d, want 2 and 3", working, waiting)
+	}
+	if err := <-c.respond(tasks[0].ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.turnDone(c.send(in, from("msg m4"), "m4"))
+	if got := messages(fake); len(got) != 4 {
+		t.Errorf("the agent got %d messages, want m1 to m4 once each: %q", len(got), got)
+	}
+}
+
+// The conversation that took m1 is over, so nothing remembers m1.
+func TestARetryAfterTheConversationEndedRunsAgain(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, replies)
+	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Second}
+	c.send(in, from("deploy x"), "m1")
+	ended := func() bool {
+		_, status := c.conversationRun()
+		return status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	}
+	eventually(t, "the conversation to end idle", ended)
+	c.send(in, from("hello again"), "m2")
+	c.send(in, from("deploy x"), "m1")
+	eventually(t, "the agent to get m1 a second time", func() bool { return len(fake.Opens()) == 3 })
+}
+
+// closingHold holds a conversation's closing workflow task open after the workflow function
+// returns, so a send arrives while the run closes.
+type closingHold struct {
+	interceptor.WorkerInterceptorBase
+	closing chan struct{}
+}
+
+func (h *closingHold) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
+	in := &closingInbound{hold: h}
+	in.Next = next
+	return in
+}
+
+type closingInbound struct {
+	interceptor.WorkflowInboundInterceptorBase
+	hold *closingHold
+}
+
+func (i *closingInbound) ExecuteWorkflow(ctx workflow.Context, in *interceptor.ExecuteWorkflowInput) (any, error) {
+	res, err := i.Next.ExecuteWorkflow(ctx, in)
+	if workflow.GetInfo(ctx).WorkflowType.Name == engine.ConversationWorkflowName && !workflow.IsReplaying(ctx) {
+		select {
+		case i.hold.closing <- struct{}{}:
+			time.Sleep(time.Second)
+		default:
+		}
+	}
+	return res, err
+}
+
+func TestAMessageSentWhileARunClosesGoesToTheNextOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   engine.ConversationInput
+		turn int
+	}{
+		"idle end":        {engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Second}, 1},
+		"continue-as-new": {engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Hour, TurnsPerRun: 1}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hold := &closingHold{closing: make(chan struct{})}
+			c, fake := conversationWorker(t, worker.Options{Interceptors: []interceptor.WorkerInterceptor{hold}, DeadlockDetectionTimeout: 10 * time.Second}, replies)
+			c.send(tc.in, from("first"), "m1")
+			select {
+			case <-hold.closing:
+			case <-time.After(testutil.Scale(time.Minute)):
+				t.Fatal("the run never closed")
+			}
+			if n := c.send(tc.in, from("during the close"), "m2"); n != tc.turn {
+				t.Errorf("the message sent during the close is turn %d, want %d", n, tc.turn)
+			}
+			c.turnDone(tc.turn)
+			if got := messages(fake); len(got) != 2 {
+				t.Errorf("the agent got %d messages, want both once: %q", len(got), got)
+			}
+		})
+	}
+}
+
+// A conversation on the dev server, through the calls the inbox makes: a tool approval in the
+// first turn, two messages that wait behind it, continue-as-new with one still waiting, an
+// idle end, and a new conversation under the same key. hack/record-histories.sh sets KW_E2E_RECORD_DIR to keep
+// the first run and the last one in testdata.
+func TestAConversationOnTheDevServer(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("call-1", "delete_file")}, {State: completed, Text: "deleted"}}
+		}
+		return replies(i)
+	})
 
 	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: 3 * time.Second, TurnsPerRun: 2}
 	id := chat.ID()
-	send := func(m engine.Message, key string) int {
+	send := func(m engine.Message, key string) int { t.Helper(); return c.send(in, m, key) }
+	read := func(until func([]engine.Turn, []engine.OpenTask) bool) (turns []engine.Turn, tasks []engine.OpenTask) {
 		t.Helper()
-		n, err := engine.SendConversationMessage(t.Context(), c, in, m, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	read := func(until func([]engine.Turn, []engine.OpenTask) bool) ([]engine.Turn, []engine.OpenTask) {
-		t.Helper()
-		for range 300 {
-			turns, tasks, err := engine.ReadConversation(t.Context(), c, chat, 0)
-			if err != nil {
+		eventually(t, "the conversation to get there", func() bool {
+			var err error
+			if turns, tasks, err = engine.ReadConversation(t.Context(), c, chat, 0); err != nil {
 				t.Fatal(err)
 			}
-			if until(turns, tasks) {
-				return turns, tasks
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Fatal("the conversation never got there")
-		return nil, nil
+			return until(turns, tasks)
+		})
+		return turns, tasks
 	}
 
 	if n := send(from("clean up"), "m1"); n != 1 {
 		t.Fatalf("first message is turn %d", n)
 	}
-	first, err := c.DescribeWorkflow(t.Context(), id, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	first, _ := c.conversationRun()
 	_, tasks := read(func(_ []engine.Turn, tasks []engine.OpenTask) bool { return len(tasks) > 0 })
-	if task := tasks[0]; task.Kind != engine.KindToolApproval || task.Step != "turn-1" || !slices.Equal(task.Assignees, []string{"user:alice"}) {
-		t.Errorf("open task = %+v, want alice's tool approval in turn 1", task)
+	if task := tasks[0]; task.Kind != engine.KindToolApproval || task.Step != "turn" || !slices.Equal(task.Assignees, []string{"user:alice"}) {
+		t.Errorf("open task = %+v, want alice's tool approval", task)
 	}
 	queued := engine.Message{From: "bob", Via: "slack-bridge", Text: "then tidy up"}
 	if n, again := send(queued, "m2"), send(queued, "m2"); n != 2 || again != 2 {
 		t.Errorf("a message during the turn is turn %d, and its retry %d, want 2 and 2", n, again)
 	}
+	// m3 waits before turn 1 ends, so it never races the idle timeout.
+	if n := send(from("and now"), "m3"); n != 3 {
+		t.Errorf("the third message is turn %d, want 3", n)
+	}
 	if err := <-c.respond(tasks[0].ID, time.Now()); err != nil {
 		t.Fatal(err)
-	}
-	read(func(turns []engine.Turn, _ []engine.OpenTask) bool {
-		return len(turns) == 2 && turns[1].State == engine.TurnDone
-	})
-	if n := send(from("and now"), "m3"); n != 3 {
-		t.Errorf("the message after continue-as-new is turn %d, want 3", n)
 	}
 	turns, _ := read(func(turns []engine.Turn, _ []engine.OpenTask) bool {
 		return len(turns) == 3 && turns[2].State == engine.TurnDone
@@ -391,22 +628,18 @@ func TestAConversationOnTheDevServer(t *testing.T) {
 		t.Errorf("sessions = %v, want %v", got, want)
 	}
 
-	var last *client.WorkflowExecutionDescription
-	for range 100 {
-		if last, err = c.DescribeWorkflow(t.Context(), id, ""); err != nil {
-			t.Fatal(err)
-		}
-		if last.Status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if last.Status != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED || last.WorkflowExecution.RunID == first.WorkflowExecution.RunID {
-		t.Fatalf("the conversation is %v in run %s, want it completed after continuing as new", last.Status, last.WorkflowExecution.RunID)
+	var last string
+	eventually(t, "the conversation to end idle", func() bool {
+		var status enumspb.WorkflowExecutionStatus
+		last, status = c.conversationRun()
+		return status == enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	})
+	if last == first {
+		t.Fatalf("the conversation ended in run %s, want it to have continued as new first", last)
 	}
 	r := worker.NewWorkflowReplayer()
 	engine.Register(r, &engine.Activities{}, nil)
-	for name, run := range map[string]string{"conversation_v1": first.WorkflowExecution.RunID, "conversation_idle_v1": last.WorkflowExecution.RunID} {
+	for name, run := range map[string]string{"conversation_v1": first, "conversation_idle_v1": last} {
 		h := c.runHistory(id, run)
 		t.Logf("%s: %d events", name, len(h.Events))
 		if err := r.ReplayWorkflowHistoryWithOptions(nil, h, worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {

@@ -243,6 +243,7 @@ a real Kubernetes API server.
 | A 50-item fan-out holds at most its concurrency in kagent sessions | `TestFanOutRespectsLimits` |
 | A 1 MB agent reply stays out of history | `TestLargePayloadsStayOutOfHistory` |
 | One run trace from webhook to the agent step's activities, and a linked trace per agent message | `TestTraceFromWebhookToKagent` |
+| A conversation turn runs in the trace of the message that asked for it | `TestTraceFromAConversationMessageToKagent` |
 | A Kafka message starts one run and its offset commits after the durable start | `TestKafkaMessageStartsARun` |
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |
 | A machine sends events as its own identity, limited by RBAC | `TestCallersAskTheAPIServer` |

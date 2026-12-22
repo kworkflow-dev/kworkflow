@@ -51,6 +51,9 @@ type Message struct {
 	// Via is the caller that sent the message on From's behalf, or "" when From sent it.
 	Via  string `json:"via,omitempty"`
 	Text string `json:"text"`
+	// System is the system From is a name in, as RunInput.InitiatorSystem names them. Empty
+	// means SystemInbox. A conversation refuses any other.
+	System string `json:"system,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.

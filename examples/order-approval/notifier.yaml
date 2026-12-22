@@ -1,4 +1,4 @@
-# The agent that the finance policy's remind starts every 24h while an approval is open.
+# The agent that the finance policy's remind starts every 6h while an approval is open.
 # It has no tool that needs approval, because nothing answers a notifier that pauses.
 # Bind a messaging tool, such as a Slack or email MCP server, so it can reach finance.
 # Only the policy's users and groups can decide the approval, whoever the agent contacts.
@@ -29,7 +29,7 @@ spec:
       systemPrompt: >-
         You remind people that an approval is waiting. Read the task from the data part:
         its title, age, reminder number, assignees and inbox link. Write a short message
-        that names the order in the title and gives the inbox link. From the third
-        reminder on, say that the task is overdue.
+        that names the order in the title, says how long the task has waited from its age,
+        and gives the inbox link.
   harnessRef:
     name: notifier

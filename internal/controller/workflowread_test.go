@@ -35,6 +35,7 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 type workflowGetFaults struct {
 	left    atomic.Int32
 	until   atomic.Int64
+	failed  atomic.Int32
 	respond func(*http.Request) (*http.Response, error)
 }
 
@@ -44,6 +45,7 @@ func (f *workflowGetFaults) config(cfg *rest.Config) *rest.Config {
 		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/namespaces/ns/workflows/wf") &&
 				(f.left.Add(-1) >= 0 || time.Now().UnixNano() < f.until.Load()) {
+				f.failed.Add(1)
 				return f.respond(req)
 			}
 			return next.RoundTrip(req)
@@ -161,6 +163,9 @@ func TestAWorkflowEditLandsAfterTheReadsRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the edit to reach the schedule", func() bool { return digest() != before })
+	if faults.failed.Load() == 0 {
+		t.Error("no Workflow GET failed, so the test checked nothing")
+	}
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {

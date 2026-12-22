@@ -490,6 +490,7 @@ spec:
                         required:
                         - to
                         type: object
+                      maxItems: 50
                       minItems: 1
                       type: array
                       x-kubernetes-validations:
@@ -752,6 +753,7 @@ spec:
                 description: |-
                   Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
                   runs one stage at a time, then follows the stage's next.
+                maxProperties: 200
                 minProperties: 1
                 type: object
               start:

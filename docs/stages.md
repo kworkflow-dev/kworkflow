@@ -304,10 +304,16 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
 - **History events.** Temporal warns at 10,240 events in a run's history. The compiler
   rejects a graph whose stages could add more than 8,000. It counts 40 events for each
-  step of a stage on each visit, up to the stage's `maxVisits`. Measured on a dev server,
+  step of a stage on each visit, up to the stage's `maxVisits`, and at least one step for
+  each branch of a `parallel`. Measured on a dev server,
   a stage visit costs 1 event more than the same step in a run of `steps`
   ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
   1,840: 46 step visits at the stages' `maxVisits`.
+- **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
+  transitions in `next`. Each stage adds at least 40 events, so 200 stages at `maxVisits: 1`
+  are the whole 8,000. The API server refuses more. The compiler checks these caps and the
+  history budget before it walks the graph, so refusing a large graph takes time linear in
+  its size.
 - **forEach stages.** The compiler counts each step of a `forEach` stage 200 times per
   visit, once for each item it may run. One visit of a one-step `forEach` stage is the
   whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with

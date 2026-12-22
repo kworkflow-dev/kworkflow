@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -280,4 +281,51 @@ func TestACallThatNamesNoAgentIsRefused(t *testing.T) {
 	t.Cleanup(web.Close)
 	_, msg := call(t, connect(t, web.URL, "anonymous-token"), "compileWorkflow", map[string]any{"yaml": watch})
 	require.Contains(t, msg, "no authenticated agent")
+}
+
+// A file in the repository gets a digest only when it compiles and the Workflow's CRD schema
+// accepts it, as a proposed one must. The compiler accepts these empty parallel branches,
+// and the schema refuses them.
+func TestGitOpsModeReadsOnlyWhatTheSchemaAccepts(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	gh := httptest.NewServer(repo)
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+
+	api := gh.URL + "/"
+	client, err := github.NewClient(github.WithURLs(&api, nil), github.WithAuthToken("token"))
+	require.NoError(t, err)
+	_, _, err = client.Repositories.CreateFile(t.Context(), "example", "gitops", "workflows/empty-branches.yaml", &github.RepositoryContentFileOptions{
+		Message: new("Add empty-branches"), Branch: new("main"), Content: []byte(`
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: empty-branches
+  labels: {kworkflow.dev/authored-by: assistant}
+spec:
+  start: fan
+  stages:
+    fan:
+      parallel:
+        branches: [{steps: []}, {steps: []}]
+      next: [{to: end}]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: empty-branches
+  labels: {kworkflow.dev/authored-by: assistant}
+spec:
+  workflowRef: {name: empty-branches}
+  sources: [{schedule: {cron: "*/10 * * * *"}}]
+`)})
+	require.NoError(t, err)
+
+	mine := list(t, connect(t, web.URL, "assistant-token"))
+	require.Equal(t, []authoring.Receipt{{Name: "empty-branches", State: authoring.StateMerged}}, mine.Items, "a merged file the API server refuses has no digest")
 }

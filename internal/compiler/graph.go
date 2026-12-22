@@ -17,9 +17,12 @@ import (
 // every stage. eventsPerVisit is the most one forEach item of the release review's three
 // steps costs, and ir.MaxItems is set from it. Counting it per step overcounts.
 // maxGraphEvents is ir.MaxItems such items, under Temporal's 10,240-event warning. Upgrade to continue-as-new when a graph needs more visits.
+// maxStages is the most stages the budget admits, at one visit of one step each.
 const (
 	eventsPerVisit = 40
 	maxGraphEvents = 8000
+	maxStages      = maxGraphEvents / eventsPerVisit
+	maxNext        = 50
 )
 
 // stageName is the CRD's pattern for a step name, which a stage's key must match too.
@@ -63,7 +66,6 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 	}
 
 	var stages []ir.Stage
-	events := 0
 	for _, name := range names {
 		st := spec.Stages[name]
 		before := reach(reverse[name], reverse)
@@ -90,17 +92,45 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		case !ending[name]:
 			errs = append(errs, fmt.Errorf("stage %q: no path from it reaches %s", name, ir.End))
 		}
-		perVisit := len(slices.Collect(ir.Leaves([]ir.Step{stage.Step})))
-		if stage.ForEach != nil {
+		stages = append(stages, stage)
+	}
+	return stages, all, errors.Join(errs...)
+}
+
+// budget refuses stages that could outgrow a run's history, or that have more stages,
+// transitions or visits than the CRD allows. It reads only the spec, so its cost is linear
+// in the spec's size, and Compile calls it before the graph checks, whose cost grows faster
+// (TestBudgetRefusesBeforeTheGraphChecks).
+func budget(stages map[string]v1alpha1.Stage) error {
+	if n := len(stages); n > maxStages {
+		return fmt.Errorf("the workflow has %d stages, and at most %d fit in a run's history; each stage adds at least %d events, and a run holds at most %d", n, maxStages, eventsPerVisit, maxGraphEvents)
+	}
+	var errs []error
+	events := 0
+	for _, name := range slices.Sorted(maps.Keys(stages)) {
+		st := stages[name]
+		if len(st.Next) > maxNext {
+			errs = append(errs, fmt.Errorf("stage %q: next has %d transitions, and a stage may have at most %d", name, len(st.Next), maxNext))
+		}
+		step := st.Step(name)
+		perVisit := len(step.Leaves())
+		if st.Parallel != nil {
+			// The CRD gives each branch a step, so an empty branch counts as one.
+			perVisit = max(perVisit, len(st.Parallel.Branches))
+		}
+		if st.ForEach != nil {
 			perVisit *= ir.MaxItems
 		}
-		events += stage.MaxVisits * eventsPerVisit * perVisit
-		stages = append(stages, stage)
+		if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
+			errs = append(errs, fmt.Errorf("stage %q: maxVisits is %d, must be from 1 to %d", name, st.MaxVisits, ir.MaxMaxVisits))
+			continue
+		}
+		events += cmp.Or(st.MaxVisits, ir.DefaultMaxVisits) * eventsPerVisit * perVisit
 	}
 	if events > maxGraphEvents {
 		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit and %d items per forEach visit, and a run holds at most %d; lower maxVisits", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
 	}
-	return stages, all, errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
 // stage lowers one stage that runs after the stages in before. inner holds the names of the
@@ -127,9 +157,6 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 		}
 	}
 	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}
-	if st.MaxVisits < 0 || st.MaxVisits > ir.MaxMaxVisits {
-		errs = append(errs, fmt.Errorf("maxVisits is %d, must be from 1 to %d", st.MaxVisits, ir.MaxMaxVisits))
-	}
 	for _, s := range inner[name] {
 		seen[s] = true
 	}

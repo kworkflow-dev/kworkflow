@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,6 +240,13 @@ func TestCompileGraphErrors(t *testing.T) {
 			r.MaxVisits = 51
 			w.Spec.Stages["review"] = r
 		}, `stage "review": maxVisits is 51, must be from 1 to 50`},
+		{"next over the CRD's maximum", func(w *v1alpha1.Workflow) {
+			c := w.Spec.Stages["ci"]
+			for range maxNext - 1 {
+				c.Next = slices.Insert(c.Next, 0, v1alpha1.Transition{When: "true", To: "review"})
+			}
+			w.Spec.Stages["ci"] = c
+		}, `stage "ci": next has 51 transitions, and a stage may have at most 50`},
 		{"steps and stages", func(w *v1alpha1.Workflow) { w.Spec.Steps = valid().Spec.Steps }, "set exactly one of steps or stages"},
 		{"start without stages", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages, w.Spec.Output = nil, nil
@@ -285,6 +295,83 @@ func TestHistoryBudgetCountsEveryStepOfAStage(t *testing.T) {
 	wf.Spec.Stages["review"] = r
 	if _, err := Compile(wf, 0); err == nil || !strings.Contains(err.Error(), "about 9600 events") {
 		t.Errorf("a parallel of two counts twice: %v", err)
+	}
+}
+
+// shape builds a workflow of n agent stages in a chain. Each stage's parallel has branches
+// branches of steps steps, or no parallel when branches is 0, and next transitions with
+// when set to when, all to the next stage, before the last.
+func shape(n, branches, steps, next int, when string) *v1alpha1.Workflow {
+	agent := &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "Go on."}
+	wf := &v1alpha1.Workflow{}
+	wf.Spec.Start, wf.Spec.Stages = "s1", map[string]v1alpha1.Stage{}
+	for i := 1; i <= n; i++ {
+		to := fmt.Sprintf("s%d", i+1)
+		if i == n {
+			to = ir.End
+		}
+		st := v1alpha1.Stage{MaxVisits: 1}
+		for range next - 1 {
+			st.Next = append(st.Next, v1alpha1.Transition{When: when, To: to})
+		}
+		st.Next = append(st.Next, v1alpha1.Transition{To: to})
+		if branches == 0 {
+			st.Agent = agent
+		} else {
+			st.Parallel = &v1alpha1.ParallelStep{}
+			for b := range branches {
+				var br v1alpha1.Branch
+				for s := range steps {
+					br.Steps = append(br.Steps, v1alpha1.LeafStep{Name: fmt.Sprintf("s%db%ds%d", i, b, s), Agent: agent})
+				}
+				st.Parallel.Branches = append(st.Parallel.Branches, br)
+			}
+		}
+		wf.Spec.Stages[fmt.Sprintf("s%d", i)] = st
+	}
+	return wf
+}
+
+// TestBudgetRefusesBeforeTheGraphChecks checks that the largest graphs the budget and caps
+// admit compile, and that larger ones are refused before the graph checks, whose cost grows
+// faster than the spec (#109).
+func TestBudgetRefusesBeforeTheGraphChecks(t *testing.T) {
+	for _, wf := range []*v1alpha1.Workflow{shape(maxStages, 0, 0, maxNext, "true"), shape(4, 50, 1, 1, "")} {
+		if _, err := Compile(wf, 0); err != nil {
+			t.Errorf("%d events, at the limit: %v", maxGraphEvents, err)
+		}
+	}
+	huge := shape(5, 0, 0, 1, "")
+	for name, s := range huge.Spec.Stages {
+		s.MaxVisits = math.MaxInt
+		huge.Spec.Stages[name] = s
+	}
+	if _, err := Compile(huge, 0); err == nil || !strings.Contains(err.Error(), `stage "s5": maxVisits is 9223372036854775807`) {
+		t.Errorf("got %v, want maxVisits out of range", err)
+	}
+	tests := []struct {
+		name string
+		wf   *v1alpha1.Workflow
+		want string
+	}{
+		{"a long chain", shape(5000, 0, 0, 1, ""), "the workflow has 5000 stages, and at most 200 fit in a run's history"},
+		{"wide parallels", shape(200, 50, 1, 1, ""), "the stages may add about 400000 events"},
+		{"wider parallels", shape(200, 50, 10, 1, ""), "the stages may add about 4000000 events"},
+		{"many empty branches", shape(200, 1000, 0, 1, ""), "the stages may add about 8000000 events"},
+		{"many transitions with when", shape(200, 0, 0, 1000, "true"), `stage "s1": next has 1000 transitions`},
+		{"many transitions", shape(200, 0, 0, 20000, ""), `stage "s1": next has 20000 transitions`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err error
+			allocs := testing.AllocsPerRun(1, func() { _, err = Compile(tt.wf, 0) })
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+			if allocs > 5000 {
+				t.Errorf("refusing it took %.0f allocations, want the refusal before the graph checks", allocs)
+			}
+		})
 	}
 }
 

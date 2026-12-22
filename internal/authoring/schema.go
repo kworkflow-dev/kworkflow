@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
+	"k8s.io/apiserver/pkg/storage/names"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/deploy/crds"
@@ -54,6 +55,14 @@ func Admit(u *unstructured.Unstructured) error {
 	s, err := schemaFor(u)
 	if err != nil {
 		return err
+	}
+	// The API server sets these when it creates an object, whatever the request holds, as
+	// TestCompileAgreesWithTheAPIServer checks.
+	u = u.DeepCopy()
+	u.SetManagedFields(nil)
+	u.SetGeneration(1)
+	if u.GetName() == "" && u.GetGenerateName() != "" {
+		u.SetName(names.SimpleNameGenerator.GenerateName(u.GetGenerateName()))
 	}
 	errs := apimachineryvalidation.ValidateObjectMetaAccessor(u, true, apimachineryvalidation.NameIsDNSSubdomain, field.NewPath("metadata"))
 	return refusal(append(errs, s.validateMap(u.Object)...))

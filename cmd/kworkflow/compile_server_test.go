@@ -34,7 +34,8 @@ spec:
 
 // TestCompileAgreesWithTheAPIServer creates each object in a dry run on a real API server
 // with strict field validation, as kubectl applies it. compile must refuse exactly what the
-// server refuses, and print the digest the compiler gives the object the server stores.
+// server refuses, and print the digest the compiler gives the object the server stores, or
+// none when the server picks the name.
 func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
@@ -52,6 +53,7 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 
 	wf := strings.Replace(strings.Replace(compileWorkflow, "%s", "Say hello", 1), "  namespace: team-a\n", "", 1)
 	step := "    - name: greet\n"
+	meta := func(fields string) string { return strings.Replace(wf, "metadata:\n", "metadata:\n"+fields, 1) }
 	for _, tc := range []struct{ name, yaml string }{
 		{"workflow", wf},
 		{"trigger", serverTrigger},
@@ -65,6 +67,17 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		{"zero deliveries", compileSource},
 		{"unknown field", strings.Replace(wf, step, step+"      mesage: typo\n", 1)},
 		{"invalid name", strings.Replace(wf, "name: hello", "name: Hello_X", 1)},
+		{"managed fields without an operation", meta("  managedFields: [{manager: x}]\n")},
+		{"generate name", strings.Replace(wf, "name: hello", "generateName: hello-", 1)},
+		{"invalid generate name", strings.Replace(wf, "name: hello", "generateName: Hello_", 1)},
+		{"uid", meta("  uid: 0b5ad0f4-1b4f-4a5c-9a8e-1d2b3c4d5e6f\n")},
+		{"resource version", meta("  resourceVersion: \"5\"\n")},
+		{"creation timestamp", meta("  creationTimestamp: \"2020-01-01T00:00:00Z\"\n")},
+		{"deletion timestamp", meta("  deletionTimestamp: \"2020-01-01T00:00:00Z\"\n")},
+		{"negative deletion grace", meta("  deletionGracePeriodSeconds: -1\n")},
+		{"negative generation", meta("  generation: -1\n")},
+		{"self link", meta("  selfLink: /x\n")},
+		{"invalid finalizer", meta("  finalizers: [\"a b\"]\n")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, compileErr := runCompile(t, tc.yaml, "-f", "-")
@@ -74,11 +87,18 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			u.SetNamespace("default")
+			generated := u.GetName() == ""
 			serverErr := c.Create(t.Context(), u, client.DryRunAll, client.FieldValidation("Strict"))
 			if (compileErr == nil) != (serverErr == nil) {
 				t.Fatalf("compile printed %q, the API server returned %v", out, serverErr)
 			}
 			if serverErr != nil || u.GetKind() != "Workflow" {
+				return
+			}
+			if generated {
+				if strings.Contains(out, "digest=") {
+					t.Errorf("compile printed %q, a digest for a name the API server picks at random", out)
+				}
 				return
 			}
 			var stored v1alpha1.Workflow

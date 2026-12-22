@@ -153,6 +153,12 @@ metadata:
 			wantErr: true,
 		},
 		{
+			name:  "generate name",
+			args:  []string{"-f", "-"},
+			stdin: strings.Replace(hello, "name: hello", "generateName: hello-", 1),
+			want:  []string{`ok workflow/team-a/hello-$`},
+		},
+		{
 			name:    "invalid name",
 			args:    []string{"-f", "-"},
 			stdin:   strings.Replace(hello, "name: hello", "name: Hello_X", 1),

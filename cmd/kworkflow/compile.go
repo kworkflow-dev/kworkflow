@@ -129,7 +129,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 }
 
 func objectID(u *unstructured.Unstructured) string {
-	return strings.ToLower(u.GetKind()) + "/" + path.Join(u.GetNamespace(), u.GetName())
+	return strings.ToLower(u.GetKind()) + "/" + path.Join(u.GetNamespace(), cmp.Or(u.GetName(), u.GetGenerateName()))
 }
 
 func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string, error) {
@@ -142,6 +142,7 @@ func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string
 		return "", err
 	}
 	// The controller compiles the object as stored, with its namespace and defaults.
+	// TestCompileAgreesWithTheAPIServer compares the digests.
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		return "", err
 	}
@@ -154,7 +155,11 @@ func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string
 		if err != nil {
 			return "", err
 		}
-		digest = " digest=" + def.Digest
+		// The digest covers the name, which the API server picks for a generateName, as
+		// TestCompileAgreesWithTheAPIServer shows.
+		if u.GetName() != "" {
+			digest = " digest=" + def.Digest
+		}
 	case *v1alpha1.WorkflowTrigger:
 		if _, err := compiler.CompileTrigger(o); err != nil {
 			return "", err

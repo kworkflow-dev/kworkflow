@@ -130,6 +130,8 @@ func topicExists(ctx context.Context, client *kgo.Client, topic string) error {
 	return nil
 }
 
+func (c *kafkaConsumer) wait() { <-c.done }
+
 func (c *kafkaConsumer) closed() bool {
 	select {
 	case <-c.done:

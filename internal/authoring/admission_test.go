@@ -3,6 +3,7 @@ package authoring_test
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 )
 
 const offList = "humanPolicies may name only these users: alice; and these groups: oidc:platform"
@@ -98,6 +100,20 @@ func TestAdmissionOfAuthoredObjects(t *testing.T) {
 			require.ErrorContains(t, kube.Patch(ctx, obj, patch), "may not change which agent authored an object")
 		}
 	})
+}
+
+func TestTheAuthoringServiceAccountCannotGetPastApproval(t *testing.T) {
+	_, kube := cluster(t)
+	ctx := t.Context()
+	wf, trig := authored(t, "stays-gated", nil)
+	wf.Annotations = map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"}
+	require.NoError(t, kube.Create(ctx, wf))
+	require.NoError(t, kube.Create(ctx, trig))
+
+	live := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+v1alpha1.ApprovedWorkflowAnnotation+`":"`+compiler.WorkflowVersion(wf)+`"}},"spec":{"suspend":false}}`))
+	assert.ErrorContains(t, kube.Patch(ctx, trig.DeepCopy(), live), "suspend true", "setting a suspended trigger live")
+	unmark := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+v1alpha1.ApprovalGatedAnnotation+`":null}}}`))
+	assert.ErrorContains(t, kube.Patch(ctx, wf.DeepCopy(), unmark), v1alpha1.ApprovalGatedAnnotation, "removing the mark")
 }
 
 func TestAdmissionWithNoAssignees(t *testing.T) {

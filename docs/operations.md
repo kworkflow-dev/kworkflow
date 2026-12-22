@@ -1318,12 +1318,14 @@ no start of its run landed in a day, so the event never ran.
 `KworkflowDispatchDropped` fires when an event's dispatch drops a start or a delivery
 after a day of failed retries. The sender got a 202, so it doesn't send the event again.
 Each of these two fires for about an hour after its counter goes up, including a worker's
-first count and the first count after it restarts. A scrape outage alone doesn't fire them,
-and a count that went up during an outage shorter than a day fires when the scrapes come
-back. The alerts miss two cases:
+first count and the first count after it restarts. A scrape outage shorter than a day
+doesn't fire them alone, and a count that went up during it fires when the scrapes come
+back. After an outage of a day or more, a series above zero fires them for an hour with no
+new count, because they can't tell it from a new pod's first count. The alerts miss two
+cases:
 
-- A worker restarts in place and counts up to its old count before Prometheus scrapes it
-  again, so Prometheus never sees the reset.
+- A worker restarts in place and counts back to exactly its old count before Prometheus
+  scrapes it again, so Prometheus never sees the reset.
 - After a scrape outage of an hour or more, a worker that restarted during it reads no more
   than before.
 
@@ -1337,7 +1339,7 @@ first count after a restart.
 cases, the misses included, and CI runs it with `promtool test rules`. It also tests both
 counters' dashboard panels, and `TestPanelsMatchTheirPromtoolCases` checks that the panels
 query those expressions. The lane panel shows `increase()` per hour, so it misses a lane
-series' first count, which the alert catches.
+series' first count. For an `abandoned` series, the alert catches that count.
 
 ### Many triggers on one source
 

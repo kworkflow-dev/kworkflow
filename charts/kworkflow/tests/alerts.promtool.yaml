@@ -468,6 +468,29 @@ tests:
         values: '1x1600'
     alert_rule_test:
       - {eval_time: 1505m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
+  # After a scrape outage of 26 hours with no new count, both alerts fire for an hour, because
+  # they can't tell an old count from a new pod's first.
+  - interval: 1m
+    input_series:
+      - series: 'kw_dispatch_dropped_total{kind="start",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-a"}'
+        values: '1x100 _x1560 1x200'
+      - series: 'kw_lane_events_total{namespace="team-a",group="deploy",outcome="abandoned",job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-a"}'
+        values: '1x100 _x1560 1x200'
+      - series: 'up{job="kworkflow",instance="10.0.0.1:9090",pod="kworkflow-a"}'
+        values: '1x100 _x1560 1x200'
+    alert_rule_test:
+      - eval_time: 1666m
+        alertname: KworkflowDispatchDropped
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: start}
+            exp_annotations: {summary: "An accepted event lost a start", description: "The event's dispatch tried the start for a day and it never succeeded, so a run never started or a waiting run never got the event. The sender got a 202 and won't send it again. Find the event ID and namespace in the worker's ERROR line \"event dropped\". A dropped start's run can still exist when the start landed and every reply was lost, so check for the run before you send the event again."}
+      - eval_time: 1666m
+        alertname: KworkflowLaneEventAbandoned
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: team-a, group: deploy}
+            exp_annotations: {summary: "A lane in team-a/deploy dropped an event whose run never started", description: "The lane tried to start the event's run for a day and no start landed, so the event never ran. Find the run ID in the worker's ERROR line \"run abandoned\" under WorkflowID=lane/... ."}
+      - {eval_time: 1730m, alertname: KworkflowDispatchDropped, exp_alerts: []}
+      - {eval_time: 1730m, alertname: KworkflowLaneEventAbandoned, exp_alerts: []}
   # A new pod takes an old pod's IP:port, so up has two series for one job and instance in the
   # hour. The old pod's count doesn't fire at the swap. The new pod's first count fires, and so
   # does a count on another worker.

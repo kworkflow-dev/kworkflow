@@ -1015,6 +1015,12 @@ go to the same stage with `||` until each stage has 50 or fewer. `next` takes th
 so joining transitions that aren't adjacent can change which stage a run goes to. The stage cap breaks nothing that
 compiled before, because 201 stages already went over the history budget.
 
+**Bounds on correlation keys and trigger sources.** An EventSource's `correlation.keys` may
+hold at most 64 keys, and a WorkflowTrigger at most 50 `sources`. The API server refuses a
+new object over either bound. An object stored over a bound keeps working. An update that
+leaves the list as it is succeeds, and an update that adds to the list fails until the list
+is at or under the bound.
+
 **Retries in the stage history budget.** The compiler now counts 40 history events for
 each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
 40 for each visit. A graph that compiled before may now fail with `the stages may add about

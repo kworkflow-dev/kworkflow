@@ -66,7 +66,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: kworkflow %s [flags]\n", strings.Join(names, "|"))
 		os.Exit(2)
 	}
-	// compile prints its results on stdout.
 	logs := os.Stdout
 	if os.Args[1] == "compile" {
 		logs = os.Stderr

@@ -1,8 +1,8 @@
 # Operating kworkflow
 
 Reference for deploying, Temporal TLS, response signing, who can decide tasks through
-Temporal, sizing the worker, releases, compiling in CI, upgrading, metrics, logs, traces, diagnosing a failed
-run, large payloads, payload encryption and locked sessions.
+Temporal, sizing the worker, releases, compiling in CI, upgrading, metrics, logs, traces,
+diagnosing a failed run, large payloads, payload encryption and locked sessions.
 
 ## Deploying
 
@@ -909,13 +909,22 @@ time, so Renovate can't tell which is newer.
 
 ## Compile in CI
 
-`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It decodes
-each `kworkflow.dev` object strictly, so an unknown field or a duplicate key fails. This is
-stricter than Helm, which by default only warns about an unknown field. It applies the
-object's CRD defaults and compiles each Workflow and WorkflowTrigger with the controller's
-compiler. It then checks the object's metadata, schema and validation rules as the API
-server does when it creates the object, and reports the first 20 errors. It prints a line
-for each object:
+`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. For each
+`kworkflow.dev` object it does these steps:
+
+1. It decodes the object strictly, so an unknown field or a duplicate key fails. Helm by
+   default only warns about an unknown field.
+2. It drops each null the CRD schema doesn't allow, such as `filter:` with an empty value,
+   and applies the CRD defaults, as the API server does.
+3. It compiles each Workflow and WorkflowTrigger with the controller's compiler.
+4. It ignores `managedFields` and `generation`, which the API server sets itself, and fills
+   in a name for `generateName`.
+5. It checks the metadata, the schema and the CRD validation rules.
+
+`TestCompileAgreesWithTheAPIServer` checks these steps against a real API server. The
+command reports at most 20 schema errors for an object. It cuts each object's error at 20
+lines or 8 KiB and says how many lines or bytes it left out. It prints a line for each
+object:
 
 ```text
 ok eventsource/kagent/github
@@ -939,11 +948,12 @@ helm template blueprint ./chart --namespace kagent |
   docker run -i --rm ghcr.io/kworkflow-dev/kworkflow:<version> compile -n kagent -f -
 ```
 
-The digest covers the namespace. It equals the controller's when the object's namespace
-is the one it lands in and `--session-idle-budget` equals the chart's
-`kagent.sessionIdleBudget`. The command doesn't check what needs the cluster: that each
-`agentRef` names an Agent, that a trigger's Workflow and EventSources exist, and that an
-approval pins the trigger to its Workflow's version.
+The digest covers the name and the namespace. It equals the controller's when the
+object's namespace is the one it lands in and `--session-idle-budget` equals the chart's
+`kagent.sessionIdleBudget`. An object with only `generateName` prints its prefix and no
+digest, because the API server picks its name. The command doesn't check what needs the
+cluster: that each `agentRef` names an Agent, that a trigger's Workflow and EventSources
+exist, and that an approval pins the trigger to its Workflow's version.
 
 ## Give an agent a skill
 

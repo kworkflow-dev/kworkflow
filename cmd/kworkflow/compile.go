@@ -31,10 +31,11 @@ type compileFlags struct {
 	files      fileList
 	namespace  string
 	idleBudget time.Duration
-	// admitted maps each object compile passed to the document that holds it.
-	admitted map[string]string
-	in       io.Reader
-	out      io.Writer
+	// stored maps each named object the API server stores, whether or not the controller
+	// compiles it, to the document that holds it.
+	stored map[string]string
+	in     io.Reader
+	out    io.Writer
 }
 
 type fileList []string
@@ -56,7 +57,7 @@ func (f *compileFlags) run(context.Context, *slog.Logger) error {
 	if len(f.files) == 0 {
 		return errors.New("compile needs -f <file>, or -f - for standard input")
 	}
-	f.admitted = map[string]string{}
+	f.stored = map[string]string{}
 	seen, failed := 0, 0
 	for _, name := range f.files {
 		s, n, err := f.compileFile(name)
@@ -119,6 +120,8 @@ var kworkflowKinds = []string{"Workflow", "WorkflowTrigger", "EventSource"}
 // before it fills in a namespace, as TestCompile's "isn't a string" case shows.
 var identityFields = [][]string{{"kind"}, {"apiVersion"}, {"metadata", "name"}, {"metadata", "generateName"}, {"metadata", "namespace"}}
 
+var errList = errors.New("compile doesn't read Lists, and kubectl reads any object with items as a List; split it into documents")
+
 // compileValue checks one document and prints one line for it. TestCompileAgreesWithTheAPIServer
 // checks each ok line against the API server and kubectl.
 func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
@@ -131,6 +134,67 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 		f.print(fmt.Sprintf("fail %s: a %T is not an object", where, v))
 		return 0, 1
 	}
+	u, gv, err := f.identify(o)
+	if errors.Is(err, errList) {
+		f.storeItems(where, o)
+	}
+	if err != nil {
+		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
+		return 0, 1
+	}
+	if gv.Group != v1alpha1.GroupVersion.Group {
+		f.print("skip " + truncate(u.GetAPIVersion(), 512) + " " + objectID(u))
+		return 0, 0
+	}
+	if u.GetNamespace() == "" {
+		u.SetNamespace(cmp.Or(f.namespace, "default"))
+	}
+	id := objectID(u)
+	key, named := f.key(u), u.GetName() != ""
+	if first, dup := f.stored[key]; dup && named {
+		f.print("fail " + id + ": " + truncate(fmt.Sprintf("%s names the same object as %s, which the API server creates first", where, first), 8<<10))
+		return 1, 1
+	}
+	digest, stored, err := f.compile(u)
+	if stored && named {
+		f.stored[key] = where
+	}
+	if err != nil {
+		f.print("fail " + id + ": " + truncate(err.Error(), 8<<10))
+		return 1, 1
+	}
+	f.print("ok " + id + digest)
+	return 1, 0
+}
+
+// storeItems records the named kworkflow.dev objects in a List, which compile refuses and
+// kubectl creates.
+func (f *compileFlags) storeItems(where string, list map[string]any) {
+	items, _ := list["items"].([]any)
+	for _, item := range items {
+		o, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		u, gv, err := f.identify(o)
+		switch {
+		case errors.Is(err, errList):
+			f.storeItems(where, o)
+		case err == nil && gv.Group == v1alpha1.GroupVersion.Group && u.GetName() != "":
+			if _, dup := f.stored[f.key(u)]; !dup {
+				f.stored[f.key(u)] = where + " item"
+			}
+		}
+	}
+}
+
+func (f *compileFlags) key(u *unstructured.Unstructured) string {
+	return strings.Join([]string{u.GetKind(), cmp.Or(u.GetNamespace(), f.namespace, "default"), u.GetName()}, "/")
+}
+
+// identify reads the kind, apiVersion, name and namespace of o, and fails when kubectl or
+// the API server refuses o for them.
+func (f *compileFlags) identify(o map[string]any) (*unstructured.Unstructured, schema.GroupVersion, error) {
 	var err error
 	for _, path := range identityFields {
 		if field, found, _ := unstructured.NestedFieldNoCopy(o, path...); found && field != nil {
@@ -151,7 +215,7 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 	case parseErr != nil:
 		err = parseErr
 	case hasItems || strings.HasSuffix(u.GetKind(), "List") && (gv.Group == "" || gv.Group == v1alpha1.GroupVersion.Group):
-		err = errors.New("compile doesn't read Lists, and kubectl reads any object with items as a List; split it into documents")
+		err = errList
 	case gv.Group != "" && len(validation.IsDNS1123Subdomain(gv.Group)) > 0:
 		err = fmt.Errorf("the group %q is not a DNS subdomain", gv.Group)
 	case len(validation.IsDNS1123Label(gv.Version)) > 0:
@@ -161,34 +225,7 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 	case u.GetNamespace() != "" && f.namespace != "" && u.GetNamespace() != f.namespace:
 		err = fmt.Errorf("the object's namespace %s is not %s, the namespace -n names", u.GetNamespace(), f.namespace)
 	}
-	if err != nil {
-		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
-		return 0, 1
-	}
-	if gv.Group != v1alpha1.GroupVersion.Group {
-		f.print("skip " + truncate(u.GetAPIVersion(), 512) + " " + objectID(u))
-		return 0, 0
-	}
-	if u.GetNamespace() == "" {
-		u.SetNamespace(cmp.Or(f.namespace, "default"))
-	}
-	id := objectID(u)
-	name := u.GetName()
-	digest, err := f.compile(u)
-	if err == nil && name != "" {
-		key := strings.Join([]string{gv.Group, u.GetKind(), u.GetNamespace(), name}, "/")
-		if first, dup := f.admitted[key]; dup {
-			err = fmt.Errorf("%s names the same object as %s, which the API server creates first", where, first)
-		} else {
-			f.admitted[key] = where
-		}
-	}
-	if err != nil {
-		f.print("fail " + id + ": " + truncate(err.Error(), 8<<10))
-		return 1, 1
-	}
-	f.print("ok " + id + digest)
-	return 1, 0
+	return u, gv, err
 }
 
 // print writes line with each byte that is not a printable character escaped, so each
@@ -229,13 +266,36 @@ func objectID(u *unstructured.Unstructured) string {
 	return truncate(id+cmp.Or(u.GetName(), u.GetGenerateName()), 512)
 }
 
-func (f *compileFlags) compile(u *unstructured.Unstructured) (string, error) {
+// maxRequest is the most bytes of a request body the API server reads.
+const maxRequest = 3 << 20
+
+// compile runs the API server's create and the controller's compiler on u. stored reports
+// whether the API server stores u, whether or not the controller compiles it.
+func (f *compileFlags) compile(u *unstructured.Unstructured) (digest string, stored bool, err error) {
+	// kubectl sends u as JSON with a newline, status and managedFields included. The cases of
+	// requestSizeCases in TestCompileAgreesWithTheAPIServer check the limit.
+	body, err := json.Marshal(u.Object)
+	if err != nil {
+		return "", false, err
+	}
+	if len(body)+1 > maxRequest {
+		return "", false, fmt.Errorf("kubectl sends it as %d bytes of JSON, and the API server reads at most %d", len(body)+1, maxRequest)
+	}
 	generated := u.GetName() == ""
 	if err := authoring.Decode(u); err != nil {
-		return "", err
+		return "", false, err
 	}
-	// The controller compiles the object as stored, with its namespace and defaults.
-	// TestCompileAgreesWithTheAPIServer compares the digests.
+	admitErr := authoring.Admit(u)
+	digest, err = controllerDigest(u, generated, f.idleBudget)
+	if err != nil {
+		return "", admitErr == nil, err
+	}
+	return digest, admitErr == nil, admitErr
+}
+
+// controllerDigest compiles u, as Decode leaves it, as the controller compiles the stored
+// object. TestCompileAgreesWithTheAPIServer compares the digests.
+func controllerDigest(u *unstructured.Unstructured, generated bool, idleBudget time.Duration) (string, error) {
 	obj, err := v1alpha1.Scheme.New(u.GroupVersionKind())
 	if err != nil {
 		return "", err
@@ -243,24 +303,21 @@ func (f *compileFlags) compile(u *unstructured.Unstructured) (string, error) {
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj); err != nil {
 		return "", err
 	}
-	// The compiler runs first because its cost grows with the object, and the schema
-	// validator's with the square of its errors.
-	digest := ""
 	switch o := obj.(type) {
 	case *v1alpha1.Workflow:
-		def, err := compiler.Compile(o, f.idleBudget)
+		def, err := compiler.Compile(o, idleBudget)
 		if err != nil {
 			return "", err
 		}
 		// The digest covers the name, which the API server picks for a generateName, as
 		// TestCompileAgreesWithTheAPIServer shows.
 		if !generated {
-			digest = " digest=" + def.Digest
+			return " digest=" + def.Digest, nil
 		}
 	case *v1alpha1.WorkflowTrigger:
 		if _, err := compiler.CompileTrigger(o); err != nil {
 			return "", err
 		}
 	}
-	return digest, authoring.Admit(u)
+	return "", nil
 }

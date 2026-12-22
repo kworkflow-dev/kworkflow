@@ -938,19 +938,23 @@ controller's compiler:
    and the CRD validation rules.
 7. It refuses an object over 1.5 MiB as JSON, etcd's default limit. The API server stores
    `managedFields` too, and `kubectl apply` adds its own annotation, so an object a little
-   under the limit can still fail.
-8. It refuses a second object with the group, kind, namespace and name of one it passed,
-   in the same file or another `-f` file, because the API server refuses to create it
-   again.
+   under the limit can still fail. It also refuses an object that `kubectl` would send as
+   more than 3 MiB, the most the API server reads of a request. That counts `status` and
+   `managedFields`, which step 4 drops, and `kubectl` sends JSON even for a YAML file.
+8. It refuses a second object with the group, kind, namespace and name of one the API
+   server stores before it, in the same file or another `-f` file, because the API server
+   refuses to create it again. The first object counts even when compile fails it, such
+   as one the controller can't compile or an item of a List.
 
 `TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
 server. For an object posted alone, it checks that compile passes exactly what the server
 stores and the controller compiles. The cases include mutations of each example. It also
 runs `kubectl create` on each file in `cmd/kworkflow/testdata/kubectl`, such as ones with
-duplicate keys, a byte order mark or the same object twice. Each object compile passes
-must be created with the printed digest, from the whole file or from its document alone.
-Each `kworkflow.dev` object `kubectl` creates from the file must have an `ok` line, unless
-compile refused a List in the file.
+duplicate keys, a byte order mark or the same object twice. It also creates Workflows
+that `kubectl` sends as exactly 3 MiB, and as one byte more. Each `kworkflow.dev` object
+`kubectl` creates from the file must have an `ok` line, unless compile refused a List in
+the file. Then the test creates each document alone, in order, and each `ok` line must
+name an object `kubectl` creates from that line's document, with the printed digest.
 
 The command reports at most 20 schema errors for an object. It cuts each object's error at
 8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with the number of
@@ -1018,9 +1022,12 @@ digest, because the API server picks its name.
 
 An `ok` doesn't cover these:
 
-- What needs the cluster: that each `agentRef` names an Agent, that a trigger's Workflow
-  and EventSources exist, that an approval pins the trigger to its Workflow's version, and
-  the cluster's admission policies.
+- What needs the cluster: that the namespace exists, that each `agentRef` names an Agent,
+  that a trigger's Workflow and EventSources exist, that an approval pins the trigger to
+  its Workflow's version, and the cluster's admission policies.
+- A `waitEvent` whose EventSource doesn't exist, or doesn't define the correlation key, or
+  whose key doesn't compile. compile prints a digest, and the controller sets
+  `Compiled` to `False` and publishes no revision.
 - An object that already exists in the cluster. `kubectl create` refuses it, and
   `kubectl apply` updates it.
 - A `resourceVersion`. compile passes it, though the API server refuses it on a create and

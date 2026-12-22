@@ -135,95 +135,175 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		}
 		return string(out), nil
 	}
-	files, err := filepath.Glob(filepath.Join("testdata", "kubectl", "*.yaml"))
+	paths, err := filepath.Glob(filepath.Join("testdata", "kubectl", "*"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, file := range files {
+	for i, path := range paths {
+		files := []string{path}
+		if dir, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		} else if dir.IsDir() {
+			if files, err = filepath.Glob(filepath.Join(path, "*.yaml")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		namespace := fmt.Sprintf("kubectl-%d", i)
-		if strings.HasPrefix(filepath.Base(file), "no-n-") {
+		if strings.HasPrefix(filepath.Base(path), "no-n-") {
 			namespace = "default"
 		}
-		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, namespace, file) })
+		t.Run("kubectl "+filepath.Base(path), func(t *testing.T) { kubectlAgrees(t, kubectl, namespace, files...) })
+	}
+	for _, file := range requestSizeCases(t, "kubectl-size") {
+		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, "kubectl-size", file) })
 	}
 }
 
-// kubectlAgrees checks compile's verdict on each object of a file against kubectl create.
-// kubectl parses the YAML on the client and sends JSON, as Flux and Argo CD do, so the file
-// covers how it splits into objects: duplicate keys, BOMs and line endings.
+// requestSizeCases writes Workflows whose create request from kubectl -n namespace is
+// exactly the API server's limit of 3 MiB, and one byte over it. The padding is in a field
+// the API server drops: status in YAML with a character that JSON escapes, and
+// managedFields in JSON.
+func requestSizeCases(t *testing.T, namespace string) []string {
+	var files []string
+	for _, over := range []int{0, 1} {
+		for _, field := range []string{"status", "managedFields"} {
+			name := fmt.Sprintf("%s-%d", strings.ToLower(field), over)
+			meta := map[string]any{"name": name, "namespace": namespace}
+			o := map[string]any{
+				"apiVersion": "kworkflow.dev/v1alpha1", "kind": "Workflow", "metadata": meta,
+				"spec": map[string]any{"steps": []any{map[string]any{"name": "greet", "agent": map[string]any{"agentRef": map[string]any{"name": "greeter"}, "message": "hi"}}}},
+			}
+			pad := func(n int) {
+				if field == "status" {
+					o["status"] = map[string]any{"latestRevision": strings.Repeat("<", n/6) + strings.Repeat("x", n%6)}
+					return
+				}
+				meta["managedFields"] = []any{map[string]any{
+					"manager": "m", "operation": "Update", "apiVersion": "kworkflow.dev/v1alpha1", "fieldsType": "FieldsV1", "time": "2020-01-01T00:00:00Z",
+					"fieldsV1": map[string]any{"f:metadata": map[string]any{"f:labels": map[string]any{"f:" + strings.Repeat("x", n): map[string]any{}}}},
+				}}
+			}
+			// kubectl sends the object as JSON, with the namespace it fills in and a newline.
+			body := func() int {
+				b, err := json.Marshal(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(b) + 1
+			}
+			pad(0)
+			want := 3<<20 + over
+			pad(want - body())
+			if got := body(); got != want {
+				t.Fatalf("%s: the request is %d bytes, want %d", name, got, want)
+			}
+			delete(meta, "namespace")
+			var raw []byte
+			var err error
+			if field == "status" {
+				raw, err = yaml.Marshal(o)
+			} else {
+				raw, err = json.Marshal(o)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), name+".yaml")
+			if err := os.WriteFile(file, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
+// kubectlAgrees checks compile's verdict on each object of the files against kubectl create.
+// kubectl parses the YAML on the client and sends JSON, as Flux and Argo CD do, so the files
+// cover how they split into objects: duplicate keys, BOMs and line endings. A directory in
+// testdata/kubectl is one case, its files passed in order as repeated -f.
 //
-// kubectl must create each ok object with the digest compile printed. It gets the whole file
-// first. When it refuses the file for an object compile skips or fails, the test empties the
-// namespace and creates each document alone, in order, and every ok object must be among
-// those. Each kworkflow.dev object kubectl creates from the whole file must have an ok line,
-// unless compile refused a List in the file. The exemption covers the whole file, so the test
-// doesn't check this direction for any object in a file that holds a List. compile runs with
-// -n, except on a file whose name starts with no-n-, which kubectl creates in default.
-func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) {
-	args := []string{"-n", namespace, "-f", file}
+// Each kworkflow.dev object kubectl creates from the whole files must have an ok line,
+// unless compile refused a List in them. The exemption covers every object of the case.
+// Then the test empties the namespace and creates each document alone, in order. Each ok
+// line must name an object, with the printed digest, that kubectl creates from the
+// document that printed it. compile runs with -n, except on a case whose name starts with
+// no-n-, which kubectl creates in default.
+func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), namespace string, files ...string) {
+	args := []string{"-n", namespace}
+	for _, file := range files {
+		args = append(args, "-f", file)
+	}
 	if namespace == "default" {
 		args = args[2:]
 		t.Cleanup(func() { _, _ = kubectl("delete", "-n", namespace, "workflows,workflowtriggers,eventsources", "--all") })
-	} else if _, err := kubectl("create", "namespace", namespace); err != nil {
+	} else if _, err := kubectl("create", "namespace", namespace); err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
 		t.Fatal(err)
 	}
 	out, _ := runCompile(t, "", args...)
+	verdicts := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	okLine := regexp.MustCompile(`^ok (\w+)/[^/\s]+/(\S+?)( digest=\S+)?$`)
 	var passed []string
-	for _, m := range regexp.MustCompile(`(?m)^ok (\w+)/[^/\s]+/(\S+?)( digest=\S+)?$`).FindAllStringSubmatch(out, -1) {
-		passed = append(passed, m[1]+"/"+m[2]+m[3])
+	for _, line := range verdicts {
+		if m := okLine.FindStringSubmatch(line); m != nil {
+			passed = append(passed, m[1]+"/"+m[2]+m[3])
+		}
 	}
-	created, missing := match(passed, createdObjects(t, kubectl, namespace, file))
-	if len(created) > 0 && !strings.Contains(out, "compile doesn't read Lists") {
-		t.Errorf("kubectl created %q, which compile didn't pass: compile printed %.800q", created, out)
+	extra := createdObjects(t, kubectl, namespace, files...)
+	for _, ok := range passed {
+		if i := slices.Index(extra, ok); i >= 0 {
+			extra = slices.Delete(extra, i, i+1)
+		}
 	}
-	if len(missing) == 0 {
-		return
+	if len(extra) > 0 && !strings.Contains(out, "compile doesn't read Lists") {
+		t.Errorf("kubectl created %q, which compile didn't pass: compile printed %.800q", extra, out)
 	}
 	if _, err := kubectl("delete", "-n", namespace, "workflows,workflowtriggers,eventsources", "--all"); err != nil {
 		t.Fatal(err)
 	}
-	r, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	var each []string
-	decoder := utilyaml.NewYAMLOrJSONDecoder(r, 4096)
-	for i := 0; ; i++ {
-		var doc runtime.RawExtension
-		if err := decoder.Decode(&doc); err != nil {
-			break
-		}
-		path := filepath.Join(t.TempDir(), fmt.Sprintf("%d.json", i))
-		if err := os.WriteFile(path, doc.Raw, 0o600); err != nil {
+	// compile prints one line for each document that isn't empty, in order.
+	line := 0
+	for _, file := range files {
+		r, err := os.Open(file)
+		if err != nil {
 			t.Fatal(err)
 		}
-		each = append(each, createdObjects(t, kubectl, namespace, path)...)
-	}
-	if _, missing := match(passed, each); len(missing) > 0 {
-		t.Errorf("compile passed %q, which kubectl created neither from the file nor from its document alone: compile printed %.800q; kubectl created %q", missing, out, each)
-	}
-}
-
-// match pairs each ok line with one created object, and returns the objects and the lines
-// left over.
-func match(passed, created []string) (extra, missing []string) {
-	extra = slices.Clone(created)
-	for _, ok := range passed {
-		if i := slices.Index(extra, ok); i >= 0 {
-			extra = slices.Delete(extra, i, i+1)
-		} else {
-			missing = append(missing, ok)
+		decoder := utilyaml.NewYAMLOrJSONDecoder(r, 4096)
+		for i := 0; ; i++ {
+			var doc runtime.RawExtension
+			if err := decoder.Decode(&doc); err != nil {
+				break
+			}
+			var v any
+			if err := json.Unmarshal(doc.Raw, &v); err != nil || v == nil {
+				continue
+			}
+			path := filepath.Join(t.TempDir(), fmt.Sprintf("%d.json", i))
+			if err := os.WriteFile(path, doc.Raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			created := createdObjects(t, kubectl, namespace, path)
+			if line >= len(verdicts) {
+				t.Fatalf("compile printed %d lines for more documents: %.800q", len(verdicts), out)
+			}
+			if m := okLine.FindStringSubmatch(verdicts[line]); m != nil && !slices.Contains(created, m[1]+"/"+m[2]+m[3]) {
+				t.Errorf("compile printed %q for %s document %d, and kubectl created %q from it after the documents before it", verdicts[line], file, i+1, created)
+			}
+			line++
 		}
+		_ = r.Close()
 	}
-	return extra, missing
 }
 
-// createdObjects runs kubectl create on a file and returns each kworkflow.dev object it
+// createdObjects runs kubectl create on files and returns each kworkflow.dev object it
 // creates that the controller compiles, as kind/name with its digest. An object with a
 // generateName is named by its prefix.
-func createdObjects(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) []string {
-	names, _ := kubectl("create", "-n", namespace, "-f", file, "-o", "name")
+func createdObjects(t *testing.T, kubectl func(args ...string) (string, error), namespace string, files ...string) []string {
+	args := []string{"create", "-n", namespace, "-o", "name"}
+	for _, file := range files {
+		args = append(args, "-f", file)
+	}
+	names, _ := kubectl(args...)
 	var created []string
 	for name := range strings.FieldsSeq(names) {
 		if !strings.Contains(name, ".kworkflow.dev/") {

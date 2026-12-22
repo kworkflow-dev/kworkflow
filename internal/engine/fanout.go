@@ -68,7 +68,9 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 		for _, s := range branch {
 			sc.steps[s.Name] = scopes[i].result(s.Name)
 			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
-			// An early wait that its branch never reached is still subscribed.
+			// An early wait that its branch never reached is still subscribed. Only a run of
+			// steps has early waits (TestAWaitInAStageNeverSubscribesEarly), and there a
+			// wait's path is its name.
 			r.unsubscribe(ctx, s.Name)
 		}
 	}

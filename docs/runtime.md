@@ -328,7 +328,9 @@ a source replayed an old event, frees the key at once. The lane's start retries 
 minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
 run exists, so it holds the key for that run, counts the event `unconfirmed` and checks
 the run 30 seconds later. A run Temporal shows running keeps the key until it closes. One
-it shows closed frees the key. An absent run means no attempt landed, so the lane starts
+it shows closed frees the key. The lane reads an absent run as no attempt landing, which
+assumes that a request lands within 30 seconds of its attempt's end, if at all. A request
+that lands later starts a second run of the key, alongside the one the lane started. It starts
 the event again, unless a newer event waits for the key, which supersedes it the way it
 would a waiting event. The lane tries for as long as the dispatch would have, `StartRuns`'s
 `ScheduleToClose` of 24 hours, in rounds of five minutes of attempts and a 30-second

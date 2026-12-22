@@ -739,7 +739,13 @@ checks these rules:
   name no user or group.
 - A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
   fields.
-- Without auto-approve, the direct-mode ServiceAccount creates triggers suspended.
+- Without auto-approve, the direct-mode ServiceAccount writes triggers suspended, on CREATE
+  and on UPDATE. Only the worker sets a trigger live, after a person approves it.
+- Every Workflow the direct-mode ServiceAccount writes keeps the
+  `kworkflow.dev/approval-gated` annotation. Without that mark, a live trigger runs any
+  version of the Workflow, not only the one a person approved.
+
+Test: `TestTheAuthoringServiceAccountCannotGetPastApproval` (envtest).
 
 A second policy, `<release>-authoring-owned`, refuses every UPDATE, DELETE and status write by
 the direct-mode ServiceAccount or the worker to a Workflow, WorkflowTrigger or

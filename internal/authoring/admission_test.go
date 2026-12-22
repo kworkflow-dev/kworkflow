@@ -25,6 +25,7 @@ func authored(t *testing.T, name string, policy *v1alpha1.HumanPolicy) (*v1alpha
 	require.NoError(t, err)
 	wf, trig := b.Workflow.DeepCopy(), b.Trigger.DeepCopy()
 	wf.Name, trig.Name, trig.Spec.WorkflowRef.Name = name, name, name
+	wf.Annotations = map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"}
 	trig.Spec.Suspend = true
 	if policy != nil {
 		wf.Spec.HumanPolicies = map[string]v1alpha1.HumanPolicy{"reviewers": *policy}
@@ -106,7 +107,6 @@ func TestTheAuthoringServiceAccountCannotGetPastApproval(t *testing.T) {
 	_, kube := cluster(t)
 	ctx := t.Context()
 	wf, trig := authored(t, "stays-gated", nil)
-	wf.Annotations = map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"}
 	require.NoError(t, kube.Create(ctx, wf))
 	require.NoError(t, kube.Create(ctx, trig))
 

@@ -499,13 +499,13 @@ func TestAtSourceFiresOnceAndReportsIt(t *testing.T) {
 	if run.Input["at"] != at.UTC().Format(time.RFC3339) {
 		t.Errorf("the tick carries at: %v", run.Input)
 	}
-	wait := time.Until(at.Add(catchupWindow))
+	wait := time.Until(at.Add(missedAfter))
 	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.RequeueAfter > wait || res.RequeueAfter < wait-time.Minute {
-		t.Errorf("requeue after %v, want when the catch-up window ends, %v", res.RequeueAfter, wait)
+		t.Errorf("requeue after %v, want when it would be missed, %v", res.RequeueAfter, wait)
 	}
 
 	h.schedules.fired[atID(at)] = at
@@ -520,7 +520,7 @@ func TestAtSourceFiresOnceAndReportsIt(t *testing.T) {
 }
 
 func TestAtPastItsCatchupWindowIsMissed(t *testing.T) {
-	at := time.Now().Add(-catchupWindow - time.Second)
+	at := time.Now().Add(-missedAfter - time.Second)
 	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
 	got := h.reconcile(t)
 	wantCondition(t, got, "Fired", metav1.ConditionFalse, "missed "+at.UTC().Format(time.RFC3339))
@@ -539,7 +539,7 @@ func TestAtPastItsCatchupWindowIsMissed(t *testing.T) {
 func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 	t1 := time.Now().Add(time.Hour).Truncate(time.Second)
 	t2 := t1.Add(24 * time.Hour)
-	past := time.Now().Add(-catchupWindow - time.Minute).Truncate(time.Second)
+	past := time.Now().Add(-missedAfter - time.Minute).Truncate(time.Second)
 	for name, tc := range map[string]struct {
 		before  []v1alpha1.ScheduleSource
 		action  time.Time
@@ -548,7 +548,7 @@ func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 		message string
 		recheck time.Duration
 	}{
-		"at moved later":          {action: t1, at: t2, reason: "Waiting", message: "waiting for " + t2.UTC().Format(time.RFC3339), recheck: time.Until(t2.Add(catchupWindow))},
+		"at moved later":          {action: t1, at: t2, reason: "Waiting", message: "waiting for " + t2.UTC().Format(time.RFC3339), recheck: time.Until(t2.Add(missedAfter))},
 		"at moved to a past time": {action: t1, at: past, reason: "Missed", message: "missed " + past.UTC().Format(time.RFC3339)},
 		"at, then cron, then a past at": {
 			before:  []v1alpha1.ScheduleSource{{Cron: "* * * * *"}},
@@ -579,7 +579,7 @@ func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 				t.Errorf("Fired = %+v, want reason %s", cond, tc.reason)
 			}
 			if res.RequeueAfter > tc.recheck || res.RequeueAfter < tc.recheck-time.Minute {
-				t.Errorf("requeue after %v, want %v, when the new at's catch-up window ends", res.RequeueAfter, tc.recheck)
+				t.Errorf("requeue after %v, want %v, when the new at would be missed", res.RequeueAfter, tc.recheck)
 			}
 		})
 	}
@@ -921,5 +921,39 @@ func TestUpgradeReplacesPositionalSchedules(t *testing.T) {
 	if len(h.schedules.fired) != 1 {
 		t.Errorf("at fired on %d schedules, want 1: %v", len(h.schedules.fired), h.schedules.fired)
 	}
+	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}
+
+// The API server keeps the fraction of an at that kubectl applies with one. Temporal fires
+// it at the whole second, the only time a 7-field cron names, and that fire counts.
+func TestAFractionalAtCountsTheFireAtItsWholeSecond(t *testing.T) {
+	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	h.schedules.fired[atID(at)] = at
+	read := h.get(t)
+	read.Spec.Sources[1].Schedule.At = &metav1.Time{Time: at.Add(500 * time.Millisecond)}
+	if err := h.reconcileFrom(read); err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}
+
+// Temporal accepts a tick until the catch-up window ends, and records the action only once
+// the start returns. A reconcile just after the window must wait for that start, not call
+// the at missed and stop looking.
+func TestAnAtStillStartingWhenItsWindowEndsIsNotMissed(t *testing.T) {
+	at := time.Now().Add(-catchupWindow - time.Second).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionFalse, "waiting for "+at.UTC().Format(time.RFC3339))
+	if res.RequeueAfter <= 0 {
+		t.Errorf("requeue after %v, want a recheck for the start in flight", res.RequeueAfter)
+	}
+	h.schedules.fired[atID(at)] = at
 	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
 }

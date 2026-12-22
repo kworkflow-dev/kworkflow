@@ -32,6 +32,11 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		for leaf := range ir.Leaves([]ir.Step{st.Step}) {
 			if leaf.Name != name {
 				delete(top.steps, leaf.Name)
+				// A run recorded before this version counts the last visit's sizes
+				// (TestARevisitCountsOnlyThisVisitsResults).
+				if r.sizes[leaf.Name] != 0 && workflow.GetVersion(ctx, forgetRevisitedSizes, workflow.DefaultVersion, 1) == 1 {
+					r.keep(leaf.Name, 0)
+				}
 			}
 		}
 		err := r.runSteps(ctx, top, []ir.Step{st.Step})
@@ -53,6 +58,8 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 	}
 	return nil
 }
+
+const forgetRevisitedSizes = "forget-revisited-sizes"
 
 func pending() StepResult {
 	return StepResult{Status: StatusPending, Output: map[string]any{}}

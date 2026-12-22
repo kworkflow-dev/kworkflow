@@ -96,8 +96,7 @@ func (g *laneGates) enter(ctx context.Context, k LaneKey) (func(), error) {
 	}
 }
 
-// SendOpeningInput starts an agent task. It is the activity argument, so the body is
-// byte-stable across retries.
+// SendOpeningInput starts an agent task.
 type SendOpeningInput struct {
 	Namespace string
 	Agent     string
@@ -107,6 +106,16 @@ type SendOpeningInput struct {
 	// ContextID continues that session, as the identity Tenant names, instead of opening one.
 	ContextID string `json:",omitempty"`
 	Tenant    bool   `json:",omitempty"`
+	// Pinned is set by PinOpening, and then Tenant is the identity every attempt sends as.
+	// An input from before PinOpening has it unset, and each attempt decides again.
+	Pinned bool `json:",omitempty"`
+}
+
+// PinOpening decides once whether an opening goes as the namespace's invoker. kagent keys
+// an opening's message ID by its sender, so a retry that decided again could open a second
+// task as another identity (TestARetriedOpeningRepeatsTheFirstAttempt).
+func (a *Activities) PinOpening(_ context.Context, in SendOpeningInput) (bool, error) {
+	return a.TenantKagent != nil && (in.ContextID == "" || in.Tenant), nil
 }
 
 // TaskRef identifies a kagent task. Session IDs are assigned by the server.
@@ -135,10 +144,16 @@ func counted(ctx context.Context, method string, err error) error {
 	return err
 }
 
-// SendOpening starts the task. Retrying with the same message ID returns the same task.
+// SendOpening starts the task. A retry of a pinned input returns the task an earlier
+// attempt created.
 func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*TaskRef, error) {
 	tenant := a.TenantKagent != nil
-	if in.ContextID != "" {
+	switch {
+	case in.Pinned && in.Tenant && !tenant:
+		return nil, errors.New("the opening goes as the namespace's invoker, and this worker has no tenant kagent client")
+	case in.Pinned:
+		tenant = in.Tenant
+	case in.ContextID != "":
 		tenant = in.Tenant && tenant
 	}
 	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID}, in.Text, in.Data)

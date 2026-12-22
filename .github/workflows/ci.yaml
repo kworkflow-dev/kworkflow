@@ -19,6 +19,7 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       chart: ${{ steps.scope.outputs.chart }}
       short: ${{ steps.scope.outputs.short }}
+      quickstart: ${{ steps.scope.outputs.quickstart }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,16 +31,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          e2e=full chart=true short=false
+          e2e=full chart=true short=false quickstart=true
           if [ "$EVENT" = pull_request ] && [ "$HEAD_REF" != release-please--branches--main ] &&
             files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] &&
             ! grep -qE '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)' <<<"$files"; then
-            e2e=none chart=false short=true
+            e2e=none chart=false short=true quickstart=false
             if grep -qvE '^(docs|skills|hack|\.github)/|\.md$' <<<"$files"; then e2e=smoke; fi
-            if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true; fi
+            if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true quickstart=true; fi
             if grep -qE '^internal/engine/|^go\.(mod|sum)$' <<<"$files"; then short=false; fi
+            if grep -qE '^(README\.md|hack/(readme_shell\.py|quickstart-mockllm\.json))$' <<<"$files"; then quickstart=true; fi
           fi
-          printf 'e2e=%s\nchart=%s\nshort=%s\n' "$e2e" "$chart" "$short" | tee -a "$GITHUB_OUTPUT"
+          printf 'e2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
 
   static:
     runs-on: ubuntu-latest
@@ -181,7 +183,7 @@ jobs:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
-          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestUpgradeWithInFlightRuns|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestReviewLoopThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestGenericHMACWebhookSignsTheEventsIdentity|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
+          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestTraceFromAConversationMessageToKagent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestUpgradeWithInFlightRuns|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestReviewLoopThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestGenericHMACWebhookSignsTheEventsIdentity|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
       # The smoke set sends a webhook through the binaries to a run, checks an agent step's
       # outcomes and a tool approval, runs approvals with real deadlines and concurrent responders, and
       # fires a schedule through the controller.
@@ -382,33 +384,6 @@ jobs:
           --set=imagePullSecrets[0].name=ghcr
           --set=temporal.address=$TEMPORAL_HOST:7233
           --set-file=responseSigning.publicKeys[0]=$RUNNER_TEMP/public.pem"
-      # The quickstart in a namespace with none of the chart's Secrets, as a new user runs it.
-      # No kagent runs here, so the run skips the agent step and goes to the approval.
-      - name: Run the quickstart demo
-        timeout-minutes: 10
-        env:
-          ACTOR: ${{ github.actor }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          ns=kworkflow-quickstart
-          kubectl create namespace "$ns"
-          kubectl -n "$ns" create secret docker-registry ghcr \
-            --docker-server=ghcr.io --docker-username="$ACTOR" --docker-password="$TOKEN"
-          helm install kworkflow charts/kworkflow -n "$ns" --wait --timeout 5m \
-            --set quickstart.enabled=true --set image.repository="$IMAGE" --set image.tag="$TAG" \
-            --set 'imagePullSecrets[0].name=ghcr'
-          inbox=$(kubectl -n "$ns" get secret inbox-tokens -o jsonpath='{.data.token}' | base64 -d)
-          kubectl -n "$ns" port-forward svc/kworkflow-server 8080:8080 &
-          trap 'kill $!' EXIT
-          timeout 30 bash -c 'until curl -sf localhost:8080/ >/dev/null; do sleep 1; done'
-          api() { curl -sS --fail-with-body -H "Authorization: Bearer $inbox" "$@"; }
-          export inbox && export -f api
-          run=$(api -d '{"input": {"skipAgent": true}}' localhost:8080/v1/runs/kagent/kworkflow-quickstart | jq -r .id)
-          task=$(timeout 60 bash -c "until api localhost:8080/v1/tasks | jq -er '.tasks[0].id // empty'; do sleep 2; done")
-          api -d "$(jq -n --arg id "$task" '{id: $id, approved: true}')" localhost:8080/v1/tasks/respond
-          timeout 60 bash -c "until api localhost:8080/v1/runs/${run#run/} | jq -e '.status == \"Completed\"'; do sleep 2; done"
-          helm uninstall kworkflow -n "$ns" --wait
       # The chart is uninstalled by now, so no in-cluster worker takes the tests' tasks. The
       # tests refuse a kubeconfig whose context isn't a kind cluster or a vcluster.
       - name: Run the end-to-end tests that need the cluster
@@ -442,6 +417,19 @@ jobs:
           id=$(jq -r --arg tag "$TAG" 'select(length > 1) | .[] | select(.metadata.container.tags | index($tag)) | .id' <<<"$list")
           if [ -n "$id" ]; then curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $TOKEN" "$versions/$id"; fi
 
+  # The README's Quickstart in a new kind cluster, with kagent's model pointed at a mock.
+  # release.yaml waits for it to pass before it publishes a release.
+  quickstart:
+    needs: scope
+    if: needs.scope.outputs.quickstart == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/quickstart
+
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:
@@ -460,7 +448,7 @@ jobs:
 
   nightly-issue:
     if: always() && github.event_name == 'schedule'
-    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, generated-docs]
+    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
     permissions:
       issues: write

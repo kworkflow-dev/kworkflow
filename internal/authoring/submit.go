@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	commonpb "go.temporal.io/api/common/v1"
@@ -101,7 +102,8 @@ type mode interface {
 	// Submit lands b for the agent. It leaves no changed trigger running unreviewed, as
 	// TestDirectMode shows.
 	Submit(ctx context.Context, agent string, b Bundle) (Receipt, error)
-	// Delete removes the watch, only if the agent authored it.
+	// Delete removes the watch if the agent authored it when Delete read it. A person who
+	// relabels the watch for another agent after that read doesn't stop the delete.
 	Delete(ctx context.Context, agent, name string) (Receipt, error)
 	// List reports the agent's watches and tools.
 	List(ctx context.Context, agent string) (Mine, error)
@@ -143,6 +145,11 @@ type directApply struct {
 	policy    ir.Policy
 	auto      *AutoApprove
 	logger    *slog.Logger
+	// agents holds a *sync.Mutex per agent, so one agent's applies with auto-approve count
+	// its live triggers one at a time, as TestConcurrentAutoAppliesStayWithinMaxTriggers shows.
+	// shortcut: in-process only, which holds while the chart runs one authoring replica (an
+	// old pod still draining in a rollout can overlap); with more, keep the count on an object.
+	agents sync.Map
 }
 
 // Submit refuses a watch that is being deleted, as
@@ -151,6 +158,11 @@ type directApply struct {
 // a marked Workflow, so an identical apply to a watch from a release up to 0.14 marks it,
 // as TestAnIdenticalApplyToALegacyWatchMarksIt shows.
 func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
+	if d.auto != nil {
+		mu, _ := d.agents.LoadOrStore(agent, &sync.Mutex{})
+		mu.(*sync.Mutex).Lock()
+		defer mu.(*sync.Mutex).Unlock()
+	}
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
 	haveTrig, err := owned(ctx, d.kube, agent, &b.Trigger, &trig)
@@ -192,14 +204,18 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
 	}
+	// The open approval closes before the trigger write. A decision on it that settled after
+	// the write would otherwise apply to what this call wrote, as
+	// TestADecisionSettledDuringAnApplyLeavesTheNewApprovalPending and
+	// TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive show.
+	err = d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "replaced by a new apply")
+	if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
+		return Receipt{}, err
+	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
 		return Receipt{}, err
 	}
 	if d.auto != nil {
-		err := d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "the watch landed live without approval")
-		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
-			return Receipt{}, err
-		}
 		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
 		d.logger.InfoContext(ctx, "trigger set live without approval", "audit", true, "namespace", b.Trigger.Namespace, "workflow", b.Name, "agent", agent,
 			"trigger_generation", b.Trigger.Generation, "workflow_generation", b.Workflow.Generation, "digest", b.Digest, "reason", why)
@@ -268,21 +284,59 @@ func (d *directApply) checkLimits(ctx context.Context, b *Bundle) error {
 				i, s.Schedule.Cron, gap, d.auto.MinInterval))
 		}
 	}
-	agent := b.Trigger.Labels[AuthoredBy]
-	var triggers v1alpha1.WorkflowTriggerList
-	if err := d.kube.List(ctx, &triggers, client.InNamespace(d.namespace), client.MatchingLabels{AuthoredBy: agent}); err != nil {
+	live, waiting, err := d.taken(ctx, b)
+	if err != nil {
 		return err
 	}
-	live := 0
-	for _, t := range triggers.Items {
-		if t.Name != b.Name && !t.Spec.Suspend {
-			live++
+	if live+waiting >= d.auto.MaxTriggers {
+		have := fmt.Sprintf("%d live workflows", live)
+		if waiting > 0 {
+			have += fmt.Sprintf(" and %d that wait for approval", waiting)
 		}
-	}
-	if live >= d.auto.MaxTriggers {
-		errs = append(errs, fmt.Errorf("you have %d live workflows, the most an agent may have; delete one with deleteWorkflow, or change an existing one, instead of adding %q", live, b.Name))
+		errs = append(errs, fmt.Errorf("you have %s, the most an agent may have; delete one with deleteWorkflow, or change an existing one, instead of adding %q", have, b.Name))
 	}
 	return errors.Join(errs...)
+}
+
+// taken counts the agent's other triggers that are live, and those that wait for an approval,
+// which a person can still set live. It lists the triggers again after it reads the
+// approvals, so a trigger whose approval Settle carries out meanwhile counts as live, as
+// TestAnApprovalLeftOpenHoldsATriggerSlot shows.
+func (d *directApply) taken(ctx context.Context, b *Bundle) (live, waiting int, err error) {
+	list := func() ([]v1alpha1.WorkflowTrigger, error) {
+		var triggers v1alpha1.WorkflowTriggerList
+		err := d.kube.List(ctx, &triggers, client.InNamespace(d.namespace), client.MatchingLabels{AuthoredBy: b.Trigger.Labels[AuthoredBy]})
+		return triggers.Items, err
+	}
+	before, err := list()
+	if err != nil {
+		return 0, 0, err
+	}
+	open := map[string]bool{}
+	for _, t := range before {
+		if t.Name == b.Name || !t.Spec.Suspend {
+			continue
+		}
+		run, err := openApproval(ctx, d.temporal, d.namespace, t.Name)
+		if err != nil {
+			return 0, 0, err
+		}
+		open[t.Name] = run != nil
+	}
+	after, err := list()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, t := range after {
+		switch {
+		case t.Name == b.Name:
+		case !t.Spec.Suspend:
+			live++
+		case open[t.Name]:
+			waiting++
+		}
+	}
+	return live, waiting, nil
 }
 
 // Delete closes the approval open for the agent's trigger and workflow named name, then

@@ -1,0 +1,84 @@
+{
+  "openai_response": [
+    {
+      "name": "kubernetes-answers-from-tool-output",
+      "match": {
+        "match_type": "contains",
+        "input": "kube-system",
+        "headers": [{"name": "Authorization", "value": "Bearer mock", "match_type": "exact"}]
+      },
+      "response": {
+        "id": "resp_k8s_answer",
+        "object": "response",
+        "created_at": 1677652288,
+        "model": "mock",
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_k8s_answer",
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "default, kagent, kworkflow", "annotations": []}]
+          }
+        ],
+        "parallel_tool_calls": false,
+        "tools": []
+      }
+    },
+    {
+      "name": "kubernetes-lists-namespaces",
+      "match": {
+        "match_type": "contains",
+        "input": "tool returned result",
+        "headers": [{"name": "Authorization", "value": "Bearer mock", "match_type": "exact"}]
+      },
+      "response": {
+        "id": "resp_k8s_call",
+        "object": "response",
+        "created_at": 1677652288,
+        "model": "mock",
+        "status": "completed",
+        "output": [
+          {
+            "type": "function_call",
+            "id": "fc_k8s_get_resources",
+            "status": "completed",
+            "call_id": "call_k8s_get_resources",
+            "name": "k8s_get_resources",
+            "arguments": "{\"resource_type\":\"namespaces\"}"
+          }
+        ],
+        "parallel_tool_calls": false,
+        "tools": []
+      }
+    },
+    {
+      "name": "platform-agent-hands-off",
+      "match": {
+        "match_type": "contains",
+        "input": "List the namespaces in this cluster",
+        "headers": [{"name": "Authorization", "value": "Bearer mock", "match_type": "exact"}]
+      },
+      "response": {
+        "id": "resp_handoff",
+        "object": "response",
+        "created_at": 1677652288,
+        "model": "mock",
+        "status": "completed",
+        "output": [
+          {
+            "type": "function_call",
+            "id": "fc_transfer",
+            "status": "completed",
+            "call_id": "call_transfer",
+            "name": "transfer_to_agent",
+            "arguments": "{\"agent_name\":\"kubernetes\"}"
+          }
+        ],
+        "parallel_tool_calls": false,
+        "tools": []
+      }
+    }
+  ]
+}

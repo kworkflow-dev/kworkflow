@@ -266,6 +266,8 @@ func (c *natsConsumer) closeConn() {
 	_ = c.conn.Drain()
 }
 
+func (c *natsConsumer) wait() { <-c.done }
+
 func (c *natsConsumer) closed() bool {
 	select {
 	case <-c.done:

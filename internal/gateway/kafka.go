@@ -130,6 +130,8 @@ func topicExists(ctx context.Context, client *kgo.Client, topic string) error {
 	return nil
 }
 
+func (c *kafkaConsumer) wait() { <-c.done }
+
 func (c *kafkaConsumer) closed() bool {
 	select {
 	case <-c.done:
@@ -140,7 +142,8 @@ func (c *kafkaConsumer) closed() bool {
 }
 
 // stop lets the message in hand finish and settle, then leaves the group. At shutdown the
-// context is already done, so that message fails and is fetched again by the next owner.
+// context is already done, so that message fails and is fetched again by the next owner
+// (TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted).
 func (c *kafkaConsumer) stop() {
 	c.cancel()
 	<-c.done
@@ -218,7 +221,7 @@ func (c *kafkaConsumer) settle(r *kgo.Record, result *Result, err error, logger 
 }
 
 // commit commits the offset after r. A failed commit is only logged. A later commit covers
-// r, and without one the partition's next owner fetches r again as a duplicate.
+// r, and without one the partition's next owner fetches r again and handles it as new.
 func (c *kafkaConsumer) commit(r *kgo.Record, logger *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), acceptTimeout)
 	defer cancel()

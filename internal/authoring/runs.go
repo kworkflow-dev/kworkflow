@@ -49,8 +49,10 @@ const defaultRuns, maxRuns = 10, 50
 // IDs it may read and the time from which it may. For a workflow and trigger the agent
 // authored, the prefix is every run of the trigger. For a workflow the agent may start with
 // startRun, it is every run started through the inbox or startRun, which a trigger of that
-// name can't start, as testRunTools shows. Either way the time is the Workflow's creation, so
-// the runs of an earlier holder of the name stay hidden (testListRuns, testRunTools).
+// name can't start, as testRunTools shows. In direct mode the time is the Workflow's creation,
+// which hides the runs an earlier holder of the name started before then (testListRuns,
+// testRunTools). A run that starts in the same second, or later from an event accepted
+// before the delete, still shows (#147). GitOps mode gives no time, so it hides none.
 func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Time, error) {
 	since, err := s.mode.Authored(ctx, agent, name)
 	if err == nil || s.starter == nil {
@@ -114,7 +116,7 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 	for _, e := range resp.GetExecutions() {
 		r := Run{
 			ID:     e.GetExecution().GetWorkflowId(),
-			Status: strings.ToLower(strings.TrimPrefix(e.GetStatus().String(), "WORKFLOW_EXECUTION_STATUS_")),
+			Status: strings.ToLower(string(engine.StatusOf(e.GetStatus()))),
 			Start:  e.GetStartTime().AsTime(),
 		}
 		if e.GetCloseTime() != nil {
@@ -179,7 +181,7 @@ func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunD
 type startInput struct {
 	Name  string         `json:"name" jsonschema:"The Workflow's name"`
 	Input map[string]any `json:"input" jsonschema:"The run's input, which the Workflow reads as input"`
-	ID    string         `json:"id,omitempty" jsonschema:"A key you choose. A retry with the same key returns the same run instead of starting another"`
+	ID    string         `json:"id,omitempty" jsonschema:"A key you choose. A retry with the same key returns the same run instead of starting another, while Temporal still keeps that run"`
 }
 
 // StartedRun is what startRun returns.

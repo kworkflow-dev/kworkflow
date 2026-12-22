@@ -97,9 +97,9 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 // reportFired sets the Fired condition from the trigger's one-shot schedules: True once
 // each has fired at its at, False while one waits or after one was missed. A one-shot is
-// missed when its catch-up window ends without an action (TestAtPastItsCatchupWindowIsMissed),
-// because Temporal won't fire it after that (TestOneShotScheduleFiresOnce in test/e2e). It
-// returns when the next waiting one's window ends.
+// missed when it has no action missedAfter its at (TestAtPastItsCatchupWindowIsMissed),
+// because Temporal won't fire it after its catch-up window (TestOneShotScheduleFiresOnce in
+// test/e2e). It returns when the next waiting one would be missed.
 func (r *WorkflowTriggerReconciler) reportFired(ctx context.Context, t *v1alpha1.WorkflowTrigger, trig *ir.Trigger) (time.Duration, error) {
 	var states []string
 	var recheck time.Duration
@@ -113,7 +113,7 @@ func (r *WorkflowTriggerReconciler) reportFired(ctx context.Context, t *v1alpha1
 			return 0, err
 		}
 		at := s.At.Format(time.RFC3339)
-		switch wait := time.Until(s.At.Add(catchupWindow)); {
+		switch wait := time.Until(s.At.Add(missedAfter)); {
 		case fired.Equal(s.At):
 			states = append(states, "fired at "+fired.UTC().Format(time.RFC3339))
 		case wait > 0:

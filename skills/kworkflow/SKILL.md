@@ -318,6 +318,12 @@ Each rule prevents a failure that the schema alone does not catch.
    initiator comes from a schedule or the event's body, list the people who may send in
    `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
    messages. A step can't set the data keys `messages` or `droppedMessages`.
+   When an operator runs the Slack bridge, a reply in a run's thread is a message from the
+   person the bridge maps the Slack user to, so that person must be allowed to send. A gate
+   shows Approve and Reject buttons, or a button per choice of a one-answer question, only
+   when the channel's reader is assigned the task, so assign gates to a group the reader is
+   in. A gate that sets `excludeInitiator` can't be answered from Slack unless the run was
+   started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
    the users, groups or policies who may. Without it, nobody may. The person, or a bridge
    for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the
@@ -468,7 +474,7 @@ Temporal outage, a tick fires at most one minute late. A tick later than that is
 An `at` fires only if its schedule exists and the trigger isn't suspended at that time. An
 `at` that has already passed when the controller creates the schedule never fires. The
 trigger's `Fired` condition turns `True` once the run has started, or `False` with
-reason `Missed` one minute after `at` if it didn't. It is `Unknown` after an edit
+reason `Missed` two minutes after `at` if it didn't. It is `Unknown` after an edit
 whose schedule the controller couldn't check. The trigger and its schedule stay
 until you delete the trigger.
 
@@ -1352,7 +1358,7 @@ modes.
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs the inbox and `startRun` started of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
 | `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has `stage` (or `step` in a linear workflow), `visits` per stage, the latest 20 `transitions` (`from`, `to`) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits`. A failed run has `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
-| `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
+| `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, and past the run's 200 messages. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
@@ -1370,9 +1376,9 @@ the person that the workflow waits for approval in the inbox. The task shows the
 both specs in full, so the server refuses a Workflow spec or trigger spec over 16 KiB. When
 `compileWorkflow` reports that limit, shorten the messages or the trigger's `input`. Applying a changed spec
 suspends the trigger again and opens a new approval. For `live`, tell the person it is
-running. A server that lands changes live limits how many live workflows an agent may have
-and how often a schedule may fire. When `compileWorkflow` reports either limit, change an
-existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
+running. A server that lands changes live limits how many live workflows an agent may have,
+counting those that still wait for an approval, and how often a schedule may fire. When
+`compileWorkflow` reports either limit, change an existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and

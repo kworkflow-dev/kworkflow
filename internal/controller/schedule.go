@@ -20,6 +20,11 @@ import (
 // by more than this is skipped, not fired late.
 const catchupWindow = time.Minute
 
+// missedAfter is how long after its at a one-shot with no action reads Missed. Temporal
+// accepts a tick until the catch-up window ends and records it once the start returns, so
+// the start gets one more minute (TestAnAtStillStartingWhenItsWindowEndsIsNotMissed).
+const missedAfter = catchupWindow + time.Minute
+
 // Schedules is the part of Temporal's schedule client the reconciler uses, keyed by
 // schedule ID. A missing schedule is a serviceerror.NotFound from every method.
 type Schedules interface {

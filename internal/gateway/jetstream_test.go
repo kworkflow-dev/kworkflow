@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -43,6 +44,7 @@ type bus struct {
 	api      *kubeAPI
 	starter  *fakeStarter
 	shutdown context.CancelFunc
+	done     <-chan struct{}
 }
 
 func newBus(t *testing.T, starter *fakeStarter, mutate func(*v1alpha1.NATSSource), objects ...ctrlclient.Object) *bus {
@@ -111,7 +113,7 @@ func newBusWith(t *testing.T, setup func(*server.Options, *jetstream.StreamConfi
 		_ = (&Consumers{Gateway: gw, Status: kube.Status(), Namespaces: []string{ns}, Interval: 20 * time.Millisecond}).Run(ctx)
 	}()
 	t.Cleanup(func() { cancel(); <-done })
-	return &bus{t: t, opts: opts, server: srv, js: js, kube: kube, api: api, starter: starter, shutdown: cancel}
+	return &bus{t: t, opts: opts, server: srv, js: js, kube: kube, api: api, starter: starter, shutdown: cancel, done: done}
 }
 
 // kubeAPI is the gateway's view of the fake API server. Like the real client, it fails a read
@@ -179,8 +181,14 @@ func (b *bus) restartWith(opts server.Options) {
 	opts.Port = b.server.Addr().(*net.TCPAddr).Port
 	b.server.Shutdown()
 	b.server.WaitForShutdown()
-	b.server = natstest.RunServer(&opts)
-	b.t.Cleanup(b.server.Shutdown)
+	srv := natstest.RunServer(&opts)
+	b.server = srv
+	// The consumers stop before the server does, or Run waits acceptTimeout for their flush.
+	b.t.Cleanup(func() {
+		b.shutdown()
+		<-b.done
+		srv.Shutdown()
+	})
 }
 
 // restart restarts the server, then waits for the gateway and the test's own connection to
@@ -915,7 +923,8 @@ func TestJetStreamLogsInWithTheLastCredentialsWhenTheSecretIsUnreadable(t *testi
 }
 
 // The server shuts down while a message settles during a network outage. The ack lands once
-// the network is back, though the shutdown is under way.
+// the network is back, and Consumers.Run returns only after it does, so the process doesn't
+// exit first.
 func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
 	starter := &fakeStarter{hold: make(chan struct{})}
 	accepted := counted(t, "bus", "accepted")
@@ -932,7 +941,54 @@ func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
 	recorded(t, accepted, 1)
 	b.shutdown()
 	proxy.heal()
-	b.settled(1)
+	select {
+	case <-b.done:
+	case <-time.After(wait):
+		t.Fatal("Consumers.Run did not return")
+	}
+	require.Zero(t, b.unacked(), "Consumers.Run returned before the ack landed")
+}
+
+// At shutdown with NATS unreachable, Run gives up on the flush after acceptTimeout rather
+// than the ack deadline, so the process can exit before Kubernetes kills it.
+func TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer(t *testing.T) {
+	var proxy *linkProxy
+	b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) {
+		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
+		s.URL = "nats://" + proxy.addr
+	}, trigger("on-bus", "bus", "review"))
+	require.Eventually(t, func() bool { info := b.consumer(); return info != nil && info.NumWaiting > 0 }, wait, tick, "a pull waiting")
+	proxy.cut()
+	proxy.reconnecting(t)
+	b.shutdown()
+	select {
+	case <-b.done:
+	case <-time.After(wait):
+		t.Fatal("Consumers.Run waited out the ack deadline")
+	}
+	proxy.heal()
+}
+
+// A shutdown cancels the start in hand, and a real Temporal client reports that as
+// *serviceerror.Canceled. The message is redelivered, not terminated, even on delivery
+// maxDeliver and without a dead-letter subject.
+func TestJetStreamShutdownDuringAStartRedeliversTheMessage(t *testing.T) {
+	for _, subject := range []string{"", "dead.bus"} {
+		t.Run("dead-letter subject "+cmp.Or(subject, "none"), func(t *testing.T) {
+			temporal, front := hungTemporal(t)
+			unavailable, rejected := counted(t, "bus", "unavailable"), counted(t, "bus", "rejected")
+			b := newBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.NATSSource) {
+				s.MaxDeliver = 1
+				s.DeadLetterSubject = subject
+			}, trigger("on-bus", "bus", "review"))
+			b.publish("events.created", `{}`)
+			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
+			b.shutdown()
+			require.Eventually(t, func() bool { return unavailable()+rejected() == 1 }, wait, tick, "the message settled")
+			require.Zero(t, rejected(), "the message was terminated")
+			require.Empty(t, b.deadLetters())
+		})
+	}
 }
 
 // A Secret with a creds file logs in with it, again after a reconnect, and with a rotated

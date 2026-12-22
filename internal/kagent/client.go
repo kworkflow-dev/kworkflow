@@ -524,8 +524,13 @@ type Turn struct {
 
 // SendOpening starts a task in a new session, or with turn.ContextID, a new task in that
 // session, which sees the session's earlier turns. Repeating the same MessageID returns the
-// same task, so it is safe to retry, but the body must stay stable. kagent v1.1.0 refuses a
-// changed body with ReasonMessageIDReused. v1.0.0-rc3 returned the original task.
+// same task, so it is safe to retry. kagent v1.1.0 refuses a changed body with
+// ReasonMessageIDReused, and v1.0.0-rc3 returned the original task. The body changes when
+// the agent moves to or from a kagent Harness between attempts, and the refusal proves that
+// kagent holds the earlier attempt's body, so SendOpening sends that body again and gets
+// its task (TestARetriedOpeningRepeatsTheFirstAttempt). An earlier attempt that never
+// reached kagent leaves nothing to refuse, so the body follows the agent's current Harness
+// (TestAnOpeningThatNeverLandedFollowsAHarnessChange).
 //
 // data follows the text as labelled, fenced JSON. encoding/json sorts map keys, so the
 // body stays stable, as TestSendOpeningWireShape shows. An agent on a kagent Harness gets
@@ -551,10 +556,20 @@ func (c *Client) SendOpening(ctx context.Context, namespace, agent string, turn 
 		}
 		parts = append(parts, Part{Text: dataPreamble + "```json\n" + string(b) + "\n```"})
 	}
-	if len(parts) == 2 && (a == nil || !a.KagentHarness) {
-		parts = []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
+	split := a != nil && a.KagentHarness
+	task, err := c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, split)})
+	if len(parts) == 2 && ReasonOf(err) == ReasonMessageIDReused {
+		return c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, !split)})
 	}
-	return c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: parts})
+	return task, err
+}
+
+// openingParts joins the text and data parts into one unless split.
+func openingParts(parts []Part, split bool) []Part {
+	if len(parts) == 1 || split {
+		return parts
+	}
+	return []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
 }
 
 // ErrBlankMessage is the error SendOpening returns for a blank message. The claude and codex runtimes

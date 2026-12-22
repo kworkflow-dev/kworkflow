@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,29 +229,59 @@ func TestDeleteLeavesTheApprovalOfAnApplyThatLandsMeanwhile(t *testing.T) {
 
 func TestADecisionSettledDuringAnApplyLeavesTheNewApprovalPending(t *testing.T) {
 	admin, gate, approvals, agent := gatedDirect(t)
-	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "mid-apply")
-	destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
-	key := client.ObjectKey{Namespace: testNS, Name: "mid-apply"}
-	applyPending(t, agent, report)
-	first := approvals.started[len(approvals.started)-1]
+	for _, tc := range []struct{ name, change string }{
+		{"changed", "delete every dashboard."},
+		{"identical", "report the changes."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := strings.ReplaceAll(watch, "jira-dashboard-watch", "mid-apply-"+tc.name)
+			again := strings.Replace(report, "report the changes.", tc.change, 1)
+			key := client.ObjectKey{Namespace: testNS, Name: "mid-apply-" + tc.name}
+			applyPending(t, agent, report)
+			first := approvals.started[len(approvals.started)-1]
 
-	gate.afterNextWrite(func() {
-		gate.afterNextWrite(func() {
-			assert.NoError(t, settle(t.Context(), gate.Client, approvals, first, yes))
+			gate.afterNextWrite(func() {
+				gate.afterNextWrite(func() {
+					assert.NoError(t, settle(t.Context(), gate.Client, approvals, first, yes))
+				})
+			})
+			applyPending(t, agent, again)
+			require.Empty(t, runningDigest(t, admin, key), "the decision on the replaced approval set the watch live")
+			second := approvals.started[len(approvals.started)-1]
+			require.NotEqual(t, first.ID, second.ID)
+			items := list(t, agent).Items
+			i := slices.IndexFunc(items, func(r authoring.Receipt) bool { return r.Name == key.Name })
+			require.Equal(t, authoring.StatePending, items[i].State, "the second apply's approval is open: %s", items[i].Detail)
+
+			require.NoError(t, settle(t.Context(), gate.Client, approvals, second, yes))
+			require.Equal(t, digest(t, again), runningDigest(t, admin, key))
+		})
+	}
+}
+
+// With auto-approve turned on while an approval is open, an apply sets the watch live and
+// then closes that approval. A rejection settled in between leaves the watch live, as the
+// agent was told.
+func TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive(t *testing.T) {
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	approvals := &starts{}
+	g := &gate{Client: kube}
+	direct := serve(t, g, approvals, nil)
+	auto := serve(t, g, approvals, &authoring.AutoApprove{MaxTriggers: 5, MinInterval: time.Minute})
+	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "turned-auto")
+	key := client.ObjectKey{Namespace: testNS, Name: "turned-auto"}
+	applyPending(t, direct, report)
+	open := approvals.started[len(approvals.started)-1]
+
+	g.afterNextWrite(func() {
+		g.afterNextWrite(func() {
+			assert.NoError(t, settle(t.Context(), g.Client, approvals, open, engine.Decision{Responder: "bob", Reason: "no"}))
 		})
 	})
-	applyPending(t, agent, destroy)
-	require.Empty(t, runningDigest(t, admin, key))
-	var trig v1alpha1.WorkflowTrigger
-	require.NoError(t, admin.Get(t.Context(), key, &trig))
-	require.Equal(t, "Superseded", meta.FindStatusCondition(trig.Status.Conditions, authoring.ApprovedCondition).Reason)
-	second := approvals.started[len(approvals.started)-1]
-	require.NotEqual(t, first.ID, second.ID)
-	item := list(t, agent).Items[0]
-	require.Equal(t, authoring.StatePending, item.State, "the second apply's approval is open: %s", item.Detail)
-
-	require.NoError(t, settle(t.Context(), gate.Client, approvals, second, yes))
-	require.Equal(t, digest(t, destroy), runningDigest(t, admin, key))
+	r, msg := call(t, auto, "applyWorkflow", map[string]any{"yaml": report})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
+	require.Equal(t, digest(t, report), runningDigest(t, admin, key), "the rejection of the closed approval suspended the watch")
 }
 
 type beforeDelete struct {
@@ -534,4 +565,79 @@ func TestADecisionOnATriggerNoAgentAuthoredWritesNothing(t *testing.T) {
 	var after v1alpha1.WorkflowTrigger
 	require.NoError(t, admin.Get(t.Context(), key, &after))
 	require.Equal(t, trig.ResourceVersion, after.ResourceVersion)
+}
+
+// terminateHook runs after once the first TerminateWorkflow returns.
+type terminateHook struct {
+	*starts
+	after func()
+}
+
+func (h *terminateHook) TerminateWorkflow(ctx context.Context, id, run, reason string, details ...any) error {
+	err := h.starts.TerminateWorkflow(ctx, id, run, reason, details...)
+	if f := h.after; f != nil {
+		h.after = nil
+		f()
+	}
+	return err
+}
+
+// patchHold holds the first trigger patch until release closes, and closes reached when it
+// starts.
+type patchHold struct {
+	client.Client
+	once             sync.Once
+	reached, release chan struct{}
+}
+
+func (p *patchHold) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*v1alpha1.WorkflowTrigger); ok {
+		p.once.Do(func() { close(p.reached); <-p.release })
+	}
+	return p.Client.Patch(ctx, obj, patch, opts...)
+}
+
+// A decision whose Settle read the approval as open before an apply closed it can still set
+// the trigger live, but only with the spec the person approved, and only until the apply's
+// trigger write suspends it. The new spec never runs on it.
+func TestADecisionReadBeforeAnApplyClosedItsApprovalRunsOnlyTheApprovedSpec(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"identical", "", ""},
+		{"workflow changed", "report the changes.", "delete every dashboard."},
+		{"trigger changed", "*/10 * * * *", "*/30 * * * *"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin, kube := cluster(t)
+			approvals := &starts{}
+			hook := &terminateHook{starts: approvals}
+			agent := serve(t, kube, hook, nil)
+			report := strings.ReplaceAll(watch, "jira-dashboard-watch", "straddle")
+			again := strings.Replace(report, tc.from, tc.to, 1)
+			key := client.ObjectKey{Namespace: testNS, Name: "straddle"}
+			applyPending(t, agent, report)
+			first := approvals.started[len(approvals.started)-1]
+
+			hold := &patchHold{Client: kube, reached: make(chan struct{}), release: make(chan struct{})}
+			settled := make(chan error, 1)
+			go func() {
+				settled <- (&authoring.Activities{Kube: hold, Temporal: approvals, Namespace: testNS}).Settle(context.Background(), first, yes, first.ID)
+			}()
+			<-hold.reached
+			var inWindow string
+			hook.after = func() {
+				close(hold.release)
+				assert.NoError(t, <-settled)
+				inWindow = runningDigest(t, admin, key)
+			}
+			applyPending(t, agent, again)
+
+			require.Contains(t, []string{"", digest(t, report)}, inWindow, "a spec no one approved ran")
+			if tc.name == "identical" {
+				require.Equal(t, digest(t, report), inWindow, "the decision never set the trigger live")
+			}
+			require.Empty(t, runningDigest(t, admin, key), "the trigger stayed live after the apply")
+			items := list(t, agent).Items
+			require.Equal(t, authoring.StatePending, items[0].State, items[0].Detail)
+		})
+	}
 }

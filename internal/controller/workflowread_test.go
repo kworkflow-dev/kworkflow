@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -18,9 +19,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -486,6 +489,35 @@ func TestARefusedReadReplacesTheMessageOfAFailedOne(t *testing.T) {
 		if i > 0 && (c == nil || c.Reason != "WorkflowReadRefused" || !strings.Contains(c.Message, "forbidden")) {
 			t.Errorf("after %d Forbidden reads: Compiled = %+v, want reason WorkflowReadRefused and the Forbidden message", i, c)
 		}
+	}
+}
+
+// The retry reports a failed read whose status write was lost to a conflict or a server error.
+func TestAFailedReadIsReportedAfterItsStatusWriteIsLost(t *testing.T) {
+	for name, lost := range map[string]error{
+		"conflict":     apierrors.NewConflict(schema.GroupResource{Group: "kworkflow.dev", Resource: "workflowtriggers"}, "t", errors.New("the object has been modified")),
+		"server error": apierrors.NewInternalError(errors.New("etcdserver: request timed out")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+			wantCondition(t, h.reconcile(t), "Compiled", metav1.ConditionTrue, "compiled")
+			writes := 0
+			r := h.reading(interceptor.NewClient(h.kube, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
+				if writes++; writes == 1 {
+					return lost
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			}}))
+			r.APIReader = interceptor.NewClient(h.kube, interceptor.Funcs{Get: func(context.Context, ctrlclient.WithWatch, ctrlclient.ObjectKey, ctrlclient.Object, ...ctrlclient.GetOption) error {
+				return apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+			}})
+			for range 2 {
+				if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key}); err == nil {
+					t.Fatal("the reconcile hid the failed read, so nothing retries it")
+				}
+			}
+			wantCondition(t, h.get(t), "Compiled", metav1.ConditionUnknown, "can't read workflow")
+		})
 	}
 }
 

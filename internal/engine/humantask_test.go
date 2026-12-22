@@ -130,6 +130,32 @@ func TestResponseValidation(t *testing.T) {
 	}
 }
 
+func TestAnApprovalRefusesAnswers(t *testing.T) {
+	for _, kind := range []string{engine.KindApproval, engine.KindToolApproval} {
+		t.Run(kind, func(t *testing.T) {
+			in := approvalTask(0)
+			in.Kind = kind
+			env := newEnv(t, nil)
+			bad := respond(env, time.Minute, engine.Response{Responder: "alice", Approved: true, Answers: [][]string{{"not-a-choice"}}})
+			good := respond(env, 2*time.Minute, engine.Response{Responder: "alice", Approved: true})
+			env.ExecuteWorkflow(engine.HumanTaskWorkflowName, in)
+			if got := rejectionType(t, bad); got != engine.ErrInvalidResponse {
+				t.Errorf("rejection = %s, want %s", got, engine.ErrInvalidResponse)
+			}
+			if good.rejected != nil {
+				t.Fatalf("valid approval rejected: %v", good.rejected)
+			}
+			var d engine.Decision
+			if err := env.GetWorkflowResult(&d); err != nil {
+				t.Fatal(err)
+			}
+			if !d.Approved || d.Answers != nil {
+				t.Errorf("decision = %+v", d)
+			}
+		})
+	}
+}
+
 func TestEligibleRespondersDecide(t *testing.T) {
 	included := question()
 	included.Policy.ExcludeInitiator = false

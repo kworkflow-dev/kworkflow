@@ -105,13 +105,13 @@ func writingApproval() *temporalclient.WorkflowExecutionDescription {
 
 // deleteToolErr runs DeleteTool for a minute of fake time against approval and returns its
 // error and what it logged.
-func deleteToolErr(t *testing.T, approval oldWorkerApproval) (err error, logged string) {
+func deleteToolErr(t *testing.T, approval oldWorkerApproval) (logged string, err error) {
 	var log bytes.Buffer
 	synctest.Test(t, func(t *testing.T) {
 		d := &directApply{temporal: approval, namespace: "ns", logger: slog.New(slog.NewTextHandler(&log, nil))}
 		_, err = d.DeleteTool(t.Context(), "assistant", "jira")
 	})
-	return err, log.String()
+	return log.String(), err
 }
 
 const (
@@ -122,7 +122,7 @@ const (
 // A deleteTool that can't describe an old worker's approval says so and logs the error, and
 // does not say that the tool is being created, because no CreateTool is known to exist.
 func TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo(t *testing.T) {
-	err, logged := deleteToolErr(t, oldWorkerApproval{describe: func(context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+	logged, err := deleteToolErr(t, oldWorkerApproval{describe: func(context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
 		return nil, errors.New("PermissionDenied")
 	}})
 	require.EqualError(t, err, unchecked)
@@ -132,7 +132,7 @@ func TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo(t *testing.T) {
 
 // A describe that hangs until the minute ends learned nothing, so deleteTool says so.
 func TestADeleteToolWhoseDescribeHangsSaysItCouldntCheck(t *testing.T) {
-	err, _ := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+	_, err := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})
@@ -142,7 +142,7 @@ func TestADeleteToolWhoseDescribeHangsSaysItCouldntCheck(t *testing.T) {
 // When every describe that finished showed the write and the minute ends inside the last,
 // deleteTool says the tool is being created.
 func TestADeleteToolCutOffInADescribeAfterSeeingTheWriteSaysItIsBeingCreated(t *testing.T) {
-	err, _ := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
+	_, err := deleteToolErr(t, oldWorkerApproval{describe: func(ctx context.Context) (*temporalclient.WorkflowExecutionDescription, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -157,7 +157,7 @@ func TestADeleteToolCutOffInADescribeAfterSeeingTheWriteSaysItIsBeingCreated(t *
 // being created.
 func TestAnEarlierDescribeErrorDoesNotOutliveProofThatTheToolIsBeingCreated(t *testing.T) {
 	calls := 0
-	err, _ := deleteToolErr(t, oldWorkerApproval{
+	_, err := deleteToolErr(t, oldWorkerApproval{
 		update: func(context.Context) (temporalclient.WorkflowUpdateHandle, error) {
 			if calls++; calls == 1 {
 				return rejectedUpdate{}, nil

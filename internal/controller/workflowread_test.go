@@ -268,7 +268,7 @@ func TestADeniedWorkflowReadIsReportedAndSuspendStillPauses(t *testing.T) {
 	cfg, kube := startAPIServer(t)
 	ctx := t.Context()
 	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: "controller"},
+		Name: "controller",
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"workflows"}, Verbs: []string{"get", "list", "watch"}},
 			{APIGroups: []string{"kworkflow.dev"}, Resources: []string{"workflowtriggers", "eventsources"}, Verbs: []string{"get", "list", "watch"}},
@@ -278,9 +278,9 @@ func TestADeniedWorkflowReadIsReportedAndSuspendStillPauses(t *testing.T) {
 		},
 	}
 	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "controller"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "controller"},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "controller"}},
+		Name:     "controller",
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "controller"},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "controller"}},
 	}
 	for _, o := range []ctrlclient.Object{role, binding} {
 		if err := kube.Create(ctx, o); err != nil {

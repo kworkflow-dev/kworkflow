@@ -96,7 +96,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		}
 		j, err := yaml.YAMLToJSON(doc)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s document %d: %s\n", name, i, truncate(err.Error()))
+			fmt.Fprintf(f.out, "fail %s document %d: %s\n", name, i, truncate(err.Error(), 8<<10))
 			failed++
 			continue
 		}
@@ -112,7 +112,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 			continue
 		}
 		if u.GroupVersionKind().Group != v1alpha1.GroupVersion.Group {
-			fmt.Fprintf(f.out, "skip %s %s\n", cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), objectID(u))
+			fmt.Fprintf(f.out, "skip %s %s\n", truncate(cmp.Or(u.GetAPIVersion(), "(no apiVersion)"), 512), objectID(u))
 			continue
 		}
 		seen++
@@ -121,7 +121,7 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 		}
 		digest, err := f.compile(doc, u)
 		if err != nil {
-			fmt.Fprintf(f.out, "fail %s: %s\n", objectID(u), truncate(err.Error()))
+			fmt.Fprintf(f.out, "fail %s: %s\n", objectID(u), truncate(err.Error(), 8<<10))
 			failed++
 			continue
 		}
@@ -129,10 +129,10 @@ func (f *compileFlags) compileFile(name string) (seen, failed int, err error) {
 	}
 }
 
-// truncate keeps the first 20 lines and 8 KiB of msg, so that one object can't flood the
-// CI log.
-func truncate(msg string) string {
-	const maxLines, maxBytes = 20, 8 << 10
+// truncate keeps the first 20 lines and maxBytes of msg. TestCompileBoundsItsErrors checks
+// that compile prints a short message for each kind of error.
+func truncate(msg string, maxBytes int) string {
+	const maxLines = 20
 	end, lines := 0, 0
 	for end < len(msg) && end < maxBytes && lines < maxLines {
 		if msg[end] == '\n' {
@@ -153,7 +153,7 @@ func truncate(msg string) string {
 }
 
 func objectID(u *unstructured.Unstructured) string {
-	return strings.ToLower(u.GetKind()) + "/" + path.Join(u.GetNamespace(), cmp.Or(u.GetName(), u.GetGenerateName()))
+	return truncate(strings.ToLower(u.GetKind())+"/"+path.Join(u.GetNamespace(), cmp.Or(u.GetName(), u.GetGenerateName())), 512)
 }
 
 func (f *compileFlags) compile(doc []byte, u *unstructured.Unstructured) (string, error) {

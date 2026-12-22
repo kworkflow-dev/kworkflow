@@ -238,6 +238,8 @@ func TestCompileBoundsItsErrors(t *testing.T) {
 	for _, tc := range []struct{ name, yaml string }{
 		{"compiler errors", badCEL.String()},
 		{"duplicate keys", strings.Replace(compileWorkflow, "%s", "hi\n"+strings.Repeat("        message: hi\n", 20000), 1)},
+		{"a long name", strings.Replace(strings.Replace(compileWorkflow, "%s", "hi", 1), "name: hello", "name: "+strings.Repeat("a", 1<<20), 1)},
+		{"a long apiVersion", "apiVersion: x/" + strings.Repeat("v", 1<<20) + "\nkind: Workflow\nmetadata: {name: " + strings.Repeat("a", 1<<20) + "}\n"},
 		{"a long value", "apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello}\nspec:\n  humanPolicies:\n    p: {groups: [ops], separationOfDuties: " + strings.Repeat("x", 1<<20) + "}\n  steps:\n    - {name: ask, approval: {policy: p, title: ok}}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

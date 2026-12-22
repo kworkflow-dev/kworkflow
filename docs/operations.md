@@ -1906,11 +1906,18 @@ fail, and the inbox and Temporal's UI can't show them.
 A process encrypts with the new key only after every process can decrypt it, so rotation
 takes two restarts:
 
-1. Add the new key to the Secret and leave `current` as it is. Restart every Deployment:
-   `kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow`.
-   The command returns at once. Wait until `kubectl -n kworkflow rollout status
-   deployment/<name>` returns for each Deployment, so no pod from before the restart is
-   left. Such a pod can't decrypt payloads encrypted with the new key until it is replaced.
+1. Add the new key to the Secret and leave `current` as it is. Note the pods that run now,
+   restart every Deployment, and wait until those pods are gone:
+
+   ```shell
+   old=$(kubectl -n kworkflow get pods -l app.kubernetes.io/name=kworkflow -o name)
+   kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow
+   kubectl -n kworkflow wait --for=delete $old --timeout=10m
+   ```
+
+   `rollout restart` returns at once. `rollout status` returns once the new pods are ready,
+   while an old pod can still run for its termination grace period. An old pod can't
+   decrypt payloads encrypted with the new key.
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it

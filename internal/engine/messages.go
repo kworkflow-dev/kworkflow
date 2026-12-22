@@ -96,21 +96,31 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			return nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, m Message) error {
-			switch {
-			case m.From == "":
-				return rejection(ErrIneligible, "the message has no sender")
-			case m.Text == "":
-				return rejection(ErrInvalidResponse, "the message has no text")
-			case !utf8.ValidString(m.Text):
-				return rejection(ErrInvalidResponse, "the text must be valid UTF-8")
-			case QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}.Size() > MaxMessageSize:
-				return rejection(ErrInvalidResponse, "the message is over %d bytes as JSON", MaxMessageSize)
-			case r.messages.accepted >= MaxMessages:
+			if err := checkMessage(ctx, m); err != nil {
+				return err
+			}
+			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "the run takes no more messages: it has accepted %d", MaxMessages)
 			}
 			return nil
 		}},
 	)
+}
+
+// checkMessage refuses a message to a run or a conversation that has no sender, no text, or
+// more than MaxMessageSize.
+func checkMessage(ctx workflow.Context, m Message) error {
+	switch {
+	case m.From == "":
+		return rejection(ErrIneligible, "the message has no sender")
+	case m.Text == "":
+		return rejection(ErrInvalidResponse, "the message has no text")
+	case !utf8.ValidString(m.Text):
+		return rejection(ErrInvalidResponse, "the text must be valid UTF-8")
+	case QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}.Size() > MaxMessageSize:
+		return rejection(ErrInvalidResponse, "the message is over %d bytes as JSON", MaxMessageSize)
+	}
+	return nil
 }
 
 // maySend checks s against the run's own definition, never the live Workflow

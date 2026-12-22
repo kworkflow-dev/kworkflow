@@ -141,6 +141,7 @@ var compileRefuses = []string{
 	"e01-v1-list-metadata-name.yaml",
 	"e02-v1-list-unknown-field.yaml",
 	"items-with-object.yaml",
+	"p6-wflist-holds-v1-list.yaml",
 }
 
 // kubectlRefusesASkip names the files in testdata/kubectl where kubectl refuses an object

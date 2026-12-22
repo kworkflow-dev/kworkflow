@@ -115,8 +115,8 @@ var kworkflowKinds = []string{"Workflow", "WorkflowTrigger", "EventSource"}
 
 // compileValue checks one document, or one item of a List, and prints one line for each
 // object in it. It refuses an object or list whose handling by kubectl it doesn't model.
-// TestCompileAgreesWithTheAPIServer checks that it passes no file in testdata/kubectl that
-// kubectl refuses, and lists the files kubectl creates and it refuses.
+// TestCompileAgreesWithTheAPIServer checks it against kubectl on each file in
+// testdata/kubectl, and lists the files where they may differ.
 func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, failed int) {
 	o, ok := v.(map[string]any)
 	if !ok {
@@ -142,9 +142,9 @@ func (f *compileFlags) compileValue(where string, v any, inList bool) (seen, fai
 		err = fmt.Errorf("the version %q is not a DNS label", gv.Version)
 	case gv.Group == "" && slices.ContainsFunc(kworkflowKinds, func(k string) bool { return strings.EqualFold(k, u.GetKind()) }):
 		err = fmt.Errorf("%s is in the group %s, not the core group", u.GetKind(), v1alpha1.GroupVersion.Group)
-	case hasItems && inList:
+	case (hasItems || isList(gv, u.GetKind())) && inList:
 		err = errors.New("a List inside a List")
-	case hasItems && isList(gv, u.GetKind()):
+	case isList(gv, u.GetKind()):
 		return f.compileList(where, u)
 	case hasItems && (gv.Group == "" || gv.Group == v1alpha1.GroupVersion.Group):
 		err = fmt.Errorf("kubectl reads an object with items as a List, and %s %s is not one", gv, u.GetKind())
@@ -183,7 +183,8 @@ func isList(gv schema.GroupVersion, kind string) bool {
 }
 
 // compileList checks a List and each of its items. An item with no kind and no apiVersion
-// takes them from a typed List, as kubectl's decoder fills them in.
+// takes them from a typed List, as kubectl's decoder fills them in. Each item of a typed
+// List must be of its kind, because kubectl checks each item against that kind's schema.
 func (f *compileFlags) compileList(where string, list *unstructured.Unstructured) (seen, failed int) {
 	var err error
 	items, ok := list.Object["items"].([]any)
@@ -206,12 +207,18 @@ func (f *compileFlags) compileList(where string, list *unstructured.Unstructured
 		f.print("fail " + where + ": " + truncate(err.Error(), 8<<10))
 		return 0, 1
 	}
+	kind := strings.TrimSuffix(list.GetKind(), "List")
 	for _, item := range items {
 		if o, ok := item.(map[string]any); ok {
 			u := &unstructured.Unstructured{Object: o}
 			if u.GetKind() == "" && u.GetAPIVersion() == "" {
-				u.SetKind(strings.TrimSuffix(list.GetKind(), "List"))
+				u.SetKind(kind)
 				u.SetAPIVersion(list.GetAPIVersion())
+			}
+			if kind != "" && (u.GetKind() != kind || u.GetAPIVersion() != list.GetAPIVersion()) {
+				f.print("fail " + where + ": " + truncate(fmt.Sprintf("a %s holds a %s %s", list.GetKind(), u.GetAPIVersion(), u.GetKind()), 8<<10))
+				failed++
+				continue
 			}
 		}
 		s, n := f.compileValue(where, item, true)

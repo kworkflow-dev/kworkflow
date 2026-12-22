@@ -973,16 +973,21 @@ isn't YAML or JSON, as `kubectl` does. Each of these fails:
 - An object with an `items` field in the core group or `kworkflow.dev`, other than the
   lists above. `kubectl` reads it as a list of that kind, and either can't map the kind or
   creates none of its items.
-- A list whose `items` isn't a list, or that holds a null item or another list. So does a
-  list with a field other than `apiVersion`, `kind`, `items` and `metadata`, or with
-  `metadata` that isn't a valid `ListMeta`.
+- A list with no `items`, or whose `items` isn't a list, or that holds a null item or
+  another list. So does a list with a field other than `apiVersion`, `kind`, `items` and
+  `metadata`, or with `metadata` that isn't a valid `ListMeta`.
+- An item of a `WorkflowList`, `WorkflowTriggerList` or `EventSourceList` of another kind.
+  `kubectl` checks each item against the schema of the list's kind.
 - An object that names a namespace other than the one `-n` names, as `kubectl create -n`
   refuses it.
 
 compile refuses these forms, which `kubectl` creates:
 
-- A `List` in `kworkflow.dev/v1alpha1`, or a typed list of another kind, such as a
-  `ConfigMapList`.
+- A `List` in `kworkflow.dev/v1alpha1`, or a typed list of a core kind, such as a
+  `ConfigMapList`. A typed list in another group prints `skip`, and compile doesn't check
+  the objects in it.
+- A typed list that holds an object of another kind that its schema allows, such as a
+  ConfigMap in a `WorkflowList`.
 - A `Workflow` or other `kworkflow.dev` object with a list in `items`, which `kubectl`
   reads as a list of that kind.
 - A `v1` `List` with a field `kubectl` ignores, or with `metadata` that isn't a valid
@@ -990,8 +995,9 @@ compile refuses these forms, which `kubectl` creates:
 
 `-n` sets the namespace of each object that names none, as `kubectl` and `helm` do. Without
 `-n` it is `default`. With `-n`, an object that names another namespace fails, though
-`helm` and Flux would create it there. Leave `-n` out for such a file. Logs go to standard
-error. To compile
+`helm` and Flux would create it there. Leave `-n` out for such a file. Without `-n`, an
+object that names no namespace compiles in `default`, so its digest matches the
+controller's only if it lands there. Logs go to standard error. To compile
 with the cluster's compiler, run the image of the release the cluster runs:
 
 ```shell

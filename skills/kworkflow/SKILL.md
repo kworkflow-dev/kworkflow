@@ -1111,10 +1111,10 @@ spec:
   filter: input.service == 'checkout'
 ```
 
-A trigger that keys a schedule, which has `overlap` instead:
+A trigger that keys a schedule, which has `overlap` instead. The API server rejects it:
 
 ```yaml invalid
-# error: concurrency: not allowed on a trigger with a schedule source
+# error: concurrency is not allowed on a trigger with a schedule source
 apiVersion: kworkflow.dev/v1alpha1
 kind: WorkflowTrigger
 metadata:
@@ -1302,7 +1302,8 @@ spec:
                         message: Review pull request ${{ item.number }}.
 ```
 
-A loop whose last transition has a `when`, so some outcome has no next stage:
+A loop whose last transition has a `when`, so some outcome has no next stage. The API server
+rejects it:
 
 ```yaml invalid
 # error: the last transition must leave out when

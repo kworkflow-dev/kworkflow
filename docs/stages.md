@@ -332,7 +332,7 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
 ## Mistakes the compiler rejects
 
-A `when` on the last transition, so that some outcome has no next stage:
+A `when` on the last transition, so that some outcome has no next stage. The CRD rejects it:
 
 ```yaml
 implement:
@@ -342,7 +342,7 @@ implement:
       to: implement
     - when: steps.implement.visits >= 3
       to: end
-# stage "implement": next[1] has a when; the last transition must leave out when, so the stage always has a next
+# spec.stages[implement].next: Invalid value: the last transition must leave out when
 ```
 
 A loop with no way to `end`:

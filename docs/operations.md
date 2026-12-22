@@ -898,10 +898,10 @@ attributes again and starts if they are all there.
 Conventional Commits on `main`. It keeps a release PR open with the next version, a
 `CHANGELOG.md` entry, and the chart's `version` and `appVersion`. Before 1.0.0, a `feat` or a
 breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
-release PR tags `v<version>`, creates a GitHub Release, and publishes the image
-`ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart at `<version>`, which installs
-that image. It publishes them only after the README's Quickstart passed in CI on that
-commit, and then runs the Quickstart against what it published, as
+release PR publishes the image `ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart
+at `<version>`, which installs that image, then tags `v<version>` and creates a GitHub
+Release. It does so only after the README's Quickstart passed twice for that commit: in CI,
+and against the `sha-<short>` chart and image built from it, as
 [CONTRIBUTING.md](../CONTRIBUTING.md#releases) describes. The
 [agentevals regression example](../examples/agentevals-regression/README.md)'s scorer has
 its own repository and releases,

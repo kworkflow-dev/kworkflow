@@ -2,7 +2,7 @@ name: README Quickstart
 description: >-
   Runs the README's Quickstart in a new kind cluster, with kagent's model pointed at a mock,
   then a run that skips the agent. Without a version it builds the image and installs the
-  chart from charts/. With one it installs that release from ghcr.io, as a new user does.
+  chart from charts/. With one it installs that chart version from ghcr.io, as a new user does.
   CONTRIBUTING.md#the-quickstart-gate describes what it changes in the README's commands.
 inputs:
   version:
@@ -71,8 +71,8 @@ runs:
         endpoints: [{addresses: ["$(hostname -I | cut -d' ' -f1)"]}]
         YAML
     # Every --replace is a difference from what a new user runs. The port-forward runs in the
-    # background and restarts when it drops. The approval, which the README does in the
-    # browser, goes through the inbox API.
+    # background, restarts when it drops, and the script waits up to 60 s for the inbox to
+    # answer. The approval, which the README does in the browser, goes through the inbox API.
     - name: Run the README's Quickstart
       shell: bash
       env:
@@ -91,8 +91,7 @@ runs:
               providers: {openAI: {config: {baseUrl: "http://mockllm.default.svc.cluster.local:8090/v1"}}}' \
           --replace 'kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080' \
             '(while :; do kubectl -n kworkflow port-forward svc/kworkflow-server 8080:8080; sleep 1; done) &
-        timeout 60 bash -c "until curl -sf localhost:8080/ >/dev/null; do sleep 1; done"
-        kubectl -n kagent wait --for=condition=Compiled workflow/kworkflow-quickstart --timeout 2m' \
+        timeout 60 bash -c "until curl -sf localhost:8080/ >/dev/null; do sleep 1; done"' \
           > "$RUNNER_TEMP/quickstart.sh"
         cat "$RUNNER_TEMP/quickstart.sh"
         source "$RUNNER_TEMP/quickstart.sh"

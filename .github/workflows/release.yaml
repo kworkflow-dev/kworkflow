@@ -1,10 +1,12 @@
 # Publishes ghcr.io/<owner>/kworkflow for every commit on main, tagged sha-<short>
 # and main, and the chart oci://ghcr.io/<owner>/charts/kworkflow at version
 # 0.1.0-sha-<short>, which installs that image.
-# release-please keeps a release PR open from the Conventional Commits on main. Merging
-# it tags v<version> and creates the GitHub Release, and the release job then tags that
-# commit's image <version> and publishes the chart at <version>, which installs it, once CI's
-# quickstart passed on that commit. published-quickstart then runs the README against them.
+# release-please keeps a release PR open from the Conventional Commits on main. On the commit
+# that merges it, published-quickstart runs the README's Quickstart against that commit's
+# sha-<short> chart and image. The release job then waits for CI's quickstart on the commit,
+# tags the image <version>, publishes the chart at <version>, and only then has release-please
+# tag v<version> and create the GitHub Release. CONTRIBUTING.md#releases says what to do
+# when a step fails.
 name: Release image
 
 on:
@@ -13,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   release-please:
@@ -23,17 +24,35 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
-      released_version: ${{ steps.release.outputs.release_created && steps.release.outputs.version || '' }}
+      version: ${{ steps.pending.outputs.version }}
     steps:
       # GITHUB_TOKEN's pull request runs no CI, so the release pull request needs this
       # secret. CONTRIBUTING.md#releases says how to make it.
-      - id: release
-        uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          skip-github-release: true
+      # The release job's release-please step tags the merge commit of each merged pull
+      # request labelled autorelease: pending. This commit is a release when it is that
+      # merge commit.
+      - id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          merged=$(gh pr list -R "$GITHUB_REPOSITORY" --base main --state merged --label 'autorelease: pending' \
+            --json mergeCommit --jq "map(select(.mergeCommit.oid == \"$GITHUB_SHA\")) | length")
+          if [ "$merged" -gt 0 ]; then
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" |
+              jq -r '"version=" + ."."' | tee -a "$GITHUB_OUTPUT"
+          fi
 
   image:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
       # The Dockerfile cross-compiles on the build platform, so arm64 needs no emulation.
@@ -71,18 +90,47 @@ jobs:
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           helm push "kworkflow-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
 
-  release:
+  # The README's Quickstart, as a new user pulls it from ghcr.io, against the chart and
+  # image the image job published for this commit, on both architectures and the oldest
+  # Helm the README supports.
+  published-quickstart:
     needs: [release-please, image]
-    if: needs.release-please.outputs.released_version != ''
+    if: needs.release-please.outputs.version != ''
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        helm: [v3.8.0, v4.3.3]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: chart
+        run: echo "version=0.1.0-sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/quickstart
+        with:
+          version: ${{ steps.chart.outputs.version }}
+          helm: ${{ matrix.helm }}
+
+  release:
+    needs: [release-please, published-quickstart]
     runs-on: ubuntu-latest
     permissions:
-      checks: read
-      contents: read
+      actions: read
+      contents: write
+      issues: write
       packages: write
+      pull-requests: write
     env:
-      VERSION: ${{ needs.release-please.outputs.released_version }}
+      VERSION: ${{ needs.release-please.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Wait for CI's quickstart on this commit to pass
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -108,39 +156,6 @@ jobs:
           helm package charts/kworkflow --version "$VERSION" --app-version "$VERSION"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           helm push "kworkflow-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
-
-  # The README's Quickstart against what this release published, with only the key, the
-  # model's URL and <version> changed, on both architectures and the oldest Helm it supports.
-  published-quickstart:
-    needs: [release-please, release]
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-        helm: [v3.8.0, v4.3.3]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/quickstart
-        with:
-          version: ${{ needs.release-please.outputs.released_version }}
-          helm: ${{ matrix.helm }}
-
-  published-quickstart-issue:
-    needs: [release-please, release, published-quickstart]
-    if: always() && needs.release.result == 'success' && needs.published-quickstart.result != 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-    steps:
-      - name: Open an issue
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.release-please.outputs.released_version }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          curl -sS --fail-with-body -H "Authorization: Bearer $TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues" \
-            -d "$(jq -n --arg t "The README's Quickstart fails on release $VERSION" --arg b "The Quickstart failed against the published chart and image: $RUN" '{title: $t, body: $b}')"
+          skip-github-pull-request: true

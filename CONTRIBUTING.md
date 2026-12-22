@@ -229,12 +229,12 @@ when the README no longer has the text it changes:
   tool result that lists `kube-system`. So kagent-tools and its RBAC run as they do for a
   user.
 - It installs the chart from `charts/` with the image it built.
-- It runs the port-forward in the background, restarts it when it drops, and waits for the
-  inbox and for the Workflow's `Compiled` condition before the run starts.
+- It runs the port-forward in the background instead of in a second terminal, restarts it
+  when it drops, and waits up to 60 seconds for the inbox to answer before the run starts.
 
 The job then approves the task through the inbox API, as the README says to do in the
-browser. It checks the browser step only by loading `localhost:8080`. The job checks that the task's title holds the mock's reply, which shows
-that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
+browser. It checks the browser step only by loading `localhost:8080`. The job checks that
+the task's title holds the mock's reply, which shows that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
 ends without a task. Then it starts a run with `{"input": {"skipAgent": true}}` and checks
 it the same way.
 
@@ -243,14 +243,37 @@ changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
 
 ### Releases
 
-The release job in `release.yaml` waits for CI's `quickstart` check on the release commit
-and publishes the image and chart only when it passed. `hack/release_gate.py` does the
-check. A failed, skipped or cancelled check stops the release after release-please has
-tagged it and created the GitHub Release, so fix `main` and rerun the release workflow.
-Then `published-quickstart` runs the README against the published chart and image, with
-only the key, the model's URL and `<version>` changed. It runs on amd64 and arm64, with
-Helm 3.8.0, the oldest the README supports, and Helm 4.3.3. When it fails, the workflow
-fails and opens an issue.
+release-please keeps a release pull request open from the Conventional Commits on `main`.
+Merging it starts `release.yaml`, which publishes no tag, Release, image or chart for the
+version until the README's Quickstart passes. Its jobs run in this order:
+
+1. The `image` job pushes the image `sha-<short>` and the chart `0.1.0-sha-<short>`, as it
+   does for every commit on `main`.
+2. `published-quickstart` runs the README's Quickstart against that chart and image from
+   ghcr.io, on amd64 and arm64, with Helm 3.8.0, the oldest the README supports, and Helm
+   4.3.3. It changes what [the quickstart gate](#the-quickstart-gate) changes, except that
+   it replaces `<version>` with `0.1.0-sha-<short>` instead of installing from `charts/`.
+3. The `release` job runs `hack/release_gate.py`, which waits for the `quickstart` job of
+   CI's push run on `main` for the same commit and fails unless it passed. A pull
+   request's run doesn't count, because it tests the pull request's merge commit.
+4. The `release` job tags the image `<version>`, publishes the chart at `<version>`, and
+   then has release-please tag `v<version>` and create the GitHub Release. release-please
+   then labels the release pull request `autorelease: tagged`.
+
+release-please finds the release from the merged pull request labelled
+`autorelease: pending`, and tags that pull request's merge commit. While that label stays,
+it opens no new release pull request. Every step before the tag can run again, so when a
+step fails, do one of these:
+
+- When the failure is a flake or an outage, such as a runner, ghcr.io or the GitHub API,
+  rerun it. If CI's `quickstart` failed, rerun that job in CI's push run for the release
+  commit first. Then rerun the failed jobs of the Release image run for that commit.
+- When the release commit is broken, it must not ship. Remove the `autorelease: pending`
+  label from the merged release pull request, so release-please won't tag it. Then merge
+  a pull request that reverts the release commit, which puts the last released version
+  back in `.release-please-manifest.json`, and the fix. On the next push to `main`,
+  release-please opens a new release pull request, for the same version unless the fix
+  changes the bump. Merge it when its CI passes.
 
 Two things are left for a repository admin:
 
@@ -258,7 +281,7 @@ Two things are left for a repository admin:
    `GITHUB_TOKEN` opens starts no workflows. Create a fine-grained personal access token
    for this repository with **Contents**, **Pull requests** and **Issues** set to read and
    write, and save it as the Actions secret `RELEASE_PLEASE_TOKEN`. `release.yaml` passes
-   it to release-please-action and falls back to `GITHUB_TOKEN` while it's missing. A
+   it to the release-please step that keeps the release pull request, and falls back to `GITHUB_TOKEN` while it's missing. A
    GitHub App works too, but its tokens expire within an hour, so it needs a step that
    makes one with `actions/create-github-app-token` before release-please runs.
 2. `main` has no protection. Add a ruleset for `main` that requires the status checks

@@ -1081,6 +1081,23 @@ Runs wait days on people, so every upgrade meets open runs. A new worker replays
 run's history before it continues the run, so new workflow code must replay what the old
 code recorded.
 
+**The oldest version to upgrade from.** Releases after 0.27.0 support an upgrade only from
+0.22.0 or later. An older install first upgrades to 0.27.0, as
+[that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.27.0/docs/operations.md#upgrading)
+describe, and runs it for at least a day after the last old server pod stops. An install that
+moved from an older version to 0.22.0 or later within the last day waits out that day too.
+
+Some of those older releases started each event's dispatch as `EventDispatch_v1`, which the
+worker no longer has. If a dispatch of that type is still open, the worker fails each of its
+workflow tasks, and its remaining runs never start. The worker in 0.27.0 still finishes
+them, and each start or delivery stops retrying after 24 hours. Before you upgrade further,
+check that this lists nothing in each Temporal namespace the old release used:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'EventDispatch_v1' AND ExecutionStatus = 'Running'"
+```
+
 **The patch rule.** A change that makes the interpreter issue different commands for a
 history it already recorded goes behind `workflow.GetVersion` or into a new workflow type.
 That covers a new activity, timer or child workflow, or the same ones in another order. Two
@@ -1092,17 +1109,6 @@ the new code recorded.
 
 **Activities may change freely.** Replay reads an activity's result from history and never
 runs it, so what an activity does can change between releases without a version guard.
-`StartRun` routes a keyed target to its lane this way. A worker from before lanes given a
-target with a lane starts the run directly, with no lane, so during a rollout the runs of
-one concurrency key can overlap as they did before, and nothing is lost. A rollback to such
-a worker fails every workflow task of an open `RunLane_v1` workflow, because that worker has
-no workflow of that type. The lane waits that way until a current worker returns. Its
-history keeps the signals that arrive meanwhile, and the runs it started continue, because
-a run has no parent. A run the lane started signals the lane from its last workflow task.
-When a worker from before lanes processes that task, the run closes without the signal, and
-its history has no command for it. A current worker that later replays that closed run, as
-a query makes it do, fails the task as nondeterministic. The run's result is unchanged, and
-the lane finds the close at its next check.
 
 **Messages and rollback.** A worker older than run messages has no handler for the
 `message` update, so it can't replay a run that accepted one. A rollback to such a worker
@@ -1205,12 +1211,6 @@ each attempt that a stage's agent step may make under `retry.maxAttempts`, where
 N events to a run's history`. A `forEach` stage whose agent step sets `retry.maxAttempts`
 of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events
 each, 16,000 events in all. Lower `retry.maxAttempts` or `maxVisits` until the graph compiles.
-
-**Upgrading to `EventDispatch_v2`.** The server starts each event's dispatch as
-`EventDispatch_v2`, which an older worker doesn't have. The chart upgrades the server and
-the worker together, in no set order. An event that a new server accepts while only older
-workers run stays open, and its runs start once a new worker takes it, so no event is lost.
-The worker keeps `EventDispatch_v1` for the dispatches that older servers started.
 
 **Upgrading to response signing.** Create the key and list its public half before the
 upgrade, as [Create the key](#create-the-key) shows. Tasks opened before the upgrade need

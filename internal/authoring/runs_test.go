@@ -289,7 +289,7 @@ spec:
 	other := engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: "other", Digest: "sha256:test", Start: "s",
 		Stages: []ir.Stage{{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
 			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}}}}
-	byEarlierHolder, byEvent, bySchedule := engine.RunID(testNS, name, inbox.RunIDPrefix+"earlier"), engine.EventRunID(testNS, name, "source", "event"), engine.RunID(testNS, name, "sched1")
+	byEarlierHolder, byEvent, bySchedule := engine.RunID(testNS, name, inbox.AgentRunIDPrefix("factory")+"earlier"), engine.EventRunID(testNS, name, "source", "event"), engine.RunID(testNS, name, "sched1")
 	for _, id := range []string{byEarlierHolder, byEvent, bySchedule} {
 		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, other)
 		require.NoError(t, err)
@@ -336,7 +336,7 @@ spec:
 
 	id, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 7}, "id": "k1"})
 	require.Empty(t, msg)
-	require.True(t, strings.HasPrefix(id, engine.RunID(testNS, name, "api")), id)
+	require.True(t, strings.HasPrefix(id, engine.RunID(testNS, name, inbox.AgentRunIDPrefix("factory"))), id)
 	iter := tc.GetWorkflowHistory(t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	event, err := iter.Next()
 	require.NoError(t, err)
@@ -409,8 +409,8 @@ spec:
 		{"a run of a workflow that doesn't exist", helper, "sendToRun", map[string]any{"run": engine.RunID(testNS, name+"-none", "api1"), "text": "hi"}, refused},
 		{"a message to a run a trigger's event started", factory, "sendToRun", map[string]any{"run": byEvent, "text": "hi"}, "no run " + byEvent},
 		{"a message to a run from before the workflow", factory, "sendToRun", map[string]any{"run": byEarlierHolder, "text": "hi"}, "no such run"},
-		{"a message to a run that doesn't exist", factory, "sendToRun", map[string]any{"run": engine.RunID(testNS, name, "api-none"), "text": "hi"}, "no such run"},
-		{"a run a person of the agent's name started", factory, "sendToRun", map[string]any{"run": byPerson, "text": "hi"}, "factory may not send"},
+		{"a message to a run that doesn't exist", factory, "sendToRun", map[string]any{"run": engine.RunID(testNS, name, inbox.AgentRunIDPrefix("factory")+"none"), "text": "hi"}, "no such run"},
+		{"a run a person of the agent's name started", factory, "sendToRun", map[string]any{"run": byPerson, "text": "hi"}, "no run " + byPerson},
 		{"a run in another namespace", factory, "sendToRun", map[string]any{"run": engine.RunID("other", name, "x"), "text": "hi"}, "is not a run of a workflow in " + testNS},
 		{"a message over 4 KiB", factory, "sendToRun", map[string]any{"run": id, "text": strings.Repeat("x", engine.MaxMessageSize)}, "over 4 KiB"},
 		{"runs of a workflow that names another agent", helper, "runStatus", map[string]any{"id": id}, refused},

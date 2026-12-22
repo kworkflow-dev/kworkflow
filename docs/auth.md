@@ -570,10 +570,13 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
   an account in the system `agent`, so a task that excludes the initiator refuses everyone on
   a run an agent started. The start check keeps such a task out of these runs.
 - **Reads.** `listRuns` and `runStatus` let an agent that `allowedStarters.agents` names read
-  only the runs the inbox and `startRun` start, whose IDs start with
-  `run/<namespace>/<workflow>/api`, and only those that started after the Workflow was
-  created. A trigger with the Workflow's name may run another Workflow, and the agent can't
-  read those runs. A Workflow that doesn't exist gets the same refusal as one that doesn't
+  only the runs it started with `startRun`, whose IDs start with
+  `run/<namespace>/<workflow>/api-<agent hash>-`, and only those that started after the
+  Workflow was created. It can't read a run that a person, another agent or a trigger
+  started. These tools return failure messages, which the inbox's
+  `GET /v1/runs/{namespace}/{id}` leaves out, and every open task with its assignees, where
+  the inbox lists only the caller's own tasks. Test: `TestDirectMode`, its run tools
+  subtest. A Workflow that doesn't exist gets the same refusal as one that doesn't
   name the agent.
 
 Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
@@ -584,6 +587,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | A prompt makes an agent start runs | Each run uses a worker, agent calls and Temporal history | Only Workflows whose `allowedStarters.agents` names the agent, and none an agent applied. An operator removes the agent from the list |
 | The person who asked the agent approves the run | A four-eyes approval has one pair of eyes | `startRun` refuses a Workflow whose task policy sets `excludeInitiator` |
 | An agent names another agent in a Workflow it applies | The other agent could start its unapproved version, or read its runs | `startRun` refuses an approval-gated Workflow, and `listRuns` and `runStatus` ignore `agents` on one |
+| An agent that `allowedStarters.agents` names reads other callers' runs | It sees failure messages, which can quote step data, and who each open task waits on | `listRuns` and `runStatus` read only the runs the agent started, by their ID prefix |
 | An agent tries names to learn which Workflows exist | It learns names that other agents or people hold | The run tools, `deleteWorkflow` and `deleteTool` give a missing name and another author's name one refusal. A missing name still costs one more call to GitHub, Temporal or the API server, so a client that times the calls can tell them apart. The agent's model sees only the reply. `applyWorkflow` and `compileWorkflow` can't, because they create or compile a free name and refuse a taken one |
 
 ### Who sees run data
@@ -595,7 +599,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
-| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs the inbox and `startRun` start, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
+| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs it started with `startRun`, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
 | `/codec/` | Any payload, decrypted (`internal/encryption/encryption.go:Handler`, test `TestHandler`) | The users and groups in `server.codecAccess`, for every tenant |
 | Temporal | Everything. Failure messages, search attributes and workflow IDs stay plain text with encryption on (`internal/engine/visibility.go:humanTaskVisibility`, test `TestHumanTasksCarrySearchAttributes`) | Any client the frontend accepts, which without [Temporal TLS](operations.md#temporal-tls) is anyone who reaches it ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)) |
 

@@ -48,8 +48,8 @@ const defaultRuns, maxRuns = 10, 50
 // scope refuses a name whose runs the agent may not read, and returns the prefix of the run
 // IDs it may read and the time from which it may. For a workflow and trigger the agent
 // authored, the prefix is every run of the trigger. For a workflow the agent may start with
-// startRun, it is every run started through the inbox or startRun, which a trigger of that
-// name can't start, as testRunTools shows. In direct mode the time is the Workflow's creation,
+// startRun, it is every run the agent started, which no person and no trigger can start, as
+// testRunTools shows. In direct mode the time is the Workflow's creation,
 // which hides the runs an earlier holder of the name started before then (testListRuns,
 // testRunTools). A run that starts in the same second, or later from an event accepted
 // before the delete, still shows (#147). GitOps mode gives no time, so it hides none.
@@ -70,7 +70,7 @@ func (s *Server) scope(ctx context.Context, agent, name string) (string, time.Ti
 	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated || wf.Spec.AllowedStarters == nil || !slices.Contains(wf.Spec.AllowedStarters.Agents, agent) {
 		return "", time.Time{}, refused
 	}
-	return engine.RunID(s.namespace, name, inbox.RunIDPrefix), wf.CreationTimestamp.Time, nil
+	return engine.RunID(s.namespace, name, inbox.AgentRunIDPrefix(agent)), wf.CreationTimestamp.Time, nil
 }
 
 // readable refuses run id unless scope covers its Workflow and its ID prefix, and returns the

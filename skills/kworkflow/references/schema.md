@@ -132,7 +132,8 @@ an approval fills it. A Workflow deleted and created again gets a new UID. While
 is live on a marked Workflow and its pin is missing, empty or names any other version, the
 trigger starts no run, its schedules pause, and `Compiled` is `False` with a message that
 says so. A Workflow without the mark, which the authoring server never wrote, runs under any
-live trigger at any version.
+live trigger at any version, except a trigger with a `kworkflow.dev/authored-by` label. A
+live trigger with that label runs only a Workflow whose label has the same value.
 
 ## EventSource
 

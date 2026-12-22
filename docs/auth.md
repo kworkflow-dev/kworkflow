@@ -661,7 +661,10 @@ approval, `Settle` sets the trigger live only if the trigger, its spec and the W
 and generation are those the approval was opened for, and the trigger's
 `kworkflow.dev/authored-by` label still names the agent. It then pins that Workflow version
 (`approval.go:Activities.Settle`). A live trigger runs a marked Workflow only at its pinned
-version, whoever owns the trigger (`internal/compiler/compiler.go:CheckApproved`). Tests:
+version, whoever owns the trigger (`internal/compiler/compiler.go:CheckApproved`). A live
+trigger with a `kworkflow.dev/authored-by` label runs only a Workflow with the same label
+value. So an agent's trigger runs no other agent's Workflow, and no person's Workflow, whose
+`humanPolicies` the admission policy never checked. Tests:
 `TestSettleSetsLiveOnlyTheApprovedWorkflow`, `TestATriggerOfAnotherAuthorRunsNoAgentWorkflowWithoutAPin`
 (`internal/authoring`), `TestCheckApproved` (`internal/compiler`). The task shows the approver
 the Workflow spec and the trigger spec that the approval pins, as the apply wrote them, with
@@ -902,6 +905,7 @@ nothing in Temporal and no Role for kagent.
 | `run.initiator` recorded neither its source nor whether it was verified |
 | The authoring admission policy didn't check `humanPolicies` or cover DELETE, so an auto-approved Workflow sent approvals to whoever the agent named |
 | A trigger approval showed only `Set <name> live?` |
+| A labelled trigger could run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked |
 | Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in |
 | A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it |
 | A task accepted any `Responder` that reached it through Temporal, so any client Temporal accepts could forge an approval or answer. The server now signs each response, and a task refuses one without the signature |
@@ -914,7 +918,6 @@ nothing in Temporal and no Role for kagent.
 | Failure messages stay plain text with encryption on, and authoring `listRuns` and `runStatus` return them, including an earlier Workflow's under a reused name in GitOps mode | Read | [#7](https://github.com/kworkflow-dev/kworkflow/issues/7), p2 |
 | Another sender can take a direct event's ID first, and a GitHub delivery can be replayed after Temporal's retention | Read | [#1](https://github.com/kworkflow-dev/kworkflow/issues/1), p1 |
 | `--auto-approve` runs without the admission policy outside the chart | Read | [#8](https://github.com/kworkflow-dev/kworkflow/issues/8), p2 |
-| A labelled trigger can run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked | Read | [#9](https://github.com/kworkflow-dev/kworkflow/issues/9), p2 |
 
 ### Decisions needed
 

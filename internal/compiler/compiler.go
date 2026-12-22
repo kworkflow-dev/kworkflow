@@ -149,8 +149,14 @@ func WorkflowVersion(wf *v1alpha1.Workflow) string {
 func CheckApproved(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow) error {
 	_, marked := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]
 	approved, pinned := t.Annotations[v1alpha1.ApprovedWorkflowAnnotation]
+	author, labelled := t.Labels[v1alpha1.AuthoredByLabel]
 	switch {
-	case t.Spec.Suspend || !marked || approved == WorkflowVersion(wf):
+	case t.Spec.Suspend:
+		return nil
+	case labelled && (author == "" || wf.Labels[v1alpha1.AuthoredByLabel] != author):
+		return fmt.Errorf("the trigger was authored by agent %q and workflow %q was not, so it starts no run; a person can delete the trigger",
+			author, wf.Name)
+	case !marked || approved == WorkflowVersion(wf):
 		return nil
 	case !pinned:
 		return fmt.Errorf("workflow %q was applied by an agent, so a trigger runs it only at a version it was approved for, and this trigger has no %s annotation; a person who vouches for version %s can pin the trigger to it, or remove the Workflow's %s annotation to take it over",

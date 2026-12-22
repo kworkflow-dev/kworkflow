@@ -86,6 +86,9 @@ on a marked Workflow, whoever created the trigger. So a trigger an admin creates
 `kubectl` that names an agent's Workflow runs nothing until the admin pins it to a version
 they vouch for. A trigger that named a Workflow before an agent applied one of that name
 stops running when the agent's lands. The trigger's `Compiled` condition says which.
+A live trigger with a `kworkflow.dev/authored-by` label runs only a Workflow whose label has
+the same value. So an agent's trigger runs no person's Workflow and no other agent's, marked
+or not.
 
 A Workflow without the mark runs under any live trigger, as every Workflow did before marks:
 one Flux applied from a merged pull request in GitOps mode, one an admin wrote, and one an

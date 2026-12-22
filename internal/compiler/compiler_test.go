@@ -164,10 +164,9 @@ func TestCheckApproved(t *testing.T) {
 	marked.Annotations = map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"}
 	unmarked := marked.DeepCopy()
 	unmarked.Annotations = nil
-	const authoredBy = "kworkflow.dev/authored-by"
 	byAgent := func(wf *v1alpha1.Workflow, agent string) *v1alpha1.Workflow {
 		wf = wf.DeepCopy()
-		wf.Labels = map[string]string{authoredBy: agent}
+		wf.Labels = map[string]string{v1alpha1.AuthoredByLabel: agent}
 		return wf
 	}
 	pin := map[string]string{v1alpha1.ApprovedWorkflowAnnotation: "wf-uid/2"}
@@ -176,13 +175,14 @@ func TestCheckApproved(t *testing.T) {
 		wf          *v1alpha1.Workflow
 		annotations map[string]string
 		suspend     bool
-		author      string
+		labels      map[string]string
 		refused     string
 	}{
-		{name: "an agent's trigger on its own Workflow", wf: byAgent(marked, "assistant"), annotations: pin, author: "assistant"},
-		{name: "an agent's trigger on a person's Workflow", wf: unmarked, author: "assistant", refused: "authored by agent \"assistant\""},
-		{name: "an agent's trigger on another agent's Workflow", wf: byAgent(marked, "other"), annotations: pin, author: "assistant", refused: "authored by agent \"assistant\""},
-		{name: "an agent's suspended trigger on a person's Workflow", wf: unmarked, author: "assistant", suspend: true},
+		{name: "an agent's trigger on its own Workflow", wf: byAgent(marked, "assistant"), annotations: pin, labels: map[string]string{v1alpha1.AuthoredByLabel: "assistant"}},
+		{name: "an agent's trigger on a person's Workflow", wf: unmarked, labels: map[string]string{v1alpha1.AuthoredByLabel: "assistant"}, refused: "authored by agent \"assistant\""},
+		{name: "an agent's trigger on another agent's Workflow", wf: byAgent(marked, "other"), annotations: pin, labels: map[string]string{v1alpha1.AuthoredByLabel: "assistant"}, refused: "authored by agent \"assistant\""},
+		{name: "a trigger with an empty author on a person's Workflow", wf: unmarked, labels: map[string]string{v1alpha1.AuthoredByLabel: ""}, refused: "authored by agent \"\""},
+		{name: "an agent's suspended trigger on a person's Workflow", wf: unmarked, labels: map[string]string{v1alpha1.AuthoredByLabel: "assistant"}, suspend: true},
 		{name: "no pin on a marked Workflow", wf: marked, refused: "was applied by an agent"},
 		{name: "this version", wf: marked, annotations: map[string]string{v1alpha1.ApprovedWorkflowAnnotation: "wf-uid/2"}},
 		{name: "an older generation", wf: marked, annotations: map[string]string{v1alpha1.ApprovedWorkflowAnnotation: "wf-uid/1"}, refused: "approved for version wf-uid/1"},
@@ -192,10 +192,7 @@ func TestCheckApproved(t *testing.T) {
 		{name: "no pin on an unmarked Workflow", wf: unmarked},
 		{name: "another version of an unmarked Workflow", wf: unmarked, annotations: map[string]string{v1alpha1.ApprovedWorkflowAnnotation: "wf-uid/1"}},
 	} {
-		trig := &v1alpha1.WorkflowTrigger{Annotations: tc.annotations, Spec: v1alpha1.WorkflowTriggerSpec{Suspend: tc.suspend}}
-		if tc.author != "" {
-			trig.Labels = map[string]string{authoredBy: tc.author}
-		}
+		trig := &v1alpha1.WorkflowTrigger{Labels: tc.labels, Annotations: tc.annotations, Spec: v1alpha1.WorkflowTriggerSpec{Suspend: tc.suspend}}
 		err := CheckApproved(trig, tc.wf)
 		switch {
 		case tc.refused == "" && err != nil:

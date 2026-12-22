@@ -783,6 +783,11 @@ type WorkflowTriggerSpec struct {
 	Suspend bool `json:"suspend,omitempty"`
 }
 
+// AuthoredByLabel names the agent that authored a Workflow, WorkflowTrigger or
+// RemoteMCPServer. A live WorkflowTrigger with it runs only a Workflow with the same value, and
+// nothing when the value is empty, as TestCheckApproved in internal/compiler shows.
+const AuthoredByLabel = "kworkflow.dev/authored-by"
+
 // ApprovalGatedAnnotation marks a Workflow the direct-mode authoring server wrote. A live
 // WorkflowTrigger runs a marked Workflow only when its ApprovedWorkflowAnnotation names the
 // Workflow's version, and an unmarked Workflow under any live trigger, as TestCheckApproved

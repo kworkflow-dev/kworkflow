@@ -1376,9 +1376,9 @@ the person that the workflow waits for approval in the inbox. The task shows the
 both specs in full, so the server refuses a Workflow spec or trigger spec over 16 KiB. When
 `compileWorkflow` reports that limit, shorten the messages or the trigger's `input`. Applying a changed spec
 suspends the trigger again and opens a new approval. For `live`, tell the person it is
-running. A server that lands changes live limits how many live workflows an agent may have
-and how often a schedule may fire. When `compileWorkflow` reports either limit, change an
-existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
+running. A server that lands changes live limits how many live workflows an agent may have,
+counting those that still wait for an approval, and how often a schedule may fire. When
+`compileWorkflow` reports either limit, change an existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and

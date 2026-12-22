@@ -276,7 +276,10 @@ fails, do one of these:
   commit first. Then rerun the failed jobs of the Release image run for that commit. If
   that run skipped `published-quickstart` even though the commit merges the release pull
   request, rerun all its jobs.
-- When the release commit is broken, it must not ship. Cancel the Release image run for
+- When the release commit is broken and `release` hasn't started, it must not ship. If
+  `release` has started, the image or chart for `<version>` may already be public. Let the
+  run finish, rerunning `tag` as the next bullet says, and ship the fix as the next
+  version. Otherwise cancel the Release image run for
   that commit if it is still running, and don't rerun it. Merge a pull request that
   reverts the release commit, which puts the last released version back in
   `.release-please-manifest.json`, and the fix. Only then remove the `autorelease: pending`
@@ -290,7 +293,10 @@ fails, do one of these:
   public. Rerun `tag`. Don't revert the release commit or remove the label, because the
   version is out and still needs its tag and Release. If release-please created the Release
   but failed before it relabelled the pull request, the rerun finds the Release, moves the
-  label to `autorelease: tagged` and then fails. That failure is harmless.
+  label to `autorelease: tagged` and then fails. That failure is harmless. If the rerun
+  fails at its first step with "no longer merges the only pull request", the pull request
+  lost its `autorelease: pending` label without getting `autorelease: tagged`. Add
+  `autorelease: tagged` to it by hand. The tag and Release already exist.
 - When `pending` fails because another merged pull request is labelled
   `autorelease: pending`, find out why that one has the label. If it is an old release
   that shipped, label it `autorelease: tagged` instead. Then rerun all jobs of the run.

@@ -39,7 +39,7 @@ var external = map[string][]string{
 	"envtest":                    {"KUBEBUILDER_ASSETS", "UseExistingCluster", "USE_EXISTING_CLUSTER"},
 	"Temporal CLI":               {"--address", "--tls-"},
 	"Temporal UI":                {"TEMPORAL_DISABLE_WRITE_ACTIONS"},
-	"Temporal Go SDK":            {"NewWaitGroup", "SpanID"},
+	"Temporal Go SDK":            {"NewWaitGroup", "SpanID", "TemporalChangeVersion"},
 	"Temporal Worker Controller": {"AllAtOnce", "ManagerIdentity", "WorkerDeployment"},
 	"Temporal API": {
 		"WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE", "CreateWorkflowExecution", "GetWorkflowExecution",

@@ -708,6 +708,29 @@ func TestLostSessionFailsTheStep(t *testing.T) {
 	}
 }
 
+// An agent with an output schema on kagent v1.1.0 replies with a structured-output data part,
+// and the step's output holds it (#10).
+func TestAStructuredOutputReplyReachesData(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Artifacts: []map[string]any{
+		{"parts": []map[string]any{{"text": "Let me read the issue first."}}},
+		{"parts": []map[string]any{{
+			"data":      map[string]any{"plan": "Add a retry.", "files": []any{"internal/x.go"}},
+			"mediaType": "application/json",
+			"metadata":  map[string]any{"kagent.dev/a2a/output-schema-sha256": "9f2c"},
+		}}},
+	}}))
+	env := newEnv(t, fake)
+	def := definition(agentStep("plan", "go"))
+	def.Output = map[string]string{"plan": "${{ steps.plan.output.data.plan }}"}
+	res, err := run(t, env, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output["plan"] != "Add a retry." {
+		t.Errorf("output = %v", res.Output)
+	}
+}
+
 func TestStepsSeeEarlierOutputsAndConditionsSkip(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: `{"risk":"low","n":3}`}))
 	env := newEnv(t, fake)

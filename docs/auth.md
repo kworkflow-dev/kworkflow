@@ -341,6 +341,11 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `TestASignatureForAnotherTaskIsRefused`. Then `canRespond` refuses an empty user, refuses
   the initiator under `excludeInitiator`, and accepts a listed user or a member of a listed
   group (`humantask.go:canRespond`). Test: `TestResponseValidation`.
+  Last, `checkAnswers` refuses `answers` on an approval or a tool approval, which asks no
+  question. On a question it refuses the wrong number of answers, an empty answer, two
+  answers to a question that takes one, and an answer outside the question's choices
+  (`humantask.go:checkAnswers`). Tests: `TestAnApprovalRefusesAnswers`,
+  `TestResponseValidation`, `TestFreeTextQuestionRefusesABlankAnswer`.
 - **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
   `Impersonate-Group`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as

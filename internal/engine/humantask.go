@@ -94,10 +94,11 @@ func (in TaskInput) initiatorUnmapped() bool {
 	return in.InitiatorUnmapped || (in.InitiatorSystem == "" && in.Initiator != "")
 }
 
-// checkAnswers is stricter than kagent. kagent v1.0.0-rc3 passed an answer outside the
-// choices straight to the model.
 func checkAnswers(in TaskInput, r Response) error {
 	if in.Kind != KindQuestion {
+		if len(r.Answers) > 0 {
+			return rejection(ErrInvalidResponse, "an approval takes no answers")
+		}
 		return nil
 	}
 	if len(r.Answers) != len(in.Questions) {

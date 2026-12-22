@@ -73,11 +73,11 @@ export OPENAI_API_KEY=<your key>
 Then install kworkflow with `quickstart.enabled`. It runs a Temporal dev server, makes the
 inbox's signing key and an inbox token for the user `admin`, and adds the demo Workflow
 `kworkflow-quickstart` in the `kagent` namespace. The quickstart needs a chart release newer
-than 0.25.0, and Helm 3.5.0 or later:
+than 0.25.0, and Helm 3.8.0 or later:
 
 ```sh
 helm install kworkflow oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version> \
-  -n kworkflow --create-namespace --set quickstart.enabled=true
+  -n kworkflow --create-namespace --set quickstart.enabled=true --wait
 ```
 
 In a second terminal, forward the inbox:

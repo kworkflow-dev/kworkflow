@@ -256,18 +256,20 @@ version until the README's Quickstart passes. Its jobs run in this order:
 3. The `release` job runs `hack/release_gate.py`, which waits for the `quickstart` job of
    CI's push run on `main` for the same commit and fails unless it passed. A pull
    request's run doesn't count, because it tests the pull request's merge commit.
-4. The `release` job tags the image `<version>`, publishes the chart at `<version>`, and
-   then has release-please tag `v<version>` and create the GitHub Release. release-please
-   then labels the release pull request `autorelease: tagged`.
+4. The `release` job tags the image `<version>` and publishes the chart at `<version>`.
+5. The `tag` job has release-please tag `v<version>` and create the GitHub Release.
+   release-please then labels the release pull request `autorelease: tagged`.
 
 release-please finds the release from the merged pull request labelled
 `autorelease: pending`, and tags that pull request's merge commit. While that label stays,
-it opens no new release pull request. Every step before the tag can run again, so when a
-step fails, do one of these:
+it opens no new release pull request. Every job before `tag` can run again, so when one
+fails, do one of these:
 
 - When the failure is a flake or an outage, such as a runner, ghcr.io or the GitHub API,
   rerun it. If CI's `quickstart` failed, rerun that job in CI's push run for the release
-  commit first. Then rerun the failed jobs of the Release image run for that commit.
+  commit first. Then rerun the failed jobs of the Release image run for that commit. If
+  that run skipped `published-quickstart` even though the commit merges the release pull
+  request, rerun all its jobs.
 - When the release commit is broken, it must not ship. Remove the `autorelease: pending`
   label from the merged release pull request, so release-please won't tag it. Then merge
   a pull request that reverts the release commit, which puts the last released version

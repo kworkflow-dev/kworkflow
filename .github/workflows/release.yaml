@@ -4,9 +4,9 @@
 # release-please keeps a release PR open from the Conventional Commits on main. On the commit
 # that merges it, published-quickstart runs the README's Quickstart against that commit's
 # sha-<short> chart and image. The release job then waits for CI's quickstart on the commit,
-# tags the image <version>, publishes the chart at <version>, and only then has release-please
-# tag v<version> and create the GitHub Release. CONTRIBUTING.md#releases says what to do
-# when a step fails.
+# tags the image <version> and publishes the chart at <version>. Only then does the tag job
+# have release-please tag v<version> and create the GitHub Release. CONTRIBUTING.md#releases
+# says what to do when a step fails.
 name: Release image
 
 on:
@@ -121,10 +121,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      contents: write
-      issues: write
+      contents: read
       packages: write
-      pull-requests: write
     env:
       VERSION: ${{ needs.release-please.outputs.version }}
     steps:
@@ -156,6 +154,15 @@ jobs:
           helm package charts/kworkflow --version "$VERSION" --app-version "$VERSION"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           helm push "kworkflow-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+
+  tag:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           skip-github-pull-request: true

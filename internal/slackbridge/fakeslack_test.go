@@ -1,13 +1,17 @@
 package slackbridge
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/slack-go/slack"
@@ -28,25 +32,38 @@ type fakeSlack struct {
 	next    int
 	// fail, when set, makes each Web API call it returns true for answer ok:false.
 	fail func(post) bool
+	// calls counts the history and replies calls, by path, and pageCap caps their pages.
+	calls   map[string]int
+	pageCap int
 }
 
 // post is a message the bridge sent: in a channel, in a thread, only to user, or a
-// reaction to the message at ts.
+// reaction to the message at ts. Another app's message has bot set.
 type post struct {
 	method                    string
 	channel, thread, user, ts string
 	text                      string
 	blocks                    slack.Blocks
 	reaction                  string
+	metadata                  slack.SlackMetadata
+	bot                       string
 }
 
+// fakeBot is the bridge's bot ID in the fake.
+const fakeBot = "BKWORKFLOW"
+
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "url": "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws"})
 	})
 	mux.HandleFunc("GET /ws", f.socket)
+	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot})
+	})
+	mux.HandleFunc("POST /api/conversations.history", f.history)
+	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
 	mux.HandleFunc("POST /api/{method}", f.api)
 	mux.HandleFunc("POST /response", func(w http.ResponseWriter, r *http.Request) {
 		var msg slack.WebhookMessage
@@ -106,6 +123,11 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("blocks: %v", err)
 		}
 	}
+	if metadata := r.Form.Get("metadata"); metadata != "" {
+		if err := json.Unmarshal([]byte(metadata), &p.metadata); err != nil {
+			f.t.Errorf("metadata: %v", err)
+		}
+	}
 	f.mu.Lock()
 	if f.fail != nil && f.fail(p) {
 		f.mu.Unlock()
@@ -114,11 +136,94 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	}
 	f.next++
 	if p.method != "reactions.add" {
-		p.ts = fmt.Sprintf("1700000000.%06d", f.next)
+		p.ts = f.stamp()
 	}
 	f.posts = append(f.posts, p)
 	f.mu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": p.channel, "ts": p.ts, "message_ts": p.ts})
+}
+
+// stamp is a new message timestamp. The caller holds f.mu.
+func (f *fakeSlack) stamp() string {
+	return fmt.Sprintf("%d.%06d", time.Now().Unix(), f.next)
+}
+
+// add stores a message another app or a person posted, and returns its timestamp.
+func (f *fakeSlack) add(p post) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	p.method, p.ts = "chat.postMessage", f.stamp()
+	f.posts = append(f.posts, p)
+	return p.ts
+}
+
+// message is p as the Web API returns it, with its metadata only when the caller asked for
+// it.
+func message(p post, withMetadata bool) map[string]any {
+	m := map[string]any{"type": "message", "ts": p.ts, "text": p.text, "bot_id": cmp.Or(p.bot, fakeBot)}
+	if p.thread != "" {
+		m["thread_ts"] = p.thread
+	}
+	if withMetadata && p.metadata.EventType != "" {
+		m["metadata"] = p.metadata
+	}
+	return m
+}
+
+// history answers conversations.history as Slack does: the channel's top-level messages
+// after oldest, newest first, a page of limit at a time.
+func (f *fakeSlack) history(w http.ResponseWriter, r *http.Request) {
+	f.listed(w, r, func(p post) bool {
+		return p.channel == r.Form.Get("channel") && p.thread == "" && p.ts > r.Form.Get("oldest")
+	}, true)
+}
+
+// threadReplies answers conversations.replies: the thread's first message and its replies,
+// oldest first, a page of limit at a time.
+func (f *fakeSlack) threadReplies(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		f.t.Errorf("parse %s: %v", r.URL.Path, err)
+	}
+	ts := r.Form.Get("ts")
+	f.listed(w, r, func(p post) bool {
+		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts)
+	}, false)
+}
+
+func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(post) bool, newestFirst bool) {
+	if err := r.ParseForm(); err != nil {
+		f.t.Errorf("parse %s: %v", r.URL.Path, err)
+	}
+	f.mu.Lock()
+	f.calls[r.URL.Path]++
+	if f.fail != nil && f.fail(post{method: strings.TrimPrefix(r.URL.Path, "/api/"), channel: r.Form.Get("channel")}) {
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
+		return
+	}
+	var all []map[string]any
+	for _, p := range f.posts {
+		if p.method == "chat.postMessage" && keep(p) {
+			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1"))
+		}
+	}
+	f.mu.Unlock()
+	if newestFirst {
+		slices.Reverse(all)
+	}
+	start, _ := strconv.Atoi(r.Form.Get("cursor"))
+	limit, err := strconv.Atoi(r.Form.Get("limit"))
+	if err != nil || limit <= 0 {
+		f.t.Errorf("%s without a limit", r.URL.Path)
+	}
+	limit = min(limit, f.pageCap)
+	end := min(start+limit, len(all))
+	resp := map[string]any{"ok": true, "messages": all[start:end], "has_more": end < len(all)}
+	if end < len(all) {
+		resp["response_metadata"] = map[string]any{"next_cursor": strconv.Itoa(end)}
+	}
+	writeJSON(w, resp)
 }
 
 // send delivers a Socket Mode envelope of kind with payload, and returns its ID.

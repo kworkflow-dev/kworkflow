@@ -849,9 +849,10 @@ func TestAStaleReadBeforeTheFinalizerAddOfADeletedTriggerWritesNothing(t *testin
 	}
 }
 
-// TestAStaleReadOfAFinalizerRemovalIsRetried covers the case where a swallowed conflict
-// on removal leaves the schedules deleted and the finalizer set: the next reconcile must
-// repeat the deletion, which finds nothing, and then remove the finalizer.
+// TestAStaleReadOfAFinalizerRemovalIsRetried covers the case where a write lands between the
+// status write and the finalizer removal. The swallowed conflict on removal leaves the
+// schedules deleted and the finalizer set: the next reconcile must repeat the deletion,
+// which finds nothing, and then remove the finalizer.
 
 func TestAStaleReadOfAFinalizerRemovalIsRetried(t *testing.T) {
 	for name, remove := range map[string]func(*testing.T, *triggerHarness, *v1alpha1.WorkflowTrigger){
@@ -867,10 +868,16 @@ func TestAStaleReadOfAFinalizerRemovalIsRetried(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 			remove(t, h, h.reconcile(t))
-			stale := h.get(t)
-			h.bump(t)
-			if err := h.reconcileFrom(stale); err != nil {
-				t.Fatalf("a stale read must not fail the reconcile: %v", err)
+			r := *h.r
+			r.Client = interceptor.NewClient(h.kube, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
+				if err := c.SubResource(sub).Update(ctx, obj, opts...); err != nil {
+					return err
+				}
+				h.bump(t)
+				return nil
+			}})
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+				t.Fatalf("a conflict on the finalizer removal must not fail the reconcile: %v", err)
 			}
 			if got := h.get(t); !controllerutil.ContainsFinalizer(got, finalizer) || len(h.schedules.stored) != 0 {
 				t.Fatalf("the swallowed conflict must leave the finalizer set and the schedules deleted: %v %v", got.Finalizers, h.schedules.stored)

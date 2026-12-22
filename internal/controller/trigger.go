@@ -52,6 +52,11 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, ignoreStale(r.Update(ctx, &t))
 	}
 	if !owns && controllerutil.ContainsFinalizer(&t, finalizer) {
+		// A stale read conflicts here, before it deletes a schedule that a newer spec put
+		// back (TestAStaleReadNeverDeletesALiveSchedule).
+		if err := r.Status().Update(ctx, &t); err != nil {
+			return ctrl.Result{}, ignoreStale(err)
+		}
 		if err := forEachExisting(ctx, t.Status.Schedules, r.Schedules.Delete); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -86,9 +91,9 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		meta.RemoveStatusCondition(&t.Status.Conditions, "Fired")
 		t.Status.Schedules = nil
 	}
-	// temporalErr is a conflict when recordBeforeCreating wrote from a stale read, and
-	// this Update repeats it. controller-runtime ignores RequeueAfter when there is an
-	// error, and warns about it.
+	// temporalErr is a conflict when the status write before a Temporal call came from a
+	// stale read, and this Update repeats it. controller-runtime ignores RequeueAfter when
+	// there is an error, and warns about it.
 	if err = errors.Join(ignoreStale(r.Status().Update(ctx, &t)), ignoreStale(temporalErr)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -154,7 +159,10 @@ func (r *WorkflowTriggerReconciler) syncSchedules(ctx context.Context, t *v1alph
 		temporalErr = r.applySchedules(ctx, t, want)
 		err = temporalErr
 	} else {
-		temporalErr = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		// The same check before a pause (TestAStaleReadNeverPausesALiveSchedule).
+		if temporalErr = r.Status().Update(ctx, t); temporalErr == nil {
+			temporalErr = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		}
 		err = fmt.Errorf("%d schedules paused: %w", len(t.Status.Schedules), errors.Join(err, temporalErr))
 	}
 	return condition("Scheduled", t.Generation, err, "ScheduleFailed", fmt.Sprintf("%d schedules", len(want))), temporalErr

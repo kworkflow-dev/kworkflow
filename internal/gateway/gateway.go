@@ -15,6 +15,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -146,10 +147,15 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 }
 
 // record counts an event by outcome, times it if it reached a durable start, and names the
-// source and outcome on the event's span.
+// source and outcome on the event's span. An unavailable outcome also sets the span's status to
+// error.
 func record(ctx context.Context, ns, source string, outcome Outcome, start time.Time) {
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.namespace", ns),
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("kworkflow.namespace", ns),
 		attribute.String("kworkflow.event_source", source), attribute.String("kworkflow.event.outcome", string(outcome)))
+	if outcome == OutcomeUnavailable {
+		span.SetStatus(codes.Error, "the event was not accepted, and the sender retries it")
+	}
 	where := metric.WithAttributes(attribute.String("namespace", ns), attribute.String("source", source))
 	events.Add(ctx, 1, where, metric.WithAttributes(attribute.String("outcome", string(outcome))))
 	if outcome == OutcomeAccepted || outcome == OutcomeDuplicate {

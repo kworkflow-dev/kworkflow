@@ -778,7 +778,7 @@ Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries` and
 
 ## Where a run is
 
-A client such as a chat bridge reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
+A client such as the [Slack bridge](slack.md) reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
 is the run's workflow ID without `run/<namespace>/`. The inbox authenticates the caller and
 checks namespace access as it does for `GET /v1/runs`. A bridge can read the run for a
 person with `Impersonate-User`, and the inbox then checks access and lists tasks as that
@@ -815,6 +815,8 @@ who would see it in that list, and 404 to anyone else and once the task closes.
 A person steers a run by sending it a message, such as "use the existing helper in
 pkg/foo", with `POST /v1/runs/{namespace}/{id}/messages` and the body
 `{"text": "...", "id": "..."}`. A chat bridge or a terminal client sends the same request.
+The [Slack bridge](slack.md) sends each reply in a run's thread this way, as the person who
+wrote it.
 `id` is optional and makes a retry safe. The answer is 202 once the run has queued the
 message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message) covers the
 other answers and who may send.

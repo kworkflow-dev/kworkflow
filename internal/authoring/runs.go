@@ -114,7 +114,7 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 	for _, e := range resp.GetExecutions() {
 		r := Run{
 			ID:     e.GetExecution().GetWorkflowId(),
-			Status: strings.ToLower(strings.TrimPrefix(e.GetStatus().String(), "WORKFLOW_EXECUTION_STATUS_")),
+			Status: strings.ToLower(string(engine.StatusOf(e.GetStatus()))),
 			Start:  e.GetStartTime().AsTime(),
 		}
 		if e.GetCloseTime() != nil {

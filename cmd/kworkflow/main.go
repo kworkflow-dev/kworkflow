@@ -26,6 +26,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr" //nolint:depguard // controller-runtime takes a logr.Logger; this is its one adapter to slog
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/aws/s3driver"
@@ -54,6 +56,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
@@ -165,6 +168,7 @@ var components = []componentEntry{
 	{"server", func() component { return &serverFlags{} }},
 	{"authoring", func() component { return &authoringFlags{} }},
 	{"authoring-gitops", func() component { return &gitOpsFlags{} }},
+	{"slack", func() component { return &slackFlags{} }},
 }
 
 // flagEnv names the environment variable of every flag. parse reads each the way the flag
@@ -188,6 +192,7 @@ var flagEnv = map[string]string{
 	"github-dir":                  "GITHUB_DIR",
 	"github-repo":                 "GITHUB_REPO",
 	"github-token-file":           "GITHUB_TOKEN_FILE",
+	"inbox-token":                 "INBOX_TOKEN_FILE",
 	"inbox-token-audience":        "INBOX_TOKEN_AUDIENCE",
 	"inbox-tokens":                "INBOX_TOKENS_FILE",
 	"inbox-url":                   "INBOX_URL",
@@ -214,9 +219,13 @@ var flagEnv = map[string]string{
 	"oidc-username-claim":         "OIDC_USERNAME_CLAIM",
 	"oidc-username-prefix":        "OIDC_USERNAME_PREFIX",
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
+	"poll-interval":               "POLL_INTERVAL",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
+	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
+	"slack-bot-token":             "SLACK_BOT_TOKEN_FILE",
+	"slack-config":                "SLACK_CONFIG_FILE",
 	"sticky-cache-size":           "STICKY_CACHE_SIZE",
 	"temporal-address":            "TEMPORAL_ADDRESS",
 	"temporal-namespace":          "TEMPORAL_NAMESPACE",
@@ -882,5 +891,48 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, authoringHandler(srv, verify))
 	})
+	return g.Wait()
+}
+
+// slackFlags run the Slack bridge, which reaches Slack over Socket Mode and the inbox over
+// HTTP, so it takes no Temporal flags.
+type slackFlags struct {
+	metricsAddr, inboxURL, inboxToken, config, botToken, appToken string
+	interval                                                      time.Duration
+}
+
+func (f *slackFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
+	fs.StringVar(&f.inboxURL, "inbox-url", "", "Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080")
+	fs.StringVar(&f.inboxToken, "inbox-token", "", "File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call")
+	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people and runs to channels")
+	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
+	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
+	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs from the inbox")
+}
+
+func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
+	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.appToken == "" {
+		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token and --slack-app-token are required")
+	}
+	config, err := slackbridge.LoadConfig(f.config)
+	if err != nil {
+		return err
+	}
+	var tokens [2]string
+	for i, path := range []string{f.botToken, f.appToken} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		tokens[i] = strings.TrimSpace(string(data))
+	}
+	httpClient := slackbridge.HTTPClient(30 * time.Second)
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient))
+	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
+	bridge := slackbridge.New(api, ib, config, f.interval, logger)
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
 	return g.Wait()
 }

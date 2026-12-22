@@ -318,6 +318,12 @@ Each rule prevents a failure that the schema alone does not catch.
    initiator comes from a schedule or the event's body, list the people who may send in
    `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
    messages. A step can't set the data keys `messages` or `droppedMessages`.
+   When an operator runs the Slack bridge, a reply in a run's thread is a message from the
+   person the bridge maps the Slack user to, so that person must be allowed to send. A gate
+   shows Approve and Reject buttons, or a button per choice of a one-answer question, only
+   when the channel's reader is assigned the task, so assign gates to a group the reader is
+   in. A gate that sets `excludeInitiator` can't be answered from Slack unless the run was
+   started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
    the users, groups or policies who may. Without it, nobody may. The person, or a bridge
    for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the

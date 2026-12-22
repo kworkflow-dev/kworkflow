@@ -81,6 +81,18 @@ type RunClient interface {
 	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
 }
 
+// ExecutionStatus is a run's Temporal execution status by its short name, such as Running
+// or Completed, as ReadRun and the inbox's runs list report it.
+type ExecutionStatus string
+
+// StatusOf is s's short name.
+func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
+	return ExecutionStatus(strings.TrimPrefix(s.String(), "WORKFLOW_EXECUTION_STATUS_"))
+}
+
+// ExecutionRunning is an open run's ExecutionStatus.
+var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
+
 // RunView is where a run stands: an open run's RunStatus, a completed run's visits, or how a
 // failed run failed. It holds no step input or output.
 type RunView struct {
@@ -118,7 +130,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		return RunView{}, serviceerror.NewNotFound("no run " + id)
 	}
 	run := d.WorkflowExecution.RunID
-	v := RunView{ID: id, Status: strings.TrimPrefix(d.Status.String(), "WORKFLOW_EXECUTION_STATUS_"), Start: d.WorkflowStartTime, Close: d.WorkflowCloseTime}
+	v := RunView{ID: id, Status: string(StatusOf(d.Status)), Start: d.WorkflowStartTime, Close: d.WorkflowCloseTime}
 	switch d.Status {
 	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
 		q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)

@@ -953,7 +953,9 @@ object's namespace is the one it lands in and `--session-idle-budget` equals the
 `kagent.sessionIdleBudget`. An object with only `generateName` prints its prefix and no
 digest, because the API server picks its name. The command doesn't check what needs the
 cluster: that each `agentRef` names an Agent, that a trigger's Workflow and EventSources
-exist, and that an approval pins the trigger to its Workflow's version.
+exist, and that an approval pins the trigger to its Workflow's version. It accepts a
+`resourceVersion`, which the API server refuses when it creates the object and compares
+with the stored one when it updates it.
 
 ## Give an agent a skill
 

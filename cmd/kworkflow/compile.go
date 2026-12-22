@@ -173,9 +173,10 @@ func (f *compileFlags) compileValue(where string, v any) (seen, failed int) {
 		u.SetNamespace(cmp.Or(f.namespace, "default"))
 	}
 	id := objectID(u)
+	name := u.GetName()
 	digest, err := f.compile(u)
-	if err == nil && u.GetName() != "" {
-		key := strings.Join([]string{gv.Group, u.GetKind(), u.GetNamespace(), u.GetName()}, "/")
+	if err == nil && name != "" {
+		key := strings.Join([]string{gv.Group, u.GetKind(), u.GetNamespace(), name}, "/")
 		if first, dup := f.admitted[key]; dup {
 			err = fmt.Errorf("%s names the same object as %s, which the API server creates first", where, first)
 		} else {

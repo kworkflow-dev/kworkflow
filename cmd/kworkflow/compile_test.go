@@ -161,6 +161,12 @@ metadata:
 			wantErr: true,
 		},
 		{
+			name:  "two objects with the same generateName",
+			args:  []string{"-f", "-"},
+			stdin: strings.Repeat(strings.Replace(hello, "name: hello", "generateName: hello-", 1)+"---\n", 2),
+			want:  []string{`ok workflow/team-a/hello-\n(?s:.*)ok workflow/team-a/hello-$`},
+		},
+		{
 			name:    "the same object in two files",
 			args:    []string{"-f", "-", "-f", helloFile},
 			stdin:   hello,

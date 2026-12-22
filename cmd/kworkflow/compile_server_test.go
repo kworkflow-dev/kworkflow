@@ -156,8 +156,9 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 // first. When it refuses the file for an object compile skips or fails, the test empties the
 // namespace and creates each document alone, in order, and every ok object must be among
 // those. Each kworkflow.dev object kubectl creates from the whole file must have an ok line,
-// unless compile refused a List in the file. compile runs with -n, except on a file whose
-// name starts with no-n-, which kubectl creates in default.
+// unless compile refused a List in the file. The exemption covers the whole file, so the test
+// doesn't check this direction for any object in a file that holds a List. compile runs with
+// -n, except on a file whose name starts with no-n-, which kubectl creates in default.
 func kubectlAgrees(t *testing.T, kubectl func(args ...string) (string, error), namespace, file string) {
 	args := []string{"-n", namespace, "-f", file}
 	if namespace == "default" {

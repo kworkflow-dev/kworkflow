@@ -1,15 +1,20 @@
 package main
 
 import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
@@ -32,10 +37,12 @@ spec:
     a: ${{ event.data.a }}
 `
 
-// TestCompileAgreesWithTheAPIServer creates each object in a dry run on a real API server
-// with strict field validation, as kubectl applies it. compile must refuse exactly what the
-// server refuses, and print the digest the compiler gives the object the server stores, or
-// none when the server picks the name.
+// TestCompileAgreesWithTheAPIServer creates each case on a real API server with strict
+// field validation, as server-side apply sends it, then deletes it. compile must accept
+// exactly what the server stores and the controller compiles, and print the digest the
+// controller gives the stored Workflow, or none when the server picks the name. The cases
+// are the rows below, the adversarial cases in testdata/compile-server-cases.yaml, and
+// mutations of every example Workflow, WorkflowTrigger and EventSource.
 func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
@@ -46,15 +53,17 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.Stop() })
-	c, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+	hc, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s := apiServer{hc, strings.TrimSuffix(cfg.Host, "/") + "/apis/kworkflow.dev/v1alpha1/namespaces/default/"}
 
 	wf := strings.Replace(strings.Replace(compileWorkflow, "%s", "Say hello", 1), "  namespace: team-a\n", "", 1)
 	step := "    - name: greet\n"
 	meta := func(fields string) string { return strings.Replace(wf, "metadata:\n", "metadata:\n"+fields, 1) }
-	for _, tc := range []struct{ name, yaml string }{
+	message := func(n int) string { return strings.Replace(wf, "Say hello", strings.Repeat("x", n), 1) }
+	cases := []serverCase{
 		{"workflow", wf},
 		{"trigger", serverTrigger},
 		{"event source", strings.Replace(compileSource, "maxDeliver: 0", "maxDeliver: 3", 1)},
@@ -75,47 +84,234 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		{"generate name", strings.Replace(wf, "name: hello", "generateName: hello-", 1)},
 		{"invalid generate name", strings.Replace(wf, "name: hello", "generateName: Hello_", 1)},
 		{"uid", meta("  uid: 0b5ad0f4-1b4f-4a5c-9a8e-1d2b3c4d5e6f\n")},
-		{"resource version", meta("  resourceVersion: \"5\"\n")},
 		{"creation timestamp", meta("  creationTimestamp: \"2020-01-01T00:00:00Z\"\n")},
 		{"deletion timestamp", meta("  deletionTimestamp: \"2020-01-01T00:00:00Z\"\n")},
 		{"negative deletion grace", meta("  deletionGracePeriodSeconds: -1\n")},
 		{"negative generation", meta("  generation: -1\n")},
 		{"self link", meta("  selfLink: /x\n")},
 		{"invalid finalizer", meta("  finalizers: [\"a b\"]\n")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out, compileErr := runCompile(t, tc.yaml, "-f", "-")
+		{"message of 1 MiB", message(1 << 20)},
+		{"message over etcd's limit", message(1638400)},
+		{"body over the API server's limit", message(3 << 20)},
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "compile-server-cases.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for doc := range strings.SplitSeq(string(raw), "\n---\n") {
+		name, _, _ := strings.Cut(strings.TrimPrefix(doc, "# "), "\n")
+		cases = append(cases, serverCase{name, doc})
+	}
+	cases = append(cases, exampleMutations(t)...)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { s.agree(t, tc.yaml) })
+	}
+}
 
-			u := &unstructured.Unstructured{}
-			if err := yaml.Unmarshal([]byte(tc.yaml), &u.Object); err != nil {
-				t.Fatal(err)
+type serverCase struct{ name, yaml string }
+
+type apiServer struct {
+	hc   *http.Client
+	base string
+}
+
+var plurals = map[string]string{"Workflow": "workflows", "WorkflowTrigger": "workflowtriggers", "EventSource": "eventsources"}
+
+func (s apiServer) do(t *testing.T, method, url, body string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/yaml")
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, b
+}
+
+func (s apiServer) agree(t *testing.T, doc string) {
+	out, compileErr := runCompile(t, doc, "-f", "-")
+	var head struct{ Kind string }
+	_ = yaml.Unmarshal([]byte(doc), &head)
+	collection := s.base + plurals[cmp.Or(head.Kind, "Workflow")]
+	code, body := s.do(t, http.MethodPost, collection+"?fieldValidation=Strict", doc)
+	var stored error
+	digest := ""
+	switch {
+	case code == http.StatusCreated:
+		digest, stored = controllerReads(head.Kind, body)
+		var created struct{ Metadata struct{ Name string } }
+		if err := json.Unmarshal(body, &created); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := s.do(t, http.MethodDelete, collection+"/"+created.Metadata.Name, ""); code != http.StatusOK {
+			t.Fatalf("delete returned %d: %.500s", code, body)
+		}
+	case slices.Contains([]int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge}, code),
+		code == http.StatusInternalServerError && strings.Contains(string(body), "request is too large"):
+		stored = errors.New("the API server refused it")
+	default:
+		t.Fatalf("the API server returned %d: %.500s", code, body)
+	}
+	if (compileErr == nil) != (stored == nil) {
+		t.Fatalf("compile printed %.800q; the API server returned %d (%v): %.800s", out, code, stored, body)
+	}
+	if want := regexp.QuoteMeta(digest); compileErr == nil && !regexp.MustCompile(`^ok \S+`+want+`\n$`).MatchString(out) {
+		t.Errorf("compile printed %q, want the stored object's digest%s", out, cmp.Or(digest, " (none for a generated name)"))
+	}
+}
+
+// controllerReads decodes the stored object as the controller does and compiles it. For a
+// Workflow with a name it returns the digest compile has to print.
+func controllerReads(kind string, body []byte) (string, error) {
+	switch kind {
+	case "Workflow":
+		var wf v1alpha1.Workflow
+		if err := json.Unmarshal(body, &wf); err != nil {
+			return "", err
+		}
+		def, err := compiler.Compile(&wf, 0)
+		if err != nil || wf.GenerateName != "" {
+			return "", err
+		}
+		return " digest=" + def.Digest, nil
+	case "WorkflowTrigger":
+		var trig v1alpha1.WorkflowTrigger
+		if err := json.Unmarshal(body, &trig); err != nil {
+			return "", err
+		}
+		_, err := compiler.CompileTrigger(&trig)
+		return "", err
+	case "EventSource":
+		return "", json.Unmarshal(body, &v1alpha1.EventSource{})
+	}
+	return "", nil
+}
+
+// exampleMutations changes one field of an example Workflow, WorkflowTrigger or
+// EventSource at a time: to null, deleted, the wrong type, or an edge value of its type.
+func exampleMutations(t *testing.T) []serverCase {
+	files, err := filepath.Glob(filepath.Join("..", "..", "examples", "*", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []serverCase
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for doc := range strings.SplitSeq(string(raw), "\n---\n") {
+			var o map[string]any
+			if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
+				t.Fatalf("%s: %v", file, err)
 			}
-			u.SetNamespace("default")
-			generated := u.GetName() == ""
-			serverErr := c.Create(t.Context(), u, client.DryRunAll, client.FieldValidation("Strict"))
-			if (compileErr == nil) != (serverErr == nil) {
-				t.Fatalf("compile printed %q, the API server returned %v", out, serverErr)
+			if _, ok := plurals[fmt.Sprint(o["kind"])]; !ok || o["apiVersion"] != v1alpha1.GroupVersion.String() {
+				continue
 			}
-			if serverErr != nil || u.GetKind() != "Workflow" {
-				return
-			}
-			if generated {
-				if strings.Contains(out, "digest=") {
-					t.Errorf("compile printed %q, a digest for a name the API server picks at random", out)
+			delete(o["metadata"].(map[string]any), "namespace")
+			name := fmt.Sprintf("%s %s", strings.TrimPrefix(filepath.ToSlash(file), "../../examples/"), o["kind"])
+			add := func(path []any, label string, mutate func(parent any)) {
+				c := clone(o)
+				var parent any = c
+				for _, key := range path[:len(path)-1] {
+					parent = index(parent, key)
 				}
-				return
+				mutate(parent)
+				b, err := json.Marshal(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cases = append(cases, serverCase{fmt.Sprintf("%s %v %s", name, path, label), string(b)})
 			}
-			var stored v1alpha1.Workflow
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &stored); err != nil {
-				t.Fatal(err)
-			}
-			def, err := compiler.Compile(&stored, 0)
+			b, err := json.Marshal(o)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !regexp.MustCompile(`digest=` + regexp.QuoteMeta(def.Digest) + `$`).MatchString(strings.TrimSpace(out)) {
-				t.Errorf("compile printed %q, the stored object's digest is %s", out, def.Digest)
+			cases = append(cases, serverCase{name, string(b)})
+			for _, root := range []string{"spec", "metadata"} {
+				mutations([]any{root}, o[root], add)
+			}
+		}
+	}
+	return cases
+}
+
+func mutations(path []any, node any, add func(path []any, label string, mutate func(parent any))) {
+	last := path[len(path)-1]
+	set := func(label string, v any) {
+		add(path, label, func(parent any) {
+			switch p := parent.(type) {
+			case map[string]any:
+				p[last.(string)] = v
+			case []any:
+				p[last.(int)] = v
 			}
 		})
 	}
+	if len(path) > 1 {
+		set("null", nil)
+		if key, ok := last.(string); ok {
+			add(path, "deleted", func(parent any) { delete(parent.(map[string]any), key) })
+		}
+	}
+	switch n := node.(type) {
+	case map[string]any:
+		set("empty map", map[string]any{})
+		set("string", "x")
+		keys := make([]string, 0, len(n))
+		for k := range n {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			mutations(append(slices.Clone(path), k), n[k], add)
+		}
+	case []any:
+		set("empty list", []any{})
+		set("null item", append(slices.Clone(n), nil))
+		if len(n) > 0 {
+			set("first item twice", append(slices.Clone(n), n[0]))
+		}
+		set("string", "x")
+		for i := range n {
+			mutations(append(slices.Clone(path), i), n[i], add)
+		}
+	case string:
+		set("empty", "")
+		set("number", 1)
+		set("control characters", "A B!\x1b")
+	case float64:
+		for _, v := range []any{0, -1, 3.0, 2.5, 1e30, json.Number("9223372036854775808"), "3", true} {
+			set(fmt.Sprint(v), v)
+		}
+	case bool:
+		set("string", "true")
+	}
+}
+
+func clone(o map[string]any) map[string]any {
+	b, err := json.Marshal(o)
+	if err != nil {
+		panic(err)
+	}
+	var c map[string]any
+	if err := json.Unmarshal(b, &c); err != nil {
+		panic(err)
+	}
+	return c
+}
+
+func index(node, key any) any {
+	if m, ok := node.(map[string]any); ok {
+		return m[key.(string)]
+	}
+	return node.([]any)[key.(int)]
 }

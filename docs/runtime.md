@@ -621,9 +621,10 @@ when the visit continued.
 Calls by hand to kagent v1.1.0 showed how it answers a continuation:
 
 - A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
-  stores nothing. The worker sends it again with backoff, within the 15 minutes an opening
-  has, and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. When the session stays busy for
-  all 15 minutes, the attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
+  stores nothing. The worker sends it again with backoff, within the time an opening has,
+  and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. An opening has 15 minutes, or less when
+  the step's `timeout` ends first. When the session stays busy for all that time, the
+  attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
   in a new session.
 - A session whose last turn failed or was cancelled takes the next turn.
 - A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.

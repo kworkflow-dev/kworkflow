@@ -90,6 +90,25 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
+	capped := workflow.GetVersion(ctx, "opening-within-timeout", workflow.DefaultVersion, 1) == 1
+	sendOptions := func() (workflow.ActivityOptions, error) {
+		o := sendOpeningOptions
+		if !capped {
+			return o, nil
+		}
+		left := deadline.Sub(workflow.Now(ctx))
+		if left <= 0 {
+			return o, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+		}
+		o.ScheduleToCloseTimeout = min(o.ScheduleToCloseTimeout, left)
+		return o, nil
+	}
+	// The cleanup below isn't registered yet, so a step with no time left sends nothing
+	// (TestAStepWithNoTimeLeftSendsNothing).
+	openOptions, err := sendOptions()
+	if err != nil {
+		return nil, err
+	}
 	var opened TaskRef
 
 	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
@@ -134,15 +153,16 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	octx = workflow.WithActivityOptions(octx, sendOpeningOptions)
-	err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+	err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
 		fresh := opening
 		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
 		if err = pinOpening(ctx, &fresh); err == nil {
-			opening = fresh
-			err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+			if openOptions, err = sendOptions(); err == nil {
+				opening = fresh
+				err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
+			}
 		}
 	}
 	if err != nil {

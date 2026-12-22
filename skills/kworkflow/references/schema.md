@@ -21,7 +21,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps` | list of steps | Exactly one of `steps` or `stages`, at least one | Run in order. Step names are unique across the workflow, steps inside a `parallel` or `forEach` included. |
 | `spec.steps[].name` | string | Required, `^[a-zA-Z][a-zA-Z0-9_]*$` | Read by later steps as `steps.<name>` |
 | `spec.steps[].if` | condition | Optional | The step is skipped when it is false. A skipped step has status `skipped` and output `{}`. |
-| `spec.steps[].timeout` | Go duration | Default `144h` (six days) | Bounds each attempt of the step, human waits included. On an approval step it also caps the decision deadline. |
+| `spec.steps[].timeout` | Go duration | Default `144h` (six days) | Bounds each attempt of the step, human waits included. On an approval step it also caps the decision deadline. On an agent step it also bounds the send of the first message. After a failed send, the step takes up to 5 more minutes to find the agent's task and cancel it. |
 | `spec.steps[].retry` | object | Optional, agent steps only, not on `parallel` or `forEach` | Retry policy. Ignored on approval and `waitEvent` steps. |
 | `spec.steps[].retry.maxAttempts` | integer | At least 1, default 1 | Attempts in total. Each attempt opens a new kagent session. In a stage, each attempt of an agent step counts against the history budget, as `spec.stages.<name>.maxVisits` says. |
 | `spec.steps[].agent` | object | Exactly one of `agent`, `approval`, `waitEvent`, `parallel` or `forEach` | Runs one task on a kagent agent |

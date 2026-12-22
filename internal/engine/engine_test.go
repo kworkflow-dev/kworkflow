@@ -1056,7 +1056,7 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 
 // A step's timeout caps the opening's send to an agent that can't take the message (#107).
 // The test environment stops retrying an activity after 10 attempts, about 3 minutes here,
-// so a 2-minute timeout is the cap that shows.
+// so the test uses a 2-minute timeout, which ends first.
 func TestAStepTimeoutCapsTheOpening(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
 	gateway := fake.Config.Handler
@@ -1084,6 +1084,20 @@ func TestAStepTimeoutCapsTheOpening(t *testing.T) {
 	}
 	if took := gaveUp.Sub(start); took > step.Timeout {
 		t.Errorf("the opening gave up after %s, past the step's %s timeout", took, step.Timeout)
+	}
+}
+
+func TestAStepWithNoTimeLeftSendsNothing(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	step := agentStep("review", "PR 1")
+	step.Timeout = 0
+	_, err := run(t, env, definition(step), nil)
+	if got := engine.ErrorType(err); got != engine.ErrTimedOut {
+		t.Errorf("the step failed as %q, want %q: %v", got, engine.ErrTimedOut, err)
+	}
+	if opens := fake.Opens(); len(opens) != 0 {
+		t.Errorf("kagent got %d openings, want none", len(opens))
 	}
 }
 

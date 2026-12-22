@@ -385,8 +385,15 @@ func TestABusySessionFailsTheAttemptWithSessionBusy(t *testing.T) {
 }
 
 // The busy turn ends after the step's send gives up. The step's cleanup must not resend the
-// opening, because that resend would land the message in the session the retry left.
+// opening, because that resend would land the message in the session the retry left. A short
+// timeout ends the send at the step's deadline instead of after 15 minutes.
 func TestACleanupAfterSessionBusyLandsNoTurn(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Hour, 2 * time.Minute} {
+		t.Run(timeout.String(), func(t *testing.T) { cleanupAfterSessionBusyLandsNoTurn(t, timeout) })
+	}
+}
+
+func cleanupAfterSessionBusyLandsNoTurn(t *testing.T, timeout time.Duration) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {
 		if i == 1 {
 			return []fakea2a.Stage{{State: working, Until: func() bool { return false }}}
@@ -417,6 +424,7 @@ func TestACleanupAfterSessionBusyLandsNoTurn(t *testing.T) {
 	})
 	a := agentStep("a", "turn ${{ steps.a.visits }}")
 	a.MaxAttempts = 2
+	a.Timeout = timeout
 	a.Agent.ContinueFrom = "a"
 	if _, err := run(t, env, graph("a", stage(a, 2, when("steps.a.visits < 2", "a"), to(ir.End))), nil); err != nil {
 		t.Fatal(err)

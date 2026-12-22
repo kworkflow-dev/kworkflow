@@ -2,11 +2,11 @@
 # and main, and the chart oci://ghcr.io/<owner>/charts/kworkflow at version
 # 0.1.0-sha-<short>, which installs that image.
 # release-please keeps a release PR open from the Conventional Commits on main. On the commit
-# that merges it, published-quickstart runs the README's Quickstart against that commit's
-# sha-<short> chart and image. The release job then waits for CI's quickstart on the commit,
-# tags the image <version> and publishes the chart at <version>. Only then does the tag job
-# have release-please tag v<version> and create the GitHub Release. CONTRIBUTING.md#releases
-# says what to do when a step fails.
+# that merges it, the pending job reads the version, and published-quickstart runs the
+# README's Quickstart against that commit's sha-<short> chart and image. The release job then
+# waits for CI's quickstart on the commit, tags the image <version> and publishes the chart at
+# <version>. Only then does the tag job have release-please tag v<version> and create the
+# GitHub Release. CONTRIBUTING.md#releases says what to do when a step fails.
 name: Release image
 
 on:
@@ -17,14 +17,14 @@ permissions:
   contents: read
 
 jobs:
+  # Keeps the release pull request open. The release jobs don't need this job, so a failed
+  # token here blocks no release.
   release-please:
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
-    outputs:
-      version: ${{ steps.pending.outputs.version }}
     steps:
       # GITHUB_TOKEN's pull request runs no CI, so the release pull request needs this
       # secret. CONTRIBUTING.md#releases says how to make it.
@@ -32,20 +32,28 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           skip-github-release: true
-      # The release job's release-please step tags the merge commit of each merged pull
-      # request labelled autorelease: pending. This commit is a release when it is that
-      # merge commit.
+
+  # The tag job's release-please tags the merge commit of each merged pull request labelled
+  # autorelease: pending. This commit is a release when it is that merge commit.
+  pending:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.pending.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: pending
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          merged=$(gh pr list -R "$GITHUB_REPOSITORY" --base main --state merged --label 'autorelease: pending' \
-            --json mergeCommit --jq "map(select(.mergeCommit.oid == \"$GITHUB_SHA\")) | length")
-          if [ "$merged" -gt 0 ]; then
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" |
-              jq -r '"version=" + ."."' | tee -a "$GITHUB_OUTPUT"
+          version=$(hack/release-version.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")
+          if [ -n "$version" ]; then
+            echo "$version" | tee -a "$GITHUB_OUTPUT"
           fi
 
   image:
@@ -54,29 +62,31 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Dockerfile cross-compiles on the build platform, so arm64 needs no emulation.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=sha
             type=raw,value=main
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
       # sha-<short> matches the image tag from docker/metadata-action. A dot instead of the
       # hyphen would make an all-digit sha with a leading zero an invalid semver.
       - name: Publish the chart
@@ -88,14 +98,14 @@ jobs:
           sha="${GITHUB_SHA::7}"
           helm package charts/kworkflow --version "0.1.0-sha-$sha" --app-version "sha-$sha"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "kworkflow-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
+          hack/retry.sh helm push "kworkflow-0.1.0-sha-$sha.tgz" "oci://ghcr.io/$OWNER/charts"
 
   # The README's Quickstart, as a new user pulls it from ghcr.io, against the chart and
   # image the image job published for this commit, on both architectures and the oldest
   # Helm the README supports.
   published-quickstart:
-    needs: [release-please, image]
-    if: needs.release-please.outputs.version != ''
+    needs: [pending, image]
+    if: needs.pending.outputs.version != ''
     permissions:
       contents: read
     strategy:
@@ -117,23 +127,34 @@ jobs:
           helm: ${{ matrix.helm }}
 
   release:
-    needs: [release-please, published-quickstart]
+    needs: [pending, published-quickstart]
     runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
+      issues: read
       packages: write
+      pull-requests: read
     env:
-      VERSION: ${{ needs.release-please.outputs.version }}
+      VERSION: ${{ needs.pending.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A rerun reuses the pending job's output, so check the label again.
+      - name: Check this commit is still the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(hack/release-version.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")" != "version=$VERSION" ]; then
+            echo "::error::This commit no longer merges the only pull request labelled autorelease: pending."
+            exit 1
+          fi
       - name: Wait for CI's quickstart on this commit to pass
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 hack/release_gate.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -144,7 +165,9 @@ jobs:
         env:
           IMAGE: ghcr.io/${{ github.repository }}
         run: docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:sha-${GITHUB_SHA::7}"
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
       - name: Publish the chart
         env:
           ACTOR: ${{ github.actor }}
@@ -153,16 +176,31 @@ jobs:
         run: |
           helm package charts/kworkflow --version "$VERSION" --app-version "$VERSION"
           echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "kworkflow-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
+          hack/retry.sh helm push "kworkflow-$VERSION.tgz" "oci://ghcr.io/$OWNER/charts"
 
   tag:
-    needs: release
+    needs: [pending, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
+    env:
+      VERSION: ${{ needs.pending.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # release-please tags every merged pull request labelled autorelease: pending, so check
+      # that this commit's is the only one.
+      - name: Check this commit is still the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(hack/release-version.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")" != "version=$VERSION" ]; then
+            echo "::error::This commit no longer merges the only pull request labelled autorelease: pending."
+            exit 1
+          fi
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           skip-github-pull-request: true

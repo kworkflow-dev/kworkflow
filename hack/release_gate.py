@@ -25,11 +25,14 @@ def ci_run(runs, sha):
     return max(runs, key=lambda r: r["id"]) if runs else None
 
 
-def verdict(jobs):
+def verdict(run, jobs):
+    """The job's conclusion, "missing" when the run finished without it, or None while it runs."""
     jobs = [j for j in jobs if j["name"] == JOB]
-    if not jobs or jobs[0]["status"] != "completed":
+    if not jobs:
+        return "missing" if run["status"] == "completed" else None
+    if jobs[0]["status"] != "completed":
         return None
-    return jobs[0]["conclusion"] == "success"
+    return jobs[0]["conclusion"]
 
 
 def get(path):
@@ -46,7 +49,7 @@ def poll(repo, sha):
     run = ci_run(runs, sha)
     if run is None:
         return None
-    return verdict(get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"])
+    return verdict(run, get(f"/repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"])
 
 
 def transient(error):
@@ -65,19 +68,19 @@ def main(argv=None):
     deadline = time.monotonic() + args.timeout
     while True:
         try:
-            passed = poll(args.repo, args.sha)
+            conclusion = poll(args.repo, args.sha)
         except Exception as error:
             if not transient(error):
                 sys.exit(f"Can't read {what}: {error}")
             print(f"Retrying after {error}", file=sys.stderr)
-            passed = None
-        if passed is not None:
+            conclusion = None
+        if conclusion is not None:
             break
         if time.monotonic() > deadline:
             sys.exit(f"{what} didn't finish in {args.timeout} s")
         time.sleep(POLL)
-    if not passed:
-        sys.exit(f"{what} didn't pass, so this release must not ship")
+    if conclusion != "success":
+        sys.exit(f"{what} didn't pass ({conclusion}), so this release must not ship")
     print(f"{what} passed")
 
 

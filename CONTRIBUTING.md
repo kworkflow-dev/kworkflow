@@ -247,17 +247,23 @@ release-please keeps a release pull request open from the Conventional Commits o
 Merging it starts `release.yaml`, which publishes no tag, Release, image or chart for the
 version until the README's Quickstart passes. Its jobs run in this order:
 
-1. The `image` job pushes the image `sha-<short>` and the chart `0.1.0-sha-<short>`, as it
-   does for every commit on `main`.
+1. The `pending` job runs `hack/release-version.sh`, which reads the version when the commit
+   merges the release pull request. It fails when another merged pull request is also
+   labelled `autorelease: pending`, because release-please would tag that one too. At the
+   same time, the `image` job pushes the image `sha-<short>` and the chart
+   `0.1.0-sha-<short>`, as it does for every commit on `main`.
 2. `published-quickstart` runs the README's Quickstart against that chart and image from
    ghcr.io, on amd64 and arm64, with Helm 3.8.0, the oldest the README supports, and Helm
    4.3.3. It changes what [the quickstart gate](#the-quickstart-gate) changes, except that
    it replaces `<version>` with `0.1.0-sha-<short>` instead of installing from `charts/`.
-3. The `release` job runs `hack/release_gate.py`, which waits for the `quickstart` job of
-   CI's push run on `main` for the same commit and fails unless it passed. A pull
-   request's run doesn't count, because it tests the pull request's merge commit.
+3. The `release` job runs `hack/release-version.sh` again, so a rerun after the label
+   changed publishes nothing. Then it runs `hack/release_gate.py`, which waits for the
+   `quickstart` job of CI's push run on `main` for the same commit and fails unless it
+   passed, or at once when that run finished without the job. A pull request's run doesn't
+   count, because it tests the pull request's merge commit.
 4. The `release` job tags the image `<version>` and publishes the chart at `<version>`.
-5. The `tag` job has release-please tag `v<version>` and create the GitHub Release.
+5. The `tag` job runs `hack/release-version.sh` again and has release-please tag
+   `v<version>` and create the GitHub Release.
    release-please then labels the release pull request `autorelease: tagged`.
 
 release-please finds the release from the merged pull request labelled
@@ -270,12 +276,21 @@ fails, do one of these:
   commit first. Then rerun the failed jobs of the Release image run for that commit. If
   that run skipped `published-quickstart` even though the commit merges the release pull
   request, rerun all its jobs.
-- When the release commit is broken, it must not ship. Remove the `autorelease: pending`
-  label from the merged release pull request, so release-please won't tag it. Then merge
-  a pull request that reverts the release commit, which puts the last released version
-  back in `.release-please-manifest.json`, and the fix. On the next push to `main`,
-  release-please opens a new release pull request, for the same version unless the fix
-  changes the bump. Merge it when its CI passes.
+- When the release commit is broken, it must not ship. Cancel the Release image run for
+  that commit if it is still running, and don't rerun it. Merge a pull request that
+  reverts the release commit, which puts the last released version back in
+  `.release-please-manifest.json`, and the fix. Only then remove the `autorelease: pending`
+  label from the merged release pull request, so release-please won't tag it. While the
+  label stays, release-please opens no release pull request. Without it, a push before the
+  revert would open one whose changelog lists every commit since the first, because no tag
+  matches the version in the manifest. On the next push to `main` after you remove the
+  label, release-please opens a new release pull request, for the same version unless the
+  fix changes the bump. Merge it when its CI passes.
+- When `tag` fails after `release` passed, the image and chart for `<version>` are already
+  public. Rerun `tag`. Don't revert the release commit or remove the label, because the
+  version is out and still needs its tag and Release. If release-please made the tag but failed
+  before it relabelled the pull request, the rerun moves the label to `autorelease: tagged`
+  and then fails on the duplicate tag. That failure is harmless.
 
 Two things are left for a repository admin:
 
@@ -283,9 +298,11 @@ Two things are left for a repository admin:
    `GITHUB_TOKEN` opens starts no workflows. Create a fine-grained personal access token
    for this repository with **Contents**, **Pull requests** and **Issues** set to read and
    write, and save it as the Actions secret `RELEASE_PLEASE_TOKEN`. `release.yaml` passes
-   it to the release-please step that keeps the release pull request, and falls back to `GITHUB_TOKEN` while it's missing. A
-   GitHub App works too, but its tokens expire within an hour, so it needs a step that
-   makes one with `actions/create-github-app-token` before release-please runs.
+   it to the `release-please` job, which keeps the release pull request, and falls back to
+   `GITHUB_TOKEN` while it's missing. No release job needs that job, so an expired token
+   blocks no release. A GitHub App works too, but its tokens expire within an hour, so it
+   needs a step that makes one with `actions/create-github-app-token` before release-please
+   runs.
 2. `main` has no protection. Add a ruleset for `main` that requires the status checks
    `scope` and `quickstart` from GitHub Actions. Requiring `scope` matters because a
    failed `scope` skips `quickstart`, and GitHub counts a skipped required check as passed.

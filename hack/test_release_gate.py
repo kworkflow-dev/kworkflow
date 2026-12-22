@@ -11,8 +11,8 @@ from release_gate import ci_run, verdict
 SHA = "abc123"
 
 
-def run(id, event="push", branch="main", sha=SHA):
-    return {"id": id, "event": event, "head_branch": branch, "head_sha": sha}
+def run(id, event="push", branch="main", sha=SHA, status="in_progress"):
+    return {"id": id, "event": event, "head_branch": branch, "head_sha": sha, "status": status}
 
 
 def job(status="completed", conclusion="success", name="quickstart"):
@@ -30,16 +30,20 @@ class CIRunTest(unittest.TestCase):
 
 
 class VerdictTest(unittest.TestCase):
-    def test_waits_while_the_job_is_missing_or_runs(self):
+    def test_waits_while_the_run_has_no_finished_job(self):
         for jobs in ([], [job(status="queued", conclusion=None)], [job(name="chart")]):
             with self.subTest(jobs=jobs):
-                self.assertIsNone(verdict(jobs))
+                self.assertIsNone(verdict(run(1), jobs))
 
-    def test_passes_only_on_success(self):
-        self.assertTrue(verdict([job()]))
-        for conclusion in ("failure", "skipped", "cancelled", "timed_out", "neutral"):
+    def test_a_finished_run_without_the_job_is_missing(self):
+        for jobs in ([], [job(name="chart")]):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(verdict(run(1, status="completed"), jobs), "missing")
+
+    def test_returns_the_conclusion(self):
+        for conclusion in ("success", "failure", "skipped", "cancelled", "timed_out", "neutral"):
             with self.subTest(conclusion=conclusion):
-                self.assertFalse(verdict([job(conclusion=conclusion)]))
+                self.assertEqual(verdict(run(1), [job(conclusion=conclusion)]), conclusion)
 
 
 def body(value):
@@ -84,7 +88,12 @@ class MainTest(unittest.TestCase):
 
     def test_fails_when_it_failed(self):
         error, _ = self.gate({"workflow_runs": [run(7)]}, {"jobs": [job(conclusion="failure")]})
-        self.assertIn("didn't pass", error)
+        self.assertIn("didn't pass (failure)", error)
+
+    def test_fails_at_once_when_the_finished_run_has_no_quickstart_job(self):
+        error, calls = self.gate({"workflow_runs": [run(7, status="completed")]}, {"jobs": [job(name="chart")]})
+        self.assertIn("didn't pass (missing)", error)
+        self.assertEqual(len(calls), 2)
 
     def test_times_out_while_there_is_no_run(self):
         error, calls = self.gate({"workflow_runs": []})

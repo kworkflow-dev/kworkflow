@@ -2085,6 +2085,7 @@ generates the table from the code. After you change a flag, run
 | `--kagent-token-file` | `KAGENT_TOKEN_FILE` |  | worker | File holding the kagent bearer token. With a token, the worker reads each agent from the Kubernetes API before it calls it |
 | `--kagent-url` | `KAGENT_URL` | `http://kagent-controller.kagent.svc:8083` | worker | kagent gateway URL |
 | `--kagent-user-id` | `KAGENT_USER_ID` |  | worker | X-User-Id to send. Only insecure-mode kagent trusts it; development only |
+| `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops | Listen address |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |

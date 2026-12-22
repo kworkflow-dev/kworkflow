@@ -89,7 +89,7 @@ workflow. One image runs as five Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
-| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source | Status writes, Temporal |
+| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
 | `worker` | Runs workflows, calls kagent, and carries out direct-mode approvals | The kagent credential. Trusts the response public keys. Reads kagent Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, and mints tenant tokens. With direct-mode authoring, reads Workflows, patches WorkflowTriggers, and creates and patches RemoteMCPServers in the authoring namespace. No other Kubernetes API |
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
 | `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |

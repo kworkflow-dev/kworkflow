@@ -777,8 +777,8 @@ func TestAStaleReadOfTheControllersOwnFinalizerAddWritesNothing(t *testing.T) {
 	}
 }
 
-// A read taken before the finalizer removal that deleted the trigger finds it gone when it
-// writes. That is as benign as a conflict.
+// A read taken after the delete but before the finalizer removal that deleted the trigger
+// finds it gone when it writes. That is as benign as a conflict.
 func TestAStaleReadOfADeletedTriggerWritesNothing(t *testing.T) {
 	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 	if err := h.kube.Delete(context.Background(), h.reconcile(t)); err != nil {

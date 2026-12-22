@@ -178,7 +178,8 @@ func TestScheduleFiresThroughTheController(t *testing.T) {
 	bin := buildBinary(t, t.TempDir())
 	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	controller := &process{t: t, bin: bin, name: "controller", log: filepath.Join(logs, "schedule-controller.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig}}
+	controller := &process{t: t, bin: bin, name: "controller", log: filepath.Join(logs, "schedule-controller.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
+		args: []string{"--leader-election-namespace", testNS}}
 	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "schedule-worker.log"), env: []string{temporal},
 		args: []string{"--kagent-url", fake.URL}}
 	for _, p := range []*process{controller, worker} {

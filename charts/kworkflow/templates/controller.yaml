@@ -35,6 +35,37 @@ subjects:
     name: {{ .Release.Name }}-controller
     namespace: {{ .Release.Namespace }}
 ---
+# The Lease that elects one controller to reconcile, and the events it records on a change of
+# leader.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-controller
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,12 +74,11 @@ metadata:
     {{- include "kworkflow.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
 spec:
-  # One replica, because the controller has no leader election. Two controllers at once can
-  # recreate the schedule of a trigger being deleted, and two configs can keep overwriting
-  # each other's schedules and status. maxSurge 0 creates the new pod only once the old one is
-  # terminating. The old process stops taking work on SIGTERM and cancels the reconciles in
-  # flight, so they overlap for well under a second. Recreate would wait for it to exit, but a
-  # server-side apply can't switch a Deployment that 0.10.0 or earlier created to Recreate.
+  # Controllers in one namespace elect a leader through the Lease kworkflow-controller, and
+  # only the leader reconciles. Two releases in different namespaces each elect their own, so
+  # their controllers still overwrite each other's schedules and status. maxSurge 0 creates
+  # the new pod only once the old one is terminating. Recreate would wait for it to exit, but
+  # a server-side apply can't switch a Deployment that 0.10.0 or earlier created to Recreate.
   replicas: 1
   strategy:
     rollingUpdate:

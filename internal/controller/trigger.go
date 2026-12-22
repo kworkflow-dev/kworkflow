@@ -188,18 +188,16 @@ func (r *WorkflowTriggerReconciler) applySchedules(ctx context.Context, t *v1alp
 	return nil
 }
 
-// recordBeforeCreating saves to status any ID it doesn't list yet, before the create. If the
-// status write after the create is lost, status still lists the schedule
-// (TestAStaleReadNeverDropsAScheduleID).
+// recordBeforeCreating saves the wanted IDs to status before any Temporal call. The API
+// server refuses the write from a stale read, so a reconcile from an old read, such as a new
+// leader's lagging cache, never creates a schedule
+// (TestAStaleReadNeverRecreatesTheScheduleOfADeletedTrigger). If the status write after
+// the create is lost, status still lists the schedule (TestAStaleReadNeverDropsAScheduleID).
 func (r *WorkflowTriggerReconciler) recordBeforeCreating(ctx context.Context, t *v1alpha1.WorkflowTrigger, ids []string) error {
-	recorded := len(t.Status.Schedules)
 	for _, id := range ids {
 		if !slices.Contains(t.Status.Schedules, id) {
 			t.Status.Schedules = append(t.Status.Schedules, id)
 		}
-	}
-	if len(t.Status.Schedules) == recorded {
-		return nil
 	}
 	return r.Status().Update(ctx, t)
 }

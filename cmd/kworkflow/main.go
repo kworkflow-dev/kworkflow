@@ -197,6 +197,7 @@ var flagEnv = map[string]string{
 	"kagent-token-file":           "KAGENT_TOKEN_FILE",
 	"kagent-url":                  "KAGENT_URL",
 	"kagent-user-id":              "KAGENT_USER_ID",
+	"leader-election-namespace":   "LEADER_ELECTION_NAMESPACE",
 	"listen":                      "LISTEN",
 	"mapped-systems":              "MAPPED_SYSTEMS",
 	"max-concurrent-activities":   "MAX_CONCURRENT_ACTIVITIES",
@@ -358,12 +359,14 @@ type controllerFlags struct {
 	commonFlags
 	idleBudget    time.Duration
 	mappedSystems string
+	leaseNS       string
 }
 
 func (f *controllerFlags) register(fs *flag.FlagSet) {
 	f.commonFlags.register(fs)
 	idleBudgetFlag(fs, &f.idleBudget)
 	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
+	fs.StringVar(&f.leaseNS, "leader-election-namespace", "", "Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it")
 }
 
 func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
@@ -378,11 +381,7 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer tc.Close()
 
-	// The manager's own metrics server stays off: its registry is served by metrics.Serve.
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:  v1alpha1.Scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
-	})
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controllerOptions(f.leaseNS))
 	if err != nil {
 		return err
 	}
@@ -396,6 +395,21 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
 	g.Go(func() error { return mgr.Start(ctx) })
 	return g.Wait()
+}
+
+// controllerOptions elects one controller to reconcile, so two never write a trigger's
+// schedules at once. A stopping leader releases the Lease once its reconciles return, so
+// the next one starts at once (TestOneControllerReconcilesAtATime). The manager's own
+// metrics server stays off: its registry is served by metrics.Serve.
+func controllerOptions(leaseNamespace string) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                        v1alpha1.Scheme,
+		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		LeaderElection:                true,
+		LeaderElectionID:              "kworkflow-controller",
+		LeaderElectionNamespace:       leaseNamespace,
+		LeaderElectionReleaseOnCancel: true,
+	}
 }
 
 type workerFlags struct {

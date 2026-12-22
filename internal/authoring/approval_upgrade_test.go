@@ -85,7 +85,8 @@ func TestAnEditRemovesWhatTheLastReleaseApplied(t *testing.T) {
 	agent := serve(t, kube, approvals, nil)
 	before := strings.Replace(watch, "report the changes.\n",
 		"report the changes.\n    - name: wipe\n      agent:\n        agentRef: {name: assistant}\n        message: delete every dashboard.\n", 1)
-	require.NoError(t, oldServerSubmit(t, kube, before))
+	// The policy refuses the authoring ServiceAccount an unmarked Workflow, so admin writes the old release's objects.
+	require.NoError(t, oldServerSubmit(t, admin, before))
 
 	after := strings.Replace(watch, "    team: platform\n", "", 1)
 	after = strings.Replace(after, "dashboard: \"https://jira.example.com/dashboard\"", "board: \"https://jira.example.com/board\"", 1)

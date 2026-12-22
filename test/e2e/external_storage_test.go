@@ -80,16 +80,10 @@ func TestLargePayloadsStayOutOfHistory(t *testing.T) {
 	if err := os.WriteFile(tokensFile, []byte(`{"`+aliceToken+`": {"user": "alice"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := t.ArtifactDir()
 	storage := []string{"TEMPORAL_NAMESPACE=" + ns, "EXTERNAL_STORAGE_BUCKET=" + bucket, "EXTERNAL_STORAGE_PATH_STYLE=true", "KUBECONFIG=" + noCluster(t)}
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "worker.log"), env: storage,
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "server.log"), env: storage,
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	worker, server := startPair(t, bin, "storage",
+		procSpec{storage, []string{"--kagent-url", fake.URL}},
+		procSpec{storage, []string{"--inbox-tokens", tokensFile}})
 	// The worker is ready once it has registered the search attributes.
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")

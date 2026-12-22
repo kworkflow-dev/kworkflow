@@ -341,6 +341,11 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `TestASignatureForAnotherTaskIsRefused`. Then `canRespond` refuses an empty user, refuses
   the initiator under `excludeInitiator`, and accepts a listed user or a member of a listed
   group (`humantask.go:canRespond`). Test: `TestResponseValidation`.
+  Last, `checkAnswers` refuses `answers` on an approval or a tool approval, which asks no
+  question. On a question it refuses the wrong number of answers, an empty answer, two
+  answers to a question that takes one, and an answer outside the question's choices
+  (`humantask.go:checkAnswers`). Tests: `TestAnApprovalRefusesAnswers`,
+  `TestResponseValidation`, `TestFreeTextQuestionRefusesABlankAnswer`.
 - **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
   `Impersonate-Group`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as
@@ -743,7 +748,13 @@ checks these rules:
   name no user or group.
 - A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
   fields.
-- Without auto-approve, the direct-mode ServiceAccount creates triggers suspended.
+- Without auto-approve, the direct-mode ServiceAccount writes triggers suspended, on CREATE
+  and on UPDATE. Only the worker sets a trigger live, after a person approves it.
+- Every Workflow the direct-mode ServiceAccount writes keeps the
+  `kworkflow.dev/approval-gated` annotation. Without that mark, a live trigger runs any
+  version of the Workflow, not only the one a person approved.
+
+Test: `TestTheAuthoringServiceAccountCannotGetPastApproval` (envtest).
 
 A second policy, `<release>-authoring-owned`, refuses every UPDATE, DELETE and status write by
 the direct-mode ServiceAccount or the worker to a Workflow, WorkflowTrigger or

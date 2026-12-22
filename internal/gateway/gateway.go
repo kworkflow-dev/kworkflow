@@ -13,8 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -143,8 +145,11 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 	})
 }
 
-// record counts an event by outcome, and times it if it reached a durable start.
+// record counts an event by outcome, times it if it reached a durable start, and names the
+// source and outcome on the event's span.
 func record(ctx context.Context, ns, source string, outcome Outcome, start time.Time) {
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.namespace", ns),
+		attribute.String("kworkflow.event_source", source), attribute.String("kworkflow.event.outcome", string(outcome)))
 	where := metric.WithAttributes(attribute.String("namespace", ns), attribute.String("source", source))
 	events.Add(ctx, 1, where, metric.WithAttributes(attribute.String("outcome", string(outcome))))
 	if outcome == OutcomeAccepted || outcome == OutcomeDuplicate {
@@ -571,4 +576,8 @@ func (g *Gateway) secrets(ctx context.Context, src *v1alpha1.EventSource, ref v1
 		return nil, fmt.Errorf("secret %s has none of the configured keys", ref.Name)
 	}
 	return keys, nil
+}
+
+func startMessage(ctx context.Context, system string) (context.Context, trace.Span) {
+	return otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/gateway").Start(ctx, system+" message", trace.WithSpanKind(trace.SpanKindConsumer))
 }

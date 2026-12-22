@@ -18,11 +18,15 @@ oauth_config:
     bot:
       # Post to run threads, and post refusals only the person sees.
       - chat:write
-      # Receive replies in run threads, in public and private channels.
+      # Receive replies in run threads, in public and private channels, and after a restart
+      # read the channel's history to find each run's thread.
       - channels:history
       - groups:history
       # Mark a reply the run accepted.
       - reactions:write
+      # Read the metadata on the bridge's own messages, which name each message's run. Slack
+      # documents it for metadata events, and the bridge asks for it in case history needs it.
+      - metadata.message:read
       # The /kw command.
       - commands
 settings:

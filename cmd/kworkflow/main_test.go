@@ -482,9 +482,8 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 // approvals writes through it, so with no Kubernetes config it returns an error that names
 // the flag instead of exiting.
 func TestWorkerWithATokenNeedsAKubernetesConfig(t *testing.T) {
-	if os.Getenv("TEMPORAL_ADDRESS") == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
+	// Nothing answers here, so a check that came after the dial would fail to connect instead.
+	t.Setenv("TEMPORAL_ADDRESS", "127.0.0.1:1")
 	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "missing"))
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	_, keys := inboxkey.Files(t)

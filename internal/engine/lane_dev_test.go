@@ -16,7 +16,6 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/proto"
@@ -294,7 +293,7 @@ func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devL
 	// reaches Temporal, so the retry delivers every target again.
 	w.RegisterActivityWithOptions(func(ctx context.Context, in engine.DispatchInput) error {
 		for i := range in.Targets {
-			if err := a.StartRun(ctx, in.Target(i)); err != nil {
+			if err := engine.StartRun(a, ctx, in.Target(i)); err != nil {
 				return err
 			}
 		}
@@ -345,124 +344,9 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 			deadline := time.Now().Add(20 * time.Second)
 			for time.Now().Before(deadline) {
 				if d.exists(e2.WorkflowID) {
-					t.Fatalf("%s, which the lane dropped under %s, started after StartRun's retry delivered it again", e2.WorkflowID, policy)
+					t.Fatalf("%s, which the lane dropped under %s, started after StartRuns's retry delivered it again", e2.WorkflowID, policy)
 				}
 				time.Sleep(200 * time.Millisecond)
-			}
-		})
-	}
-}
-
-// dispatchInputV1 is EventDispatch_v1's input.
-type dispatchInputV1 struct {
-	EventID   string
-	Targets   []engine.DispatchTarget
-	Event     map[string]any      `json:",omitempty"`
-	Retention time.Duration       `json:",omitempty"`
-	Mailboxes []engine.MailboxKey `json:",omitempty"`
-}
-
-// dispatchBeforeLanes is EventDispatch_v1 before lanes existed. Every target
-// went through StartRun.
-func dispatchBeforeLanes(ctx workflow.Context, in dispatchInputV1) (*engine.DispatchResult, error) {
-	var a *engine.Activities
-	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		ScheduleToCloseTimeout: 24 * time.Hour,
-		StartToCloseTimeout:    30 * time.Second,
-		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 5 * time.Minute},
-	})
-	starts := make([]workflow.Future, len(in.Targets))
-	for i, t := range in.Targets {
-		starts[i] = workflow.ExecuteActivity(actx, a.StartRun, t)
-	}
-	res := &engine.DispatchResult{Failed: map[string]string{}}
-	for i, f := range starts {
-		if err := f.Get(ctx, nil); err != nil {
-			res.Failed[in.Targets[i].Trigger] = err.Error()
-			continue
-		}
-		res.Started = append(res.Started, in.Targets[i].WorkflowID)
-	}
-	return res, nil
-}
-
-// dispatchV1 is EventDispatch_v1 as the release before EventDispatch_v2 ran it.
-func dispatchV1(ctx workflow.Context, in dispatchInputV1) (*engine.DispatchResult, error) {
-	var a *engine.Activities
-	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		ScheduleToCloseTimeout: 24 * time.Hour,
-		StartToCloseTimeout:    30 * time.Second,
-		RetryPolicy:            &temporal.RetryPolicy{InitialInterval: 2 * time.Second, MaximumInterval: 5 * time.Minute},
-	})
-	starts := make([]workflow.Future, len(in.Targets))
-	for i, t := range in.Targets {
-		starts[i] = workflow.ExecuteActivity(actx, a.StartRun, t)
-	}
-	deliveries := make([]workflow.Future, len(in.Mailboxes))
-	for i, k := range in.Mailboxes {
-		deliveries[i] = workflow.ExecuteActivity(actx, a.Deliver, engine.Delivery{MailboxKey: k, Retention: in.Retention, Event: in.Event})
-	}
-	res := &engine.DispatchResult{Failed: map[string]string{}}
-	for i, f := range starts {
-		if err := f.Get(ctx, nil); err != nil {
-			res.Failed[in.Targets[i].Trigger] = err.Error()
-			continue
-		}
-		res.Started = append(res.Started, in.Targets[i].WorkflowID)
-	}
-	for i, f := range deliveries {
-		if err := f.Get(ctx, nil); err != nil {
-			res.Failed[in.Mailboxes[i].ID()] = err.Error()
-			continue
-		}
-		res.Delivered = append(res.Delivered, in.Mailboxes[i].ID())
-	}
-	slices.Sort(res.Started)
-	if len(res.Started)+len(res.Delivered) == 0 && len(in.Targets)+len(in.Mailboxes) > 0 {
-		return res, errors.New("no target could be started and no delivery made")
-	}
-	return res, nil
-}
-
-// A dispatch that an older worker started must replay on the current one, because the
-// gateway and the worker roll out separately.
-func TestEventDispatchV1ReplaysWhatOlderWorkersRecorded(t *testing.T) {
-	c := devClient(t)
-	for name, record := range map[string]any{"before lanes": dispatchBeforeLanes, "before EventDispatch_v2": dispatchV1} {
-		t.Run(name, func(t *testing.T) {
-			ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
-			w := worker.New(c, ns, worker.Options{})
-			w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
-			w.RegisterWorkflowWithOptions(record, workflow.RegisterOptions{Name: engine.DispatchV1WorkflowName})
-			w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
-			w.RegisterActivity(&engine.Activities{Temporal: c})
-			if err := w.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(w.Stop)
-			d := &devLane{t: t, c: c, ns: ns, queue: ns}
-			id := fmt.Sprintf("evt/%s/%d", ns, time.Now().UnixNano())
-			run, err := c.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{ID: id, TaskQueue: ns},
-				engine.DispatchV1WorkflowName, dispatchInputV1{EventID: id, Targets: []engine.DispatchTarget{d.target("k", "e1", ir.Queue)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := run.Get(context.Background(), nil); err != nil {
-				t.Fatal(err)
-			}
-			iter := c.GetWorkflowHistory(context.Background(), run.GetID(), run.GetRunID(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-			var hist historypb.History
-			for iter.HasNext() {
-				e, err := iter.Next()
-				if err != nil {
-					t.Fatal(err)
-				}
-				hist.Events = append(hist.Events, e)
-			}
-			r := worker.NewWorkflowReplayer()
-			engine.Register(r, &engine.Activities{}, nil)
-			if err := r.ReplayWorkflowHistory(nil, &hist); err != nil {
-				t.Errorf("a dispatch in flight across the upgrade can't replay: %v", err)
 			}
 		})
 	}

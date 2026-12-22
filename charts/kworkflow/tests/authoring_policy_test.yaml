@@ -222,3 +222,41 @@ tests:
                 (!has(s.parallel) || s.parallel.branches.all(b, b.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"]))) &&
                 (!has(s.forEach) || s.forEach.steps.all(l, !has(l.waitEvent) || l.waitEvent.sourceRef.name in ["github"])))))
             message: "an authored Workflow may wait only on these event sources: github"
+
+  - it: holds every write of a WorkflowTrigger by the authoring server to suspend true
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'WorkflowTrigger' ||
+              request.userInfo.username != "system:serviceaccount:kworkflow:kw-authoring" ||
+              (has(object.spec.suspend) && object.spec.suspend)
+            message: the authoring server must write a WorkflowTrigger with suspend true
+
+  - it: lets the authoring server set a WorkflowTrigger live with autoApprove
+    set:
+      authoring.autoApprove: true
+    documentIndex: 0
+    asserts:
+      - notContains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'WorkflowTrigger' ||
+              request.userInfo.username != "system:serviceaccount:kworkflow:kw-authoring" ||
+              (has(object.spec.suspend) && object.spec.suspend)
+            message: the authoring server must write a WorkflowTrigger with suspend true
+
+  - it: makes the authoring server keep a Workflow's approval-gated mark
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' ||
+              request.userInfo.username != "system:serviceaccount:kworkflow:kw-authoring" ||
+              (has(object.metadata.annotations) && 'kworkflow.dev/approval-gated' in object.metadata.annotations)
+            message: the authoring server must keep a Workflow's kworkflow.dev/approval-gated annotation

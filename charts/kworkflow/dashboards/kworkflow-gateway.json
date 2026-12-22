@@ -364,7 +364,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=\"EventDispatch_v2\"}[5m])))",
           "refId": "A",
           "legendFormat": "p50"
         },
@@ -373,7 +373,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(temporal_request_latency_seconds_bucket{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=\"EventDispatch_v2\"}[5m])))",
           "refId": "B",
           "legendFormat": "p95"
         }
@@ -449,7 +449,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (status_code) (rate(temporal_request_failure_total{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\", status_code!=\"ALREADY_EXISTS\"}[5m]))",
+          "expr": "sum by (status_code) (rate(temporal_request_failure_total{operation=\"StartWorkflowExecution\", namespace=\"kworkflow\", workflow_type=\"EventDispatch_v2\", status_code!=\"ALREADY_EXISTS\"}[5m]))",
           "refId": "A",
           "legendFormat": "{{status_code}}"
         }
@@ -507,7 +507,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m]))",
+          "expr": "sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{namespace=\"kworkflow\", workflow_type=\"EventDispatch_v2\"}[5m]))",
           "refId": "A",
           "legendFormat": "{{activity_type}} {{failure_reason}}"
         },
@@ -516,7 +516,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(temporal_workflow_failed_total{namespace=\"kworkflow\", workflow_type=~\"EventDispatch_v[12]\"}[5m]))",
+          "expr": "sum(rate(temporal_workflow_failed_total{namespace=\"kworkflow\", workflow_type=\"EventDispatch_v2\"}[5m]))",
           "refId": "B",
           "legendFormat": "dispatch failed"
         },

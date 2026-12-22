@@ -236,8 +236,9 @@ correlation:
 ## Branching on an agent's reply
 
 An agent's JSON reply is in `steps.<stage>.output.data`, and a reply that isn't a JSON
-object leaves `data` empty. Ask for an explicit verdict, and give every verdict you expect a
-transition of its own:
+object leaves `data` empty. An agent with an output schema in kagent replies with JSON that
+matches the schema, so the reply has every key the schema requires. Ask for an explicit
+verdict, and give every verdict you expect a transition of its own:
 
 ```yaml
 review:
@@ -332,7 +333,7 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
 ## Mistakes the compiler rejects
 
-A `when` on the last transition, so that some outcome has no next stage:
+A `when` on the last transition, so that some outcome has no next stage. The CRD rejects it:
 
 ```yaml
 implement:
@@ -342,7 +343,7 @@ implement:
       to: implement
     - when: steps.implement.visits >= 3
       to: end
-# stage "implement": next[1] has a when; the last transition must leave out when, so the stage always has a next
+# spec.stages[implement].next: Invalid value: the last transition must leave out when
 ```
 
 A loop with no way to `end`:

@@ -1102,28 +1102,8 @@ func TestARetriedOpeningRepeatsTheFirstAttempt(t *testing.T) {
 	t.Run("the agent left its kagent Harness", func(t *testing.T) {
 		fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
 		t.Cleanup(fake.Close)
-		kube := kagentCluster(t, `
-apiVersion: api.kagent.dev/v1alpha3
-kind: Agent
-metadata: {name: agent, namespace: ns, generation: 1}
-status: {observedGeneration: 1, desiredRevision: r1, latestSuccessfulRevision: r1}
-spec: {harnessRef: {name: runner}, template: {inline: {}}}`, `
-apiVersion: api.kagent.dev/v1alpha3
-kind: Harness
-metadata: {name: runner, namespace: ns}
-spec: {kagent: {}}`).(ctrlclient.Client)
-		loseFirstOpening(fake, func() {
-			h := &unstructured.Unstructured{}
-			h.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Harness"})
-			if err := kube.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "ns", Name: "runner"}, h); err != nil {
-				t.Error(err)
-				return
-			}
-			h.Object["spec"] = map[string]any{"claude": map[string]any{}}
-			if err := kube.Update(context.Background(), h); err != nil {
-				t.Error(err)
-			}
-		})
+		kube, leave := kagentHarnessAgent(t)
+		loseFirstOpening(fake, leave)
 		env := newSuite().NewTestWorkflowEnvironment()
 		engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
 		step := agentStep("review", "Review the diff")
@@ -1135,6 +1115,67 @@ spec: {kagent: {}}`).(ctrlclient.Client)
 			t.Errorf("kagent created %d tasks and cancelled %v, want 1 task the step ran", len(opens), cancels)
 		}
 	})
+}
+
+// kagentHarnessAgent is a cluster whose agent ns/agent runs on a kagent Harness, and a func
+// that moves the Harness to claude.
+func kagentHarnessAgent(t *testing.T) (ctrlclient.Client, func()) {
+	kube := kagentCluster(t, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata: {name: agent, namespace: ns, generation: 1}
+status: {observedGeneration: 1, desiredRevision: r1, latestSuccessfulRevision: r1}
+spec: {harnessRef: {name: runner}, template: {inline: {}}}`, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata: {name: runner, namespace: ns}
+spec: {kagent: {}}`).(ctrlclient.Client)
+	return kube, func() {
+		h := &unstructured.Unstructured{}
+		h.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Harness"})
+		if err := kube.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "ns", Name: "runner"}, h); err != nil {
+			t.Error(err)
+			return
+		}
+		h.Object["spec"] = map[string]any{"claude": map[string]any{}}
+		if err := kube.Update(context.Background(), h); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The first send of an opening never reaches kagent, because the gateway answers 502, and
+// the agent moves from its kagent Harness to claude before the retry. The retry sends the
+// one text part claude's runtime takes, so the step runs in one attempt.
+func TestAnOpeningThatNeverLandedFollowsAHarnessChange(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	fake.Harness = true
+	t.Cleanup(fake.Close)
+	kube, leave := kagentHarnessAgent(t)
+	var sends atomic.Int32
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) && sends.Add(1) == 1 {
+			leave()
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
+	step := agentStep("review", "Review the diff")
+	step.Agent.Data = map[string]string{"diff": "x"}
+	step.MaxAttempts = 1
+	if _, err := run(t, env, definition(step), nil); err != nil {
+		t.Fatalf("the step failed as %q: %v", engine.ErrorType(err), err)
+	}
+	opens := fake.Opens()
+	if len(opens) != 1 || len(opens[0]["parts"].([]map[string]any)) != 1 {
+		t.Errorf("kagent got openings %v, want one with one text part", opens)
+	}
 }
 
 func refuseFirstSend(fake *fakea2a.Server) {

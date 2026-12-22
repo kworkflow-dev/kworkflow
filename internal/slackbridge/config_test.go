@@ -44,6 +44,10 @@ func TestLoadConfig(t *testing.T) {
 		`{"people": {"slack:T1/U1": {}}}`,
 		`{"channels": [{"namespace": "team-a", "channel": "C1"}]}`,
 		`{"chanels": []}`,
+		`{"channels": [{"namespace": "team-a", "channel": "C1", "reader": {"user": "watcher"}},
+		               {"namespace": "team-a", "channel": "C1", "reader": {"user": "other"}}]}`,
+		`{"channels": [{"namespace": "team-a", "name": "review", "channel": "C1", "reader": {"user": "watcher"}},
+		               {"namespace": "team-a", "name": "review", "channel": "C2", "reader": {"user": "watcher"}}]}`,
 	} {
 		_, err := load(bad)
 		require.Error(t, err, bad)

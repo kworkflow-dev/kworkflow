@@ -18,10 +18,16 @@
 {{- $users = append $users $person.user }}
 {{- $groups = concat $groups ($person.groups | default list) }}
 {{- end }}
+{{- $seen := dict }}
 {{- range $slack.channels }}
 {{- if not (.reader | default dict).user }}
 {{- fail "slack.channels each need reader.user" }}
 {{- end }}
+{{- $key := printf "%s/%s" .namespace (.name | default "") }}
+{{- if hasKey $seen $key }}
+{{- fail (printf "slack.channels has two items for namespace %q and name %q" .namespace (.name | default "")) }}
+{{- end }}
+{{- $_ := set $seen $key true }}
 {{- $users = append $users .reader.user }}
 {{- $groups = concat $groups (.reader.groups | default list) }}
 {{- end }}

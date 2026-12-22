@@ -17,6 +17,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -48,8 +49,9 @@ type thread struct {
 	channel, ts string
 	// posted holds the keys of what the thread has posted, or is posting.
 	posted map[string]bool
-	// tasks holds the titles of the open tasks the thread shows, and notes the unposted
-	// notes that say who decided a task, by task ID.
+	// tasks holds the titles of the open tasks the thread may show, and notes the unposted
+	// notes that say who decided a task, by task ID. A task whose post failed stays in
+	// tasks, since Slack may have stored it, as TestClickOnATaskWhosePostErrored shows.
 	tasks, notes map[string]string
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
 	// misses counts the reads in a row that the reader wasn't allowed or found no run.
@@ -277,9 +279,6 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
 		b.mu.Lock()
 		delete(t.posted, p.key)
-		if isTask {
-			delete(t.tasks, task)
-		}
 		if p.key == closedKey {
 			t.closeTries++
 			if t.closeTries >= maxCloseTries {
@@ -522,10 +521,11 @@ func (b *Bridge) answered(task string) {
 	}
 }
 
-// taskThread is the thread the bridge posted task to, or nil. The caller holds b.mu.
+// taskThread is the thread the bridge posted task to, or tried to, or nil. The caller holds
+// b.mu.
 func (b *Bridge) taskThread(task string) *thread {
 	for _, t := range b.threads {
-		if t.posted["task/"+task] {
+		if _, open := t.tasks[task]; open || t.posted["task/"+task] {
 			return t
 		}
 	}
@@ -537,7 +537,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack command")
 	defer span.End()
 	reply := func(text string) {
-		if err := slack.PostWebhookContext(ctx, cmd.ResponseURL, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral}); err != nil {
+		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral}); err != nil {
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
 		}
 	}
@@ -613,6 +613,16 @@ func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
 }
 
 const scope = "github.com/kworkflow-dev/kworkflow/internal/slackbridge"
+
+// HTTPClient is the client the bridge calls Slack and the inbox with. It traces each call
+// and ends one that takes longer than timeout.
+func HTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
+}
+
+// webhook answers /kw. The bridge doesn't trace it, because otelhttp records the full URL
+// and a response URL is a credential, as TestCommandSpansHideTheResponseURL shows.
+var webhook = &http.Client{Timeout: 30 * time.Second}
 
 // runPath is the inbox path of run, whose ID starts with run/.
 func runPath(run string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") }

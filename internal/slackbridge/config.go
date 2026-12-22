@@ -62,10 +62,18 @@ func (c Config) validate() error {
 			errs = append(errs, fmt.Errorf("people: %s has no user", key))
 		}
 	}
+	// A second channel for one namespace and name would read the same runs as another
+	// reader, and call the tasks only the first reader sees no longer open.
+	seen := map[[2]string]bool{}
 	for i, ch := range c.Channels {
 		if ch.Namespace == "" || ch.Channel == "" || ch.Reader.User == "" {
 			errs = append(errs, fmt.Errorf("channels[%d]: namespace, channel and reader.user are required", i))
 		}
+		key := [2]string{ch.Namespace, ch.Name}
+		if seen[key] {
+			errs = append(errs, fmt.Errorf("channels[%d]: another channel already takes namespace %q and name %q", i, ch.Namespace, ch.Name))
+		}
+		seen[key] = true
 	}
 	return errors.Join(errs...)
 }

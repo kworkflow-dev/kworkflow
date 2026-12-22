@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -69,4 +71,29 @@ func TestAClickIsOneTrace(t *testing.T) {
 		assert.True(c, has("slack interaction/internal", "POST/client", "POST/server"), "the click's trace: %q", chains)
 		assert.True(c, has("slack poll/internal", "GET/client", "GET/server"), "the poll's trace: %q", chains)
 	}, testutil.Scale(5*time.Second), 10*time.Millisecond)
+}
+
+// TestCommandSpansHideTheResponseURL wires tracing and the clients as the binary does, and
+// answers /kw. No span holds the response URL, which is a credential.
+func TestCommandSpansHideTheResponseURL(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+
+	_, b, fs, _ := newStub(t)
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.inbox.HTTP = HTTPClient(time.Minute)
+	var cmd slack.SlashCommand
+	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command = "T1", "UALICE", "runs", "/kw"
+	cmd.ResponseURL = fs.server.URL + "/response?secret=hook-secret"
+	b.HandleCommand(t.Context(), cmd)
+	require.Len(t, fs.commandReplies(), 1)
+
+	spans := rec.Ended()
+	require.NotEmpty(t, spans)
+	for _, span := range spans {
+		attrs := fmt.Sprint(span.Attributes())
+		require.NotContains(t, attrs, "hook-secret", "span %s", span.Name())
+	}
 }

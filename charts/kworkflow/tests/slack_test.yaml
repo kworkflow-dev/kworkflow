@@ -126,6 +126,16 @@ tests:
       - failedTemplate:
           errorPattern: slack.channels each need reader.user
 
+  - it: refuses two channels for one namespace and name
+    set:
+      slack.enabled: true
+      slack.channels:
+        - {namespace: team-a, channel: C1, reader: {user: watcher}}
+        - {namespace: team-a, channel: C1, reader: {user: other}}
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.channels has two items for namespace "team-a" and name ""
+
   - it: refuses a person without a user
     set:
       slack.enabled: true

@@ -927,10 +927,9 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 		tokens[i] = strings.TrimSpace(string(data))
 	}
-	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]),
-		slack.OptionHTTPClient(&http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}))
-	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken,
-		HTTP: &http.Client{Timeout: 30 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}}
+	httpClient := slackbridge.HTTPClient(30 * time.Second)
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient))
+	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })

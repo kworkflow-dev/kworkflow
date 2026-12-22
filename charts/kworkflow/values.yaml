@@ -466,7 +466,8 @@ slack:
   # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,
   # or a Workflow's for runs started through the inbox. Leave it out to take the
   # namespace's other runs. The bridge reads runs as reader, {user, groups}, and posts
-  # only the tasks assigned to that person or their groups. Invite the bot to each channel.
+  # only the tasks assigned to that person or their groups. No two items may share a
+  # namespace and name. Invite the bot to each channel.
   channels: []
   # -- The bridge's container resources.
   resources:

@@ -1,7 +1,9 @@
 package slackbridge
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // approveOn is alice's click on Approve of the task message p.
@@ -125,4 +128,82 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 	texts := threadTexts(fs)
 	require.Contains(t, texts, "Run completed.")
 	require.Equal(t, 1, count(texts, "*One?* is no longer open."), "%q", texts)
+}
+
+// TestClickOnATaskWhosePostErrored is a task post Slack stores while its call errors. Alice
+// clicks the stored message, and the inbox applies her click before the bridge has the
+// error. The thread says alice approved.
+func TestClickOnATaskWhosePostErrored(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	responding, release := make(chan struct{}), make(chan struct{})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+		s.responding = func() {
+			s.update(func() { s.details[stubRun] = running("review") })
+			close(responding)
+			<-release
+		}
+	})
+	var click sync.WaitGroup
+	fired := false
+	fs.mu.Lock()
+	fs.fail = func(p post) bool {
+		if fired || p.text != "One?" || len(p.blocks.BlockSet) != 2 {
+			return false
+		}
+		fired = true
+		click.Go(func() { b.HandleInteraction(t.Context(), approveOn(p)) })
+		<-responding
+		return true
+	}
+	fs.mu.Unlock()
+	b.pollOnce(t.Context())
+	close(release)
+	click.Wait()
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+
+	texts := threadTexts(fs)
+	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
+	require.Zero(t, count(texts, "*One?* is no longer open."), "%q", texts)
+}
+
+// TestHungSlackPostIsCutShort is a task post Slack stores and never answers. The client
+// ends the call, so the poll goes on, and a click on the stored task is noted in the thread.
+func TestHungSlackPostIsCutShort(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	hold := testutil.Scale(5 * time.Second)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		resp, err := http.PostForm(fs.server.URL+r.URL.Path, r.Form)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if r.Form.Get("text") == "One?" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(hold):
+			}
+		}
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(slow.Close)
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(slow.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(200*time.Millisecond)))
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: "RUNNING", Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+		s.responding = func() { s.update(func() { s.details[stubRun] = running("review") }) }
+	})
+	start := time.Now()
+	b.pollOnce(t.Context())
+	require.Less(t, time.Since(start), hold, "a poll waits on Slack without bound")
+
+	clickApprove(t, b, fs, "One?")
+	b.pollOnce(t.Context())
+	texts := threadTexts(fs)
+	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
+	require.Zero(t, count(texts, "*One?* is no longer open."), "%q", texts)
 }

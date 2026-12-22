@@ -85,7 +85,8 @@ A run's ID is `run/<namespace>/<name>/<suffix>`. `<name>` is the WorkflowTrigger
 the run, or the Workflow for a run that `/kw start` or `POST /v1/runs/{namespace}/{workflow}`
 started. Each item in `slack.channels` takes the runs whose namespace and name match it. An
 item without `name` takes the namespace's runs that no other item names. A run that no item
-matches gets no thread.
+matches gets no thread. Two items can't have the same namespace and name, so each run has
+one reader. To show a channel the tasks of several groups, give its one reader all of them.
 
 The mapping lives in the bridge's config, not in the Workflow, because the inbox shows a
 run's ID and not its Workflow. Reading the Workflow behind a trigger would need the bridge
@@ -151,10 +152,14 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   row. After that it ignores replies in the thread. If notes are still waiting when it
   forgets a thread, it logs an error that names their tasks. When Slack refuses the run's
   end note 10 times, the bridge logs an error and stops trying.
-- **Lost answers from Slack.** The bridge counts a post as failed when Slack's answer to it
-  is lost, such as on a timeout, even if Slack stored the message. It tries the post again,
-  so a lost answer to the run's first post opens a second thread at the next poll, and a
-  lost answer to a task or a note shows it twice.
+- **Lost answers from Slack.** The bridge ends a call to Slack or the inbox after 30
+  seconds, so one call that hangs doesn't hold up every channel. It counts a post as failed
+  when Slack's answer to it is lost, such as on a timeout, even if Slack stored the message.
+  It tries the post again, so a lost answer to the run's first post opens a second thread
+  at the next poll, and a lost answer to a task or a note shows it twice. A task whose post
+  failed still counts as shown, because someone may click it. So a click on it gets its
+  note, and when it leaves the open tasks the thread says it is no longer open, even if
+  Slack never showed it.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

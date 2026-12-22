@@ -59,14 +59,25 @@ type running struct {
 
 // Run consumes until ctx is done. It returns once every consumer it stopped has settled its
 // message, so the process doesn't exit before the settle reaches the broker
-// (TestJetStreamAckAfterAShutdownDuringAnOutageLands).
+// (TestJetStreamAckAfterAShutdownDuringAnOutageLands). It waits at most acceptTimeout. A
+// broker that can't take the settle by then won't take it before the pod's termination grace
+// period ends, and the process still has to flush its traces
+// (TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer).
 func (s *Consumers) Run(ctx context.Context) error {
 	current := map[ctrlclient.ObjectKey]running{}
 	defer func() {
 		for _, c := range current {
 			s.stop(c)
 		}
-		s.stopped.Wait()
+		settled := make(chan struct{})
+		go func() {
+			s.stopped.Wait()
+			close(settled)
+		}()
+		select {
+		case <-settled:
+		case <-time.After(acceptTimeout):
+		}
 	}()
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()

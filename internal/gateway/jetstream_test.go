@@ -182,7 +182,7 @@ func (b *bus) restartWith(opts server.Options) {
 	b.server.WaitForShutdown()
 	srv := natstest.RunServer(&opts)
 	b.server = srv
-	// The consumers stop before the server does, or they wait out ackWait to flush their acks.
+	// The consumers stop before the server does, or Run waits acceptTimeout for their flush.
 	b.t.Cleanup(func() {
 		b.shutdown()
 		<-b.done
@@ -946,6 +946,26 @@ func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
 		t.Fatal("Consumers.Run did not return")
 	}
 	require.Zero(t, b.unacked(), "Consumers.Run returned before the ack landed")
+}
+
+// At shutdown with NATS unreachable, Run gives up on the flush after acceptTimeout rather
+// than the ack deadline, so the process can exit before Kubernetes kills it.
+func TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer(t *testing.T) {
+	var proxy *linkProxy
+	b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) {
+		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
+		s.URL = "nats://" + proxy.addr
+	}, trigger("on-bus", "bus", "review"))
+	require.Eventually(t, func() bool { info := b.consumer(); return info != nil && info.NumWaiting > 0 }, wait, tick, "a pull waiting")
+	proxy.cut()
+	proxy.reconnecting(t)
+	b.shutdown()
+	select {
+	case <-b.done:
+	case <-time.After(wait):
+		t.Fatal("Consumers.Run waited out the ack deadline")
+	}
+	proxy.heal()
 }
 
 // A Secret with a creds file logs in with it, again after a reconnect, and with a rotated

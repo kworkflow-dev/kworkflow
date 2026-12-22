@@ -189,9 +189,9 @@ Limits:
   an old one until Temporal's retention expires.
 - Deleting a `nats` source leaves its durable consumer on the NATS server, so recreating the
   source resumes where it stopped. To start over, delete the consumer with the `nats` CLI.
-- At shutdown, the server exits only once the ack of the message in hand reaches NATS. When
-  NATS is unreachable, the pod's termination grace period, 30 seconds by default, ends that
-  wait, and NATS delivers the message again once its 72-second ack wait runs out.
+- At shutdown, the server waits up to 8 seconds for the ack of the message in hand to reach
+  NATS. When NATS can't take it by then, the server exits without it, and NATS delivers the
+  message again once its 72-second ack wait runs out.
 - The server reads the credentials Secret again each time it logs in to NATS. When NATS
   rejects a login, as after a password change, the server logs the error and tries again
   every 2 seconds, so a changed Secret takes effect on the next try. NATS allows a login 2

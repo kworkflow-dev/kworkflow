@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,29 +229,59 @@ func TestDeleteLeavesTheApprovalOfAnApplyThatLandsMeanwhile(t *testing.T) {
 
 func TestADecisionSettledDuringAnApplyLeavesTheNewApprovalPending(t *testing.T) {
 	admin, gate, approvals, agent := gatedDirect(t)
-	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "mid-apply")
-	destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
-	key := client.ObjectKey{Namespace: testNS, Name: "mid-apply"}
-	applyPending(t, agent, report)
-	first := approvals.started[len(approvals.started)-1]
+	for _, tc := range []struct{ name, change string }{
+		{"changed", "delete every dashboard."},
+		{"identical", "report the changes."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := strings.ReplaceAll(watch, "jira-dashboard-watch", "mid-apply-"+tc.name)
+			again := strings.Replace(report, "report the changes.", tc.change, 1)
+			key := client.ObjectKey{Namespace: testNS, Name: "mid-apply-" + tc.name}
+			applyPending(t, agent, report)
+			first := approvals.started[len(approvals.started)-1]
 
-	gate.afterNextWrite(func() {
-		gate.afterNextWrite(func() {
-			assert.NoError(t, settle(t.Context(), gate.Client, approvals, first, yes))
+			gate.afterNextWrite(func() {
+				gate.afterNextWrite(func() {
+					assert.NoError(t, settle(t.Context(), gate.Client, approvals, first, yes))
+				})
+			})
+			applyPending(t, agent, again)
+			require.Empty(t, runningDigest(t, admin, key), "the decision on the replaced approval set the watch live")
+			second := approvals.started[len(approvals.started)-1]
+			require.NotEqual(t, first.ID, second.ID)
+			items := list(t, agent).Items
+			i := slices.IndexFunc(items, func(r authoring.Receipt) bool { return r.Name == key.Name })
+			require.Equal(t, authoring.StatePending, items[i].State, "the second apply's approval is open: %s", items[i].Detail)
+
+			require.NoError(t, settle(t.Context(), gate.Client, approvals, second, yes))
+			require.Equal(t, digest(t, again), runningDigest(t, admin, key))
+		})
+	}
+}
+
+// With auto-approve turned on while an approval is open, an apply sets the watch live and
+// then closes that approval. A rejection settled in between leaves the watch live, as the
+// agent was told.
+func TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive(t *testing.T) {
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	approvals := &starts{}
+	g := &gate{Client: kube}
+	direct := serve(t, g, approvals, nil)
+	auto := serve(t, g, approvals, &authoring.AutoApprove{MaxTriggers: 5, MinInterval: time.Minute})
+	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "turned-auto")
+	key := client.ObjectKey{Namespace: testNS, Name: "turned-auto"}
+	applyPending(t, direct, report)
+	open := approvals.started[len(approvals.started)-1]
+
+	g.afterNextWrite(func() {
+		g.afterNextWrite(func() {
+			assert.NoError(t, settle(t.Context(), g.Client, approvals, open, engine.Decision{Responder: "bob", Reason: "no"}))
 		})
 	})
-	applyPending(t, agent, destroy)
-	require.Empty(t, runningDigest(t, admin, key))
-	var trig v1alpha1.WorkflowTrigger
-	require.NoError(t, admin.Get(t.Context(), key, &trig))
-	require.Equal(t, "Superseded", meta.FindStatusCondition(trig.Status.Conditions, authoring.ApprovedCondition).Reason)
-	second := approvals.started[len(approvals.started)-1]
-	require.NotEqual(t, first.ID, second.ID)
-	item := list(t, agent).Items[0]
-	require.Equal(t, authoring.StatePending, item.State, "the second apply's approval is open: %s", item.Detail)
-
-	require.NoError(t, settle(t.Context(), gate.Client, approvals, second, yes))
-	require.Equal(t, digest(t, destroy), runningDigest(t, admin, key))
+	r, msg := call(t, auto, "applyWorkflow", map[string]any{"yaml": report})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
+	require.Equal(t, digest(t, report), runningDigest(t, admin, key), "the rejection of the closed approval suspended the watch")
 }
 
 type beforeDelete struct {

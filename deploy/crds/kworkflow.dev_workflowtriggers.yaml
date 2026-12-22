@@ -139,6 +139,7 @@ spec:
                   x-kubernetes-validations:
                   - message: set exactly one of eventSourceRef or schedule
                     rule: has(self.eventSourceRef) != has(self.schedule)
+                maxItems: 50
                 minItems: 1
                 type: array
               suspend:

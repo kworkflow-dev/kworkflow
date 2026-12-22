@@ -1,0 +1,4 @@
+apiVersion: {}
+kind: Workflow
+metadata: {name: a}
+spec: {steps: [{name: g, agent: {agentRef: {name: g}, message: m}}]}

@@ -43,9 +43,20 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    `kubectl describe` shows the compiler's message. A trigger's `Unknown` means the
    controller couldn't read its Workflow. The reason `WorkflowReadRefused` means someone
    must fix access, such as a denied `get`, and the message gives the error.
+   Without a cluster, or in CI, `kworkflow compile -n <namespace> -f <file>` checks the
+   metadata and schema as the API server would and compiles every Workflow and
+   WorkflowTrigger in the file. It prints `ok`, `skip` or `fail` for each object. `ok`
+   means the API server creates that object as written. `skip` means compile didn't
+   check an object outside `kworkflow.dev`, which can still make `kubectl` refuse the
+   file. It exits non-zero when an object fails, or when the file holds no kworkflow
+   object. A List fails, so write each object as its own document. An object that names
+   a namespace other than `-n` fails, and so does the same object twice, and an object
+   compile can't check in 10 seconds. It doesn't
+   check that the namespace, agents, sources or the referenced Workflow exist.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
-   step retries the agent for 15 minutes and then fails the attempt. Check too that no
+   step retries the agent for 15 minutes, or until the step's `timeout` when that comes
+   first, and then fails the attempt. Check too that no
    `RemoteMCPServer` or `ModelConfig` the agent reaches sets `tokenPassthrough`, and that
    its `READY` column is `True`. kagent would hand such a server or model the worker's
    token, so the worker reads the agent before each call and fails the step with
@@ -163,7 +174,7 @@ The variables hold these values:
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -244,7 +255,7 @@ libraries' documentation describes each function: [Strings](https://pkg.go.dev/c
   `yaml.encode` one. `json.parse` costs 2 units per character, so a document of 500,000
   characters is the largest it reads. `yaml.parse` costs 5 units per character, the values
   its aliases expand to before the parser expands them, and the keys of each mapping
-  squared over 25, because yaml.v3 decodes a mapping in time quadratic in its keys, so a
+  squared over 25, because yaml.v4 decodes a mapping in time quadratic in its keys, so a
   mapping of 4,400 keys is the largest it reads and a repeated key fails outright.
   `lowerAscii` and `upperAscii` cost a unit per 5 characters, so `s.lowerAscii().size()`
   fits 3,300,000 characters. `indexOf`, `lastIndexOf` and `replace` pay for the positions they compare,
@@ -299,8 +310,9 @@ Each rule prevents a failure that the schema alone does not catch.
    engine parses a reply that is only a JSON object, or only one fenced code block
    holding one, into `output.data`. Any prose around it leaves `data` empty, so ask for
    the JSON object alone. Read `data` fields behind `has()` and fall back to
-   `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning,
-   and an agent with an output schema puts no reply in `text`.
+   `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
+   An agent with an output schema replies with JSON that matches the schema. `text`
+   holds that JSON, and `data` holds it when it is an object.
 3. **Put untrusted content in `data`, not `message`.** Event payloads, PR titles,
    alert text and ticket bodies come from outside. `data` follows the message as a
    fenced JSON block labelled as content rather than instructions. When the worker
@@ -1422,13 +1434,16 @@ When asked where a run is or what it waits on, call `runStatus` with its ID. Whe
 a workflow fails, or to fix one, call `listRuns` with its name. Read
 `failedStep` and `failure` of the failed runs, change that step, compile, and land the
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
-`timeout` or give it less work. `OpeningRefused` means kagent refused the last attempt
+`timeout` or give it less work. When `failure` ends with another error, as in
+`step exceeded its 10m0s timeout: gateway returned HTTP 502`, the step ran out of time
+sending its first message, so look at that error first. `OpeningRefused` means kagent refused the last attempt
 of the agent's first message, which no change to the workflow fixes. Tell the person to
 check the credentials the worker uses to call the agent. If `failure` says the message
 ID was already used with a different request, the agent changed between retries of its
 first message, so start the run again. `UnanswerablePause` means the agent paused in a
-way the inbox can't answer, such as an MCP server's sign-in URL. Use an agent whose
-tools need no person to sign in. `SessionLocked` means kagent refused a person's answer to
+way the inbox can't answer, such as an MCP server's sign-in URL, or a question with no ID
+and no tool calls. Use an agent whose tools need no person to sign in. If `failure` says
+the request has no ID, fix the agent so its questions carry one. `SessionLocked` means kagent refused a person's answer to
 the agent for 30 minutes. `retry.maxAttempts` starts a new session and asks again, and
 when every attempt is locked, tell the person who runs kagent. `AgentForwardsToken` means
 the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and
@@ -1437,8 +1452,9 @@ the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, 
 session gone, because kagent deleted it after its idle TTL or the worker now calls kagent
 as another identity. Start the run again, or use `onMissing: fresh` when the agent can
 start over. `SessionBusy` means another turn ran in the session a `continueFrom` step
-continues, for all 15 minutes the step had to send its message. `retry.maxAttempts` retries
-in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
+continues, for the 15 minutes the step had to send its message. When its `timeout` ends
+first, the step fails with `StepTimedOut` instead, and `failure` ends with kagent's refusal,
+such as `resource conflict`. `retry.maxAttempts` retries both in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the

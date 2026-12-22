@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -50,6 +51,20 @@ func TestParseStampsWhatTheServerDecides(t *testing.T) {
 	require.Equal(t, "kagent", b.Workflow.Namespace)
 }
 
+// TestParseBoundsItsErrors feeds a Workflow with thousands of schema errors. The schema
+// validator's cost grows with the square of its errors, so the compiler has to refuse the
+// Workflow first, in a short message.
+func TestParseBoundsItsErrors(t *testing.T) {
+	var wf strings.Builder
+	wf.WriteString("apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: jira-dashboard-watch}\nspec:\n  stages:\n")
+	for i := range 5 {
+		fmt.Fprintf(&wf, "    s%d:\n      parallel:\n        branches:\n%s", i, strings.Repeat("          - {}\n", 1000))
+	}
+	_, err := authoring.Parse(wf.String()+"---"+strings.SplitN(watch, "---", 2)[1], "assistant", "kagent", 0)
+	require.Error(t, err)
+	require.Less(t, len(err.Error()), 10<<10)
+}
+
 func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {
 	tests := []struct{ name, yaml, want string }{
 		{"another namespace", strings.Replace(watch, "namespace: kagent", "namespace: kube-system", 1), `namespace "kube-system"`},
@@ -67,6 +82,8 @@ func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {
 		{"a step name the CRD's pattern refuses", strings.Replace(watch, "name: diff", "name: check-diff", 1), `spec.steps[0].name`},
 		{"a source the CRD's rule refuses", strings.Replace(watch, `- schedule: {cron: "*/10 * * * *"}`, `- {schedule: {cron: "*/10 * * * *"}, eventSourceRef: {name: hook}}`, 1), "exactly one of eventSourceRef or schedule"},
 		{"a value outside the CRD's enum", strings.Replace(watch, `{cron: "*/10 * * * *"}`, `{cron: "*/10 * * * *", overlap: sometimes}`, 1), `spec.sources[0].schedule.overlap`},
+		{"a duplicate in a set", strings.Replace(watch, "spec:\n  steps:", "spec:\n  allowedStarters: {users: [a, a]}\n  steps:", 1), `spec.allowedStarters.users[1]: Duplicate value`},
+		{"a label the API server refuses", strings.Replace(watch, "team: platform", "'a b': platform", 1), `metadata.labels: Invalid value: "a b"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

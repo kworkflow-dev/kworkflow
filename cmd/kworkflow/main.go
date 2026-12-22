@@ -69,7 +69,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: kworkflow %s [flags]\n", strings.Join(names, "|"))
 		os.Exit(2)
 	}
-	logger := newLogger(os.Stdout)
+	logs := os.Stdout
+	if os.Args[1] == "compile" {
+		logs = os.Stderr
+	}
+	logger := newLogger(logs)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -119,6 +123,17 @@ func logrAttrs(groups []string, a slog.Attr) slog.Attr {
 }
 
 func run(ctx context.Context, logger *slog.Logger, name string, args []string) error {
+	i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == name })
+	if i < 0 {
+		return fmt.Errorf("unknown component %q", name)
+	}
+	c, _, err := components[i].parse(args)
+	if err != nil {
+		return err
+	}
+	if name == "compile" {
+		return c.run(ctx, logger)
+	}
 	shutdown, err := tracing.Start(ctx, "kworkflow-"+name)
 	if err != nil {
 		return fmt.Errorf("start tracing: %w", err)
@@ -131,14 +146,6 @@ func run(ctx context.Context, logger *slog.Logger, name string, args []string) e
 			logger.WarnContext(flush, "flush traces", "error", err)
 		}
 	}()
-	i := slices.IndexFunc(components, func(c componentEntry) bool { return c.name == name })
-	if i < 0 {
-		return fmt.Errorf("unknown component %q", name)
-	}
-	c, _, err := components[i].parse(args)
-	if err != nil {
-		return err
-	}
 	return c.run(ctx, logger)
 }
 
@@ -168,6 +175,7 @@ var components = []componentEntry{
 	{"server", func() component { return &serverFlags{} }},
 	{"authoring", func() component { return &authoringFlags{} }},
 	{"authoring-gitops", func() component { return &gitOpsFlags{} }},
+	{"compile", func() component { return &compileFlags{in: os.Stdin, out: os.Stdout} }},
 	{"slack", func() component { return &slackFlags{} }},
 }
 
@@ -187,6 +195,7 @@ var flagEnv = map[string]string{
 	"external-storage-bucket":     "EXTERNAL_STORAGE_BUCKET",
 	"external-storage-path-style": "EXTERNAL_STORAGE_PATH_STYLE",
 	"external-storage-threshold":  "EXTERNAL_STORAGE_THRESHOLD",
+	"f":                           "COMPILE_FILE",
 	"github-api":                  "GITHUB_API_URL",
 	"github-branch":               "GITHUB_BRANCH",
 	"github-dir":                  "GITHUB_DIR",
@@ -210,6 +219,7 @@ var flagEnv = map[string]string{
 	"max-triggers-per-agent":      "MAX_TRIGGERS_PER_AGENT",
 	"metrics-addr":                "METRICS_ADDR",
 	"min-schedule-interval":       "MIN_SCHEDULE_INTERVAL",
+	"n":                           "COMPILE_NAMESPACE",
 	"namespace":                   "AUTHORING_NAMESPACE",
 	"notify-webhook":              "NOTIFY_WEBHOOK_URL",
 	"oidc-account-claims":         "OIDC_ACCOUNT_CLAIMS",
@@ -256,8 +266,8 @@ func parse(fs *flag.FlagSet, args []string) error {
 	return fs.Parse(args)
 }
 
-// commonFlags are the flags every component takes. Every component reads payloads, so
-// each needs the same external storage and encryption settings.
+// commonFlags are the flags of every component that connects to Temporal. Each reads
+// payloads, so each needs the same external storage and encryption settings.
 type commonFlags struct {
 	address, namespace, metricsAddr string
 	tlsOn                           bool

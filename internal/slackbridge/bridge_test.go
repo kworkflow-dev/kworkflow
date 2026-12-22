@@ -337,7 +337,7 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 // onInbox starts a bridge on the real inbox handler, with alice of T1 mapped and watcher
 // reading channel C1 for the Workflow name, and a run of a one-approval graph assigned to
 // alice and watcher. The worker runs acts.
-func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack) {
+func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client.Client) {
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
@@ -370,13 +370,13 @@ func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack) {
 	_, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
 		engine.RunWorkflowName, engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
 	require.NoError(t, err)
-	return b, fs
+	return b, fs, tc
 }
 
 // TestRunStartedBeforeTheBridge is a restart: the run started before the bridge and still
 // waits on a task, so the bridge opens its thread and posts the task.
 func TestRunStartedBeforeTheBridge(t *testing.T) {
-	b, fs := onInbox(t, &engine.Activities{})
+	b, fs, _ := onInbox(t, &engine.Activities{})
 	b.started = time.Now().Add(time.Hour)
 	require.Eventually(t, func() bool {
 		b.pollOnce(t.Context())
@@ -397,7 +397,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 	}))
 	t.Cleanup(notify.Close)
 	defer close(release)
-	b, fs := onInbox(t, &engine.Activities{NotifyURL: notify.URL})
+	b, fs, _ := onInbox(t, &engine.Activities{NotifyURL: notify.URL})
 
 	var mu sync.Mutex
 	var stored *post
@@ -435,4 +435,57 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, note, 0, "alice's click is noted: %q", texts)
 	require.Zero(t, live, "a live copy of the task after its decision: %q", texts)
+}
+
+// TestBridgeRestart restarts the bridge while a run waits on a task. The new bridge reuses
+// the run's thread: a reply in it reaches the run, a click on the task posted before the
+// restart says in the thread who decided, and nothing is posted twice.
+func TestBridgeRestart(t *testing.T) {
+	old, fs, tc := onInbox(t, &engine.Activities{})
+	require.Eventually(t, func() bool {
+		old.pollOnce(t.Context())
+		return slices.Contains(threadTexts(fs), "One?")
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the task reaches Slack")
+	parents := fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" })
+	require.Len(t, parents, 1)
+	run := strings.Trim(strings.TrimSuffix(strings.TrimPrefix(parents[0].text, "Run "), " started."), "`")
+
+	fs.mu.Lock()
+	fs.calls = map[string]int{}
+	fs.mu.Unlock()
+	restarted := New(old.slack, old.inbox, old.config, 100*time.Millisecond, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- restarted.Run(ctx, fs.client()) }()
+	t.Cleanup(func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+	require.Eventually(t, fs.connected, testutil.Scale(10*time.Second), 10*time.Millisecond)
+
+	const msgTS = "1700000001.000001"
+	fs.send("events_api", map[string]any{"type": "event_callback", "team_id": "T1", "event": map[string]any{
+		"type": "message", "channel": "C1", "user": "UALICE", "text": "still there?", "ts": msgTS, "thread_ts": parents[0].ts}})
+	require.Eventually(t, func() bool {
+		return len(fs.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })) == 1
+	}, testutil.Scale(10*time.Second), 10*time.Millisecond, "the run takes a reply in its old thread")
+	require.Equal(t, []engine.Message{{From: "alice", Via: bridgeUser, Text: "still there?"}}, messages(t, tc, run))
+
+	tasks := fs.sent(func(p post) bool { return p.text == "One?" && len(p.blocks.BlockSet) == 2 })
+	require.Len(t, tasks, 1)
+	fs.send("interactive", map[string]any{"type": "block_actions", "team": map[string]string{"id": "T1"},
+		"user": map[string]string{"id": "UALICE", "team_id": "T1"}, "container": map[string]string{"channel_id": "C1", "thread_ts": parents[0].ts},
+		"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": "answer-0",
+			"value": tasks[0].blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement).Value}}})
+	require.Eventually(t, func() bool {
+		return slices.Contains(threadTexts(fs), "Run completed.")
+	}, testutil.Scale(30*time.Second), 50*time.Millisecond, "the run ends in its old thread")
+
+	time.Sleep(5 * restarted.interval)
+	got := threadTexts(fs)
+	require.Equal(t, []string{"Stage *review*, visit 1.", "One?", "<@UALICE> approved.", "Run completed."}, got)
+	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	require.Equal(t, map[string]int{"/api/conversations.history": 1, "/api/conversations.replies": 1}, fs.calls, "a restart reads Slack once per channel and once per thread")
 }

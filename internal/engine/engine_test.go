@@ -666,6 +666,7 @@ func TestPausesTheEngineCannotServeFailTheStep(t *testing.T) {
 		{"malformed request", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_user_request", "id": "r1", "questions": "Which?"}}, agentStep("a", "go"), engine.ErrUnanswerable, "questions"},
 		{"unknown request type", fakea2a.Stage{State: paused, Request: map[string]any{"type": "ask_oracle_request", "id": "r1"}}, agentStep("a", "go"), engine.ErrUnanswerable, ""},
 		{"tool approval that waits on a URL", fakea2a.Stage{State: paused, Request: signIn}, agentStep("a", "go"), engine.ErrUnanswerable, "URL"},
+		{"request with no id and no tools", fakea2a.Stage{State: paused, Request: fakea2a.AskUser("", "Q?", "A")}, agentStep("a", "go"), engine.ErrUnanswerable, "no ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -704,6 +705,29 @@ func TestLostSessionFailsTheStep(t *testing.T) {
 	_, err := run(t, env, definition(agentStep("a", "go")), nil)
 	if engine.ErrorType(err) != engine.ErrSessionLost {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// An agent with an output schema on kagent v1.1.0 replies with a structured-output data part,
+// and the step's output holds it (#10).
+func TestAStructuredOutputReplyReachesData(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Artifacts: []map[string]any{
+		{"parts": []map[string]any{{"text": "Let me read the issue first."}}},
+		{"parts": []map[string]any{{
+			"data":      map[string]any{"plan": "Add a retry.", "files": []any{"internal/x.go"}},
+			"mediaType": "application/json",
+			"metadata":  map[string]any{"kagent.dev/a2a/output-schema-sha256": "9f2c"},
+		}}},
+	}}))
+	env := newEnv(t, fake)
+	def := definition(agentStep("plan", "go"))
+	def.Output = map[string]string{"plan": "${{ steps.plan.output.data.plan }}"}
+	res, err := run(t, env, def, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output["plan"] != "Add a retry." {
+		t.Errorf("output = %v", res.Output)
 	}
 }
 
@@ -1050,6 +1074,53 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A step's timeout caps the opening's send to an agent that can't take the message (#107).
+// The test environment stops retrying an activity after 10 attempts, about 3 minutes here,
+// so the test uses a 2-minute timeout, which ends first.
+func TestAStepTimeoutCapsTheOpening(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	env := newEnv(t, fake)
+	var gaveUp time.Time
+	env.SetOnActivityCompletedListener(func(info *activity.Info, _ converter.EncodedValue, err error) {
+		if info.ActivityType.Name == "SendOpening" && err != nil && gaveUp.IsZero() {
+			gaveUp = env.Now()
+		}
+	})
+	step := agentStep("review", "PR 1")
+	step.Timeout = 2 * time.Minute
+	start := env.Now()
+	if _, err := run(t, env, definition(step), nil); err == nil {
+		t.Fatal("the step must fail")
+	}
+	if took := gaveUp.Sub(start); took > step.Timeout {
+		t.Errorf("the opening gave up after %s, past the step's %s timeout", took, step.Timeout)
+	}
+}
+
+func TestAStepWithNoTimeLeftSendsNothing(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	step := agentStep("review", "PR 1")
+	step.Timeout = 0
+	_, err := run(t, env, definition(step), nil)
+	if got := engine.ErrorType(err); got != engine.ErrTimedOut {
+		t.Errorf("the step failed as %q, want %q: %v", got, engine.ErrTimedOut, err)
+	}
+	if opens := fake.Opens(); len(opens) != 0 {
+		t.Errorf("kagent got %d openings, want none", len(opens))
 	}
 }
 

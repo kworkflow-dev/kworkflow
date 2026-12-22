@@ -1,0 +1,12 @@
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowList
+items:
+- apiVersion: kworkflow.dev/v1alpha1
+  kind: WorkflowTrigger
+  metadata: {name: t}
+  spec: {workflowRef: {name: other}, sources: [{eventSourceRef: {name: hook}}]}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata: {name: other}
+spec: {steps: [{name: g, agent: {agentRef: {name: g}, message: m}}]}

@@ -21,7 +21,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps` | list of steps | Exactly one of `steps` or `stages`, at least one | Run in order. Step names are unique across the workflow, steps inside a `parallel` or `forEach` included. |
 | `spec.steps[].name` | string | Required, `^[a-zA-Z][a-zA-Z0-9_]*$` | Read by later steps as `steps.<name>` |
 | `spec.steps[].if` | condition | Optional | The step is skipped when it is false. A skipped step has status `skipped` and output `{}`. |
-| `spec.steps[].timeout` | Go duration | Default `144h` (six days) | Bounds each attempt of the step, human waits included. On an approval step it also caps the decision deadline. |
+| `spec.steps[].timeout` | Go duration | Default `144h` (six days) | Bounds each attempt of the step, human waits included. On an approval step it also caps the decision deadline. On an agent step it also bounds the send of the first message, and a send it ends fails the step with `StepTimedOut`. After a failed send, the step takes up to 5 more minutes to find the agent's task and cancel it. |
 | `spec.steps[].retry` | object | Optional, agent steps only, not on `parallel` or `forEach` | Retry policy. Ignored on approval and `waitEvent` steps. |
 | `spec.steps[].retry.maxAttempts` | integer | At least 1, default 1 | Attempts in total. Each attempt opens a new kagent session. In a stage, each attempt of an agent step counts against the history budget, as `spec.stages.<name>.maxVisits` says. |
 | `spec.steps[].agent` | object | Exactly one of `agent`, `approval`, `waitEvent`, `parallel` or `forEach` | Runs one task on a kagent agent |
@@ -81,7 +81,7 @@ definition, and the `Compiled` condition says whether it compiles.
 |---|---|---|---|
 | `spec.workflowRef` | object | Required | The workflow to start |
 | `spec.workflowRef.name` | DNS name | Required | A `Workflow` in the trigger's namespace |
-| `spec.sources` | list | Required, at least one | What starts runs. A trigger can mix event sources and schedules. Two schedules can't share an `at`, or a `cron` and `timeZone`. |
+| `spec.sources` | list | Required, 1 to 50 | What starts runs. A trigger can mix event sources and schedules. Two schedules can't share an `at`, or a `cron` and `timeZone`. |
 | `spec.sources[].eventSourceRef` | object | Exactly one of `eventSourceRef` or `schedule` | An event source |
 | `spec.sources[].eventSourceRef.name` | DNS name | Required | An `EventSource` in the trigger's namespace |
 | `spec.sources[].schedule` | object | Exactly one of `eventSourceRef` or `schedule` | A cron, or one time, that Temporal fires |
@@ -186,7 +186,7 @@ topic or stream. A source edited into a `webhook` or `direct` source loses `Read
 | `spec.kafka.maxDeliver` | integer | At least 1, default 5 | Failed attempts before a message is dead-lettered. When the server can't reach Temporal or Kubernetes, it retries the message for an hour first, and later messages on its partition wait |
 | `spec.kafka.deadLetterTopic` | string | Optional, `^[A-Za-z0-9._-]+$`, not `topic` | Receives malformed and undeliverable messages with a `kw-error` header. Without the field, those messages are dropped. |
 | `spec.correlation` | object | Optional, any source kind | Routes events to runs waiting in a `waitEvent` step |
-| `spec.correlation.keys` | map of key name to template over `event` | Required, at least one, names match `^[a-zA-Z][a-zA-Z0-9_]*$` | Each event gets one value per key. A list result gives one value per element, at most 10. An expression that fails, or an empty result, gives that event no value for the key. A key whose expression does not compile is skipped, and a Workflow that waits on it is `Compiled=False`. |
+| `spec.correlation.keys` | map of key name to template over `event` | Required, 1 to 64 keys, names match `^[a-zA-Z][a-zA-Z0-9_]*$` | Each event gets one value per key. A list result gives one value per element, at most 10. An expression that fails, or an empty result, gives that event no value for the key. A key whose expression does not compile is skipped, and a Workflow that waits on it is `Compiled=False`. |
 | `spec.correlation.retention` | Go duration | Default and maximum `24h`, and `0s` means the default | How long an event is kept for a run that has not subscribed yet. A change applies to events that arrive after it. |
 
 ## More examples

@@ -1,0 +1,1 @@
+{"apiVersion":"kworkflow.dev/v1alpha1","kind":"Workflow","metadata":{"name":"a"},"spec":{"steps":[{"name":"g","agent":{"agentRef":{"name":"g"},"message":"m"}}]}}{"apiVersion":"kworkflow.dev/v1alpha1","kind":"Workflow","metadata":{"name":"b"},"spec":{"steps":[{"name":"g","agent":{"agentRef":{"name":"g"},"message":"m"}}]}}

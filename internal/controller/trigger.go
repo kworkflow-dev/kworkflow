@@ -114,14 +114,12 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			compiled.Message = old.Message
 		case current && old.Status != metav1.ConditionUnknown && ok && time.Since(last.(time.Time)) < time.Minute:
 			compiled = *old
-		default:
-			r.readFailures.Store(req.NamespacedName, time.Now())
 		}
 		if s := meta.FindStatusCondition(t.Status.Conditions, "Scheduled"); s != nil && s.ObservedGeneration != t.Generation {
 			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
 		}
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, compiled)
+	changed := meta.SetStatusCondition(&t.Status.Conditions, compiled)
 	if readErr != nil {
 		// A failed read says nothing about the Workflow. The schedules stay as they are
 		// unless the trigger is suspended, and the error comes back for a retry
@@ -129,6 +127,11 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		// A stale read conflicts at the status write, before the pause
 		// (TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses).
 		err := r.Status().Update(ctx, &t)
+		if err == nil && changed {
+			// A lost write must not start the hold above
+			// (TestAFailedReadIsReportedAfterItsStatusWriteIsLost).
+			r.readFailures.Store(req.NamespacedName, time.Now())
+		}
 		if err == nil && t.Spec.Suspend {
 			err = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
 		}

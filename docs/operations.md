@@ -1,8 +1,8 @@
 # Operating kworkflow
 
 Reference for deploying, Temporal TLS, response signing, who can decide tasks through
-Temporal, sizing the worker, releases, upgrading, metrics, logs, traces, diagnosing a failed
-run, large payloads, payload encryption and locked sessions.
+Temporal, sizing the worker, releases, compiling in CI, upgrading, metrics, logs, traces,
+diagnosing a failed run, large payloads, payload encryption and locked sessions.
 
 ## Deploying
 
@@ -76,9 +76,13 @@ registry, which Helm supports without an experimental flag from 3.8.0. The chart
 sprig 3.2.0, from Helm 3.5.0, which added Ed25519 to `genPrivateKey` and
 `genSelfSignedCertWithKey`.
 
-When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
-The step retries its first message for up to 15 minutes, whatever its `timeout`, and then
-tries once more to find the task to cancel.
+When the agent step can't reach kagent, the run fails in that step within 5 minutes of the
+step's `timeout`. A step whose `timeout` is longer than 15 minutes fails 15 to 20 minutes
+after it starts. The step retries its first message until its `timeout`, for at most 15
+minutes. It then tries for up to 5 minutes more to find the task to cancel. A step whose
+`timeout` ends the retries fails with `StepTimedOut`, and the failure ends with the last
+error, such as `gateway returned HTTP 502`. The engine stops when the next retry wouldn't
+fit, so a step can fail this way a little before its `timeout`.
 
 For production, install a new release with `quickstart.enabled` off, and:
 
@@ -911,6 +915,143 @@ Every push to `main` also publishes the image tags `sha-<commit>` and `main`, an
 the chart `0.1.0-sha-<commit>`. Pin a release version instead. Sha versions don't sort by
 time, so Renovate can't tell which is newer.
 
+## Compile in CI
+
+`kworkflow compile` checks YAML offline, with no cluster, Temporal or network. It prints a
+verdict for each object, and each verdict is a claim about that object alone.
+
+- `ok` means the API server, with kworkflow's CRDs installed, creates the object as
+  written. For a Workflow with a name, the printed digest is the one the controller
+  computes.
+- `skip` means compile didn't check the object, because it isn't in `kworkflow.dev`. A
+  skipped object can still make `kubectl` refuse the whole file, and then `kubectl`
+  creates none of the file's objects, including those compile passed.
+- `fail` means the API server refuses the object, the controller can't compile it, or
+  compile refuses its form.
+
+compile doesn't promise what `kubectl create -f` does with the whole file. For each
+`kworkflow.dev` object it runs the steps the API server runs on a create, and the
+controller's compiler:
+
+1. It splits the file into documents as `kubectl` does. A duplicate key keeps its last
+   value, because `kubectl` and Flux parse the YAML and send the API server JSON.
+2. It refuses an unknown field. Helm by default only warns about one.
+3. It drops each null the CRD schema doesn't allow, such as `timeout:` with an empty value,
+   and applies the CRD defaults.
+4. It fills in a name for `generateName`, and drops `status`, `managedFields` and
+   `generation`, which the API server sets itself.
+5. It compiles each Workflow and WorkflowTrigger with the controller's compiler, and
+   refuses an object the controller can't read, such as a `timeout` of `""`.
+6. It checks the metadata, the schema, each list that the CRD says holds no duplicates,
+   and the CRD validation rules.
+7. It refuses an object over 1.5 MiB as JSON, etcd's default limit. The API server stores
+   `managedFields` too, and `kubectl apply` adds its own annotation, so an object a little
+   under the limit can still fail. It also refuses an object that `kubectl` would send as
+   more than 3 MiB, the most the API server reads of a request. That counts `status` and
+   `managedFields`, which step 4 drops, and `kubectl` sends JSON even for a YAML file. It
+   doesn't count a `resourceVersion`. `kubectl create` clears it before it sends the
+   object, and so does compile.
+8. It refuses a second object with the group, kind, namespace and name of one the API
+   server stores before it, in the same file or another `-f` file, because the API server
+   refuses to create it again. The first object counts even when compile fails it, such
+   as one the controller can't compile or an item of a List. An item with no `kind` and no
+   `apiVersion` counts as its List's kind without `List`, in the List's `apiVersion`, as
+   `kubectl` reads it.
+
+`TestCompileAgreesWithTheAPIServer` creates each of a few thousand cases on a real API
+server. For an object posted alone, it checks that compile passes exactly what the server
+stores and the controller compiles. The cases include mutations of each example. It also
+runs `kubectl create` on each file in `cmd/kworkflow/testdata/kubectl`, such as ones with
+duplicate keys, a byte order mark or the same object twice. It also creates Workflows
+that `kubectl` sends as exactly 3 MiB, and as one byte more. Each `kworkflow.dev` object
+`kubectl` creates from the file must have an `ok` line, unless compile refused a List in
+the file. Then the test creates each document alone, in order, and each `ok` line must
+name an object `kubectl` creates from that line's document, with the printed digest.
+
+The command reports at most 20 schema errors for an object, and doesn't look for the rest,
+so an object with an error in each of thousands of list items stays fast. It cuts each
+object's error at 8 KiB, and an object's ID or apiVersion at 512 bytes. Each cut ends with
+the number of bytes it left out. It prints one line for each object on standard output, and escapes each
+character that isn't printable, such as a newline or a terminal escape, as Go does in a
+string. Logs go to standard error.
+
+```text
+ok eventsource/kagent/github
+ok workflow/kagent/review-loop digest=sha256:ce69a4417bd391ec1d907a5251799e4b228732c9396910cc6fc9418fc9857552
+ok workflowtrigger/kagent/issue-labelled
+skip v1 configmap/settings
+fail workflow/kagent/triage: step "assess": message: ...
+```
+
+It exits with status 1 when any object fails, and when the input holds no `kworkflow.dev`
+object, so a pipeline that renders nothing doesn't pass. It also exits with status 1 on
+SIGTERM or SIGINT, even while it waits for standard input. Each `ok` line it printed before
+then is for an object it finished checking.
+
+`-f` names a file, or `-` for standard input, and can repeat. An object in another API
+group, or in the core group with a kind kworkflow doesn't define, prints `skip`, and an
+empty document is ignored, so you can pipe in the output of `helm template`. compile
+stops at the first document that isn't YAML or JSON, as `kubectl` does. Each of these
+fails:
+
+- A document that is a YAML sequence or a scalar.
+- An object with no `kind` or `apiVersion`, or an `apiVersion` that doesn't parse.
+- A `kind`, `apiVersion`, `metadata.name`, `metadata.generateName` or `metadata.namespace`
+  that isn't a string, such as `namespace: 5`. A null counts as absent, as it does for
+  the API server.
+- A group that isn't a DNS subdomain, such as `KWorkflow.dev` or ` kworkflow.dev` with a
+  leading space, or a version that isn't a DNS label.
+- A `Workflow`, `WorkflowTrigger` or `EventSource` in the core group, such as
+  `apiVersion: v1`.
+- A List. compile doesn't read Lists. That covers a `v1` `List`, a kind that ends in
+  `List` in the core group or `kworkflow.dev`, and an object in any group with an `items`
+  field, which `kubectl` reads as a List and whose items it creates. `kubectl` checks the
+  items of a List against the OpenAPI schema on the client, which compile doesn't model.
+- An object that names a namespace other than the one `-n` names, as `kubectl create -n`
+  refuses it.
+- The same object twice, as step 8 says.
+- An object that compile doesn't finish checking in 10 seconds. The API server gives a
+  create at most 34 seconds.
+
+The output of `kubectl get -o yaml` for more than one object is a `v1` `List`, so it
+fails. Split it into documents first, for example with `yq`:
+
+```shell
+kubectl get workflows -n kagent -o yaml | yq '.items[] | split_doc' | kworkflow compile -n kagent -f -
+```
+
+`-n` sets the namespace of each object that names none, as `kubectl` and `helm` do. Without
+`-n` it is `default`. With `-n`, an object that names another namespace fails, though
+`helm` and Flux would create it there. Leave `-n` out for such a file. Without `-n`, an
+object that names no namespace compiles in `default`, so its digest matches the
+controller's only if it lands there. To compile with the cluster's compiler, run the image
+of the release the cluster runs:
+
+```shell
+helm template blueprint ./chart --namespace kagent |
+  docker run -i --rm ghcr.io/kworkflow-dev/kworkflow:<version> compile -n kagent -f -
+```
+
+The digest covers the name and the namespace. It equals the controller's when the
+object's namespace is the one it lands in and `--session-idle-budget` equals the chart's
+`kagent.sessionIdleBudget`. An object with only `generateName` prints its prefix and no
+digest, because the API server picks its name.
+
+An `ok` doesn't cover these:
+
+- What needs the cluster: that the namespace exists, that each `agentRef` names an Agent,
+  that a trigger's Workflow and EventSources exist, that an approval pins the trigger to
+  its Workflow's version, and the cluster's admission policies.
+- A `waitEvent` whose EventSource doesn't exist, or doesn't define the correlation key, or
+  whose key doesn't compile. compile prints a digest, and the controller sets
+  `Compiled` to `False` and publishes no revision.
+- An object that already exists in the cluster. `kubectl create` refuses it, and
+  `kubectl apply` updates it.
+- A `resourceVersion` that another client sends. compile drops it, as `kubectl create`
+  does. The API server refuses one on a create, and `kubectl apply` sends it on an update,
+  where the API server compares it with the stored one.
+- An object near etcd's size limit, as step 7 says.
+
 ## Give an agent a skill
 
 CI publishes each skill in `skills/` as an OCI image, `ghcr.io/kworkflow-dev/skills/<skill>`.
@@ -1055,6 +1196,12 @@ so no new run of it starts. Before you upgrade, join the `when`s of adjacent tra
 go to the same stage with `||` until each stage has 50 or fewer. `next` takes the first match,
 so joining transitions that aren't adjacent can change which stage a run goes to. The stage cap breaks nothing that
 compiled before, because 201 stages already went over the history budget.
+
+**Bounds on correlation keys and trigger sources.** An EventSource's `correlation.keys` may
+hold at most 64 keys, and a WorkflowTrigger at most 50 `sources`. The API server refuses a
+new object over either bound. An object stored over a bound keeps working. An update that
+leaves the list alone succeeds. An update that changes the list fails with `Too many`
+until the list is at or under the bound, even if it only renames one entry.
 
 **Retries in the stage history budget.** The compiler now counts 40 history events for
 each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
@@ -1696,6 +1843,13 @@ The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies an
 commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
 `internal/slackbridge`.
 
+A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
+`slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
+restart, the first poll has one for each channel. Each thread it reuses has a
+`slack reuse thread` span, with `kworkflow.run`, `slack.channel`, `slack.thread` and
+`slack.posts`, the number of its own messages it found in the thread. Both have error status
+when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.
+
 A message from a Kafka or NATS JetStream `EventSource` starts a trace of its own, with the
 consumer span `kafka message` or `nats message` in place of the webhook's server span. The
 gateway doesn't read a `traceparent` header from the message.
@@ -1822,12 +1976,14 @@ paste its `TraceID` into Tempo.
 A step fails with `OpeningRefused` when kagent refused the last attempt of its first
 message. kagent's gateway answered with HTTP 401 or 403, or with a JSON-RPC parse or
 method error, which it sends before it creates a task. The engine retries a refusal like
-any other error for 15 minutes, so a token rotated in that time lets the step start its
-agent. When the step still fails, kagent keeps refusing the credentials the worker
-presents, such as an expired token. The `Activity error.` line for `SendOpening` names
-the HTTP status. `retry.maxAttempts` retries the step in a new session, so credentials
-that work again by then let a later attempt start. If every attempt fails, fix the
-credentials, then start the run again.
+any other error for 15 minutes, or until the step's `timeout` when that comes first, so a
+token rotated in that time lets the step start its agent. When the step still fails,
+kagent keeps refusing the credentials the worker presents, such as an expired token. A
+step whose `timeout` ended the retries fails with `StepTimedOut` instead, and the failure
+ends with the refusal. The `Activity error.` line for `SendOpening` names the HTTP status.
+`retry.maxAttempts` retries the step in a new session, so credentials that work again by
+then let a later attempt start. If every attempt fails, fix the credentials, then start the
+run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
 with `message ID was already used with a different request`. The body changes between
@@ -1847,8 +2003,9 @@ engine doesn't retry a refused send, and `retry.maxAttempts` retries the step wi
 message ID.
 
 A worker without tenancy fails an opening that goes as the namespace's invoker. Temporal
-retries it for 15 minutes, so a worker with tenancy can take it. When a rollout has turned
-tenancy off on every worker, the step fails.
+retries it for 15 minutes, or until the step's `timeout` when that comes first, so a worker
+with tenancy can take it. When a rollout has turned tenancy off on every worker, the step
+fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
@@ -1886,10 +2043,10 @@ until kagent runs the current spec. It sends only when `status.observedGeneratio
 the Agent's `metadata.generation`, `status.desiredRevision` is set, and
 `status.latestSuccessfulRevision` equals it, and when every object the spec names exists.
 Until then the send fails with an error that names what isn't settled, and the engine
-retries it. An opening retries for 15 minutes and then fails the attempt. An answer to an
-open session waits the same way, though the session runs the revision it opened on, and
-the engine tries to deliver it for 30 minutes of attempts. An agent whose
-rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
+retries it. An opening retries for 15 minutes, or until the step's `timeout` when that
+comes first, and then fails the attempt. An answer to an open session waits
+the same way, though the session runs the revision it opened on, and the engine tries to
+deliver it for 30 minutes of attempts. An agent whose rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
 `kubectl get agent` shows its `Ready` condition.
 
 kagent compiles a new revision when an AgentTemplate, Harness, server or model changes,
@@ -2243,6 +2400,7 @@ generates the table from the code. After you change a flag, run
 | `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | controller, worker, server, authoring, authoring-gitops | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
 | `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | controller, worker, server, authoring, authoring-gitops | Address the bucket by path, as self-hosted stores such as MinIO need |
 | `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | controller, worker, server, authoring, authoring-gitops | Size in bytes from which a payload goes to the bucket. At most 262144 |
+| `--f` | `COMPILE_FILE` |  | compile | YAML file to compile, or - for standard input. Repeat it for more files |
 | `--github-api` | `GITHUB_API_URL` | `https://api.github.com/` | authoring-gitops | GitHub REST API base URL |
 | `--github-branch` | `GITHUB_BRANCH` | `main` | authoring-gitops | Branch the pull requests target |
 | `--github-dir` | `GITHUB_DIR` |  | authoring-gitops | Directory in the repository that holds one file per watch, and tools/ under it one per tool |
@@ -2265,8 +2423,9 @@ generates the table from the code. After you change a flag, run
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
-| `--metrics-addr` | `METRICS_ADDR` | `:9090` | all | Address for /metrics, /healthz and /readyz |
+| `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack | Address for /metrics, /healthz and /readyz |
 | `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored schedule. Over 24h refuses every schedule |
+| `--n` | `COMPILE_NAMESPACE` |  | compile | Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |
 | `--notify-webhook` | `NOTIFY_WEBHOOK_URL` |  | worker | Slack-compatible webhook for new human tasks |
@@ -2282,7 +2441,7 @@ generates the table from the code. After you change a flag, run
 | `--poll-interval` | `POLL_INTERVAL` | `5s` | slack | How often the bridge reads each channel's runs from the inbox |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
-| `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
+| `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp- |
 | `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
 | `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people and runs to channels |

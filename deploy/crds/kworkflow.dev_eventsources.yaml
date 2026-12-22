@@ -55,6 +55,7 @@ spec:
                     description: |-
                       Keys maps a key name to a template over event. A list result gives one value per
                       element, and a failed or empty result gives no key.
+                    maxProperties: 64
                     minProperties: 1
                     type: object
                   retention:

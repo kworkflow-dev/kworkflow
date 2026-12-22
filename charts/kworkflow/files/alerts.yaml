@@ -89,13 +89,25 @@ groups:
             down. A few seconds over is normal while the timer fires.
 
       - alert: KworkflowLaneEventAbandoned
-        # The counter's first sample is already 1, and increase() needs two samples, so the
-        # second term catches a series that is new within the hour. The first term is filtered
-        # to > 0 so its 0 for that new series doesn't hide the second term.
+        # A worker exports a lane series only from its first count, at 1, so increase()
+        # misses a series that appears, whether new or after the worker restarted in place.
+        # The third term catches such a series when its pod had a successful scrape without it
+        # in the hour. It matches on pod too, because a new pod can take an old pod's IP and
+        # port within the hour. The second term catches a count that went up during a scrape
+        # outage of an hour or more. The last term catches a series with no sample in the day
+        # before the hour, without up, and it fires after a scrape outage of a day or more.
+        # No term catches a worker that restarts in place and counts back to exactly its old
+        # count before Prometheus scrapes it again.
+        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
         expr: >-
           sum by (namespace, group) (
             (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
-            or (kw_lane_events_total{outcome="abandoned"} unless kw_lane_events_total{outcome="abandoned"} offset 1h)
+            or (kw_lane_events_total{outcome="abandoned"} > last_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
+            or (
+              kw_lane_events_total{outcome="abandoned"}
+              and (count_over_time(kw_lane_events_total{outcome="abandoned"}[1h]) < on(job, instance, pod) group_left sum by (job, instance, pod) (sum_over_time(up{job="kworkflow"}[1h])))
+            )
+            or (kw_lane_events_total{outcome="abandoned"} unless present_over_time(kw_lane_events_total{outcome="abandoned"}[1d] offset 1h))
           ) > 0
         labels:
           severity: warning
@@ -105,3 +117,28 @@ groups:
             The lane tried to start the event's run for a day and no start landed, so the event
             never ran. Find the run ID in the worker's ERROR line "run abandoned" under
             WorkflowID=lane/... .
+
+      - alert: KworkflowDispatchDropped
+        # The worker exports each kind at 0 from its start, so increase() sees a drop after
+        # Prometheus scraped the 0. The second term catches a drop during a scrape outage of
+        # an hour or more. The last term catches a new pod that drops before its first scrape,
+        # and it fires after a scrape outage of a day or more. No term catches a worker that
+        # restarts in place and drops back to exactly its old count before Prometheus scrapes
+        # it again.
+        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
+        expr: >-
+          sum by (kind) (
+            (increase(kw_dispatch_dropped_total[1h]) > 0)
+            or (kw_dispatch_dropped_total > last_over_time(kw_dispatch_dropped_total[1d] offset 1h))
+            or (kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 1h))
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "An accepted event lost a {{ $labels.kind }}"
+          description: >-
+            The event's dispatch tried the {{ $labels.kind }} for a day and it never succeeded, so
+            a run never started or a waiting run never got the event. The sender got a 202 and
+            won't send it again. Find the event ID and namespace in the worker's ERROR line
+            "event dropped". A dropped start's run can still exist when the start landed and
+            every reply was lost, so check for the run before you send the event again.

@@ -47,6 +47,11 @@ func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOpti
 	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
 }
 
+// testNamespace is this package's Temporal namespace. The inbox lists one page of running
+// runs, as TestListRunsReadsRunningAndRecentlyClosedRuns shows. The bridge opens no thread
+// for a run past that page, so in a shared namespace another package's runs can hide ours.
+var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-slackbridge")
+
 const bridgeUser = "system:serviceaccount:kw:slack-bridge"
 
 // grant is the bridge's impersonate grant: the people and peoplegroups it names by
@@ -68,8 +73,8 @@ func grant(people, groups []string) ctrlclient.Client {
 // TestBridge runs the bridge against a fake Slack and the real inbox handler on the Temporal
 // dev server. People start runs, reply in their threads and answer their tasks from Slack.
 func TestBridge(t *testing.T) {
-	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
-	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
@@ -333,8 +338,8 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 // reading channel C1 for the Workflow name, and a run of a one-approval graph assigned to
 // alice and watcher. The worker runs acts.
 func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack) {
-	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
-	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
 	engine.Register(w, acts, inboxkey.Keys)

@@ -129,7 +129,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `keys` _object (keys:string, values:string)_ | Keys maps a key name to a template over event. A list result gives one value per<br />element, and a failed or empty result gives no key. |  | MinProperties: 1 <br />Required: \{\} <br /> |
+| `keys` _object (keys:string, values:string)_ | Keys maps a key name to a template over event. A list result gives one value per<br />element, and a failed or empty result gives no key. |  | MaxProperties: 64 <br />MinProperties: 1 <br />Required: \{\} <br /> |
 | `retention` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Retention is how long an event no run has subscribed to is kept. Default and maximum<br />24h. 0s means the default, as a typed client sends it when the field is unset. A<br />change applies to events that arrive after it. |  | Optional: \{\} <br /> |
 
 
@@ -985,7 +985,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `workflowRef` _[LocalRef](#localref)_ |  |  | Required: \{\} <br /> |
-| `sources` _[TriggerSource](#triggersource) array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `sources` _[TriggerSource](#triggersource) array_ |  |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `filter` _string_ | Filter is a CEL condition over event. |  | Optional: \{\} <br /> |
 | `input` _object (keys:string, values:string)_ | Input maps workflow input names to expressions over event. |  | Optional: \{\} <br /> |
 | `concurrency` _[TriggerConcurrency](#triggerconcurrency)_ | Concurrency keeps the runs of events that share a key from overlapping. Without it,<br />every event starts its own run. |  | Optional: \{\} <br /> |

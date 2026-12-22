@@ -606,6 +606,7 @@ type Correlation struct {
 	// Keys maps a key name to a template over event. A list result gives one value per
 	// element, and a failed or empty result gives no key.
 	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=64
 	// +required
 	Keys map[string]string `json:"keys"`
 	// Retention is how long an event no run has subscribed to is kept. Default and maximum
@@ -764,6 +765,7 @@ type WorkflowTriggerSpec struct {
 	// +required
 	WorkflowRef LocalRef `json:"workflowRef"`
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
 	// +required
 	Sources []TriggerSource `json:"sources"`
 	// Filter is a CEL condition over event.

@@ -419,6 +419,48 @@ spec:
 		require.NoError(t, typed.Create(t.Context(), src, client.DryRunAll))
 	})
 
+	// A list or map over its bound makes the API server skip the validation rules that fold
+	// over it.
+	t.Run("lists the rules fold over are bounded", func(t *testing.T) {
+		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+		require.NoError(t, err)
+		source := func(keys int) *v1alpha1.EventSource {
+			src := &v1alpha1.EventSource{
+				Namespace: "default", Name: "keys",
+				Spec: v1alpha1.EventSourceSpec{
+					Direct:      &v1alpha1.DirectSource{SecretRef: &v1alpha1.SecretRef{Name: "s", Keys: []string{"k"}}},
+					Correlation: &v1alpha1.Correlation{Keys: map[string]string{}},
+				},
+			}
+			for i := range keys {
+				src.Spec.Correlation.Keys[fmt.Sprint("k", i)] = "${{ event.subject }}"
+			}
+			return src
+		}
+		trigger := func(sources int) *v1alpha1.WorkflowTrigger {
+			tr := &v1alpha1.WorkflowTrigger{
+				Namespace: "default", Name: "sources",
+				Spec: v1alpha1.WorkflowTriggerSpec{WorkflowRef: v1alpha1.LocalRef{Name: "w"}},
+			}
+			for range sources {
+				tr.Spec.Sources = append(tr.Spec.Sources, v1alpha1.TriggerSource{EventSourceRef: &v1alpha1.LocalRef{Name: "s"}})
+			}
+			return tr
+		}
+		for _, tc := range []struct {
+			name      string
+			at, after client.Object
+		}{
+			{"correlation keys", source(64), source(65)},
+			{"trigger sources", trigger(50), trigger(51)},
+		} {
+			require.NoError(t, typed.Create(t.Context(), tc.at, client.DryRunAll), tc.name)
+			err := typed.Create(t.Context(), tc.after, client.DryRunAll)
+			require.ErrorContains(t, err, "Too many", tc.name)
+			require.ErrorContains(t, err, "some validation rules were not checked", tc.name)
+		}
+	})
+
 	// Alertmanager can send a Kubernetes token, so its source needs no shared secret.
 	t.Run("alertmanager source without a secret", func(t *testing.T) {
 		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})

@@ -254,7 +254,7 @@ libraries' documentation describes each function: [Strings](https://pkg.go.dev/c
   `yaml.encode` one. `json.parse` costs 2 units per character, so a document of 500,000
   characters is the largest it reads. `yaml.parse` costs 5 units per character, the values
   its aliases expand to before the parser expands them, and the keys of each mapping
-  squared over 25, because yaml.v3 decodes a mapping in time quadratic in its keys, so a
+  squared over 25, because yaml.v4 decodes a mapping in time quadratic in its keys, so a
   mapping of 4,400 keys is the largest it reads and a repeated key fails outright.
   `lowerAscii` and `upperAscii` cost a unit per 5 characters, so `s.lowerAscii().size()`
   fits 3,300,000 characters. `indexOf`, `lastIndexOf` and `replace` pay for the positions they compare,

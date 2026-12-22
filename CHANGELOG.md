@@ -1,5 +1,94 @@
 # Changelog
 
+## [0.27.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.26.0...v0.27.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **compiler:** a stage may have at most 50 transitions in next. The API server and the compiler refuse a stage with more, which compiled before.
+* **compiler:** the stage history budget counts 40 events for each attempt that an agent step's retry.maxAttempts allows, where it counted 40 per visit. A graph that compiled before may now fail. A forEach stage whose agent step sets retry.maxAttempts of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events each, 16,000 events in all.
+
+### Features
+
+* **engine:** run a conversation with an agent as a workflow ([0a22168](https://github.com/kworkflow-dev/kworkflow/commit/0a22168c00988af7d654ee5438566bade30adc0b))
+* **engine:** run a conversation with an agent as a workflow ([19674c0](https://github.com/kworkflow-dev/kworkflow/commit/19674c086c1dfb689af68f9eacb1d76049642141)), refs [#129](https://github.com/kworkflow-dev/kworkflow/issues/129)
+* **slack:** add a Slack bridge with a thread per run ([103369f](https://github.com/kworkflow-dev/kworkflow/commit/103369fe543b19cfdefa83a0b70995b73879623b))
+* **slack:** add a Slack bridge with a thread per run ([38e0397](https://github.com/kworkflow-dev/kworkflow/commit/38e0397be823436de2e44708b40b10e2b8940ed8))
+* **slack:** trace polls and Slack events into the inbox ([c8183fe](https://github.com/kworkflow-dev/kworkflow/commit/c8183fec255caba5e99db631847d659860e78d38))
+
+
+### Bug Fixes
+
+* **authoring:** check a GitOps file against the CRD schema ([87ee7ae](https://github.com/kworkflow-dev/kworkflow/commit/87ee7ae68bc71bcdf80132ddebbc6a0cc9e485b2))
+* **authoring:** close a tool approval withdrawn during CheckNamespace and wait for an old worker's write ([d036ed8](https://github.com/kworkflow-dev/kworkflow/commit/d036ed8dd2c06658b0ab26947f262553d5835a37))
+* **authoring:** close a withdrawn tool approval at once and fall back for old workers ([21761ab](https://github.com/kworkflow-dev/kworkflow/commit/21761abf42a9d38e930a19158ff2941ab1e9841c))
+* **authoring:** close the open approval before an apply writes the trigger ([676165b](https://github.com/kworkflow-dev/kworkflow/commit/676165b2770929c72c502f98c562d019f5f61ac3))
+* **authoring:** close the open approval before an apply writes the trigger ([8af5f37](https://github.com/kworkflow-dev/kworkflow/commit/8af5f37f804e44ada0520466fe7750b0403ec619)), refs [#146](https://github.com/kworkflow-dev/kworkflow/issues/146)
+* **authoring:** count a trigger whose approval waits against maxTriggersPerAgent ([51705d5](https://github.com/kworkflow-dev/kworkflow/commit/51705d51c6311eeb2d4d756b1ff50084f1d297e1))
+* **authoring:** count an agent's live triggers one apply at a time ([cca7969](https://github.com/kworkflow-dev/kworkflow/commit/cca7969d8fc1c1610871d28baace1d19260c2198))
+* **authoring:** count an agent's live triggers one apply at a time ([195cc4a](https://github.com/kworkflow-dev/kworkflow/commit/195cc4a68f931fb74c355ad020a73ebc223a61a9)), refs [#15](https://github.com/kworkflow-dev/kworkflow/issues/15)
+* **authoring:** hold senders and starters to the policy's assignees ([aa53774](https://github.com/kworkflow-dev/kworkflow/commit/aa53774ddcb3c3ee907f04fffe15cca00c502859))
+* **authoring:** hold senders and starters to the policy's assignees ([8073209](https://github.com/kworkflow-dev/kworkflow/commit/80732095885cad45d2ae28c8a603493fbd8085ed)), refs [#108](https://github.com/kworkflow-dev/kworkflow/issues/108)
+* **authoring:** wait instead of terminating when an old worker's write can't be ruled out ([a005f17](https://github.com/kworkflow-dev/kworkflow/commit/a005f1711e04fb3eadcf1bdd651de8de0cffc347))
+* **authoring:** withdraw a tool approval before deleteTool or applyTool acts ([016c0dd](https://github.com/kworkflow-dev/kworkflow/commit/016c0dd02751ab809b79f44f9a0e615f45aab29f))
+* **authoring:** withdraw a tool approval before deleteTool or applyTool acts ([a6b20e6](https://github.com/kworkflow-dev/kworkflow/commit/a6b20e6ba669ef5afb5a0c12feb65297ca9552aa)), refs [#145](https://github.com/kworkflow-dev/kworkflow/issues/145)
+* **chart:** a scrape gap no longer fires the drop alerts, and panels show a first drop ([d4eb1a7](https://github.com/kworkflow-dev/kworkflow/commit/d4eb1a70c60eaeb6d49879431e8a2b56bbd411d3))
+* **chart:** grant get and update on the controller's Lease only ([0bd9198](https://github.com/kworkflow-dev/kworkflow/commit/0bd91981d3387d24e0045ce0bb62f5f98544cdce)), refs [#141](https://github.com/kworkflow-dev/kworkflow/issues/141)
+* **chart:** render a percent sign in an assignee's name as written ([5984fe4](https://github.com/kworkflow-dev/kworkflow/commit/5984fe4bb7ae0aafd4894db955316171edb36438))
+* **chart:** say which restarts the drop alerts miss, and keep the lane panel on increase() ([4d0e6a7](https://github.com/kworkflow-dev/kworkflow/commit/4d0e6a72bcd95dba63fb726a57d39eff883215f1))
+* **chart:** the drop panels look back a day for a new series, like the alerts ([6bb36ca](https://github.com/kworkflow-dev/kworkflow/commit/6bb36cac4214d83f2726619f6d21cecc32151d91))
+* **chart:** the lane alert and panel survive a new pod on an old pod's IP ([4e800bf](https://github.com/kworkflow-dev/kworkflow/commit/4e800bf8181c073cd3c91883961942ef77184673))
+* **chart:** the lane alert fires for a new series without up ([f63433b](https://github.com/kworkflow-dev/kworkflow/commit/f63433b7d3d638b109645bcade37779287f60d8c))
+* **compiler:** cap a stage's next at 50 transitions ([179318d](https://github.com/kworkflow-dev/kworkflow/commit/179318d769dfba39191da415b224b41e458bad11))
+* **compiler:** check the history budget and next before the graph ([9f35367](https://github.com/kworkflow-dev/kworkflow/commit/9f353676f55be5f319566af992e3a14a12caca62))
+* **compiler:** count each agent attempt in the stage history budget ([66516d2](https://github.com/kworkflow-dev/kworkflow/commit/66516d28f5f91b738e410ddadb7899abecb7cba9)), refs [#110](https://github.com/kworkflow-dev/kworkflow/issues/110)
+* **compiler:** count each parallel branch in the history budget ([52bbc31](https://github.com/kworkflow-dev/kworkflow/commit/52bbc31a537be944bf800f10e6309aca7b4245ff))
+* **compiler:** drop the retry.maxAttempts maximum ([3eb8531](https://github.com/kworkflow-dev/kworkflow/commit/3eb85313014511487a6c54d1b5ec26ce36110eb9))
+* **compiler:** name the test behind the maxAttempts overflow clamp ([1f630ae](https://github.com/kworkflow-dev/kworkflow/commit/1f630aeb2e50fb4d044885f1d6b01c470cf7fc76))
+* **compiler:** refuse a maxVisits out of range in the budget ([1a442b1](https://github.com/kworkflow-dev/kworkflow/commit/1a442b13dd9b7b662250b23d761c06e821c0cc92))
+* **compiler:** refuse more stages than the history budget admits ([a45d1dc](https://github.com/kworkflow-dev/kworkflow/commit/a45d1dc686ddc76494b1a2887f7feae3a529ba1b)), refs [#109](https://github.com/kworkflow-dev/kworkflow/issues/109)
+* **controller:** a one-shot that fired no longer reads Missed ([8435c8b](https://github.com/kworkflow-dev/kworkflow/commit/8435c8b4c575caf8ae7f79559a0e6c505d2a6693))
+* **controller:** a one-shot that fired no longer reads Missed ([3a6952d](https://github.com/kworkflow-dev/kworkflow/commit/3a6952d2d8c8252ace80564a508e9f77ee5c6936)), refs [#142](https://github.com/kworkflow-dev/kworkflow/issues/142)
+* **controller:** elect one controller, and write status before every Temporal call ([d4ec90e](https://github.com/kworkflow-dev/kworkflow/commit/d4ec90ec83d42db1b64903ef343c7415c479304c))
+* **controller:** elect one controller, and write status before Temporal ([22e55ae](https://github.com/kworkflow-dev/kworkflow/commit/22e55aeebbcd06001dab0c53692c61c32217ea9f)), refs [#141](https://github.com/kworkflow-dev/kworkflow/issues/141)
+* **controller:** name the Lease after the release ([d571aba](https://github.com/kworkflow-dev/kworkflow/commit/d571aba6d776a367f5bb2eb1ffcd954d276723a6))
+* **controller:** read the Workflow from the API server before a schedule call ([2e8ca45](https://github.com/kworkflow-dev/kworkflow/commit/2e8ca4570ef151a30c9b2928ca6b0906e1dd7de3))
+* **controller:** report a failed Workflow read and still honor suspend ([63ce808](https://github.com/kworkflow-dev/kworkflow/commit/63ce808568c84d13897a0a7aba8780de910b9618))
+* **controller:** retry a failed Workflow read instead of pausing ([56403e1](https://github.com/kworkflow-dev/kworkflow/commit/56403e12a95c7bb93335f4b34245ed103bbfaeca))
+* **controller:** retry a plain-text 404 and bound status writes on failed reads ([13fd8bc](https://github.com/kworkflow-dev/kworkflow/commit/13fd8bcc0115bfd05d8163c010a21d58d3d1c586))
+* **controller:** write status before every Temporal call ([864d148](https://github.com/kworkflow-dev/kworkflow/commit/864d148b72eff0e19bb2d678e581d27238d09be0)), refs [#141](https://github.com/kworkflow-dev/kworkflow/issues/141)
+* **deps:** update aws-sdk-go-v2 monorepo ([84aa56d](https://github.com/kworkflow-dev/kworkflow/commit/84aa56d3e9079577a53b24754f56fbd00fa904ca))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 69d417b ([09929a1](https://github.com/kworkflow-dev/kworkflow/commit/09929a18e9e587bc1b55ecbc6178b3875dc33a77))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 69d417b ([219e18b](https://github.com/kworkflow-dev/kworkflow/commit/219e18b0ccdeef4f897fa32463ca6a741780b538))
+* **engine:** a cancelled joined wait ends at once ([1f9489a](https://github.com/kworkflow-dev/kworkflow/commit/1f9489a9e593269e32b75985179ca7f20aba4b35))
+* **engine:** a joined wait subscribes when the Subscribe it joined fails ([56f56f5](https://github.com/kworkflow-dev/kworkflow/commit/56f56f55f63b7f823601b0e2849289e9a23d20e7))
+* **engine:** a joined wait subscribes when the Subscribe it joined fails ([fdb66ab](https://github.com/kworkflow-dev/kworkflow/commit/fdb66abbb4b6b1ee0dff2385bbbe0083efc39ee9))
+* **engine:** bound a forEach's early subscribes by its timeout, and resubscribe once ([09f9156](https://github.com/kworkflow-dev/kworkflow/commit/09f9156c6c0db00485cb8219503c01974f1d9618))
+* **engine:** count only a stage revisit's own results against the limit ([bd8a30d](https://github.com/kworkflow-dev/kworkflow/commit/bd8a30d449401d396e9458a1977af52f6fcba429))
+* **engine:** count only a stage revisit's own results against the limit ([e405443](https://github.com/kworkflow-dev/kworkflow/commit/e405443aeb60f3ca79d55d419d86a3cea1e85250)), refs [#135](https://github.com/kworkflow-dev/kworkflow/issues/135)
+* **engine:** export kw_dispatch_dropped_total at 0 so a restart's drop fires ([007c5b8](https://github.com/kworkflow-dev/kworkflow/commit/007c5b842e3b39878d0ddf27fff9e68b5fea6d73))
+* **engine:** log and count each start or delivery a dispatch drops ([bb76570](https://github.com/kworkflow-dev/kworkflow/commit/bb7657027957360d5e7071e99181980fea761f9d))
+* **engine:** log and count each start or delivery a dispatch drops ([d39b12b](https://github.com/kworkflow-dev/kworkflow/commit/d39b12b3a8cc9479076090254c19b6d40cb68a16))
+* **engine:** pin an opening's identity and parts before its first attempt ([8429ef2](https://github.com/kworkflow-dev/kworkflow/commit/8429ef23ec53b74514ccd9be96fc3cdbf13d3db0))
+* **engine:** pin an opening's identity and parts before its first attempt ([0784428](https://github.com/kworkflow-dev/kworkflow/commit/07844285d36d12772175d1c15e10cf7a09b8b7b1))
+* **engine:** refuse a conversation message that names no inbox sender ([46e5567](https://github.com/kworkflow-dev/kworkflow/commit/46e5567cb4248efe3d767fc907b84821be1bbdb8)), refs [#129](https://github.com/kworkflow-dev/kworkflow/issues/129)
+* **engine:** run a retried conversation message once across continue-as-new ([2b80323](https://github.com/kworkflow-dev/kworkflow/commit/2b80323cab04f5eab50e345dfdb3ba45c88ff37c)), refs [#129](https://github.com/kworkflow-dev/kworkflow/issues/129)
+* **engine:** send the parts the agent takes now, and resend kagent's on a refusal ([f091633](https://github.com/kworkflow-dev/kworkflow/commit/f0916337a6a73f3ad4ccdf6e45751aa191f1c517))
+* **gateway:** bound the shutdown wait for NATS settles to acceptTimeout ([3b386f3](https://github.com/kworkflow-dev/kworkflow/commit/3b386f325038785a12da9174160d733b36432e7f)), refs [#137](https://github.com/kworkflow-dev/kworkflow/issues/137)
+* **gateway:** count a start canceled by a shutdown as an outage ([2be8746](https://github.com/kworkflow-dev/kworkflow/commit/2be874657a6da75258e47dc5f0d49ccf8bd80e02))
+* **gateway:** count a start canceled by a shutdown as an outage ([c7d700c](https://github.com/kworkflow-dev/kworkflow/commit/c7d700cc25b1d08719e895509fda06c9c05a2fd0)), refs [#134](https://github.com/kworkflow-dev/kworkflow/issues/134)
+* **gateway:** count Temporal throttling as an outage ([2fb4078](https://github.com/kworkflow-dev/kworkflow/commit/2fb40785af661bd8f1af958707d8c5ca4d480573))
+* **gateway:** count Temporal throttling as an outage ([699d582](https://github.com/kworkflow-dev/kworkflow/commit/699d582cd92fffd5604a9b74dec661e13f271d91)), refs [#28](https://github.com/kworkflow-dev/kworkflow/issues/28)
+* **gateway:** wait for each stopped consumer's settle before Run returns ([3aab4d6](https://github.com/kworkflow-dev/kworkflow/commit/3aab4d64753be2b4b128d5c675768e144eaac292))
+* **gateway:** wait for each stopped consumer's settle before Run returns ([1018373](https://github.com/kworkflow-dev/kworkflow/commit/10183737e6dabaf6612da8ce2d7110bae39de0cc)), refs [#137](https://github.com/kworkflow-dev/kworkflow/issues/137)
+* **slack:** attribute a click's note correctly, and read runs that their own channel's list left out ([e93f8e2](https://github.com/kworkflow-dev/kworkflow/commit/e93f8e2c27e69343bd8d94d942530e9a11ae1741))
+* **slack:** forget closed threads on time, retry refused notes, and note inbox decisions ([d07a07e](https://github.com/kworkflow-dev/kworkflow/commit/d07a07e93d6905730482843cc19b0476ecde59cf))
+* **slack:** keep a thread through a read miss, post notes after close, and say a task is no longer open ([e66d4ba](https://github.com/kworkflow-dev/kworkflow/commit/e66d4badde16e6506fa418bd0fbf790a50621e24))
+* **slack:** map every action to the user's own workspace, and post each decision once ([624c047](https://github.com/kworkflow-dev/kworkflow/commit/624c047dc3e706c692530992fc98ffb8a6bf52ab))
+* **slack:** note a click on a task whose post failed, and bound Slack calls ([7268afa](https://github.com/kworkflow-dev/kworkflow/commit/7268afa568e34f7afd3351d119262bdfd2a1db77))
+* **slack:** note a task clicked before its post returns or while its run closes ([bb9ad18](https://github.com/kworkflow-dev/kworkflow/commit/bb9ad1895b2183355fecedcd8219645cd0f3e308))
+* **slack:** post tasks of runs that started before the bridge, once ([7521f74](https://github.com/kworkflow-dev/kworkflow/commit/7521f74ba41d743d24dbc2179c26018a79fd2ee8))
+
 ## [0.26.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.25.0...v0.26.0) (2026-12-21)
 
 

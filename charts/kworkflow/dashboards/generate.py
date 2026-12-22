@@ -239,7 +239,8 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
     series("Dispatch retries and failures", 12, 31, 12, 8, [
         target(f"sum by (activity_type, failure_reason) (rate(temporal_activity_execution_failed_total{{{DISPATCH}}}[5m]))", "{{activity_type}} {{failure_reason}}"),
         target(f"sum(rate(temporal_workflow_failed_total{{{DISPATCH}}}[5m]))", "dispatch failed", ref="B"),
-    ], "reqps", "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed."),
+        target("sum by (kind) (rate(kw_dispatch_dropped_total[5m]))", "dropped {{kind}}", ref="C"),
+    ], "reqps", "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed."),
     row("Correlation", 39),
     series("Mailbox events by source and outcome", 0, 40, 24, 8,
            [target(f"sum by (namespace, source, outcome) (rate(kw_correlated_events_total{{{S}}}[5m]))", "{{namespace}}/{{source}} {{outcome}}")], "reqps",

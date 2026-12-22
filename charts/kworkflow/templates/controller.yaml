@@ -8,7 +8,8 @@ metadata:
   labels:
     {{- include "kworkflow.labels" . | nindent 4 }}
 rules:
-  # EventSources are read to check that each waitEvent step's source and key exist.
+  # EventSources are read to check that each waitEvent step's source and key exist. A
+  # trigger's Workflow is read with get, from the API server, before its schedules change.
   - apiGroups: [kworkflow.dev]
     resources: [workflows, workflowtriggers, eventsources]
     verbs: [get, list, watch]

@@ -40,7 +40,8 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 4. Validate. With the authoring tools bound, call `compileWorkflow`. Otherwise run
    `kubectl apply --dry-run=server -f <file>`, apply, and check that the `Compiled`
    column of `kubectl get workflows,workflowtriggers` is `True`. When it is `False`,
-   `kubectl describe` shows the compiler's message.
+   `kubectl describe` shows the compiler's message. A trigger's `Unknown` means the
+   controller couldn't read its Workflow, and the message says why.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
    step retries the agent for 15 minutes and then fails the attempt. Check too that no

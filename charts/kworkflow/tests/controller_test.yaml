@@ -29,6 +29,12 @@ tests:
           value: Deployment
       - equal:
           path: rules[0]
+          value: {apiGroups: [kworkflow.dev], resources: [workflows, workflowtriggers, eventsources], verbs: [get, list, watch]}
+        documentSelector:
+          path: kind
+          value: ClusterRole
+      - equal:
+          path: rules[0]
           value: {apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [kw-controller], verbs: [get, update]}
         documentSelector:
           path: kind

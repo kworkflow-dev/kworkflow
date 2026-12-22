@@ -73,21 +73,42 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	trig, err := compiler.CompileTrigger(&t)
 	var def *ir.Definition
+	var readErr error
 	if err == nil {
 		var wf v1alpha1.Workflow
-		err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &wf)
+		name := t.Spec.WorkflowRef.Name
+		err = r.APIReader.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: name}, &wf)
 		switch {
-		case apierrors.IsNotFound(err):
-			err = fmt.Errorf("workflow %q: %w", t.Spec.WorkflowRef.Name, err)
+		case workflowGone(err, name):
+			err = fmt.Errorf("workflow %q: %w", name, err)
 		case err != nil:
-			// A failed read says nothing about the Workflow, so Reconcile returns the
-			// error for a retry and pauses nothing (TestAFailedLiveWorkflowReadIsRetriedNotPaused).
-			return ctrl.Result{}, err
+			readErr = err
+			err = fmt.Errorf("can't read workflow %q: %w", name, err)
 		default:
 			def, err = compiler.CompileApproved(&t, &wf, r.SessionIdleBudget)
 		}
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, condition("Compiled", t.Generation, err, "CompileFailed", "compiled"))
+	compiled := condition("Compiled", t.Generation, err, "CompileFailed", "compiled")
+	if readErr != nil {
+		compiled.Status, compiled.Reason = metav1.ConditionUnknown, "WorkflowReadFailed"
+		// Keeping the first failure's message makes a retry's status write a no-op, so
+		// errors that differ each time don't make an event per retry
+		// (TestAWorkflowReadStormWritesStatusOnce).
+		if c := meta.FindStatusCondition(t.Status.Conditions, "Compiled"); c != nil && c.Reason == compiled.Reason && c.ObservedGeneration == t.Generation {
+			compiled.Message = c.Message
+		}
+	}
+	meta.SetStatusCondition(&t.Status.Conditions, compiled)
+	if readErr != nil {
+		// A failed read says nothing about the Workflow. The schedules stay as they are
+		// unless the trigger is suspended, and the error comes back for a retry
+		// (TestAFailedLiveWorkflowReadIsRetriedNotPaused, TestASuspendedTriggerPausesWhileTheWorkflowReadFails).
+		err := r.Status().Update(ctx, &t)
+		if err == nil && t.Spec.Suspend {
+			err = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
+		}
+		return ctrl.Result{}, errors.Join(readErr, ignoreStale(err))
+	}
 	r.checkSeparationOfDuties(ctx, &t)
 	var temporalErr error
 	var recheck time.Duration
@@ -113,6 +134,18 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: recheck}, nil
+}
+
+// workflowGone says whether err is the API server's NotFound for the Workflow name. A 404
+// that names no object, such as one for a resource the server doesn't serve yet, isn't
+// (TestANotFoundThatNamesNoWorkflowIsRetriedNotPaused).
+func workflowGone(err error, name string) bool {
+	var status apierrors.APIStatus
+	if !apierrors.IsNotFound(err) || !errors.As(err, &status) {
+		return false
+	}
+	d := status.Status().Details
+	return d != nil && d.Group == v1alpha1.GroupVersion.Group && d.Kind == "workflows" && d.Name == name
 }
 
 // reportFired sets the Fired condition from the trigger's one-shot schedules: True once

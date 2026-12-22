@@ -334,8 +334,9 @@ withdrawal, even while it still checks the namespace. Its task leaves the inbox,
 call fails after that. A worker from a release before the withdrawal rejects it, and the
 call then terminates the approval, as that release's server did. If that worker is already
 creating the tool, the call first waits for the write as it does on a new worker. A write
-that starts between that check and the terminate still lands, so during a rollout a deleted
-tool can come back until every worker runs the new release. `listMine` reads
+that starts between that check and the terminate still lands. So does a write whose attempt
+timed out after its request reached the API server. During a rollout, a deleted tool can
+therefore come back until every worker runs the new release. `listMine` reads
 live tools from the cluster and waiting ones from Temporal's visibility store. It also reads
 from there each tool approval that closed without a decision, if it is the latest approval
 of the name and Temporal still keeps it. A failed approval, as when the admission

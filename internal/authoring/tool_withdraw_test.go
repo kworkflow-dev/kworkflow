@@ -13,6 +13,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,14 +60,39 @@ func (g *toolWriteGate) Apply(ctx context.Context, obj runtime.ApplyConfiguratio
 	return g.Client.Apply(ctx, obj, opts...)
 }
 
+// toolWrites is a direct-mode MCP session for one agent, served by a real worker whose
+// CreateTool writes through gate.
+type toolWrites struct {
+	admin     client.Client
+	agent     *mcp.ClientSession
+	gate      *toolWriteGate
+	temporal  temporalclient.Client
+	namespace string
+	// describes is the authoring server's Temporal client.
+	describes *failingDescribes
+}
+
+// failingDescribes fails each DescribeWorkflow while fail is set, as a Temporal frontend that is
+// briefly unavailable would.
+type failingDescribes struct {
+	temporalclient.Client
+	fail atomic.Bool
+}
+
+func (f *failingDescribes) DescribeWorkflow(ctx context.Context, id, run string) (*temporalclient.WorkflowExecutionDescription, error) {
+	if f.fail.Load() {
+		return nil, serviceerror.NewUnavailable("the frontend is unavailable")
+	}
+	return f.Client.DescribeWorkflow(ctx, id, run)
+}
+
 // toolApprovals serves agent's MCP tools with approvals on a real worker that runs approval as
-// ToolApproval, where a person approves every tool agent asks for at once. Its CreateTool
-// writes through gate.
-func toolApprovals(t *testing.T, agent string, approval any) (admin client.Client, cs *mcp.ClientSession, gate *toolWriteGate) {
+// ToolApproval, where a person approves every tool agent asks for at once.
+func toolApprovals(t *testing.T, agent string, approval any) *toolWrites {
 	t.Helper()
 	admin, kube, workerKube := clusterWithWorker(t)
-	tc := ownTemporal(t)
-	gate = &toolWriteGate{Client: workerKube, writing: make(chan struct{}), release: make(chan struct{}), wrote: make(chan struct{})}
+	tc, ns := ownTemporalNamespace(t)
+	gate := &toolWriteGate{Client: workerKube, writing: make(chan struct{}), release: make(chan struct{}), wrote: make(chan struct{})}
 	w := worker.New(tc, engine.TaskQueue, worker.Options{})
 	a := &authoring.Activities{Kube: gate, Temporal: tc, Namespace: testNS}
 	w.RegisterWorkflowWithOptions(approval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
@@ -82,10 +111,11 @@ func toolApprovals(t *testing.T, agent string, approval any) (admin client.Clien
 		}
 		_ = tc.TerminateWorkflow(context.Background(), "approve-tool/"+testNS+"/"+agent+"/jira", "", "test over")
 	})
-	srv := authoring.NewDirect(kube, tc, testNS, ir.Policy{Users: []string{"alice"}, Deadline: time.Hour}, nil, toolHosts, 0, slog.Default())
+	describes := &failingDescribes{Client: tc}
+	srv := authoring.NewDirect(kube, describes, testNS, ir.Policy{Users: []string{"alice"}, Deadline: time.Hour}, nil, toolHosts, 0, slog.Default())
 	web := httptest.NewServer(srv.Handler(authoring.Tokens{agent + "-token": agent}.Verify))
 	t.Cleanup(web.Close)
-	return admin, connect(t, web.URL, agent+"-token"), gate
+	return &toolWrites{admin: admin, agent: connect(t, web.URL, agent+"-token"), gate: gate, temporal: tc, namespace: ns, describes: describes}
 }
 
 // callWhileWriting calls tool while the approved CreateTool holds its write, and lets the
@@ -122,38 +152,69 @@ func callWhileWriting(t *testing.T, cs *mcp.ClientSession, gate *toolWriteGate, 
 // deleteTool on a tool a person approved, while the worker is writing it, removes the tool
 // it reports deleted.
 func TestDeleteToolDuringAnApprovedWriteLeavesNoTool(t *testing.T) {
-	deleteWhileWriting(t, authoring.ToolApproval)
+	deleteDuringWrite(t, toolApprovals(t, "deletes-while-writing", authoring.ToolApproval), func() {})
 }
 
 // In a rollout, deleteTool on a tool that a worker from before the withdraw update is writing
 // removes the tool it reports deleted.
 func TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool(t *testing.T) {
-	deleteWhileWriting(t, mainToolApproval)
+	deleteDuringWrite(t, toolApprovals(t, "deletes-while-writing", mainToolApproval), func() {})
 }
 
-func deleteWhileWriting(t *testing.T, approval any) {
+// deleteDuringWrite asks for a tool, calls disturb once the approved CreateTool starts its
+// write, then calls deleteTool during the write and checks that it answers deleted and leaves
+// no tool.
+func deleteDuringWrite(t *testing.T, r *toolWrites, disturb func()) {
 	t.Helper()
-	admin, agent, gate := toolApprovals(t, "deletes-while-writing", approval)
-	gate.armed.Store(true)
-	r, msg := call(t, agent, "applyTool", map[string]any{"yaml": jiraTool})
+	r.gate.armed.Store(true)
+	got, msg := call(t, r.agent, "applyTool", map[string]any{"yaml": jiraTool})
 	require.Empty(t, msg)
-	require.Equal(t, authoring.StatePending, r.State)
+	require.Equal(t, authoring.StatePending, got.State)
 
-	res := callWhileWriting(t, agent, gate, "deleteTool", map[string]any{"name": "jira"})
+	select {
+	case <-r.gate.writing:
+	case <-time.After(testutil.Scale(30 * time.Second)):
+		t.Fatal("the approved CreateTool never wrote")
+	}
+	disturb()
+	res := callWhileWriting(t, r.agent, r.gate, "deleteTool", map[string]any{"name": "jira"})
 	require.False(t, res.IsError, res.Content)
 	select {
-	case <-gate.wrote:
+	case <-r.gate.wrote:
 	case <-time.After(testutil.Scale(time.Minute)):
 		t.Fatal("the held write never ended")
 	}
-	err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, remoteMCPServer(t, "jira", ""))
+	err := r.admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira"}, remoteMCPServer(t, "jira", ""))
 	require.True(t, apierrors.IsNotFound(err), "the tool exists after deleteTool answered deleted: %v", err)
+}
+
+// In a rollout, a deleteTool that can't read whether a worker from before the withdraw update
+// is writing the tool doesn't terminate the approval under that write.
+func TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool(t *testing.T) {
+	r := toolApprovals(t, "deletes-unread", mainToolApproval)
+	deleteDuringWrite(t, r, func() { r.describes.fail.Store(true) })
+}
+
+// In a rollout, deleteTool on a tool whose write an operator paused while a worker from before
+// the withdraw update runs it waits for that write too.
+func TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool(t *testing.T) {
+	r := toolApprovals(t, "deletes-paused", mainToolApproval)
+	deleteDuringWrite(t, r, func() {
+		_, err := r.temporal.WorkflowService().PauseActivity(t.Context(), &workflowservice.PauseActivityRequest{
+			Namespace: r.namespace,
+			Execution: &commonpb.WorkflowExecution{WorkflowId: "approve-tool/" + testNS + "/deletes-paused/jira"},
+			Activity:  &workflowservice.PauseActivityRequest_Type{Type: "CreateTool"},
+			Reason:    "an operator pauses it",
+		})
+		require.NoError(t, err)
+	})
 }
 
 // Asking for the live spec while the worker writes an approved change doesn't answer
 // unchanged and then let the change land. The spec asked for last is the one that stays.
 func TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt(t *testing.T) {
-	admin, agent, gate := toolApprovals(t, "withdraws-while-writing", authoring.ToolApproval)
+	r := toolApprovals(t, "withdraws-while-writing", authoring.ToolApproval)
+	admin, agent, gate := r.admin, r.agent, r.gate
 	key := client.ObjectKey{Namespace: testNS, Name: "jira"}
 	url := func() string {
 		got := remoteMCPServer(t, "jira", "")
@@ -168,9 +229,9 @@ func TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt(t *testing.T) {
 
 	gate.armed.Store(true)
 	change := strings.Replace(jiraTool, "mcp.example.com/jira", "mcp.example.com/jira-write", 1)
-	r, msg := call(t, agent, "applyTool", map[string]any{"yaml": change})
+	got, msg := call(t, agent, "applyTool", map[string]any{"yaml": change})
 	require.Empty(t, msg)
-	require.Equal(t, authoring.StatePending, r.State)
+	require.Equal(t, authoring.StatePending, got.State)
 
 	res := callWhileWriting(t, agent, gate, "applyTool", map[string]any{"yaml": jiraTool})
 	require.False(t, res.IsError, res.Content)

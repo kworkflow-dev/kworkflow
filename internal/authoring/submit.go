@@ -623,7 +623,7 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 // withdrawTool sends withdrawToolUpdate to the tool approval id and returns the run it
 // reached, or "" when none is open. It fails after a minute, when no worker runs the
 // approval or its CreateTool runs or retries that long, as
-// TestDeleteToolFailsWhenTheApprovalCannotBeWithdrawn and
+// TestADeleteToolNoWorkerAnswersSaysTryAgain and
 // TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
 // rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows.
 func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
@@ -638,44 +638,48 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		}
 		rejected, _ := errors.AsType[*temporal.ApplicationError](err)
 		_, none := errors.AsType[*serviceerror.NotFound](err)
-		wait := false
 		switch {
 		case err == nil:
 			return h.RunID(), nil
 		case none:
 			return "", nil
 		case rejected != nil && rejected.Type() == toolBeingCreated:
-			wait = true
+			creating = true
 		// The SDK rejects an update the workflow has no handler for with a plain error that
 		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
 		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
 			// A terminate doesn't stop a CreateTool the old worker started, so wait for it to
-			// end, as TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool shows.
+			// end, and wait too when the describe fails, as
+			// TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool and
+			// TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool show.
 			run, err := d.temporal.DescribeWorkflow(ctx, id, h.RunID())
-			if err != nil || !writingTool(run) {
+			if err == nil && !writingTool(run) {
 				return h.RunID(), nil
 			}
-			wait = true
-		}
-		if wait {
 			creating = true
-			select {
-			case <-ctx.Done():
-			case <-time.After(100 * time.Millisecond):
-				continue
-			}
+		case ctx.Err() == nil:
+			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
+		case !creating:
+			return "", errors.New("no worker answered within a minute; try again")
 		}
-		if creating && ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return "", errors.New("the approved tool is still being created; try again")
+		case <-time.After(100 * time.Millisecond):
 		}
-		return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
 	}
 }
 
-// writingTool reports whether a worker has started the approval's CreateTool.
+// writingTool reports whether an attempt of the approval's CreateTool may be running on a
+// worker. That includes one an operator paused, as
+// TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool shows.
 func writingTool(run *temporalclient.WorkflowExecutionDescription) bool {
 	for _, a := range run.RawResponse.GetPendingActivities() {
-		if a.GetActivityType().GetName() == "CreateTool" && a.GetState() == enumspb.PENDING_ACTIVITY_STATE_STARTED {
+		if a.GetActivityType().GetName() != "CreateTool" {
+			continue
+		}
+		switch a.GetState() {
+		case enumspb.PENDING_ACTIVITY_STATE_STARTED, enumspb.PENDING_ACTIVITY_STATE_PAUSE_REQUESTED, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
 			return true
 		}
 	}

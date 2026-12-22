@@ -35,10 +35,17 @@ import (
 // task queue runs only this test's approvals, even while another process runs the same tests.
 func ownTemporal(t *testing.T) temporalclient.Client {
 	t.Helper()
+	tc, _ := ownTemporalNamespace(t)
+	return tc
+}
+
+// ownTemporalNamespace is ownTemporal, with the namespace's name.
+func ownTemporalNamespace(t *testing.T) (temporalclient.Client, string) {
+	t.Helper()
 	ns := testNamespace + "-" + strings.ToLower(rand.Text()[:8])
 	tc := testutil.Temporal(t, temporalclient.Options{Namespace: ns})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), ns))
-	return tc
+	return tc, ns
 }
 
 // mainToolApproval is ToolApproval as it was before the withdraw update.

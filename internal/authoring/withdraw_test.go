@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 
@@ -37,4 +38,21 @@ func TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain(t *testing.T) {
 			require.EqualError(t, err, "the approved tool is still being created; try again")
 		})
 	}
+}
+
+// unansweredApproval holds each withdrawal until ctx ends, as an approval no worker runs does.
+type unansweredApproval struct{ Approvals }
+
+func (unansweredApproval) UpdateWorkflow(ctx context.Context, _ temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	<-ctx.Done()
+	return nil, fmt.Errorf("timeout or cancellation waiting for update: %w", ctx.Err())
+}
+
+// A deleteTool that no worker answers within the minute says so plainly, without the SDK's text.
+func TestADeleteToolNoWorkerAnswersSaysTryAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &directApply{temporal: unansweredApproval{}, namespace: "ns"}
+		_, err := d.DeleteTool(t.Context(), "assistant", "jira")
+		require.EqualError(t, err, "no worker answered within a minute; try again")
+	})
 }

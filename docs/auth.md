@@ -522,7 +522,7 @@ order. Test: `TestStartRun`.
 The run's initiator is the person's inbox user name, in the system `inbox`, and the run
 records the bridge, if any, as `via` in its start input. The server logs each start with the
 person and `via`. With an `id`, the run ID is a hash of the caller, the person and the `id`,
-so one caller's `id` never names another caller's run. A retry gets 200 and the same ID.
+so one caller's `id` never names another caller's run. A retry gets 200 and the same ID until Temporal's retention removes the closed run.
 Without one, every request starts a run and gets 201.
 
 | Threat | Effect | Control |

@@ -409,12 +409,18 @@ func TestCompileEscapesItsOutput(t *testing.T) {
 
 func TestCompileFailsAnObjectThatTakesTooLong(t *testing.T) {
 	var out strings.Builder
-	f := &compileFlags{files: fileList{"-"}, in: strings.NewReader(emptyBranches(50, 50)), out: &out, objectLimit: time.Nanosecond}
+	big := emptyBranches(50, 50)
+	f := &compileFlags{files: fileList{"-"}, in: strings.NewReader(big + "---\n" + big), out: &out, objectLimit: time.Nanosecond}
 	if err := f.run(t.Context(), nil); err == nil {
 		t.Errorf("compile passed an object it stopped checking: %q", out.String())
 	}
-	if want := "fail workflow/a/big: compile stopped checking it after 1ns"; !strings.HasPrefix(out.String(), want) {
-		t.Errorf("compile printed %q, want a line that starts %q", out.String(), want)
+	lines := strings.Split(out.String(), "\n")
+	if want := "fail workflow/a/big: compile stopped checking it after 1ns"; !strings.HasPrefix(lines[0], want) {
+		t.Errorf("compile printed %q, want a line that starts %q", lines[0], want)
+	}
+	// The API server may create the first, and then it refuses the second.
+	if want := "names the same object as"; len(lines) < 2 || !strings.Contains(lines[1], want) {
+		t.Errorf("compile printed %q for the same object again, want a line with %q", out.String(), want)
 	}
 }
 

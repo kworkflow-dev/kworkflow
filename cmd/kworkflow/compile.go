@@ -296,7 +296,8 @@ func objectID(u *unstructured.Unstructured) string {
 const objectTimeout = 10 * time.Second
 
 // compileWithin runs compile on u and fails u when that takes longer than the object limit.
-// TestCompileFailsAnObjectThatTakesTooLong checks it.
+// It counts such an object as stored, since the API server may still create it.
+// TestCompileFailsAnObjectThatTakesTooLong checks both.
 func (f *compileFlags) compileWithin(u *unstructured.Unstructured) (digest string, stored bool, err error) {
 	type result struct {
 		digest string
@@ -315,7 +316,7 @@ func (f *compileFlags) compileWithin(u *unstructured.Unstructured) (digest strin
 	case r := <-done:
 		return r.digest, r.stored, r.err
 	case <-time.After(limit):
-		return "", false, fmt.Errorf("compile stopped checking it after %s, and the API server can time out on it", limit)
+		return "", true, fmt.Errorf("compile stopped checking it after %s, and the API server can time out on it", limit)
 	}
 }
 

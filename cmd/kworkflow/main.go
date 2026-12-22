@@ -66,7 +66,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: kworkflow %s [flags]\n", strings.Join(names, "|"))
 		os.Exit(2)
 	}
-	logger := newLogger(os.Stdout)
+	// compile prints its results on stdout.
+	logs := os.Stdout
+	if os.Args[1] == "compile" {
+		logs = os.Stderr
+	}
+	logger := newLogger(logs)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -165,6 +170,7 @@ var components = []componentEntry{
 	{"server", func() component { return &serverFlags{} }},
 	{"authoring", func() component { return &authoringFlags{} }},
 	{"authoring-gitops", func() component { return &gitOpsFlags{} }},
+	{"compile", func() component { return &compileFlags{in: os.Stdin, out: os.Stdout} }},
 }
 
 // flagEnv names the environment variable of every flag. parse reads each the way the flag
@@ -183,6 +189,7 @@ var flagEnv = map[string]string{
 	"external-storage-bucket":     "EXTERNAL_STORAGE_BUCKET",
 	"external-storage-path-style": "EXTERNAL_STORAGE_PATH_STYLE",
 	"external-storage-threshold":  "EXTERNAL_STORAGE_THRESHOLD",
+	"f":                           "COMPILE_FILE",
 	"github-api":                  "GITHUB_API_URL",
 	"github-branch":               "GITHUB_BRANCH",
 	"github-dir":                  "GITHUB_DIR",

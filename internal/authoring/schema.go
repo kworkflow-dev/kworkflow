@@ -13,6 +13,7 @@ import (
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/deploy/crds"
 )
 
@@ -28,7 +29,21 @@ type crdSchema struct {
 var (
 	workflowSchema = mustSchema("kworkflow.dev_workflows.yaml")
 	triggerSchema  = mustSchema("kworkflow.dev_workflowtriggers.yaml")
+	sourceSchema   = mustSchema("kworkflow.dev_eventsources.yaml")
 )
+
+// ValidateSchema checks a Workflow, WorkflowTrigger or EventSource against its CRD.
+func ValidateSchema(obj runtime.Object) error {
+	switch obj.(type) {
+	case *v1alpha1.Workflow:
+		return workflowSchema.validate(obj)
+	case *v1alpha1.WorkflowTrigger:
+		return triggerSchema.validate(obj)
+	case *v1alpha1.EventSource:
+		return sourceSchema.validate(obj)
+	}
+	return fmt.Errorf("%T has no kworkflow.dev CRD", obj)
+}
 
 func mustSchema(file string) crdSchema {
 	raw, err := crds.FS.ReadFile(file)

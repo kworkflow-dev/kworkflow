@@ -1311,3 +1311,35 @@ func TestConcurrentAutoAppliesStayWithinMaxTriggers(t *testing.T) {
 	}
 	require.Equal(t, 1, live)
 }
+
+// With auto-approve, an approval that a direct-mode apply left open holds one of the agent's
+// trigger slots, since a person can still approve it. A decision carried out while an apply
+// counts doesn't free the slot either.
+func TestAnApprovalLeftOpenHoldsATriggerSlot(t *testing.T) {
+	for name, settleDuringCount := range map[string]bool{"waiting": false, "settled during the count": true} {
+		t.Run(name, func(t *testing.T) {
+			admin, kube := cluster(t, "authoring.autoApprove=true")
+			approvals := &starts{}
+			applyPending(t, serve(t, kube, approvals, nil), strings.ReplaceAll(watch, "jira-dashboard-watch", "left-open"))
+			open := approvals.started[len(approvals.started)-1]
+			hooked := &afterTriggerList{Client: kube, hook: func() {}}
+			if settleDuringCount {
+				hooked.hook = func() { assert.NoError(t, settle(context.Background(), kube, approvals, open, yes)) }
+			}
+			auto := serve(t, hooked, approvals, &authoring.AutoApprove{MaxTriggers: 1, MinInterval: time.Minute})
+
+			_, msg := call(t, auto, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "auto-one")})
+			require.Contains(t, msg, "the most an agent may have")
+			require.NoError(t, settle(t.Context(), kube, approvals, open, yes))
+			var triggers v1alpha1.WorkflowTriggerList
+			require.NoError(t, admin.List(t.Context(), &triggers, client.InNamespace(testNS), client.MatchingLabels{authoring.AuthoredBy: "assistant"}))
+			live := 0
+			for _, tr := range triggers.Items {
+				if !tr.Spec.Suspend {
+					live++
+				}
+			}
+			require.Equal(t, 1, live)
+		})
+	}
+}

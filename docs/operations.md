@@ -1119,7 +1119,10 @@ worker already started, so the server first waits for such a write, as
 paused with `temporal activity pause` until the attempt stops, as
 `TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool` shows. When it can't read the
 approval from Temporal, it waits too, as
-`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. Two writes still land
+`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. If it still can't read
+the approval after a minute, it answers that it couldn't check whether the tool is being
+written, and logs the error, as `TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo`
+shows. Check that the authoring server may call `DescribeWorkflow`. Two writes still land
 after `deleteTool` answers `deleted`, as they could on the earlier release. One is a write
 that starts between that check and the terminate. The other is a write whose attempt timed
 out after its request reached the API server, while the next attempt waits to retry. A deleted tool can come back until every worker runs the new release. Each

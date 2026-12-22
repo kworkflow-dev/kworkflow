@@ -2,7 +2,9 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 
@@ -54,5 +56,37 @@ func TestADeleteToolNoWorkerAnswersSaysTryAgain(t *testing.T) {
 		d := &directApply{temporal: unansweredApproval{}, namespace: "ns"}
 		_, err := d.DeleteTool(t.Context(), "assistant", "jira")
 		require.EqualError(t, err, "no worker answered within a minute; try again")
+	})
+}
+
+// oldWorkerApproval rejects the withdrawal as a worker from before the update does, and
+// cannot be described.
+type oldWorkerApproval struct{ Approvals }
+
+type rejectedUpdate struct {
+	temporalclient.WorkflowUpdateHandle
+}
+
+func (rejectedUpdate) Get(context.Context, any) error {
+	return temporal.NewApplicationError("unknown update "+withdrawToolUpdate+". KnownUpdates=[]", "")
+}
+
+func (rejectedUpdate) RunID() string { return "run" }
+
+func (oldWorkerApproval) UpdateWorkflow(context.Context, temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	return rejectedUpdate{}, nil
+}
+
+func (oldWorkerApproval) DescribeWorkflow(context.Context, string, string) (*temporalclient.WorkflowExecutionDescription, error) {
+	return nil, errors.New("PermissionDenied")
+}
+
+// A deleteTool that can't describe an old worker's approval says so, and not that the tool is
+// being created, because no CreateTool is known to exist.
+func TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &directApply{temporal: oldWorkerApproval{}, namespace: "ns", logger: slog.New(slog.DiscardHandler)}
+		_, err := d.DeleteTool(t.Context(), "assistant", "jira")
+		require.EqualError(t, err, "couldn't check whether the approved tool is being written; try again")
 	})
 }

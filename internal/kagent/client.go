@@ -520,33 +520,17 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 type Turn struct {
 	MessageID string
 	ContextID string
-	// Parts, when 1 or 2, is how many text parts an opening with data goes as, from
-	// OpeningParts on an earlier call. Zero reads the agent on this call.
-	Parts int
-}
-
-// OpeningParts is how many text parts SendOpening sends an opening with data as to the
-// agent now: 2 on a kagent Harness, 1 otherwise.
-func (c *Client) OpeningParts(ctx context.Context, namespace, agent string) (int, error) {
-	if c.Tokens == nil || c.Kube == nil {
-		return 1, nil
-	}
-	a, err := ReadAgent(ctx, c.Kube, namespace, agent)
-	if err != nil {
-		return 0, fmt.Errorf("read agent %s/%s: %w", namespace, agent, err)
-	}
-	if a != nil && a.KagentHarness {
-		return 2, nil
-	}
-	return 1, nil
 }
 
 // SendOpening starts a task in a new session, or with turn.ContextID, a new task in that
 // session, which sees the session's earlier turns. Repeating the same MessageID returns the
-// same task, so it is safe to retry, but the body must stay stable. kagent v1.1.0 refuses a
-// changed body with ReasonMessageIDReused. v1.0.0-rc3 returned the original task. A
-// turn.Parts from OpeningParts keeps the body stable when the agent's Harness changes
-// between calls.
+// same task, so it is safe to retry. kagent v1.1.0 refuses a changed body with
+// ReasonMessageIDReused, and v1.0.0-rc3 returned the original task. The body changes when
+// the agent moves to or from a kagent Harness between attempts, and the refusal proves that
+// kagent holds the earlier attempt's body, so SendOpening sends that body again and gets
+// its task (TestARetriedOpeningRepeatsTheFirstAttempt). An earlier attempt that never
+// reached kagent leaves nothing to refuse, so the body follows the agent's current Harness
+// (TestAnOpeningThatNeverLandedFollowsAHarnessChange).
 //
 // data follows the text as labelled, fenced JSON. encoding/json sorts map keys, so the
 // body stays stable, as TestSendOpeningWireShape shows. An agent on a kagent Harness gets
@@ -573,13 +557,19 @@ func (c *Client) SendOpening(ctx context.Context, namespace, agent string, turn 
 		parts = append(parts, Part{Text: dataPreamble + "```json\n" + string(b) + "\n```"})
 	}
 	split := a != nil && a.KagentHarness
-	if turn.Parts != 0 {
-		split = turn.Parts == 2
+	task, err := c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, split)})
+	if len(parts) == 2 && ReasonOf(err) == ReasonMessageIDReused {
+		return c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, !split)})
 	}
-	if len(parts) == 2 && !split {
-		parts = []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
+	return task, err
+}
+
+// openingParts joins the text and data parts into one unless split.
+func openingParts(parts []Part, split bool) []Part {
+	if len(parts) == 1 || split {
+		return parts
 	}
-	return c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: parts})
+	return []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
 }
 
 // ErrBlankMessage is the error SendOpening returns for a blank message. The claude and codex runtimes

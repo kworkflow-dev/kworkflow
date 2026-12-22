@@ -64,12 +64,11 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 		return nil
 	}
 	var a *Activities
-	var pin OpeningPin
 	in := SendOpeningInput{Namespace: opening.Namespace, Agent: opening.Agent, ContextID: opening.ContextID, Tenant: opening.Tenant}
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, sendOpeningOptions), a.PinOpening, in).Get(ctx, &pin); err != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, sendOpeningOptions), a.PinOpening, in).Get(ctx, &opening.Tenant); err != nil {
 		return err
 	}
-	opening.Tenant, opening.Parts = pin.Tenant, pin.Parts
+	opening.Pinned = true
 	return nil
 }
 
@@ -140,7 +139,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
 		fresh := opening
-		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Parts = "", false, deterministicID(id+"/open/fresh"), 0
+		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
 		if err = pinOpening(ctx, &fresh); err == nil {
 			opening = fresh
 			err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)

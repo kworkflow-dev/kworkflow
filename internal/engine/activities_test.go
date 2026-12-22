@@ -361,7 +361,7 @@ func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 
 	// An opening pinned to the invoker isn't sent as the worker by a worker without tenancy,
 	// which would open a second task.
-	_, err = activityEnv(before).ExecuteActivity(before.SendOpening, engine.SendOpeningInput{Namespace: "team-a", Agent: "a", MessageID: "open-3", Text: "hi", Tenant: true, Parts: 1})
+	_, err = activityEnv(before).ExecuteActivity(before.SendOpening, engine.SendOpeningInput{Namespace: "team-a", Agent: "a", MessageID: "open-3", Text: "hi", Tenant: true, Pinned: true})
 	require.Error(t, err)
 	require.Empty(t, seen())
 }

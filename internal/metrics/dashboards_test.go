@@ -53,8 +53,8 @@ func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 	}
 }
 
-// The promtool file tests the panel expressions for the counters whose first count a plain
-// increase() misses. They are the ones the dashboards query, character for character.
+// The promtool file tests the panel expressions for the counters the drop alerts watch.
+// They are the ones the dashboards query, character for character.
 func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 	var promtool struct {
 		Tests []struct {

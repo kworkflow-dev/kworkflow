@@ -530,7 +530,7 @@
           "legendFormat": "dropped {{kind}}"
         }
       ],
-      "description": "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed, and a worker's first drop too.",
+      "description": "Run starts and mailbox deliveries that failed an attempt. The dispatch retries each for a day. dispatch failed means no run started and no delivery landed. dropped counts each start or delivery the dispatch gave up on, including in a dispatch that completed.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps"

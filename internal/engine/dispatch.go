@@ -179,9 +179,9 @@ func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult,
 var droppedTotal, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_dispatch_dropped_total",
 	metric.WithDescription("Starts and deliveries a dispatch dropped after a day of retries, by kind."))
 
-// exportDrops exports kw_dispatch_dropped_total at 0 for each kind, so a worker's first drop
-// after it starts reads as an increase (TestAWorkerExportsDropsAtZero). The counter has
-// only the kind label so that every series it can have is known here.
+// exportDrops exports kw_dispatch_dropped_total at 0 for each kind (TestAWorkerExportsDropsAtZero),
+// so a drop after Prometheus scraped the 0 reads as an increase. The counter has only the
+// kind label so that every series it can have is known here.
 func exportDrops() {
 	for _, kind := range []string{"start", "delivery"} {
 		droppedTotal.Add(context.Background(), 0, metric.WithAttributes(attribute.String("kind", kind)))

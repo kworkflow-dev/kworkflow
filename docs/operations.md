@@ -1322,8 +1322,8 @@ first count and the first count after it restarts. A scrape outage alone doesn't
 and a count that went up during an outage shorter than a day fires when the scrapes come
 back. The alerts miss two cases:
 
-- A worker restarts and counts again between two successful scrapes, so Prometheus never
-  sees the reset, and reads the same count as before.
+- A worker restarts in place and counts up to its old count before Prometheus scrapes it
+  again, so Prometheus never sees the reset.
 - After a scrape outage of an hour or more, a worker that restarted during it reads no more
   than before.
 
@@ -1332,11 +1332,12 @@ its first count, so the lane alert finds a series that appeared after a restart 
 its samples with the same pod's `up{job="kworkflow"}`. The chart's PodMonitor sets that
 job, and the Prometheus Operator labels both series with the pod. With another job name it
 still fires for a series with no sample in the day before the hour, but it misses a worker's
-first count after a restart, and the lane panel misses it too.
+first count after a restart.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
-cases, and CI runs it with `promtool test rules`. It also tests both counters' dashboard
-panels, which show a worker's first count, and `TestPanelsMatchTheirPromtoolCases` checks
-that the panels query those expressions.
+cases, the misses included, and CI runs it with `promtool test rules`. It also tests both
+counters' dashboard panels, and `TestPanelsMatchTheirPromtoolCases` checks that the panels
+query those expressions. The lane panel shows `increase()` per hour, so it misses a lane
+series' first count, which the alert catches.
 
 ### Many triggers on one source
 

@@ -91,12 +91,13 @@ groups:
       - alert: KworkflowLaneEventAbandoned
         # A worker exports a lane series only from its first count, at 1, so increase()
         # misses a series that appears, whether new or after the worker restarted in place.
-        # The third term catches it, because such a series has fewer samples in the hour than
-        # its pod had successful scrapes. It matches on pod too, because a new pod can take
-        # an old pod's IP and port within the hour. The second term catches a count that went
-        # up during a scrape outage of an hour or more. The last term catches a series with no
-        # sample in the day before the hour, without up. charts/kworkflow/tests/alerts.promtool.yaml
-        # has the cases.
+        # The third term catches such a series when its pod had a successful scrape without it
+        # in the hour. It matches on pod too, because a new pod can take an old pod's IP and
+        # port within the hour. The second term catches a count that went up during a scrape
+        # outage of an hour or more. The last term catches a series with no sample in the day
+        # before the hour, without up. No term catches a worker that restarts in place and
+        # counts up to its old count before Prometheus scrapes it again.
+        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
         expr: >-
           sum by (namespace, group) (
             (increase(kw_lane_events_total{outcome="abandoned"}[1h]) > 0)
@@ -117,13 +118,17 @@ groups:
             WorkflowID=lane/... .
 
       - alert: KworkflowDispatchDropped
-        # The worker exports each kind at 0 from its start, so increase() sees a first drop
-        # and a drop after a restart. The second term catches a drop during a scrape outage of
-        # an hour or more. charts/kworkflow/tests/alerts.promtool.yaml has the cases.
+        # The worker exports each kind at 0 from its start, so increase() sees a drop after
+        # Prometheus scraped the 0. The second term catches a drop during a scrape outage of
+        # an hour or more. The last term catches a new pod that drops before its first scrape.
+        # No term catches a worker that restarts in place and drops up to its old count before
+        # Prometheus scrapes it again.
+        # charts/kworkflow/tests/alerts.promtool.yaml has the cases, the misses included.
         expr: >-
           sum by (kind) (
             (increase(kw_dispatch_dropped_total[1h]) > 0)
             or (kw_dispatch_dropped_total > last_over_time(kw_dispatch_dropped_total[1d] offset 1h))
+            or (kw_dispatch_dropped_total unless present_over_time(kw_dispatch_dropped_total[1d] offset 1h))
           ) > 0
         labels:
           severity: warning

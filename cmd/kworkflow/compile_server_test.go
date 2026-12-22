@@ -107,8 +107,16 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { s.agree(t, tc.yaml) })
 	}
 
+	admin, err := env.AddUser(envtest.User{Name: "admin", Groups: []string{"system:masters"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc, err := admin.Kubectl()
+	if err != nil {
+		t.Fatal(err)
+	}
 	kubectl := func(args ...string) (string, error) {
-		stdout, stderr, err := env.ControlPlane.KubeCtl().Run(args...)
+		stdout, stderr, err := kc.Run(args...)
 		out, _ := io.ReadAll(stdout)
 		msg, _ := io.ReadAll(stderr)
 		if err != nil {

@@ -399,8 +399,9 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 
 // controllerOptions elects one controller to reconcile, so two never write a trigger's
 // schedules at once. A stopping leader releases the Lease once its reconciles return, so
-// the next one starts at once (TestOneControllerReconcilesAtATime). The manager's own
-// metrics server stays off: its registry is served by metrics.Serve.
+// the next one takes over in seconds, not after the 15-second lease runs out
+// (TestOneControllerReconcilesAtATime). The manager's own metrics server stays off: its
+// registry is served by metrics.Serve.
 func controllerOptions(leaseNamespace string) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                        v1alpha1.Scheme,

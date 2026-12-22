@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -21,8 +23,8 @@ import (
 )
 
 // Two controllers started with controllerOptions take turns: the second reconciles nothing
-// while the first leads, and takes over once the first stops, without overlapping a
-// reconcile the first still has in flight.
+// while the first leads, and takes over once the first stops and releases the Lease,
+// without overlapping a reconcile the first still has in flight.
 func TestOneControllerReconcilesAtATime(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
@@ -89,10 +91,23 @@ func TestOneControllerReconcilesAtATime(t *testing.T) {
 	}
 	waitUntil(t, first+" to reconcile the new namespace", func() bool { return active.Load() == 1 })
 	stopping.Store(true)
+	leader := holder(t, kube)
 	if err := stop[first](); err != nil {
 		t.Fatalf("stop %s: %v", first, err)
 	}
+	if h := holder(t, kube); h == leader {
+		t.Errorf("%s stopped still holding the Lease, so %s waits for it to expire", first, other[first])
+	}
 	waitUntil(t, other[first]+" to take over", func() bool { return reconciles[other[first]].Load() > 0 })
+}
+
+func holder(t *testing.T, kube ctrlclient.Client) string {
+	t.Helper()
+	var lease coordinationv1.Lease
+	if err := kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "default", Name: "kworkflow-controller"}, &lease); err != nil {
+		t.Fatal(err)
+	}
+	return ptr.Deref(lease.Spec.HolderIdentity, "")
 }
 
 func waitUntil(t *testing.T, what string, ok func() bool) {

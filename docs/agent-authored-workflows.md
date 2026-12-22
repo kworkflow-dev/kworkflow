@@ -142,9 +142,11 @@ about suspended triggers, so the detail gives the gate's reason and says to wait
 open approval, or to apply again if none is open. A Workflow with no trigger is
 `superseded` as well, with a detail that says to apply it again or delete it. Applying
 again is always the way back. An apply that writes closes the approval open for the name
-before it writes the trigger. A decision on that approval then changes nothing, even when
-the watch is identical, and once the apply's own approval opens, `listMine` reports the
-watch pending on it. If the trigger write then fails, no approval is open, and `listMine`
+before it writes the trigger. A decision that the worker reads after the close changes
+nothing, even when the watch is identical. A decision the worker read just before the close
+can still set the trigger live, but only with the spec the person approved, and only until
+the apply's trigger write suspends it again. The new spec never runs on that decision. Once
+the apply's own approval opens, `listMine` reports the watch pending on it. If the trigger write then fails, no approval is open, and `listMine`
 says to apply again. Two applies at once can still cross, as described above.
 
 `deleteWorkflow` reads which approval run is open, terminates that run alone, then deletes

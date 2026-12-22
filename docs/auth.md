@@ -261,14 +261,23 @@ Checking the keys has costs too:
   when it starts, so this happens after a restart that adds a signing key.
 - A key the issuer removes still passes the check until the next read that succeeds. The
   TokenReview still refuses its tokens, so they cost reviews but get no access.
+- The discovery document names one issuer, the API server's first `--service-account-issuer`.
+  During a move to a new issuer, tokens under the old one get 401.
+- If the API server doesn't serve the discovery document, as when its issuer isn't an
+  `https` URL, kworkflow can't read the keys, and every Kubernetes token gets 503. `/readyz`
+  doesn't wait for the keys, so watch `kw_kubernetes_tokens_total{outcome="noKeys"}`.
+- A token must spell each part in canonical base64. Another spelling of a real token gets
+  401, so a sender can't turn one token into many cache misses. Test:
+  `TestOneTokenHasOneSpelling`.
 
 The budget has a cost as well. Each server process has one budget for every source in every
 namespace. Only a sender that holds valid ServiceAccount tokens for the audience can spend
 it. While such a sender sends many new tokens, another valid token without a kept answer can
 get 503 on any source until it stops.
 
-`kw_kubernetes_tokens_total` counts the tokens the gateway and the inbox check, by
-`audience` and `outcome`. A rise in `invalid` means someone sends tokens the cluster didn't sign, at no API cost. `throttled`
+`kw_kubernetes_tokens_total` counts the checks the gateway and the inbox make, by
+`audience` and `outcome`. Requests that wait on another request's review of the same token
+count nothing. A rise in `invalid` means someone sends tokens the cluster didn't sign, at no API cost. `throttled`
 counts the 503s of a spent budget, and `noKeys` the 503s before the first read of the keys.
 `kw_events_total` counts each 503 at a source as `unavailable`.
 

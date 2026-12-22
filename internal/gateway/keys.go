@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -119,6 +120,13 @@ func (k *ServiceAccountKeys) verify(ctx context.Context, token, audience string)
 	keys := k.keys.Load()
 	if keys == nil {
 		return errNoKeys
+	}
+	// go-jose ignores a part's unused trailing bits, so one token has many spellings, each a
+	// new cache key that would spend the budget (TestOneTokenHasOneSpelling).
+	for part := range strings.SplitSeq(token, ".") {
+		if _, err := base64.RawURLEncoding.Strict().DecodeString(part); err != nil {
+			return errBadToken
+		}
 	}
 	verifier := oidc.NewVerifier(keys.issuer, keys.set, &oidc.Config{ClientID: audience, SupportedSigningAlgs: signingAlgs})
 	if _, err := verifier.Verify(ctx, token); err != nil {

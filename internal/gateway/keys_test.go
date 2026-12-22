@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -211,4 +212,21 @@ func TestServiceAccountKeysRefresh(t *testing.T) {
 	serve(true, next)
 	require.Error(t, keys.refresh(t.Context()))
 	require.NoError(t, signed(next), "a failed refresh keeps the keys")
+}
+
+// TestOneTokenHasOneSpelling sends a real token with the unused bits of its signature's
+// last character set. go-jose would verify it, and it would miss the kept answer.
+func TestOneTokenHasOneSpelling(t *testing.T) {
+	issuer := newTestIssuer(t)
+	keys, err := NewServiceAccountKeys(issuer.config(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NoError(t, keys.refresh(t.Context()))
+	token := issuer.token(t, "kworkflow-inbox")
+	require.NoError(t, keys.verify(t.Context(), token, "kworkflow-inbox"))
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, token[len(token)-1])
+	respelled := token[:len(token)-1] + string(alphabet[last^1])
+	require.NotEqual(t, token, respelled)
+	require.ErrorIs(t, keys.verify(t.Context(), respelled, "kworkflow-inbox"), errBadToken)
 }

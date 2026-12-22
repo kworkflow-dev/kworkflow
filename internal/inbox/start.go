@@ -75,7 +75,8 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 
 // StartRun starts a run of the Workflow ns/name with input for c, who becomes its
 // initiator. The Workflow's spec.allowedStarters decides who may, as TestStartRun shows.
-// With a key, a retry with the same key returns the same run and created false. An agent's
+// With a key, a retry with the same key returns the same run and created false, until Temporal's
+// retention removes the closed run. A retry after that starts a new one. An agent's
 // key starts a new run once the Workflow is deleted and created again, as TestStartRun shows.
 func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input map[string]any, key string) (id string, created bool, err error) {
 	if encoded, _ := json.Marshal(input); len(encoded) > MaxStartInput {

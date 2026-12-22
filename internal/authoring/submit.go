@@ -101,7 +101,8 @@ type mode interface {
 	// Submit lands b for the agent. It leaves no changed trigger running unreviewed, as
 	// TestDirectMode shows.
 	Submit(ctx context.Context, agent string, b Bundle) (Receipt, error)
-	// Delete removes the watch, only if the agent authored it.
+	// Delete removes the watch if the agent authored it when Delete read it. A person who
+	// relabels the watch for another agent after that read doesn't stop the delete.
 	Delete(ctx context.Context, agent, name string) (Receipt, error)
 	// List reports the agent's watches and tools.
 	List(ctx context.Context, agent string) (Mine, error)

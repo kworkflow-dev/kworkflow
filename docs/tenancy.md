@@ -90,7 +90,7 @@ with `server.oidc.issuer` will be the one named `oidc`, so its group names stay 
 |---|---|
 | Tasks | A task is listed to its assignees, from the policy's users and groups. |
 | Answers | The task's own validator decides who may answer, by the same assignees. |
-| Runs | With tenancy on, a namespace's runs are listed only to people the API server's authorizer lets `get` Workflows there. The server asks with a SubjectAccessReview carrying the person's name and groups, and remembers the answer for a minute. |
+| Runs | With tenancy on, a namespace's runs are listed only to people the API server's authorizer lets `get` Workflows there. The server asks with a SubjectAccessReview carrying the person's name and groups, and remembers the answer for a minute from when the reviews finish. A RoleBinding removed while they run still shows the runs for that minute plus the time the reviews took. |
 
 A team's access to its own runs is ordinary RBAC. For example, bind a namespace's `view`
 ClusterRole, or a Role on `workflows.kworkflow.dev`, to the team's OIDC group.

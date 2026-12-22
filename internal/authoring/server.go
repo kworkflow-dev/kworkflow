@@ -15,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
@@ -32,10 +34,14 @@ type Server struct {
 	// toolHosts are the hosts an authored tool may reach.
 	toolHosts []string
 	mode      mode
-	runs      RunReader
-	land      *mcp.Tool
-	landTool  *mcp.Tool
-	logger    *slog.Logger
+	runs      engine.RunClient
+	// starter starts runs and sends them messages for the run tools. It is nil in GitOps
+	// mode, which has no Kubernetes client, and then the server offers neither tool
+	// (TestEachModeOffersOnlyItsLandingTool).
+	starter  *inbox.Inbox
+	land     *mcp.Tool
+	landTool *mcp.Tool
+	logger   *slog.Logger
 }
 
 // NewDirect returns a server that applies bundles to the cluster and gates each tool behind
@@ -51,6 +57,7 @@ func NewDirect(kube client.Client, temporal Approvals, namespace string, policy 
 		toolHosts:  toolHosts,
 		mode:       &directApply{kube: kube, temporal: temporal, namespace: namespace, policy: policy, auto: auto, logger: logger},
 		runs:       temporal,
+		starter:    &inbox.Inbox{Temporal: temporal, Workflows: kube, SessionIdleBudget: idleBudget, Logger: logger},
 		land:       land,
 		landTool:   &mcp.Tool{Name: "applyTool", Description: "Ask for a RemoteMCPServer under your name. It is created only once a person approves it in the inbox."},
 		logger:     logger,
@@ -86,7 +93,12 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	mcp.AddTool(srv, &mcp.Tool{Name: "compileWorkflow", Description: "Compile a Workflow and its WorkflowTrigger without applying them. Returns the digest, or the errors to fix."}, tool(s, "compileWorkflow", s.compile))
 	mcp.AddTool(srv, s.land, tool(s, s.land.Name, s.submit))
 	mcp.AddTool(srv, &mcp.Tool{Name: "listMine", Description: "List the workflows and tools you authored and where each one stands."}, tool(s, "listMine", s.listMine))
-	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored: when each started and ended, its status, and for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
+	mcp.AddTool(srv, &mcp.Tool{Name: "listRuns", Description: "List the latest runs of a workflow you authored or may start: when each started and ended, its status, and for a failed run the step that failed and why. It shows no step's input or output."}, tool(s, "listRuns", s.listRuns))
+	mcp.AddTool(srv, &mcp.Tool{Name: "runStatus", Description: "Read where one run of a workflow you authored or may start stands: the stage or step it is in, each stage's visits and latest transitions, and its open human tasks while it runs, or for a failed run the step that failed and why. It shows no step's input or output. A person answers the human tasks in the inbox."}, tool(s, "runStatus", s.runStatus))
+	if s.starter != nil {
+		mcp.AddTool(srv, &mcp.Tool{Name: "startRun", Description: "Start a run of a workflow whose allowedStarters.agents names you. Returns the run's ID. Pass it to runStatus to follow the run, and to sendToRun to message it. Give an id of your own so a retry is safe. A second call with the same id returns the first run and starts nothing, while Temporal still keeps that run."}, tool(s, "startRun", s.startRun))
+		mcp.AddTool(srv, &mcp.Tool{Name: "sendToRun", Description: "Send a message to an open run you started. Its next agent step reads the message. Give an id of your own so a retry is safe. A second call with the same id sends nothing new. A run takes at most 200 messages of up to 4 KiB each."}, tool(s, "sendToRun", s.sendToRun))
+	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteWorkflow", Description: "Delete a Workflow and WorkflowTrigger you authored. The receipt says whether they are gone or a pull request deletes them."}, tool(s, "deleteWorkflow", s.remove))
 	mcp.AddTool(srv, s.landTool, tool(s, s.landTool.Name, s.submitTool))
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteTool", Description: "Delete a RemoteMCPServer you authored, or withdraw your request for one. The receipt says whether it is gone or a pull request deletes it."}, tool(s, "deleteTool", s.removeTool))

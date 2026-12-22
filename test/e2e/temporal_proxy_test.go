@@ -46,6 +46,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -79,7 +80,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 
 	addr := freePort(t)
 	startProxy(t, envoy, dir, proxyCerts, addr, freePort(t), true)
-	ns, direct := temporalNamespace(t, ctx, "proxy")
+	ns, direct := temporalNamespace(t, "proxy")
 	tlsFor := func(cert *tls.Certificate) *tls.Config {
 		conf := &tls.Config{RootCAs: ca.pool, ServerName: proxyName}
 		if cert != nil {
@@ -89,12 +90,7 @@ func TestOnlyTheWorkerPollsThroughTheProxy(t *testing.T) {
 	}
 	dialAs := func(process, addr string) client.Client {
 		cert := certs[process]
-		c, err := client.Dial(client.Options{HostPort: addr, Namespace: ns, ConnectionOptions: client.ConnectionOptions{TLS: tlsFor(&cert)}})
-		if err != nil {
-			t.Fatalf("dial the proxy as the %s: %v", process, err)
-		}
-		t.Cleanup(c.Close)
-		return c
+		return testutil.Temporal(t, client.Options{HostPort: addr, Namespace: ns, ConnectionOptions: client.ConnectionOptions{TLS: tlsFor(&cert)}})
 	}
 
 	// The worker registers its search attributes through OperatorService at startup.

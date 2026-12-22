@@ -34,7 +34,7 @@ func reconcileTrigger(t *testing.T, mapped []string, trig *v1alpha1.WorkflowTrig
 	t.Helper()
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(append(objects, trig)...).WithStatusSubresource(trig).Build()
 	key := client.ObjectKeyFromObject(trig)
-	if _, err := (&WorkflowTriggerReconciler{Client: kube, MappedSystems: mapped}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+	if _, err := (&WorkflowTriggerReconciler{Client: kube, APIReader: kube, MappedSystems: mapped}).Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
 	var got v1alpha1.WorkflowTrigger
@@ -134,7 +134,7 @@ func TestAnEventSourceEditRechecksTheTriggersThatNameIt(t *testing.T) {
 	}
 }
 
-func TestAFailedWorkflowReadStillPausesTheSchedules(t *testing.T) {
+func TestAFailedSeparationCheckNeverHoldsBackScheduling(t *testing.T) {
 	h := newTriggerHarness(t, excludingWorkflow(), scheduledTrigger("*/10 * * * *"))
 	trig := h.reconcile(t)
 	meta.SetStatusCondition(&trig.Status.Conditions, metav1.Condition{Type: unenforced, Status: metav1.ConditionTrue, Reason: "InitiatorUnmapped"})
@@ -148,7 +148,10 @@ func TestAFailedWorkflowReadStillPausesTheSchedules(t *testing.T) {
 		return c.Get(ctx, key, obj, opts...)
 	}})
 	got := h.reconcile(t)
-	wantCondition(t, got, "Compiled", metav1.ConditionFalse, "forbidden")
-	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")
+	wantCondition(t, got, "Compiled", metav1.ConditionTrue, "compiled")
+	wantCondition(t, got, "Scheduled", metav1.ConditionTrue, "1 schedules")
 	wantCondition(t, got, unenforced, metav1.ConditionTrue, "")
+	if h.schedules.count("pause") != 0 {
+		t.Errorf("the failed check paused the schedule (calls %v)", h.schedules.calls)
+	}
 }

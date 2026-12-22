@@ -116,6 +116,9 @@ const (
 	ReasonRuntimeCrashed Reason = "KAGENT_RUNTIME_CRASHED"
 	// ReasonMessageIDReused means kagent saw the message ID before with a different body.
 	ReasonMessageIDReused Reason = "MESSAGE_ID_REUSED"
+	// ReasonInvalidSession means a send named a contextId that is not a session ID. This
+	// value is ours: kagent sends it as INVALID_REQUEST.
+	ReasonInvalidSession Reason = "INVALID_SESSION"
 )
 
 // Error is a JSON-RPC error from the gateway.
@@ -166,8 +169,11 @@ func (e *Error) reason(r string) bool {
 	case ReasonTaskNotFound:
 		e.Reason = ReasonTaskNotFound
 	case "INVALID_REQUEST":
-		if strings.Contains(e.Message, "message ID was already used") {
+		switch {
+		case strings.Contains(e.Message, "message ID was already used"):
 			e.Reason = ReasonMessageIDReused
+		case strings.Contains(e.Message, "Session identifier is invalid"):
+			e.Reason = ReasonInvalidSession
 		}
 	case ReasonTerminal:
 		switch {
@@ -510,9 +516,21 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 	return a, nil
 }
 
-// SendOpening starts a task in a new session. Repeating the same messageID returns the
-// same task, so it is safe to retry, but the body must stay stable. kagent v1.1.0 refuses a
-// changed body with ReasonMessageIDReused. v1.0.0-rc3 returned the original task.
+// Turn identifies an opening. ContextID, when set, names the session the turn continues.
+type Turn struct {
+	MessageID string
+	ContextID string
+}
+
+// SendOpening starts a task in a new session, or with turn.ContextID, a new task in that
+// session, which sees the session's earlier turns. Repeating the same MessageID returns the
+// same task, so it is safe to retry. kagent v1.1.0 refuses a changed body with
+// ReasonMessageIDReused, and v1.0.0-rc3 returned the original task. The body changes when
+// the agent moves to or from a kagent Harness between attempts, and the refusal proves that
+// kagent holds the earlier attempt's body, so SendOpening sends that body again and gets
+// its task (TestARetriedOpeningRepeatsTheFirstAttempt). An earlier attempt that never
+// reached kagent leaves nothing to refuse, so the body follows the agent's current Harness
+// (TestAnOpeningThatNeverLandedFollowsAHarnessChange).
 //
 // data follows the text as labelled, fenced JSON. encoding/json sorts map keys, so the
 // body stays stable, as TestSendOpeningWireShape shows. An agent on a kagent Harness gets
@@ -522,7 +540,7 @@ func (c *Client) checkAgent(ctx context.Context, namespace, agent string) (*Agen
 // the client doesn't know, and agents it doesn't read because it sends no token.
 // TestTheOpeningsPartsFollowTheAgentsHarness and TestAHarnessAgentAcceptsEveryMessageOfAStep
 // show both.
-func (c *Client) SendOpening(ctx context.Context, namespace, agent, messageID, text string, data map[string]any) (*Task, error) {
+func (c *Client) SendOpening(ctx context.Context, namespace, agent string, turn Turn, text string, data map[string]any) (*Task, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, fmt.Errorf("agent %s/%s was not called: %w", namespace, agent, ErrBlankMessage)
 	}
@@ -538,10 +556,20 @@ func (c *Client) SendOpening(ctx context.Context, namespace, agent, messageID, t
 		}
 		parts = append(parts, Part{Text: dataPreamble + "```json\n" + string(b) + "\n```"})
 	}
-	if len(parts) == 2 && (a == nil || !a.KagentHarness) {
-		parts = []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
+	split := a != nil && a.KagentHarness
+	task, err := c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, split)})
+	if len(parts) == 2 && ReasonOf(err) == ReasonMessageIDReused {
+		return c.send(ctx, namespace, agent, Message{MessageID: turn.MessageID, ContextID: turn.ContextID, Parts: openingParts(parts, !split)})
 	}
-	return c.send(ctx, namespace, agent, Message{MessageID: messageID, Parts: parts})
+	return task, err
+}
+
+// openingParts joins the text and data parts into one unless split.
+func openingParts(parts []Part, split bool) []Part {
+	if len(parts) == 1 || split {
+		return parts
+	}
+	return []Part{{Text: parts[0].Text + "\n\n" + parts[1].Text}}
 }
 
 // ErrBlankMessage is the error SendOpening returns for a blank message. The claude and codex runtimes

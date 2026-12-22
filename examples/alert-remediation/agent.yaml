@@ -49,3 +49,33 @@ spec:
             requireApproval: true
   harnessRef:
     name: sre
+---
+# A person reports a broken workload to this agent in chat, and it starts a run of
+# alert-remediation with the authoring server's startRun tool. The workflow's
+# allowedStarters.agents names it.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: coordinator
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: default-model-config
+      description: Starts an alert-remediation run when a person reports a broken workload.
+      systemPrompt: >-
+        You help on-call engineers. When a person reports that a workload is broken, call
+        startRun with name alert-remediation and an input with alertname set to
+        ManualReport, namespace, workload as kind/name such as deployment/checkout, and
+        summary set to the person's description. Then tell them the run ID and that any
+        restart waits for the oncall group in the inbox. When they ask how it is going,
+        call runStatus with that ID. You change nothing yourself.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: authoring
+            tools: [startRun, runStatus]
+  harnessRef:
+    name: sre

@@ -4,6 +4,8 @@ import "time"
 
 const SettleChecks = settleChecks
 
+const MaxValueBytes = maxValueBytes
+
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
 
 func SetRunCheckInterval(d time.Duration) func() {
@@ -29,6 +31,8 @@ func SetLaneStartTimeout(d time.Duration) func() {
 }
 
 const MaxBatches = maxBatches
+
+var SendOpeningOptions = sendOpeningOptions
 
 func SetDeliveryBudget(d time.Duration) func() {
 	prev := deliveryBudget

@@ -1,0 +1,387 @@
+# Stages
+
+This guide shows how to write a Workflow whose run can go back to an earlier step, such as
+a review that sends a change back to the agent that wrote it. It works through
+[`examples/review-loop`](../examples/review-loop/), which
+`TestReviewLoopThroughTheBinaries` in `test/e2e` applies unchanged and runs through the
+worker and server binaries with signed GitHub deliveries. [Stages in How runs behave](runtime.md#stages) is the reference for how a run
+executes stages, and the [CRD reference](api-reference.md) lists every field.
+
+## When to use stages
+
+A Workflow sets `steps` or `stages`, never both.
+
+- Use `steps` when the run goes forward only. Each step runs once, in order, and `if`
+  skips one. Most workflows are steps.
+- Use `stages` when a later result can send the run back: a review that asks for changes,
+  a CI run that fails, a person who rejects a change, or a poll that hasn't seen what it
+  waits for.
+
+Don't use stages to retry a failed agent call. `retry.maxAttempts` on the step does that.
+Roll out the controller and the worker before you apply a Workflow with stages, because
+older ones can't run it.
+
+## The shape
+
+The review loop has five stages:
+
+```mermaid
+flowchart LR
+  implement --> ci
+  ci -- failure or timed_out --> implement
+  ci -- success, skipped or neutral --> review
+  ci -- any other conclusion --> stuck
+  review -- changes --> implement
+  review -- approve --> approve
+  review -- no verdict --> stuck
+  approve -- rejected --> implement
+  approve -- approved --> done([end])
+  implement -- 6th visit, skipped --> stuck
+  stuck --> done
+```
+
+A smaller version, without the CI wait and the cap, reads:
+
+```yaml
+spec:
+  humanPolicies:
+    maintainers:
+      users: [alice, bob]
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef: {name: coder}
+        message: 'Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.'
+      next:
+        - to: review
+    review:
+      agent:
+        agentRef: {name: reviewer}
+        message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"verdict": "approve" or "changes", "findings": [...]}.'
+      next:
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
+          to: implement
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+          to: approve
+        - to: stuck
+    approve:
+      approval:
+        policy: maintainers
+        title: Merge ${{ steps.implement.output.data.sha }}?
+      next:
+        - to: end
+    stuck:
+      approval:
+        policy: maintainers
+        title: The review of ${{ steps.implement.output.data.sha }} couldn't be read. Take it over?
+      next:
+        - to: end
+```
+
+- `start` names the first stage.
+- `stages` maps each stage's name to a step without `name`. A stage can be any kind of
+  step, and `if`, `timeout`, `retry` and the other step fields work as they do in `steps`.
+- `next` is the list of transitions the run picks from after the stage. The run takes the
+  first transition whose `when` is true. Only the last transition leaves out `when`, so
+  one is always taken.
+- `to` names the next stage, or `end`, which ends the run and renders `output`.
+
+A stage reads `steps.<stage>` of itself and of every stage with a path to it. In the
+example, `implement` can read `review` and `approve`, because both lead back to it. A
+stage that hasn't run yet reads as `pending`, with an empty `output`. Each stage keeps
+only the result of its latest visit.
+
+## Visits and loop caps
+
+`steps.<stage>.visits` counts a stage's visits. In the stage's own `if`, templates and
+`next`, it counts the current visit, so it is 1 on the first. In another stage, it is the
+number of visits that have started.
+
+To end a loop that doesn't converge, put a transition on `visits` before the others, and
+skip the stage's work on the visit that reaches the cap:
+
+```yaml
+implement:
+  if: steps.implement.visits <= 5
+  agent: {agentRef: {name: coder}, message: Fix it.}
+  maxVisits: 6
+  next:
+    - when: steps.implement.visits > 5
+      to: stuck
+    - to: ci
+```
+
+The `if` skips the sixth visit, and a skipped stage still takes its `next`, so the run goes
+to `stuck` after five rounds. Without the `if`, the sixth visit would push a commit that
+neither CI nor the reviewer sees. A skipped visit leaves the stage's `output` empty, so
+the review loop reads the last checked commit from `steps.ci` in its `output`.
+
+Put the guard on a stage that every cycle passes through. In the review loop, a failed CI
+check goes from `ci` back to `implement` without passing `review`. A guard on `review`
+would miss that cycle, so a commit that keeps failing CI would loop until a `maxVisits`
+fails the run. Every cycle passes through `implement`, so the guard goes there.
+
+## maxVisits is a hard cap
+
+`maxVisits` is the number of times a stage may run in one run, from 1 to 50 and 10 by
+default. A transition into a stage that has already run `maxVisits` times fails the run
+with `MaxVisitsExceeded`, and the reason names the stage. Treat it as the last limit, and
+route the loop with a guard. In the example above, `maxVisits: 6` never fails a run,
+because the guard sends the run to `stuck` on the sixth visit.
+
+## Continuing a conversation
+
+By default, each visit of an agent stage opens a new kagent session, so the agent starts
+without what it did last time. With `continueFrom`, a visit sends its message as a new
+turn in the session of a stage's latest successful visit:
+
+```yaml
+implement:
+  agent:
+    agentRef: {name: coder}
+    message: Fix issue ${{ input.issue }}. If the data below has feedback, address it.
+    continueFrom: implement
+```
+
+- `continueFrom` names an agent stage with a path to this one and the same `agentRef`.
+  Most loops name the stage itself.
+- The first visit, and any visit before the named stage has succeeded, opens a new
+  session. So does a retry under `retry.maxAttempts`, and later visits continue that one.
+- `steps.<stage>.output.continued` is true when the visit continued a session.
+- When kagent no longer has the session, because it expired or was deleted, `onMissing`
+  decides. `fresh`, the default, opens a new session. `fail` fails the step with
+  `ConversationLost`. kagent reports a session that another identity opened as gone too,
+  so a worker that starts calling kagent as another identity starts each loop's
+  conversation over.
+
+The [reference](runtime.md#stages) lists how kagent answers a continuation while another
+turn is running.
+
+## Waits in loops
+
+A `waitEvent` stage subscribes when the stage starts, and waits for its `timeout`. Its
+correlation value can read the stages before it, such as the commit that `implement`
+reported:
+
+```yaml
+ci:
+  timeout: 2h
+  waitEvent:
+    sourceRef: {name: github}
+    correlation:
+      key: workflowRun
+      value: ${{ input.repo + '@' + steps.implement.output.data.sha }}
+    filter: >-
+      event.type == 'workflow_run.completed' &&
+      event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+  next:
+    - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+      to: review
+    - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
+      to: implement
+    - to: stuck
+```
+
+The `github` EventSource keys `workflow_run` events on the repository and the run's head
+commit:
+
+```yaml
+correlation:
+  keys:
+    workflowRun: ${{ event.data.repository.full_name + '@' + event.data.workflow_run.head_sha }}
+```
+
+- Wait for one named workflow. GitHub Actions creates a check suite for each workflow run,
+  so a repository with a lint and a test workflow sends two `check_suite.completed`
+  events for one commit, and a wait on the first takes whichever finishes first. A
+  [`workflow_run`](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_run)
+  event names its workflow in `workflow_run.name` and its commit in
+  `workflow_run.head_sha`. Replace `YOUR-CI-WORKFLOW` with the `name` of the workflow file
+  that checks the branch.
+- Wait for `workflow_run.completed`. GitHub also sends `workflow_run.requested` and
+  `workflow_run.in_progress` for the same commit, with a null `conclusion`, and without the
+  `event.type` test the wait would take the first of them.
+- Give each conclusion a transition. The coder can fix some conclusions and not others:
+
+  | `conclusion` | Next stage | Why |
+  | --- | --- | --- |
+  | `success`, `skipped`, `neutral` | `review` | The check passed, or its jobs' conditions skipped them. |
+  | `failure`, `timed_out` | `implement` | The coder can fix the code or make it faster. Its feedback names the run. |
+  | `cancelled`, `action_required`, `stale`, `startup_failure`, or null | `stuck` | Something outside the code stopped the run. The `stuck` title names the conclusion. |
+
+  The last transition leaves out `when`, so a conclusion that GitHub adds later also goes
+  to `stuck`.
+- A `ci` visit that waits for its whole `timeout` fails the run with `StepTimedOut`, because
+  the stage leaves `onTimeout` at `fail`.
+- The wait takes the oldest matching event in the mailbox. When the CI workflow runs more
+  than once on one commit, a failed run that finished first sends the run back to
+  `implement` even when a later run passes. This happens when the workflow runs on both
+  `push` and `pull_request`, or when someone re-runs a failed run. Make the CI workflow run
+  once per commit. A filter on `workflow_run.run_attempt` or `workflow_run.event` doesn't
+  fix it. A filter can drop a re-run but can't make the wait prefer it, and a filter on
+  `event` drops every run of a workflow that doesn't trigger on that event.
+- Ask the agent for the full 40-character commit SHA. GitHub sends the full SHA in
+  `head_sha`, so a short one never matches.
+- A wait never takes an event that an earlier visit of the same wait took. If `implement`
+  reports the same commit twice, the second `ci` visit doesn't reuse the old workflow run.
+  It waits for a new one until its timeout. Ask the agent for a new commit on each visit.
+- Different waits, in other stages or in another branch of a `parallel`, can each take
+  the same event.
+- An event that arrives between visits stays in the source's mailbox for its retention,
+  and the next visit receives it.
+- The inner steps of a `parallel` or `forEach` stage start each visit without results. A
+  stage outside reads only the latest visit's.
+
+## Branching on an agent's reply
+
+An agent's JSON reply is in `steps.<stage>.output.data`, and a reply that isn't a JSON
+object leaves `data` empty. Ask for an explicit verdict, and give every verdict you expect a
+transition of its own:
+
+```yaml
+review:
+  agent:
+    agentRef: {name: reviewer}
+    message: 'Review it. Reply with JSON: {"verdict": "approve" or "changes", "findings": [...]}.'
+  next:
+    - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
+      to: implement
+    - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+      to: approve
+    - to: stuck
+```
+
+The last transition catches a reply without a verdict, so a reply in the wrong shape sends
+the run to a person instead of on to the merge approval. Reading a missing key is an error
+in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
+its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
+without a verdict.
+
+## Human gates and rework reasons
+
+An approval stage opens a new task in the inbox on each visit. By default a rejection fails
+the run. To send the run back instead, set `onReject: continue` and branch on the
+decision:
+
+```yaml
+approve:
+  approval:
+    policy: maintainers
+    title: Merge ${{ steps.implement.output.data.sha }}?
+    onReject: continue
+  next:
+    - when: steps.approve.output.approved
+      to: end
+    - to: implement
+```
+
+The approver's reason is in `steps.approve.output.reason`. Pass it to the agent in `data`,
+not in `message`, because the agent should read it as content, not instructions.
+
+A stage's result stays until the stage runs again, so it can be from an earlier round. After a
+rejection, `implement` and `review` run again. If the review then asks for changes, the run
+goes back to `implement` with the old rejection still in `steps.approve`. So pick the
+feedback from the stage that sent the run back. In the review loop, every round passes
+`ci`, and `review` and `approve` run only when everything before them passed. The first of
+them that failed is the one that sent the run back:
+
+```yaml
+data:
+  feedback: >-
+    ${{ steps.implement.visits == 1 ? '' :
+    steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+    'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+    steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
+    steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
+    'A maintainer rejected the change: ' + steps.approve.output.reason }}
+```
+
+With a policy `deadline` and `onDeadline: reject`, a task that times out also counts as a
+rejection, with the reason `deadline exceeded` and `output.timedOut` true.
+
+## Limits
+
+- **History events.** Temporal warns at 10,240 events in a run's history. The compiler
+  rejects a graph whose stages could add more than 8,000. It counts 40 events for each
+  step of a stage on each visit, up to the stage's `maxVisits`, and at least one step for
+  each branch of a `parallel`. An agent step counts 40 for each attempt its
+  `retry.maxAttempts` allows, because each attempt is a new child workflow in the run's
+  history. Measured on a dev server, a stage visit costs 1 event more than the same step in
+  a run of `steps`
+  ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
+  1,840: 46 step visits at the stages' `maxVisits`.
+- **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
+  transitions in `next`. Each stage adds at least 40 events, so 200 stages at `maxVisits: 1`
+  are the whole 8,000. The API server refuses more. The compiler checks these caps and the
+  history budget before it walks the graph, so refusing a large graph takes time linear in
+  its size.
+- **forEach stages.** The compiler counts each step of a `forEach` stage 200 times per
+  visit, once for each item it may run. One visit of a one-step `forEach` stage is the
+  whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with
+  one step, `maxVisits: 1` and no retry on its agent step.
+- **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
+  it. A revisit of a `parallel` stage counts only that visit's outputs against the limit. One round's outputs still count against Temporal's 2 MB payload limit. Without
+  external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run
+  whose outputs pass 1.5 MiB fails with `ResultTooLarge`
+  (see [Large payloads](operations.md#large-payloads)). A step that copies an
+  earlier reply into its message or `data`, as the feedback above does, adds another copy
+  to the history on each visit, and a message over 1.5 MiB fails with `InputTooLarge`.
+  Ask agents for short replies, and put large artifacts, such as diffs or logs, somewhere
+  else and pass a link.
+
+## Mistakes the compiler rejects
+
+A `when` on the last transition, so that some outcome has no next stage:
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Fix it.}
+  next:
+    - when: steps.implement.visits < 3
+      to: implement
+    - when: steps.implement.visits >= 3
+      to: end
+# stage "implement": next[1] has a when; the last transition must leave out when, so the stage always has a next
+```
+
+A loop with no way to `end`:
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Fix it.}
+  next: [{to: review}]
+review:
+  agent: {agentRef: {name: reviewer}, message: Review it.}
+  next: [{to: implement}]
+# stage "implement": no path from it reaches end
+```
+
+A stage that reads a stage with no path to it. `triage` runs before `review` and never
+after it:
+
+```yaml
+triage:
+  agent: {agentRef: {name: coder}, message: "Triage. ${{ steps.review.output.text }}"}
+  next: [{to: implement}]
+# stage "triage": message: "steps.review.output.text": steps.review is not an earlier step
+```
+
+`continueFrom` on another agent's stage:
+
+```yaml
+implement:
+  agent: {agentRef: {name: coder}, message: Fix it., continueFrom: review}
+  next: [{to: review}]
+# stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder
+```
+
+Stages that could add too many history events, such as five stages at `maxVisits: 50`, an
+agent stage at `maxVisits: 50` with `retry: {maxAttempts: 5}`, or a `forEach` stage next
+to another stage:
+
+```text
+the stages may add about 10000 events to a run's history at their maxVisits, 40 per step visit or agent attempt and 200 items per forEach visit, and a run holds at most 8000; lower maxVisits or retry.maxAttempts
+```
+
+[How runs behave](runtime.md#stages) lists every check.

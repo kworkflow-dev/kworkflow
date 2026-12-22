@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -236,6 +237,27 @@ func TestKafkaRetriesAnUnavailableEventPastMaxDeliver(t *testing.T) {
 	defer cancel()
 	if dead := b.client.PollFetches(ctx).Records(); len(dead) != 0 {
 		t.Errorf("dead letters = %d", len(dead))
+	}
+}
+
+// A shutdown cancels the start in hand, and a real Temporal client reports that as
+// *serviceerror.Canceled. The message stays uncommitted for the next owner, even on attempt
+// maxDeliver and without a dead-letter topic.
+func TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted(t *testing.T) {
+	for _, topic := range []string{"", "dead"} {
+		t.Run("dead-letter topic "+cmp.Or(topic, "none"), func(t *testing.T) {
+			temporal, front := hungTemporal(t)
+			unavailable := counted(t, "bus", "unavailable")
+			b := newKafkaBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.KafkaSource) {
+				s.MaxDeliver = 1
+				s.DeadLetterTopic = topic
+			}, trigger("on-bus", "bus", "review"))
+			b.produce(`{}`)
+			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
+			b.stop()
+			require.Equal(t, 1.0, unavailable(), "the message failed as unavailable")
+			require.EqualValues(t, -1, b.committed(), "the message was committed")
+		})
 	}
 }
 

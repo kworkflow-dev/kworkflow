@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 )
 
 type fakeSchedules struct {
+	mu                             sync.Mutex
 	stored                         map[string]client.ScheduleOptions
 	fired                          map[string]time.Time
 	calls                          []string
@@ -37,6 +40,8 @@ type fakeSchedules struct {
 }
 
 func (f *fakeSchedules) Create(_ context.Context, o client.ScheduleOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "create "+o.ID)
 	if f.createErr != nil {
 		return f.createErr
@@ -46,6 +51,8 @@ func (f *fakeSchedules) Create(_ context.Context, o client.ScheduleOptions) erro
 }
 
 func (f *fakeSchedules) Update(_ context.Context, o client.ScheduleOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "update "+o.ID)
 	if _, ok := f.stored[o.ID]; !ok {
 		return serviceerror.NewNotFound("schedule not found")
@@ -55,6 +62,8 @@ func (f *fakeSchedules) Update(_ context.Context, o client.ScheduleOptions) erro
 }
 
 func (f *fakeSchedules) Pause(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "pause "+id)
 	if f.pauseErr != nil {
 		return f.pauseErr
@@ -69,6 +78,8 @@ func (f *fakeSchedules) Pause(_ context.Context, id string) error {
 }
 
 func (f *fakeSchedules) Delete(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "delete "+id)
 	if f.deleteErr != nil {
 		return f.deleteErr
@@ -81,6 +92,8 @@ func (f *fakeSchedules) Delete(_ context.Context, id string) error {
 }
 
 func (f *fakeSchedules) LastAction(_ context.Context, id string) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.lastActionErr != nil {
 		return time.Time{}, f.lastActionErr
 	}
@@ -111,7 +124,7 @@ func newTriggerHarness(t *testing.T, wf *v1alpha1.Workflow, trig *v1alpha1.Workf
 	t.Helper()
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf, trig).WithStatusSubresource(wf, trig).Build()
 	schedules := &fakeSchedules{stored: map[string]client.ScheduleOptions{}, fired: map[string]time.Time{}}
-	return &triggerHarness{kube: kube, schedules: schedules, r: &WorkflowTriggerReconciler{Client: kube, Schedules: schedules}, key: ctrlclient.ObjectKeyFromObject(trig)}
+	return &triggerHarness{kube: kube, schedules: schedules, r: &WorkflowTriggerReconciler{Client: kube, APIReader: kube, Schedules: schedules}, key: ctrlclient.ObjectKeyFromObject(trig)}
 }
 
 // reconcile runs three reconciles, enough for the finalizer, the schedules and one
@@ -136,10 +149,14 @@ func (h *triggerHarness) reconcile(t *testing.T) *v1alpha1.WorkflowTrigger {
 
 // reconcileFrom reconciles once with the reconciler reading stale for the trigger.
 func (h *triggerHarness) reconcileFrom(stale *v1alpha1.WorkflowTrigger) error {
-	r := *h.r
-	r.Client = servingStale(h.kube, stale)
+	r := h.reading(servingStale(h.kube, stale))
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
 	return err
+}
+
+// reading returns a reconciler like the harness's that reads and writes through c.
+func (h *triggerHarness) reading(c ctrlclient.Client) *WorkflowTriggerReconciler {
+	return &WorkflowTriggerReconciler{Client: c, APIReader: h.r.APIReader, Schedules: h.r.Schedules}
 }
 
 func (h *triggerHarness) get(t *testing.T) *v1alpha1.WorkflowTrigger {
@@ -282,6 +299,20 @@ func TestBrokenWorkflowPausesTheSchedule(t *testing.T) {
 	wantCondition(t, got, "Scheduled", metav1.ConditionTrue, "1 schedules")
 	if o, _ := h.stored(t, tenMinutesID); o.Paused {
 		t.Error("fixing the workflow must unpause the schedule")
+	}
+}
+
+func TestADeletedWorkflowPausesTheSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	if err := h.kube.Delete(context.Background(), workflow("p")); err != nil {
+		t.Fatal(err)
+	}
+	got := h.reconcile(t)
+	wantCondition(t, got, "Compiled", metav1.ConditionFalse, `workflow "wf": `)
+	wantCondition(t, got, "Scheduled", metav1.ConditionFalse, "1 schedules paused")
+	if o, _ := h.stored(t, tenMinutesID); !o.Paused {
+		t.Error("a deleted workflow must pause the schedule")
 	}
 }
 
@@ -499,13 +530,13 @@ func TestAtSourceFiresOnceAndReportsIt(t *testing.T) {
 	if run.Input["at"] != at.UTC().Format(time.RFC3339) {
 		t.Errorf("the tick carries at: %v", run.Input)
 	}
-	wait := time.Until(at.Add(catchupWindow))
+	wait := time.Until(at.Add(missedAfter))
 	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.RequeueAfter > wait || res.RequeueAfter < wait-time.Minute {
-		t.Errorf("requeue after %v, want when the catch-up window ends, %v", res.RequeueAfter, wait)
+		t.Errorf("requeue after %v, want when it would be missed, %v", res.RequeueAfter, wait)
 	}
 
 	h.schedules.fired[atID(at)] = at
@@ -520,7 +551,7 @@ func TestAtSourceFiresOnceAndReportsIt(t *testing.T) {
 }
 
 func TestAtPastItsCatchupWindowIsMissed(t *testing.T) {
-	at := time.Now().Add(-catchupWindow - time.Second)
+	at := time.Now().Add(-missedAfter - time.Second)
 	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
 	got := h.reconcile(t)
 	wantCondition(t, got, "Fired", metav1.ConditionFalse, "missed "+at.UTC().Format(time.RFC3339))
@@ -539,7 +570,7 @@ func TestAtPastItsCatchupWindowIsMissed(t *testing.T) {
 func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 	t1 := time.Now().Add(time.Hour).Truncate(time.Second)
 	t2 := t1.Add(24 * time.Hour)
-	past := time.Now().Add(-catchupWindow - time.Minute).Truncate(time.Second)
+	past := time.Now().Add(-missedAfter - time.Minute).Truncate(time.Second)
 	for name, tc := range map[string]struct {
 		before  []v1alpha1.ScheduleSource
 		action  time.Time
@@ -548,7 +579,7 @@ func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 		message string
 		recheck time.Duration
 	}{
-		"at moved later":          {action: t1, at: t2, reason: "Waiting", message: "waiting for " + t2.UTC().Format(time.RFC3339), recheck: time.Until(t2.Add(catchupWindow))},
+		"at moved later":          {action: t1, at: t2, reason: "Waiting", message: "waiting for " + t2.UTC().Format(time.RFC3339), recheck: time.Until(t2.Add(missedAfter))},
 		"at moved to a past time": {action: t1, at: past, reason: "Missed", message: "missed " + past.UTC().Format(time.RFC3339)},
 		"at, then cron, then a past at": {
 			before:  []v1alpha1.ScheduleSource{{Cron: "* * * * *"}},
@@ -579,7 +610,7 @@ func TestFiredCountsOnlyAnActionForTheCurrentAt(t *testing.T) {
 				t.Errorf("Fired = %+v, want reason %s", cond, tc.reason)
 			}
 			if res.RequeueAfter > tc.recheck || res.RequeueAfter < tc.recheck-time.Minute {
-				t.Errorf("requeue after %v, want %v, when the new at's catch-up window ends", res.RequeueAfter, tc.recheck)
+				t.Errorf("requeue after %v, want %v, when the new at would be missed", res.RequeueAfter, tc.recheck)
 			}
 		})
 	}
@@ -665,14 +696,157 @@ func TestAStaleReadWritesNoStatus(t *testing.T) {
 	}
 }
 
-func TestAStaleReadStillReturnsTheTemporalError(t *testing.T) {
+// A reconcile from a read taken before the delete, which a new leader's lagging cache can
+// serve, runs after the schedule and the trigger are gone. It must not create the schedule
+// again.
+func TestAStaleReadNeverRecreatesTheScheduleOfADeletedTrigger(t *testing.T) {
 	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 	stale := h.reconcile(t)
-	h.edit(t, stale.DeepCopy(), func() {}) // any write leaves stale behind
-	delete(h.schedules.stored, tenMinutesID)
-	h.schedules.createErr = errors.New("temporal down")
-	if err := h.reconcileFrom(stale); !errors.Is(err, h.schedules.createErr) {
-		t.Errorf("err = %v, want the failed create alongside the status conflict", err)
+	if err := h.kube.Delete(context.Background(), stale.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.reconcile(t); got != nil {
+		t.Fatalf("the trigger should be gone: %v", got.Finalizers)
+	}
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if len(h.schedules.stored) != 0 {
+		t.Errorf("the trigger is gone, but Temporal holds %v (calls %v)", slices.Collect(maps.Keys(h.schedules.stored)), h.schedules.calls)
+	}
+}
+
+// Same, for an edit that changes when the source fires: the old schedule must not come back
+// beside the new one, where no status lists it and deleting the trigger would leave it.
+func TestAStaleReadNeverRecreatesAScheduleTheEditReplaced(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	stale := h.reconcile(t)
+	edited := h.get(t)
+	h.edit(t, edited, func() {
+		for _, src := range edited.Spec.Sources {
+			if src.Schedule != nil {
+				src.Schedule.Cron = "0 9 * * *"
+			}
+		}
+	})
+	h.reconcile(t)
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	got := h.reconcile(t)
+	if ids := slices.Collect(maps.Keys(h.schedules.stored)); len(ids) != 1 || !slices.Equal(got.Status.Schedules, ids) {
+		t.Errorf("Temporal holds %v, status.schedules = %v", ids, got.Status.Schedules)
+	}
+}
+
+// A read taken after an edit dropped the schedule source, and before the controller removed
+// its finalizer, arrives after the user put the source back. It must not delete the
+// schedule that status reports as Scheduled.
+func TestAStaleReadNeverDeletesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	dropped := h.get(t)
+	h.edit(t, dropped, func() { dropped.Spec.Sources = dropped.Spec.Sources[:1] })
+	stale := h.get(t)
+	h.reconcile(t)
+	back := h.get(t)
+	h.edit(t, back, func() {
+		back.Spec.Sources = append(back.Spec.Sources, v1alpha1.TriggerSource{Schedule: &v1alpha1.ScheduleSource{Cron: "*/10 * * * *", TimeZone: "Europe/Paris"}})
+	})
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if _, ok := h.schedules.stored[tenMinutesID]; !ok {
+		t.Errorf("the stale read deleted the live schedule %s (calls %v)", tenMinutesID, h.schedules.calls)
+	}
+}
+
+// Same, for a read taken while the trigger named a missing Workflow: it must not pause the
+// schedule of the fixed trigger.
+func TestAStaleReadNeverPausesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	broken := h.get(t)
+	h.edit(t, broken, func() { broken.Spec.WorkflowRef.Name = "missing" })
+	stale := h.get(t)
+	h.reconcile(t)
+	fixed := h.get(t)
+	h.edit(t, fixed, func() { fixed.Spec.WorkflowRef.Name = "wf" })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	if err := h.reconcileFrom(stale); err != nil {
+		t.Fatalf("a stale read must not fail the reconcile: %v", err)
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused {
+		t.Errorf("the stale read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
+// A stale read of a suspended trigger whose Workflow read fails must not pause the schedule
+// that the newer, resumed spec runs.
+func TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	suspended := h.get(t)
+	h.edit(t, suspended, func() { suspended.Spec.Suspend = true })
+	stale := h.get(t)
+	h.reconcile(t)
+	resumed := h.get(t)
+	h.edit(t, resumed, func() { resumed.Spec.Suspend = false })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	pauses := h.schedules.count("pause")
+	r := h.reading(servingStale(h.kube, stale))
+	r.APIReader = interceptor.NewClient(h.kube, interceptor.Funcs{Get: func(context.Context, ctrlclient.WithWatch, ctrlclient.ObjectKey, ctrlclient.Object, ...ctrlclient.GetOption) error {
+		return apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	}})
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err == nil {
+		t.Error("the reconcile hid the failed read, so nothing retries it")
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused || h.schedules.count("pause") != pauses {
+		t.Errorf("the stale suspended read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
+// The trigger read is current, and only the Workflow comes from a lagging cache, as a new
+// leader's can be. It read the Workflow while it didn't compile, so it must not pause the
+// schedule of the fixed one.
+func TestAStaleWorkflowReadNeverPausesALiveSchedule(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	wf := &v1alpha1.Workflow{}
+	wf.Namespace, wf.Name = "ns", "wf"
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Policy = "nope" })
+	stale := wf.DeepCopy()
+	h.reconcile(t)
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Policy = "p" })
+	wantCondition(t, h.reconcile(t), "Scheduled", metav1.ConditionTrue, "1 schedules")
+	r := h.reading(servingStale(h.kube, stale))
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := h.stored(t, tenMinutesID); o.Paused {
+		t.Errorf("the stale Workflow read paused the live schedule (calls %v)", h.schedules.calls)
+	}
+}
+
+// Same, for a Workflow edit that compiles: the schedule must keep the newer definition.
+func TestAStaleWorkflowReadNeverRollsBackTheDefinition(t *testing.T) {
+	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
+	h.reconcile(t)
+	wf := &v1alpha1.Workflow{}
+	if err := h.kube.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "ns", Name: "wf"}, wf); err != nil {
+		t.Fatal(err)
+	}
+	stale := wf.DeepCopy()
+	h.edit(t, wf, func() { wf.Spec.Steps[0].Approval.Title = "T2" })
+	h.reconcile(t)
+	_, want := h.stored(t, tenMinutesID)
+	r := h.reading(servingStale(h.kube, stale))
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := h.stored(t, tenMinutesID); !reflect.DeepEqual(got, want) {
+		t.Errorf("the stale Workflow read rolled the schedule back to the old definition")
 	}
 }
 
@@ -744,8 +918,8 @@ func TestAStaleReadOfTheControllersOwnFinalizerAddWritesNothing(t *testing.T) {
 	}
 }
 
-// A read taken before the finalizer removal that deleted the trigger finds it gone when it
-// writes. That is as benign as a conflict.
+// A read taken after the delete but before the finalizer removal that deleted the trigger
+// finds it gone when it writes. That is as benign as a conflict.
 func TestAStaleReadOfADeletedTriggerWritesNothing(t *testing.T) {
 	h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 	if err := h.kube.Delete(context.Background(), h.reconcile(t)); err != nil {
@@ -773,9 +947,10 @@ func TestAStaleReadBeforeTheFinalizerAddOfADeletedTriggerWritesNothing(t *testin
 	}
 }
 
-// TestAStaleReadOfAFinalizerRemovalIsRetried covers the case where a swallowed conflict
-// on removal leaves the schedules deleted and the finalizer set: the next reconcile must
-// repeat the deletion, which finds nothing, and then remove the finalizer.
+// TestAStaleReadOfAFinalizerRemovalIsRetried covers the case where a write lands between the
+// status write and the finalizer removal. The swallowed conflict on removal leaves the
+// schedules deleted and the finalizer set: the next reconcile must repeat the deletion,
+// which finds nothing, and then remove the finalizer.
 
 func TestAStaleReadOfAFinalizerRemovalIsRetried(t *testing.T) {
 	for name, remove := range map[string]func(*testing.T, *triggerHarness, *v1alpha1.WorkflowTrigger){
@@ -791,10 +966,15 @@ func TestAStaleReadOfAFinalizerRemovalIsRetried(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newTriggerHarness(t, workflow("p"), scheduledTrigger("*/10 * * * *"))
 			remove(t, h, h.reconcile(t))
-			stale := h.get(t)
-			h.bump(t)
-			if err := h.reconcileFrom(stale); err != nil {
-				t.Fatalf("a stale read must not fail the reconcile: %v", err)
+			r := h.reading(interceptor.NewClient(h.kube, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, opts ...ctrlclient.SubResourceUpdateOption) error {
+				if err := c.SubResource(sub).Update(ctx, obj, opts...); err != nil {
+					return err
+				}
+				h.bump(t)
+				return nil
+			}}))
+			if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key}); err != nil {
+				t.Fatalf("a conflict on the finalizer removal must not fail the reconcile: %v", err)
 			}
 			if got := h.get(t); !controllerutil.ContainsFinalizer(got, finalizer) || len(h.schedules.stored) != 0 {
 				t.Fatalf("the swallowed conflict must leave the finalizer set and the schedules deleted: %v %v", got.Finalizers, h.schedules.stored)
@@ -921,5 +1101,39 @@ func TestUpgradeReplacesPositionalSchedules(t *testing.T) {
 	if len(h.schedules.fired) != 1 {
 		t.Errorf("at fired on %d schedules, want 1: %v", len(h.schedules.fired), h.schedules.fired)
 	}
+	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}
+
+// The API server keeps the fraction of an at that kubectl applies with one. Temporal fires
+// it at the whole second, the only time a 7-field cron names, and that fire counts.
+func TestAFractionalAtCountsTheFireAtItsWholeSecond(t *testing.T) {
+	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	h.schedules.fired[atID(at)] = at
+	read := h.get(t)
+	read.Spec.Sources[1].Schedule.At = &metav1.Time{Time: at.Add(500 * time.Millisecond)}
+	if err := h.reconcileFrom(read); err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}
+
+// Temporal accepts a tick until the catch-up window ends, and records the action only once
+// the start returns. A reconcile just after the window must wait for that start, not call
+// the at missed and stop looking.
+func TestAnAtStillStartingWhenItsWindowEndsIsNotMissed(t *testing.T) {
+	at := time.Now().Add(-catchupWindow - time.Second).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionFalse, "waiting for "+at.UTC().Format(time.RFC3339))
+	if res.RequeueAfter <= 0 {
+		t.Errorf("requeue after %v, want a recheck for the start in flight", res.RequeueAfter)
+	}
+	h.schedules.fired[atID(at)] = at
 	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
 }

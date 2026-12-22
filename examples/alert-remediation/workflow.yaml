@@ -23,6 +23,8 @@ spec:
       groups: [sre]
       # A tool approval nobody answers in time is a no, and the agent carries on.
       deadline: 1h
+  allowedStarters:
+    agents: [coordinator]
   steps:
     - name: remediate
       timeout: 2h

@@ -7,6 +7,22 @@ image:
 imagePullSecrets: []
 nodeSelector: {}
 
+# -- For trying kworkflow, not for production. See "Quickstart" in docs/operations.md.
+quickstart:
+  # -- Runs a Temporal dev server that keeps its state in memory, so a restart of its pod
+  # loses every run. Puts a new response signing key in responseSigning.secret and an inbox
+  # token for the user admin in server.inboxTokensSecret, and keeps both across helm upgrade.
+  # Needs helm install and upgrade, or Flux's helm-controller, with get on Secrets. helm
+  # template and Argo CD make a new key and token on every render. Adds a demo Workflow named
+  # <release>-quickstart. Can't be used with temporal.address, temporal.proxy, temporal.tls or
+  # temporal.apiKey.
+  enabled: false
+  # -- The demo Workflow's namespace, where kagent's platform-agent runs. It must be in
+  # server.namespaces.
+  namespace: kagent
+  # -- The Temporal CLI image that runs the dev server.
+  temporalImage: temporalio/temporal:1.10.0
+
 temporal:
   address: temporal-frontend.temporal.svc:7233
   # -- The Temporal namespace every process and the versioned worker use. Changing it on an
@@ -141,7 +157,7 @@ externalStorage:
   region: us-east-1
   # -- Self-hosted stores such as MinIO need path-style addressing unless their DNS serves bucket subdomains.
   pathStyle: false
-  # -- Size in bytes from which a payload goes to the bucket.
+  # -- Size in bytes from which a payload goes to the bucket. At most 262144, or kworkflow won't start.
   threshold: 262144
   # -- A Secret in the release namespace with the access key. Empty leaves credentials to the
   # AWS SDK's other sources, such as IRSA.
@@ -240,6 +256,15 @@ server:
   inboxTokensSecret: inbox-tokens
   # -- The audience a Kubernetes token must carry to send to a direct or alertmanager source.
   eventTokenAudience: kworkflow
+  # -- Kubernetes ServiceAccount tokens for the inbox, checked with a TokenReview, so a bridge
+  # such as a Slack bridge signs in with a projected token that rotates. A ServiceAccount may
+  # only act for a person it may impersonate. It can't use the inbox as itself.
+  inboxTokenReview:
+    # -- Accepts ServiceAccount tokens.
+    enabled: false
+    # -- The audience a ServiceAccount token must carry. It must differ from
+    # eventTokenAudience, so a token minted to send events can't sign in.
+    audience: kworkflow-inbox
   # -- OIDC for the inbox. A browser reaches the inbox through a proxy such as oauth2-proxy,
   # which logs the person in and forwards their ID token as a bearer token; the inbox
   # verifies it against this issuer. Claims work as the Kubernetes API server's flags: the
@@ -403,10 +428,12 @@ authoring:
     # -- The EventSources an authored WorkflowTrigger may use and an authored waitEvent may
     # wait on.
     eventSources: []
-    # -- The users and groups an authored Workflow's humanPolicies may name, compared as
-    # written. OIDC groups carry server.oidc.groupsPrefix, oidc: by default. Empty means an
-    # authored Workflow can have no humanPolicies, so it has no approval steps, and its agent
-    # steps can't use agents whose tools need approval.
+    # -- The users and groups an authored Workflow's humanPolicies,
+    # conversation.allowedSenders and allowedStarters may name, compared as written. OIDC
+    # groups carry server.oidc.groupsPrefix, oidc: by default. Empty means an authored
+    # Workflow can have no humanPolicies, so it has no approval steps, and its agent steps
+    # can't use agents whose tools need approval. Its allowedSenders and allowedStarters can
+    # name no user or group.
     assignees:
       users: []
       groups: []
@@ -416,6 +443,36 @@ authoring:
     # a caller's token through, use an actor JWT, share itself with other namespaces or set
     # tls. Empty means agents can author no tools.
     toolHosts: []
+
+slack:
+  # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets mapped
+  # people reply, answer tasks and use /kw as themselves. It connects to Slack over Socket
+  # Mode, so it needs no inbound route. It signs in to the inbox with a projected
+  # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
+  # impersonate on the users and groups that people and channels name, and on no one else.
+  # See docs/slack.md.
+  enabled: false
+  # -- The Secret holding the Slack app's bot token under botToken (xoxb-) and its app-level
+  # token with connections:write under appToken (xapp-).
+  tokensSecret: ""
+  # -- How often the bridge reads each channel's runs from the inbox, as a Go duration. The
+  # bridge misses a stage that starts and ends between two reads.
+  pollInterval: 5s
+  # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
+  # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
+  # server.oidc.groupsPrefix. Anyone else can read threads but not act.
+  people: {}
+  # -- Where runs go: each item posts the runs whose IDs start with
+  # run/<namespace>/<name>/ to channel, a Slack channel ID. name is a WorkflowTrigger's name,
+  # or a Workflow's for runs started through the inbox. Leave it out to take the
+  # namespace's other runs. The bridge reads runs as reader, {user, groups}, and posts
+  # only the tasks assigned to that person or their groups. No two items may share a
+  # namespace and name. Invite the bot to each channel.
+  channels: []
+  # -- The bridge's container resources.
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
 
 # -- These need the Prometheus Operator CRDs.
 podMonitor:

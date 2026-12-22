@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -49,6 +50,8 @@ const (
 	// onFailure: continue. Elsewhere its failure ends the run.
 	StatusFailed   StepStatus = "failed"
 	StatusCanceled StepStatus = "canceled"
+	// StatusPending is a stage that hasn't run yet in a graph run.
+	StatusPending StepStatus = "pending"
 )
 
 // Human task kinds.
@@ -73,10 +76,36 @@ const (
 	ErrRejected       = "ApprovalRejected"
 	ErrHumanDeadline  = "HumanDeadlineExceeded"
 	ErrTooManyItems   = "TooManyItems"
+	// ErrConversationLost fails a step with onMissing: fail whose continueFrom session is
+	// gone or belongs to another identity.
+	ErrConversationLost = "ConversationLost"
+	// ErrSessionBusy fails a continueFrom step whose session refused the new turn for the
+	// whole send window, because another turn ran in it.
+	ErrSessionBusy = "SessionBusy"
+	// ErrMaxVisits fails a run whose transition enters a stage that has run maxVisits times.
+	ErrMaxVisits = "MaxVisitsExceeded"
 	// ErrInitiatorUnmapped fails a human task whose policy excludes the run's initiator
 	// when the inbox can't tell whether a responder is that initiator.
 	ErrInitiatorUnmapped = "InitiatorUnmapped"
+	// ErrOutputTooLarge fails a step whose agent replied, or asked for input, with more
+	// than MaxReplyBytes.
+	ErrOutputTooLarge = "OutputTooLarge"
+	// ErrInputTooLarge fails a step whose rendered message, title, data, correlation value
+	// or forEach items exceed maxValueBytes.
+	ErrInputTooLarge = "InputTooLarge"
+	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
+	ErrResultTooLarge = "ResultTooLarge"
 )
+
+// MaxReplyBytes is the longest agent reply or request a step keeps when payloads stay in
+// history.
+const MaxReplyBytes = 256 << 10
+
+// maxValueBytes bounds the JSON of every value a run makes and keeps in history: a rendered
+// step, the declared output and the result.
+// shortcut: Temporal's default 2 MiB blob limit less room for codecs. The SDK reads the
+// namespace's limit but doesn't expose it; read it here once it does.
+const maxValueBytes = 1536 << 10
 
 const ErrOpeningRefused = "OpeningRefused"
 
@@ -90,9 +119,11 @@ var failures = map[string]struct {
 	ErrAgentFailed:    {retry: true},
 	ErrSessionLost:    {retry: true},
 	ErrSessionLocked:  {retry: true},
+	ErrSessionBusy:    {retry: true},
 	ErrTaskEnded:      {retry: true},
 	ErrRequestChanged: {retry: true},
 	ErrOpeningRefused: {retry: true},
+	ErrOutputTooLarge: {retry: true},
 	ErrTimedOut:       {retry: true, status: "timed_out"},
 	ErrHumanDeadline:  {status: "timed_out"},
 	ErrRejected:       {status: "rejected"},
@@ -112,15 +143,26 @@ const (
 	ErrIneligible      = "Ineligible"
 	ErrAlreadyDecided  = "AlreadyDecided"
 	ErrInvalidResponse = "InvalidResponse"
+	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
+	ErrNoMoreMessages = "NoMoreMessages"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"
 )
 
-// The systems the gateway verifies an initiator in, as RunInput.InitiatorSystem names them.
+// The systems that verify an initiator, as RunInput.InitiatorSystem names them. The
+// gateway verifies github and kubernetes names. SystemInbox marks a run that a person the
+// inbox authenticated started by API, and the initiator is their inbox user name.
+// SystemAgent marks a run an agent started with the authoring server's startRun tool, and
+// the initiator is the agent's name. No person matches an agent initiator, and a task that
+// excludes the initiator refuses everyone on such a run, as
+// TestAllowedSendersFollowTheRunsDefinition and
+// TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem show.
 const (
 	SystemGitHub     = "github"
 	SystemKubernetes = "kubernetes"
+	SystemInbox      = "inbox"
+	SystemAgent      = "agent"
 )
 
 // RunInput starts a workflow run. It carries the whole definition, so history is the
@@ -136,6 +178,8 @@ type RunInput struct {
 	// is not them. Both are zero on a run nobody caused, and on runs from before they existed.
 	InitiatorSystem   string `json:",omitempty"`
 	InitiatorUnmapped bool   `json:",omitempty"`
+	// Via is the caller that started the run for Initiator through the inbox, or "".
+	Via string `json:",omitempty"`
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
 	// closes. It is empty on a run no lane started, and on every run from before lanes.
 	Lane string `json:",omitempty"`
@@ -145,6 +189,8 @@ type RunInput struct {
 type StepResult struct {
 	Status StepStatus     `json:"status"`
 	Output map[string]any `json:"output"`
+	// Visits is how many visits of a stage have started. It is 0 outside a graph run.
+	Visits int `json:"visits,omitempty"`
 }
 
 // RunResult is the outcome of a run.
@@ -173,6 +219,12 @@ type AgentStepInput struct {
 	Item *int `json:",omitempty"`
 	// SessionIdleBudget is the definition's. It is zero in histories from before it existed.
 	SessionIdleBudget time.Duration `json:",omitempty"`
+	// ContextID is the session a continueFrom continues, opened as the namespace's invoker
+	// when Tenant is set. FailOnMissing fails the step when the session is gone, where
+	// otherwise it opens a new one.
+	ContextID     string `json:",omitempty"`
+	Tenant        bool   `json:",omitempty"`
+	FailOnMissing bool   `json:",omitempty"`
 }
 
 // AgentStepResult is a completed agent task.
@@ -180,6 +232,7 @@ type AgentStepResult struct {
 	TaskID    string
 	ContextID string
 	Text      string
+	Tenant    bool `json:",omitempty"`
 }
 
 // TaskInput creates a human task.
@@ -207,8 +260,10 @@ type TaskInput struct {
 // Response is a human's submission, with identity set by the inbox after authentication.
 // A task refuses one without the inbox's signature, made by SignResponse.
 type Response struct {
-	Responder string   `json:"responder"`
-	Groups    []string `json:"groups,omitempty"`
+	Responder string `json:"responder"`
+	// Via is the caller that answered for Responder, or "" when Responder answered.
+	Via    string   `json:"via,omitempty"`
+	Groups []string `json:"groups,omitempty"`
 	// Accounts names the responder in other systems, by system, as the inbox knows them.
 	Accounts map[string]string `json:"accounts,omitempty"`
 	// Approved answers an approval or tool approval.
@@ -223,9 +278,22 @@ type Response struct {
 	Signature []byte `json:"signature,omitempty"`
 }
 
+// MaxResponseSize bounds a response's JSON. The JSON encoder escapes characters such as
+// "<" to six bytes, so a reason that fits in the inbox's 1 MiB body can encode past
+// Temporal's 2 MiB payload limit. The inbox refuses a larger response
+// (TestRespondRefusesAResponseOverItsEncodedLimit).
+const MaxResponseSize = 64 << 10
+
+// Size is the length of r's JSON, which MaxResponseSize limits.
+func (r Response) Size() int {
+	b, _ := json.Marshal(r)
+	return len(b)
+}
+
 // Decision is the single outcome of a human task.
 type Decision struct {
 	Responder string     `json:"responder,omitempty"`
+	Via       string     `json:"via,omitempty"`
 	Approved  bool       `json:"approved"`
 	Answers   [][]string `json:"answers,omitempty"`
 	Reason    string     `json:"reason,omitempty"`

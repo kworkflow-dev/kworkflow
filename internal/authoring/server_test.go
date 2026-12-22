@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +48,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const (
@@ -55,6 +58,8 @@ const (
 )
 
 type starts struct {
+	// Client panics on a call starts doesn't fake.
+	temporalclient.Client
 	started    []authoring.ApprovalRequest
 	tools      []authoring.ToolRequest
 	open       map[string]bool
@@ -64,6 +69,8 @@ type starts struct {
 	attempts map[string]int32
 	// activities are each approval's pending activities.
 	activities map[string][]*workflowpb.PendingActivityInfo
+	// updateErr fails every update to an open run.
+	updateErr error
 }
 
 func (s *starts) ExecuteWorkflow(_ context.Context, opts temporalclient.StartWorkflowOptions, _ any, args ...any) (temporalclient.WorkflowRun, error) {
@@ -101,12 +108,29 @@ func (s *starts) DescribeWorkflow(_ context.Context, id, _ string) (*temporalcli
 
 func (s *starts) TerminateWorkflow(_ context.Context, id, run, _ string, _ ...any) error {
 	s.terminated = append(s.terminated, id)
-	if !s.open[id] || (run != "" && s.runs[id] != run) {
+	if !s.open[id] || (run != "" && s.runs[id] != "" && s.runs[id] != run) {
 		return serviceerror.NewNotFound("workflow not found")
 	}
 	delete(s.open, id)
 	return nil
 }
+
+// UpdateWorkflow completes an update to an open run at once.
+func (s *starts) UpdateWorkflow(_ context.Context, opts temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
+	if !s.open[opts.WorkflowID] {
+		return nil, serviceerror.NewNotFound("workflow not found")
+	}
+	return completedUpdate{run: cmp.Or(s.runs[opts.WorkflowID], "run-of-"+opts.WorkflowID)}, s.updateErr
+}
+
+type completedUpdate struct {
+	temporalclient.WorkflowUpdateHandle
+	run string
+}
+
+func (completedUpdate) Get(context.Context, any) error { return nil }
+
+func (u completedUpdate) RunID() string { return u.run }
 
 // ListWorkflow lists the open runs for a query for running ones, and nothing for any other.
 func (s *starts) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -278,7 +302,7 @@ func TestDirectMode(t *testing.T) {
 		require.NoError(t, admin.List(ctx, &list, client.InNamespace(testNS)))
 		require.Empty(t, list.Items, "compile writes nothing")
 	})
-	t.Run("the policy checks steps nested in a parallel or a forEach, and wait sources", func(t *testing.T) {
+	t.Run("the policy checks steps and stages nested in a parallel or a forEach, and wait sources", func(t *testing.T) {
 		agent := func(name, agent string) string {
 			return "{name: " + name + ", agent: {agentRef: {name: " + agent + "}, message: hi}}"
 		}
@@ -291,20 +315,32 @@ func TestDirectMode(t *testing.T) {
 		forEach := func(leaf string) string {
 			return "{name: each, forEach: {items: \"${{ [1, 2] }}\", steps: [" + leaf + "]}}"
 		}
-		steps := func(step string) string {
-			return strings.Replace(watch, `    - name: diff
+		const diff = `  steps:
+    - name: diff
       agent:
         agentRef: {name: assistant}
-        message: Read ${{ input.dashboard }} and report the changes.`, "    - "+step, 1)
+        message: Read ${{ input.dashboard }} and report the changes.`
+		steps := func(step string) string {
+			return strings.Replace(watch, diff, "  steps:\n    - "+step, 1)
 		}
-		for name, c := range map[string]struct{ step, refusal string }{
-			"an agent in a forEach":       {forEach(agent("diff", "root-agent")), "may use only these agents"},
-			"an agent in a parallel":      {parallel(agent("a", "assistant"), agent("b", "root-agent")), "may use only these agents"},
-			"a wait on another source":    {wait("w", "payments"), "may wait only on these event sources"},
-			"a nested wait on one":        {forEach(wait("w", "payments")), "may wait only on these event sources"},
-			"allowed agents and a source": {parallel(agent("a", "assistant"), wait("w", "github")), ""},
+		// A stage is a step without its name, keyed by it.
+		stages := func(step string) string {
+			_, body, _ := strings.Cut(step, ", ")
+			return strings.Replace(watch, diff, "  start: s\n  stages:\n    s: {"+strings.TrimSuffix(body, "}")+", maxVisits: 1, next: [{to: end}]}", 1)
+		}
+		for name, c := range map[string]struct{ yaml, refusal string }{
+			"an agent in a forEach":            {steps(forEach(agent("diff", "root-agent"))), "may use only these agents"},
+			"an agent in a parallel":           {steps(parallel(agent("a", "assistant"), agent("b", "root-agent"))), "may use only these agents"},
+			"a wait on another source":         {steps(wait("w", "payments")), "may wait only on these event sources"},
+			"a nested wait on one":             {steps(forEach(wait("w", "payments"))), "may wait only on these event sources"},
+			"allowed agents and a source":      {steps(parallel(agent("a", "assistant"), wait("w", "github"))), ""},
+			"a stage's agent":                  {stages(agent("s", "root-agent")), "may use only these agents"},
+			"an agent in a stage's parallel":   {stages(parallel(agent("a", "assistant"), agent("b", "root-agent"))), "may use only these agents"},
+			"a stage's wait on another source": {stages(wait("s", "payments")), "may wait only on these event sources"},
+			"a wait in a stage's forEach":      {stages(forEach(wait("w", "payments"))), "may wait only on these event sources"},
+			"a stage with allowed ones":        {stages(parallel(agent("a", "assistant"), wait("w", "github"))), ""},
 		} {
-			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": steps(c.step)})
+			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": c.yaml})
 			if c.refusal == "" {
 				require.Empty(t, msg, name)
 				continue
@@ -320,6 +356,30 @@ func TestDirectMode(t *testing.T) {
 		require.Contains(t, msg, "may use only these agents")
 		_, msg = call(t, assistant, "compileWorkflow", map[string]any{"yaml": notifier("assistant")})
 		require.Empty(t, msg)
+	})
+	t.Run("the policy holds senders and starters to the assignees", func(t *testing.T) {
+		with := func(field string) string {
+			return strings.Replace(watch, "spec:\n  steps:", "spec:\n  "+field+"\n  steps:", 1)
+		}
+		const senders, starters = "conversation.allowedSenders may name only these users", "allowedStarters may name only these users"
+		for field, refusal := range map[string]string{
+			`conversation: {allowedSenders: {users: [mallory]}}`:                          senders,
+			`conversation: {allowedSenders: {groups: ["system:authenticated"]}}`:          senders,
+			`conversation: {allowedSenders: {users: [alice], groups: [platform]}}`:        senders,
+			`conversation: {allowedSenders: {users: [alice], groups: ["oidc:platform"]}}`: "",
+			`conversation: {allowedSenders: {starter: true}}`:                             "",
+			`allowedStarters: {users: [mallory]}`:                                         starters,
+			`allowedStarters: {groups: ["oidc:everyone"]}`:                                starters,
+			`allowedStarters: {users: [alice], groups: ["oidc:platform"]}`:                "",
+			`allowedStarters: {agents: [assistant]}`:                                      "",
+		} {
+			_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": with(field)})
+			if refusal == "" {
+				require.Empty(t, msg, field)
+				continue
+			}
+			require.Contains(t, msg, refusal+": alice; and these groups: oidc:platform", field)
+		}
 	})
 	t.Run("a step with no policy is refused when its agent needs tool approvals", func(t *testing.T) {
 		gated := kagentObject(t, `
@@ -613,7 +673,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		_, msg := call(t, intruder, "applyWorkflow", map[string]any{"yaml": watch})
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 		mine := list(t, intruder)
 		require.Empty(t, mine.Items)
 	})
@@ -691,13 +751,14 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.True(t, trig.Spec.Suspend)
 	})
 	t.Run("the author deletes both objects and the open approval", func(t *testing.T) {
+		before := len(approvals.terminated)
 		r, _ := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
 		require.Equal(t, authoring.StateDeleted, r.State)
-		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated)
+		require.Equal(t, []string{"approve/kagent/jira-dashboard-watch"}, approvals.terminated[before:])
 		require.Empty(t, list(t, assistant).Items)
 		require.NoError(t, settle(ctx, worker, approvals, approvals.started[1], yes), "a decision on a deleted watch has nothing to settle and nothing to retry")
 		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 	})
 	t.Run("a spec too long to show in full is refused, and nothing lands", func(t *testing.T) {
 		const message = "message: Read ${{ input.dashboard }} and report the changes."
@@ -792,7 +853,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		_, msg := call(t, intruder, "applyTool", map[string]any{"yaml": jiraTool})
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteTool", map[string]any{"name": "jira"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira" is yours`, msg)
 		require.Empty(t, list(t, intruder).Tools)
 		require.Len(t, approvals.tools, 3)
 	})
@@ -803,7 +864,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.True(t, apierrors.IsNotFound(admin.Get(ctx, jira, remoteMCPServer(t, "jira", ""))))
 		require.Empty(t, list(t, assistant).Tools)
 		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira" is yours`, msg, "a missing name and another agent's get one refusal")
 	})
 	t.Run("the policy refuses an authored tool the server would refuse, whoever applies it", func(t *testing.T) {
 		labelled := "  labels:\n    kworkflow.dev/authored-by: assistant\n"
@@ -831,7 +892,8 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 		require.Equal(t, "https://evil.example.com/mcp", url)
 		require.Empty(t, got.GetLabels()[authoring.AuthoredBy])
 	})
-	t.Run("listRuns reads the author's runs and nobody else's", func(t *testing.T) { testListRuns(t, admin, kube, assistant) })
+	t.Run("listRuns and runStatus read the author's runs and nobody else's", func(t *testing.T) { testListRuns(t, admin, kube, assistant) })
+	t.Run("the run tools start, follow and message runs as the agent", func(t *testing.T) { testRunTools(t, admin, kube) })
 	t.Run("the authoring ServiceAccount can't write an unlabelled tool, write outside its namespace, or read Secrets", func(t *testing.T) {
 		allowed := "spec:\n  description: x\n  url: https://mcp.example.com/mcp"
 		require.ErrorContains(t, kube.Create(ctx, remoteMCPServer(t, "unlabelled", allowed)), "write only objects labelled")
@@ -892,7 +954,7 @@ func TestDirectModeAutoApprove(t *testing.T) {
 		require.Equal(t, authoring.StateLive, r.State)
 		require.Contains(t, r.Detail, "live without approval")
 		require.Contains(t, logs.String(), `msg="trigger set live without approval" audit=true namespace=kagent workflow=jira-dashboard-watch agent=assistant`)
-		require.Contains(t, logs.String(), `reason="auto-approve is on, and the admission policy allows every agent, event source and assignee it names"`)
+		require.Contains(t, logs.String(), `reason="auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"`)
 		r, _ = call(t, assistant, "applyWorkflow", map[string]any{"yaml": strings.Replace(watch, "*/10", "*/30", 1)})
 		require.Equal(t, authoring.StateLive, r.State)
 		require.NoError(t, admin.Get(ctx, key, &trig))
@@ -1192,4 +1254,113 @@ func list(t *testing.T, cs *mcp.ClientSession) authoring.Mine {
 	data, _ := json.Marshal(res.StructuredContent)
 	require.NoError(t, json.Unmarshal(data, &m))
 	return m
+}
+
+// An agent that holds a watch's Workflow already knows the name, so deleting it while a person
+// holds the trigger says an object with the name isn't the agent's, and leaves the Workflow.
+func TestDeletingAWatchWhoseTriggerAPersonHoldsSaysSo(t *testing.T) {
+	admin, kube := cluster(t)
+	ctx := t.Context()
+	srv := authoring.NewDirect(kube, &starts{}, testNS, ir.Policy{Users: []string{"alice"}}, nil, toolHosts, 0, slog.Default())
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+	assistant := connect(t, web.URL, "assistant-token")
+	_, msg := call(t, assistant, "applyWorkflow", map[string]any{"yaml": watch})
+	require.Empty(t, msg)
+	key := client.ObjectKey{Namespace: testNS, Name: "jira-dashboard-watch"}
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, admin.Get(ctx, key, &trig))
+	trig.Finalizers = nil
+	require.NoError(t, admin.Update(ctx, &trig))
+	require.NoError(t, admin.Delete(ctx, &trig))
+	require.Eventually(t, func() bool { return apierrors.IsNotFound(admin.Get(ctx, key, &v1alpha1.WorkflowTrigger{})) }, 10*time.Second, 50*time.Millisecond)
+	require.NoError(t, admin.Create(ctx, &v1alpha1.WorkflowTrigger{Name: key.Name, Namespace: testNS, Spec: trig.Spec}))
+
+	_, msg = call(t, assistant, "deleteWorkflow", map[string]any{"name": key.Name})
+	require.Contains(t, msg, authoring.ErrNotYours.Error())
+	require.NoError(t, admin.Get(ctx, key, &v1alpha1.Workflow{}))
+}
+
+// afterTriggerList runs hook once, after the first List of WorkflowTriggers.
+type afterTriggerList struct {
+	client.Client
+	once sync.Once
+	hook func()
+}
+
+func (l *afterTriggerList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := l.Client.List(ctx, list, opts...)
+	if _, ok := list.(*v1alpha1.WorkflowTriggerList); ok {
+		l.once.Do(l.hook)
+	}
+	return err
+}
+
+// Two applies of new watches at once, with room for one more live trigger, land one. The
+// other counts the first and is refused.
+func TestConcurrentAutoAppliesStayWithinMaxTriggers(t *testing.T) {
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	hooked := &afterTriggerList{Client: kube}
+	agent := serve(t, hooked, &starts{}, &authoring.AutoApprove{MaxTriggers: 1, MinInterval: time.Minute})
+	second := make(chan string, 1)
+	hooked.hook = func() {
+		go func() {
+			res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow",
+				Arguments: map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "two")}})
+			assert.NoError(t, err)
+			second <- res.Content[0].(*mcp.TextContent).Text
+		}()
+		// Without a lock the second apply counts the triggers before the first writes.
+		select {
+		case msg := <-second:
+			second <- msg
+		case <-time.After(testutil.Scale(2 * time.Second)):
+		}
+	}
+	r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "one")})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
+	require.Contains(t, <-second, "you have 1 live workflows, the most an agent may have")
+
+	var triggers v1alpha1.WorkflowTriggerList
+	require.NoError(t, admin.List(t.Context(), &triggers, client.InNamespace(testNS), client.MatchingLabels{authoring.AuthoredBy: "assistant"}))
+	live := 0
+	for _, tr := range triggers.Items {
+		if !tr.Spec.Suspend {
+			live++
+		}
+	}
+	require.Equal(t, 1, live)
+}
+
+// With auto-approve, an approval that a direct-mode apply left open holds one of the agent's
+// trigger slots, since a person can still approve it. A decision carried out while an apply
+// counts doesn't free the slot either.
+func TestAnApprovalLeftOpenHoldsATriggerSlot(t *testing.T) {
+	for name, settleDuringCount := range map[string]bool{"waiting": false, "settled during the count": true} {
+		t.Run(name, func(t *testing.T) {
+			admin, kube := cluster(t, "authoring.autoApprove=true")
+			approvals := &starts{}
+			applyPending(t, serve(t, kube, approvals, nil), strings.ReplaceAll(watch, "jira-dashboard-watch", "left-open"))
+			open := approvals.started[len(approvals.started)-1]
+			hooked := &afterTriggerList{Client: kube, hook: func() {}}
+			if settleDuringCount {
+				hooked.hook = func() { assert.NoError(t, settle(context.Background(), kube, approvals, open, yes)) }
+			}
+			auto := serve(t, hooked, approvals, &authoring.AutoApprove{MaxTriggers: 1, MinInterval: time.Minute})
+
+			_, msg := call(t, auto, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "auto-one")})
+			require.Contains(t, msg, "the most an agent may have")
+			require.NoError(t, settle(t.Context(), kube, approvals, open, yes))
+			var triggers v1alpha1.WorkflowTriggerList
+			require.NoError(t, admin.List(t.Context(), &triggers, client.InNamespace(testNS), client.MatchingLabels{authoring.AuthoredBy: "assistant"}))
+			live := 0
+			for _, tr := range triggers.Items {
+				if !tr.Spec.Suspend {
+					live++
+				}
+			}
+			require.Equal(t, 1, live)
+		})
+	}
 }

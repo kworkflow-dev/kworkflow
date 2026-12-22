@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 )
 
 // GitHub is the repository GitOps mode proposes changes to.
@@ -37,7 +38,7 @@ type GitHub struct {
 
 // NewGitOps returns a server that proposes bundles as pull requests on repo. It holds no
 // cluster credential: the pull request's review is the gate, and git is the record.
-func NewGitOps(repo GitHub, runs RunReader, namespace string, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) (*Server, error) {
+func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts []string, idleBudget time.Duration, logger *slog.Logger) (*Server, error) {
 	api, err := url.Parse(repo.API)
 	if err != nil {
 		return nil, fmt.Errorf("GitHub API URL: %w", err)
@@ -108,8 +109,9 @@ func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps
 			if err != nil || wf.Labels[AuthoredBy] != trig.Labels[AuthoredBy] {
 				return "", ""
 			}
+			// Compile first, because the schema check is slow on a file with many errors (#131).
 			def, err := compiler.Compile(wf, idleBudget)
-			if err != nil {
+			if err != nil || workflowSchema.validate(wf) != nil {
 				return wf.Labels[AuthoredBy], ""
 			}
 			return wf.Labels[AuthoredBy], def.Digest
@@ -225,12 +227,12 @@ func (g *gitOps) remove(ctx context.Context, s shelf, agent, name string) (Recei
 			return Receipt{}, err
 		}
 		if pr == nil {
-			return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+			return Receipt{}, notYours(name)
 		}
 		return Receipt{Name: name, State: StateDeleted, PullRequest: pr.GetHTMLURL(), Detail: "closed the pull request that proposed it"}, nil
 	}
 	if f.author != agent {
-		return Receipt{}, fmt.Errorf("%s: %w", s.path(name), ErrNotYours)
+		return Receipt{}, notYours(name)
 	}
 	prURL, err := g.propose(ctx, s, agent, name, "Delete", func(branch, message string) error {
 		_, _, err := g.gh.Repositories.DeleteFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentFileOptions{Message: &message, SHA: &f.sha, Branch: &branch})
@@ -268,18 +270,15 @@ func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
 	return Mine{Items: watches, Tools: tools}, nil
 }
 
-// Authored refuses a name whose file on the target branch is not the agent's. The history
-// of the file is not read, so it returns zero: an earlier holder's runs stay visible.
+// Authored refuses a name whose file on the target branch is missing or not the agent's, with
+// one refusal for both, as TestGitOpsMode shows.
 func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, error) {
 	f, err := g.read(ctx, g.watches, name)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if f == nil {
+	if f == nil || f.author != agent {
 		return time.Time{}, fmt.Errorf("nothing named %q is merged as yours", name)
-	}
-	if f.author != agent {
-		return time.Time{}, fmt.Errorf("%s: %w", g.watches.path(name), ErrNotYours)
 	}
 	return time.Time{}, nil
 }

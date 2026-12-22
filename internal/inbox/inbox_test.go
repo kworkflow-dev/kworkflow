@@ -24,6 +24,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/require"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -303,7 +304,11 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 	for _, target := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/tasks"},
 		{http.MethodGet, "/v1/runs"},
+		{http.MethodGet, "/v1/runs/team-a/t/abc"},
+		{http.MethodGet, "/v1/tasks/run/team-a/t/abc/ship/h"},
 		{http.MethodPost, "/v1/tasks/respond"},
+		{http.MethodPost, "/v1/runs/team-a/t/abc/messages"},
+		{http.MethodPost, "/v1/runs/team-a/wf"},
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(target.method, target.path, nil))
@@ -314,6 +319,8 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 }
 
 type fakeTemporal struct {
+	// Client panics on a call fakeTemporal doesn't fake.
+	client.Client
 	executions  []*workflowpb.WorkflowExecutionInfo
 	pageSize    int
 	listErr     error
@@ -683,6 +690,34 @@ func TestRespond(t *testing.T) {
 		if u.RunID != run.RunID || !inboxkey.Keys.Verify(run, u.Args[0].(engine.Response)) {
 			t.Errorf("update to run %q with %+v, want one signed for %+v", u.RunID, u.Args[0], run)
 		}
+	})
+	t.Run("signs the person a bridge answers for, with the bridge as via", func(t *testing.T) {
+		f := &fakeTemporal{}
+		mux := http.NewServeMux()
+		(&Inbox{
+			Temporal:      f,
+			Tokens:        Tokens{"bridge-token": {User: "bridge"}, "alice-token": {User: "alice"}},
+			Impersonation: impersonates{"bridge": {"user:alice", "group:eng"}},
+			SigningKey:    inboxkey.Key,
+			Logger:        slog.New(slog.DiscardHandler),
+		}).Routes(mux)
+		r := httptest.NewRequest(http.MethodPost, "/v1/tasks/respond", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer bridge-token")
+		r.Header.Set("Impersonate-User", "alice")
+		r.Header.Add("Impersonate-Group", "eng")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", body)
+
+		resp := f.updates[0].Args[0].(engine.Response)
+		require.Equal(t, "alice", resp.Responder)
+		require.Equal(t, "bridge", resp.Via)
+		require.Equal(t, []string{"eng"}, resp.Groups)
+		require.True(t, inboxkey.Keys.Verify(workflow.Execution{ID: "task-1", RunID: "r-task-1"}, resp))
+		resp.Via = ""
+		require.False(t, inboxkey.Keys.Verify(workflow.Execution{ID: "task-1", RunID: "r-task-1"}, resp), "the signature covers via")
+		require.NotEqual(t, f.updates[0].UpdateID, f.updates[1].UpdateID, "alice and a bridge for her send different updates")
 	})
 	t.Run("stamps when it received the response and ignores the client's time", func(t *testing.T) {
 		f := &fakeTemporal{}

@@ -2,7 +2,8 @@
 
 Status: phase 4 design, implemented. The `authoring` process serves direct mode and the
 `authoring-gitops` process serves GitOps mode. Each serves `compileWorkflow`, `listMine`,
-`listRuns`, `deleteWorkflow` and `deleteTool`, plus its own mode's propose or apply calls.
+`listRuns`, `runStatus`, `deleteWorkflow` and `deleteTool`, plus its own mode's propose or
+apply calls. Direct mode also serves the run tools, `startRun` and `sendToRun`.
 
 ## The agent writes declarations
 
@@ -24,8 +25,11 @@ Agents reach the platform through an authoring server, registered in kagent as a
 | `proposeWorkflow(yaml)` | GitOps mode. Commits the objects as one file to a branch of the GitOps repo and opens a pull request. | A branch and a pull request. Review is the gate, and git is the audit trail. |
 | `applyWorkflow(yaml)` | Direct mode. Applies the objects with the server's own ServiceAccount. | Objects in one namespace. The trigger starts suspended until a person approves it, or, with `authoring.autoApprove`, starts live. |
 | `listMine()` | Lists the objects this agent authored. Direct mode reads the cluster and reports each trigger's `Compiled` condition and approval state. GitOps mode reads the repository's files and the agent's open pull requests. | None. |
-| `listRuns(name, limit)` | Lists up to `limit` recent runs of one workflow this agent authored, 10 by default and at most 50. The runs come in the order Temporal's visibility store returns them, which nothing here sorts. Each run has its ID, start and close time and status. A failed run also has the step that failed, its error type and the error message. It reads Temporal's visibility store and each failed run's close event, never a step's input or output. Direct mode reads only runs that started after the `Workflow` was created, so an earlier holder's runs of the name stay hidden. | None. |
-| `deleteWorkflow(name)` | Removes an object this agent authored. | Direct mode deletes objects with the agent's label. GitOps mode opens a pull request that removes the file, or, for a name that was never merged, closes the agent's pull request and deletes its branch. |
+| `listRuns(name, limit)` | Lists up to `limit` recent runs of one workflow this agent authored, or in direct mode the runs the inbox and `startRun` started of one whose `allowedStarters.agents` names it, 10 by default and at most 50. The runs come in the order Temporal's visibility store returns them, which nothing here sorts. Each run has its ID, start and close time and status. A failed run also has the step that failed, its error type and the error message. It reads Temporal's visibility store and each failed run's close event, never a step's input or output. Direct mode reads only runs that started at or after the second the `Workflow` was created, which hides an earlier holder's runs of the name that started before then. A run that starts later, from an event accepted for the earlier holder's trigger before its delete, still shows ([#147](https://github.com/kworkflow-dev/kworkflow/issues/147)). GitOps mode reads every run of the name. | None. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by its ID. An open run has the stage or step it is in, each stage's visits, its latest 20 transitions and up to 20 of its open human tasks, each with its kind, step, item, deadline and assignees but not its title. A completed run has its visits. A failed run has the same failure fields as in `listRuns`. It reads the run through Temporal's describe call, the run's `kw-status` query, visibility and the close event, never a step's input or output. Direct mode answers `no run` for a run that started before the `Workflow` was created, as it does for a run that doesn't exist. It decides this before it queries the run. The call fails when reading the run and its tasks takes over 10 seconds. | None. The query adds no event to the run's history. |
+| `startRun(name, input, id)` | Direct mode. Starts a run of a Workflow in the server's namespace whose `allowedStarters.agents` names this agent, unless an agent applied it or a task policy in it sets `excludeInitiator`. A Workflow that doesn't exist gets the same refusal as one that doesn't name the agent. Returns the run's ID for `runStatus` and `sendToRun`. The agent is the run's initiator, in the system `agent`. With an `id`, a retry returns the same run until Temporal's retention removes it after it closes. A retry after that starts a new run. See [the run tools](auth.md#who-may-start-and-message-a-run-through-the-run-tools). | A run. |
+| `sendToRun(run, text, id)` | Direct mode. Queues a message for the next agent step of an open run this agent started, when the run lets its starter send. It refuses a run that `runStatus` wouldn't read, and answers a run from before the `Workflow` was created as it answers a run that doesn't exist. With an `id`, a retry sends nothing new. | A message in the run's history. |
+| `deleteWorkflow(name)` | Removes an object this agent authored. | Direct mode deletes objects with the agent's label. GitOps mode opens a pull request that removes the file, or, for a name that was never merged, closes the agent's pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |
 | `proposeTool(yaml)`, `applyTool(yaml)` | The same two modes for a kagent `RemoteMCPServer` that a new workflow needs. | GitOps mode opens a pull request. Direct mode creates the object only after a person approves it. See [Tools](#tools). |
 | `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting approval. | As `deleteWorkflow`. |
 
@@ -137,9 +141,13 @@ pin does not allow the Workflow in place. It runs nothing. `listMine` asks Tempo
 about suspended triggers, so the detail gives the gate's reason and says to wait for the
 open approval, or to apply again if none is open. A Workflow with no trigger is
 `superseded` as well, with a detail that says to apply it again or delete it. Applying
-again is always the way back. A decision that settles between an apply's trigger write and
-the opening of its approval is recorded as superseded, and once that approval opens,
-`listMine` reports the watch pending on it.
+again is always the way back. An apply that writes closes the approval open for the name
+before it writes the trigger. A decision that the worker reads after the close changes
+nothing, even when the watch is identical. A decision the worker read just before the close
+can still set the trigger live, but only with the spec the person approved, and only until
+the apply's trigger write suspends it again. The new spec never runs on that decision. Once
+the apply's own approval opens, `listMine` reports the watch pending on it. If the trigger write then fails, no approval is open, and `listMine`
+says to apply again. Two applies at once can still cross, as described above.
 
 `deleteWorkflow` reads which approval run is open, terminates that run alone, then deletes
 the trigger and the Workflow. The approval closes even while the controller's finalizer
@@ -187,15 +195,19 @@ Workflow.
 
 With `authoring.autoApprove`, `applyWorkflow` marks the Workflow as in direct mode, applies
 the trigger live, pinned to the Workflow version it applied with it, and starts no approval.
-It closes an approval that a direct-mode apply of the same name left open, so nothing waits
-in the inbox for a decision that would change nothing. The admission policy's `agents`,
+Before it writes the trigger, it closes an approval that a direct-mode apply of the same
+name left open, so nothing waits in the inbox for a decision that would change nothing. A
+rejection of that approval then can't suspend the watch the agent was told is live. The
+admission policy's `agents`,
 `eventSources` and `assignees` lists are then the gate. The operator approves those agents,
 event sources and assignees once, in advance, so a change that uses only them lets the agent
-do nothing it could not already do. An authored Workflow's `humanPolicies` may name only
-users and groups in `authoring.policy.assignees`, so the agent cannot send its tool
-approvals or `approval` steps to someone the operator did not choose. Admission refuses a
-change that names anything else, as it does without `autoApprove`. A workflow cannot add a
-tool, and `applyTool` still waits for a person.
+do nothing it could not already do. An authored Workflow's `humanPolicies`,
+`conversation.allowedSenders` and `allowedStarters` may name only users and groups in
+`authoring.policy.assignees`. So the agent cannot send its tool approvals or `approval`
+steps to someone the operator did not choose, or let such a person message its runs.
+Admission refuses a change that names anything else, as it does without `autoApprove`.
+The inbox and `startRun` start no Workflow that direct mode applied, so the
+`allowedStarters` rule matters for a Workflow merged through GitOps. A workflow cannot add a tool, and `applyTool` still waits for a person.
 GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.
@@ -206,7 +218,12 @@ Two limits bound how much a runaway agent can start. `compileWorkflow` and `appl
 both refuse a change past either limit, and the message says what to change.
 
 - `authoring.maxTriggersPerAgent`, 20 by default, is the most live triggers one agent may
-  author. A change to one of them does not count as another.
+  author. A change to one of them does not count as another. A suspended trigger whose
+  approval is still open counts as live, because a person can still approve it. Such an
+  approval is one that an apply opened before the operator turned on auto-approve. The server
+  handles one agent's applies one at a time, so an agent can't pass the limit by applying
+  several at once to one pod. The chart runs one authoring pod. In a rollout the old pod finishes its calls while
+  the new one serves, and two applies, one to each pod, can then pass the limit.
 - `authoring.minScheduleInterval`, 5 minutes by default, is the shortest time allowed
   between two fires of a schedule. A cron fires at the same times on every day it fires, so
   the server measures the gaps between those times and the gap across midnight. It assumes
@@ -260,11 +277,12 @@ schema and policy errors appear when Flux applies the merge. The reviewer checks
 
 - Every agent step whose agent needs tool approvals has a `policy`.
 - No human policy's `remind` agent needs tool approvals.
-- Every step, including steps inside `parallel` and `forEach`, and every human policy's
-  `remind` runs only agents in `authoring.policy.agents`.
-- The `waitEvent` steps and the trigger use only event sources in
+- Every step and stage, including steps inside `parallel` and `forEach`, and every human
+  policy's `remind` runs only agents in `authoring.policy.agents`.
+- The trigger, and every `waitEvent` step and stage, use only event sources in
   `authoring.policy.eventSources`.
-- Every human policy names only users and groups in `authoring.policy.assignees`.
+- Every human policy, `conversation.allowedSenders` and `allowedStarters` name only users
+  and groups in `authoring.policy.assignees`.
 
 The process reads its GitHub token from a mounted file on every request, so a rotated
 Secret takes effect without a restart. The token needs Contents and Pull requests read and
@@ -317,7 +335,19 @@ the ID `approve-tool/<ns>/<agent>/<name>`. The ID names the agent because no obj
 the name yet. The approver sees the URL and the description. On approval the workflow
 creates the object from the spec in its input, so what was approved is what lands. A
 rejection or a timeout creates nothing. A change waits for a new approval while the old spec
-stays live, and applying the live spec again withdraws a waiting change. `listMine` reads
+stays live, and applying the live spec again withdraws a waiting change. A withdrawal, by
+`deleteTool` or by applying the live spec, first tells the approval to create nothing. If the
+worker is already creating the approved tool, the call waits for that write to finish, so
+`deleteTool` deletes what it wrote and the apply asks for approval of the live spec again.
+The call waits up to a minute. If no worker answers in that time, or the write takes
+longer, the call fails and says to try again. The approval closes as it takes the
+withdrawal, even while it still checks the namespace. Its task leaves the inbox, even if the
+call fails after that. A worker from a release before the withdrawal rejects it, and the
+call then terminates the approval, as that release's server did. If that worker is already
+creating the tool, the call first waits for the write as it does on a new worker. A write
+that starts between that check and the terminate still lands. So does a write whose attempt
+timed out after its request reached the API server. During a rollout, a deleted tool can
+therefore come back until every worker runs the new release. `listMine` reads
 live tools from the cluster and waiting ones from Temporal's visibility store. It also reads
 from there each tool approval that closed without a decision, if it is the latest approval
 of the name and Temporal still keeps it. A failed approval, as when the admission
@@ -441,6 +471,8 @@ These constructs exist:
 | `authoring.autoApprove` | Land a change live with no approval when the admission policy allows every agent, event source and assignee it names, within limits on live triggers and on how often a schedule fires. See [Landing a change without approval](#landing-a-change-without-approval) |
 | `listMine` | See what it authored, whether each object compiled, and whether it is live |
 | `listRuns` | See how its workflow ran: which runs failed, at which step and why |
+| `runStatus` | See where one of its runs is now, and who it waits on |
+| `startRun` and `sendToRun` | Start a run of a Workflow that lists it in `allowedStarters.agents`, and send that run messages. Nothing lets it answer a human task |
 | `deleteWorkflow` | Remove a workflow, or withdraw one still waiting for approval |
 | `applyTool` and `proposeTool` | Ask for a new MCP server, always behind a person |
 | The `kworkflow.dev/authored-by` label | Lets the policy, `listMine` and cleanup tell its objects from everyone else's |

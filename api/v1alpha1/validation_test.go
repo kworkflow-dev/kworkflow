@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -32,6 +33,73 @@ func TestCRDValidation(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, tc := range []struct{ name, manifest, want string }{
+		{"steps and stages", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      approval: {policy: p, title: t}
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{to: end}]}
+`, "set exactly one of steps or stages"},
+		{"neither steps nor stages", `
+kind: Workflow
+spec:
+  output: {x: "z"}
+`, "set exactly one of steps or stages"},
+		{"stages without start", `
+kind: Workflow
+spec:
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{to: end}]}
+`, "set start with stages, and only with stages"},
+		{"start without stages", `
+kind: Workflow
+spec:
+  start: a
+  steps:
+    - name: a
+      approval: {policy: p, title: t}
+`, "set start with stages, and only with stages"},
+		{"stage without next", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}}
+`, "spec.stages.b.next: Required value"},
+		{"stage is both agent and approval", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b:
+      agent: {agentRef: {name: a}, message: m}
+      approval: {policy: p, title: t}
+      next: [{to: end}]
+`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"stage whose last transition has a when", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{when: "true", to: end}]}
+`, "the last transition must leave out when"},
+		{"stage transition with an empty when", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: [{when: "", to: end}, {to: end}]}
+`, "spec.stages.b.next[0].when: Invalid value"},
+		{"stage visited too often", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, maxVisits: 51, next: [{to: end}]}
+`, "spec.stages.b.maxVisits: Invalid value"},
 		{"step is both agent and approval", `
 kind: Workflow
 spec:
@@ -272,6 +340,34 @@ spec:
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+
+	t.Run("an empty next gives one error", func(t *testing.T) {
+		var u unstructured.Unstructured
+		require.NoError(t, yaml.Unmarshal([]byte(`
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {approval: {policy: p, title: t}, next: []}
+`), &u.Object))
+		u.SetAPIVersion("kworkflow.dev/v1alpha1")
+		u.SetNamespace("default")
+		u.SetName("invalid")
+		var status apierrors.APIStatus
+		require.ErrorAs(t, c.Create(t.Context(), &u, client.DryRunAll), &status)
+		causes := status.Status().Details.Causes
+		require.Len(t, causes, 1, "%v", causes)
+		require.Contains(t, causes[0].Message, "should have at least 1 items")
+	})
+
+	t.Run("a review loop of stages", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "compiler", "testdata", "review-loop.yaml"))
+		require.NoError(t, err)
+		var u unstructured.Unstructured
+		require.NoError(t, yaml.Unmarshal(raw, &u.Object))
+		u.SetNamespace("default")
+		require.NoError(t, c.Create(t.Context(), &u, client.DryRunAll))
+	})
 
 	t.Run("fan-out of 50 branches and 50 items at once", func(t *testing.T) {
 		typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})

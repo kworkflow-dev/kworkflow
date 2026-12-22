@@ -57,7 +57,7 @@ be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 | Resource | Holds |
 |---|---|
-| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. Expressions are CEL. Human policies name who answers. |
+| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
 | `EventSource` | A shared ingress: a signed webhook or an Alertmanager webhook with a bearer token, a CloudEvents endpoint (`direct`), a NATS JetStream stream or a Kafka topic, with correlation keys for `waitEvent`. |
 | `WorkflowTrigger` | Which sources or cron schedules start a workflow, with a CEL filter, an input mapping, and a concurrency key that queues, skips or replaces runs about the same thing. |
 
@@ -73,11 +73,14 @@ flowchart LR
 	workflow -- "compiles to" --> definition["Definition, digest in status.latestRevision"]
 	source -- "event, through the server" --> run["Run"]
 	schedule -- "starts" --> run
+	starters(["People and agents that allowedStarters names"]) -- "inbox API or startRun" --> run
 	run -- "carries its own copy" --> definition
 ```
 
 For an event, the server compiles the Workflow when the event arrives. For a schedule, the
-controller compiles it when it reconciles the trigger. Either way, the run carries that copy.
+controller compiles it when it reconciles the trigger. For a run that a person starts in the
+inbox or an agent starts with `startRun`, the server that takes the request compiles it then.
+Each way, the run carries that copy.
 
 ### Runtime
 
@@ -86,10 +89,10 @@ workflow. One image runs as five Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
-| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source | Status writes, Temporal |
+| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
 | `worker` | Runs workflows, calls kagent, and carries out direct-mode approvals | The kagent credential. Trusts the response public keys. Reads kagent Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, and mints tenant tokens. With direct-mode authoring, reads Workflows, patches WorkflowTriggers, and creates and patches RemoteMCPServers in the authoring namespace. No other Kubernetes API |
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
-| `authoring` | Lets agents apply Workflows and WorkflowTriggers. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |
+| `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |
 | `authoring-gitops` | Lets agents propose the same objects as a pull request. Off by default | A GitHub token for one repository. Reads runs from Temporal. No Kubernetes access |
 
 ```mermaid
@@ -107,7 +110,7 @@ flowchart TB
 	worker -- "poll, start runs" --> temporal
 	worker -- "TokenRequest, with per-namespace invokers,<br/>approval decisions" --> k8s
 	authoring -- "write" --> k8s
-	authoring -- "approvals" --> temporal
+	authoring -- "approvals, runs" --> temporal
 	gitops -- "read runs" --> temporal
 	gitops -- "pull requests" --> github[("GitHub repository")]
 	signingKey[("Response signing private key")] -- "only the server mounts it" --> server
@@ -134,7 +137,11 @@ of a GitHub delivery's signed body, a Standard Webhooks delivery's signed ID, a 
 Alertmanager notification's group, status and the alerts in that status, the CloudEvents `source` and `id`,
 or the stream position. The
 server acknowledges JetStream messages and commits Kafka offsets only after the durable
-start, and sends poison messages to a dead-letter subject or topic. A trigger with a
+start, and sends poison messages to a dead-letter subject or topic. While the dead-letter
+publish fails, as when no stream captures the subject, the server retries the message, and
+a Kafka partition waits behind it. The retries go on until the publish succeeds. A stream
+or topic can delete the message first, as a JetStream [`MaxAge`](runtime.md#jetstream-sources)
+does, and then the message has no run and no dead letter. A trigger with a
 concurrency key sends its runs through a per-key lane workflow, which runs them one at a
 time, skips an event, or replaces the running run, so a push and a comment on one pull
 request can't both post a review. A `waitEvent` step waits for a correlated event, such as
@@ -150,6 +157,11 @@ Home Assistant's companion app with Approve and Reject buttons. A policy can als
 notifier agent on an interval while its task is open. The engine owns when a reminder starts
 and who may answer, and the agent decides who to message and how to escalate. People sign
 in with OIDC.
+
+The inbox also starts runs and serves open ones. It starts a run for a person whom the
+Workflow's `allowedStarters` names, takes messages that the run's next agent step receives
+in its data, and reports which stage or step a run is in and the open tasks assigned to
+the reader.
 
 The sequence below follows one event through an agent step that asks a person a question.
 
@@ -189,6 +201,11 @@ person approves, or live when the operator turns on `authoring.autoApprove`.
 `proposeWorkflow` opens a pull request on a GitOps repository. The agent's tool
 binding picks the mode, not its prompt. The server checks proposals against the CRD schema
 before they land, and labels authored objects with the agent's name.
+
+In both modes, an agent follows the runs of a workflow it authored with `listRuns` and
+`runStatus`. In direct mode, an agent that a Workflow's `allowedStarters.agents` names can
+also start a run of it with `startRun`, follow that run, and send it messages with
+`sendToRun`. No tool answers a human task.
 
 ### Tenancy
 
@@ -230,6 +247,7 @@ a real Kubernetes API server.
 | A 50-item fan-out holds at most its concurrency in kagent sessions | `TestFanOutRespectsLimits` |
 | A 1 MB agent reply stays out of history | `TestLargePayloadsStayOutOfHistory` |
 | One run trace from webhook to the agent step's activities, and a linked trace per agent message | `TestTraceFromWebhookToKagent` |
+| A conversation turn runs in the trace of the message that asked for it | `TestTraceFromAConversationMessageToKagent` |
 | A Kafka message starts one run and its offset commits after the durable start | `TestKafkaMessageStartsARun` |
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |
 | A machine sends events as its own identity, limited by RBAC | `TestCallersAskTheAPIServer` |
@@ -256,10 +274,12 @@ A real deployment must replace these:
 - The inbox takes OIDC ID tokens or static tokens and has no login page. A browser needs a
   login proxy such as oauth2-proxy in front.
 - `excludeInitiator` holds only for an initiator the server verifies: a GitHub sender's
-  login, or the Kubernetes identity that sends to a `direct` source. The run records which
-  of the two systems the initiator is in. The inbox compares it with the responder's
-  account in that system, which an ID token claim or a static token names, and refuses a
-  responder with no account there. For webhooks of other profiles, shared tokens, NATS and
+  login, the Kubernetes identity that sends to a `direct` source, or the person who starts
+  the run in the inbox. The run records which of these systems the initiator is in. When
+  an agent starts a run with `startRun`, the run records the `agent` system, where no person
+  has an account, so `startRun` refuses a Workflow whose task policy uses `excludeInitiator`. The
+  inbox compares it with the responder's account in that system, which an ID token claim
+  or a static token names, and refuses a responder with no account there. For webhooks of other profiles, shared tokens, NATS and
   Kafka, the sender chooses the initiator or names none. A step that excludes such an
   initiator fails with `InitiatorUnmapped` when its task would open, as does one whose
   initiator is in a system the inbox knows no accounts in. The trigger reports sources
@@ -278,7 +298,10 @@ A real deployment must replace these:
 
 ### Known limits
 
-- Payloads over 2 MB fail unless [external storage](operations.md#large-payloads) is on.
+- Without [external storage](operations.md#large-payloads), an agent reply or request for
+  input over 256 KiB fails its step with `OutputTooLarge`, a rendered step over 1.5 MiB
+  fails with `InputTooLarge`, and a run whose outputs pass 1.5 MiB fails with
+  `ResultTooLarge`.
 - Sessions stay after a step and expire at kagent's `sessions.idleTtl`, 7 days by default.
   If a session expires while a human task is open, the answer fails as `SessionLost`.
 - Each run pins its workflow definition, but each step uses the agent's latest revision.

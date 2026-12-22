@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	commonpb "go.temporal.io/api/common/v1"
@@ -17,6 +19,7 @@ import (
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -87,6 +90,11 @@ type Receipt struct {
 // ErrNotYours refuses a name another author holds.
 var ErrNotYours = errors.New("an object with this name exists and was not authored by you")
 
+// notYours refuses a name that is missing or another author's with the same text, so a
+// delete doesn't tell an agent whether someone else holds the name, as TestDirectMode,
+// TestGitOpsMode and TestGitOpsModeTools show. An apply can't hide it, because it creates a free name.
+func notYours(name string) error { return fmt.Errorf("nothing named %q is yours", name) }
+
 // mode is one way for a bundle to reach the cluster. directApply writes it, and gitOps opens
 // a pull request. A process serves one mode, so an agent's mode is the server it is bound to.
 type mode interface {
@@ -95,7 +103,8 @@ type mode interface {
 	// Submit lands b for the agent. It leaves no changed trigger running unreviewed, as
 	// TestDirectMode shows.
 	Submit(ctx context.Context, agent string, b Bundle) (Receipt, error)
-	// Delete removes the watch, only if the agent authored it.
+	// Delete removes the watch if the agent authored it when Delete read it. A person who
+	// relabels the watch for another agent after that read doesn't stop the delete.
 	Delete(ctx context.Context, agent, name string) (Receipt, error)
 	// List reports the agent's watches and tools.
 	List(ctx context.Context, agent string) (Mine, error)
@@ -108,12 +117,14 @@ type mode interface {
 	DeleteTool(ctx context.Context, agent, name string) (Receipt, error)
 }
 
-// Approvals is the part of the Temporal client the direct submitter uses.
+// Approvals is the part of the Temporal client the direct submitter and the run tools use.
 type Approvals interface {
-	RunReader
+	engine.RunClient
 	ApprovalReader
 	ExecuteWorkflow(ctx context.Context, options temporalclient.StartWorkflowOptions, workflow any, args ...any) (temporalclient.WorkflowRun, error)
 	TerminateWorkflow(ctx context.Context, workflowID, runID, reason string, details ...any) error
+	UpdateWorkflow(ctx context.Context, options temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error)
+	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 }
 
 // AutoApprove lands a workflow change live with no approval. The admission policy's lists of
@@ -135,6 +146,11 @@ type directApply struct {
 	policy    ir.Policy
 	auto      *AutoApprove
 	logger    *slog.Logger
+	// agents holds a *sync.Mutex per agent, so one agent's applies with auto-approve count
+	// its live triggers one at a time, as TestConcurrentAutoAppliesStayWithinMaxTriggers shows.
+	// shortcut: in-process only, which holds while the chart runs one authoring replica (an
+	// old pod still draining in a rollout can overlap); with more, keep the count on an object.
+	agents sync.Map
 }
 
 // Submit refuses a watch that is being deleted, as
@@ -143,6 +159,11 @@ type directApply struct {
 // a marked Workflow, so an identical apply to a watch from a release up to 0.14 marks it,
 // as TestAnIdenticalApplyToALegacyWatchMarksIt shows.
 func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
+	if d.auto != nil {
+		mu, _ := d.agents.LoadOrStore(agent, &sync.Mutex{})
+		mu.(*sync.Mutex).Lock()
+		defer mu.(*sync.Mutex).Unlock()
+	}
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
 	haveTrig, err := owned(ctx, d.kube, agent, &b.Trigger, &trig)
@@ -184,15 +205,19 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
 	}
+	// The open approval closes before the trigger write. A decision on it that settled after
+	// the write would otherwise apply to what this call wrote, as
+	// TestADecisionSettledDuringAnApplyLeavesTheNewApprovalPending and
+	// TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive show.
+	err = d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "replaced by a new apply")
+	if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
+		return Receipt{}, err
+	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
 		return Receipt{}, err
 	}
 	if d.auto != nil {
-		err := d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "the watch landed live without approval")
-		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
-			return Receipt{}, err
-		}
-		const why = "auto-approve is on, and the admission policy allows every agent, event source and assignee it names"
+		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
 		d.logger.InfoContext(ctx, "trigger set live without approval", "audit", true, "namespace", b.Trigger.Namespace, "workflow", b.Name, "agent", agent,
 			"trigger_generation", b.Trigger.Generation, "workflow_generation", b.Workflow.Generation, "digest", b.Digest, "reason", why)
 		return Receipt{Name: b.Name, Digest: b.Digest, State: StateLive, Detail: "live without approval: " + why}, nil
@@ -260,21 +285,59 @@ func (d *directApply) checkLimits(ctx context.Context, b *Bundle) error {
 				i, s.Schedule.Cron, gap, d.auto.MinInterval))
 		}
 	}
-	agent := b.Trigger.Labels[AuthoredBy]
-	var triggers v1alpha1.WorkflowTriggerList
-	if err := d.kube.List(ctx, &triggers, client.InNamespace(d.namespace), client.MatchingLabels{AuthoredBy: agent}); err != nil {
+	live, waiting, err := d.taken(ctx, b)
+	if err != nil {
 		return err
 	}
-	live := 0
-	for _, t := range triggers.Items {
-		if t.Name != b.Name && !t.Spec.Suspend {
-			live++
+	if live+waiting >= d.auto.MaxTriggers {
+		have := fmt.Sprintf("%d live workflows", live)
+		if waiting > 0 {
+			have += fmt.Sprintf(" and %d that wait for approval", waiting)
 		}
-	}
-	if live >= d.auto.MaxTriggers {
-		errs = append(errs, fmt.Errorf("you have %d live workflows, the most an agent may have; delete one with deleteWorkflow, or change an existing one, instead of adding %q", live, b.Name))
+		errs = append(errs, fmt.Errorf("you have %s, the most an agent may have; delete one with deleteWorkflow, or change an existing one, instead of adding %q", have, b.Name))
 	}
 	return errors.Join(errs...)
+}
+
+// taken counts the agent's other triggers that are live, and those that wait for an approval,
+// which a person can still set live. It lists the triggers again after it reads the
+// approvals, so a trigger whose approval Settle carries out meanwhile counts as live, as
+// TestAnApprovalLeftOpenHoldsATriggerSlot shows.
+func (d *directApply) taken(ctx context.Context, b *Bundle) (live, waiting int, err error) {
+	list := func() ([]v1alpha1.WorkflowTrigger, error) {
+		var triggers v1alpha1.WorkflowTriggerList
+		err := d.kube.List(ctx, &triggers, client.InNamespace(d.namespace), client.MatchingLabels{AuthoredBy: b.Trigger.Labels[AuthoredBy]})
+		return triggers.Items, err
+	}
+	before, err := list()
+	if err != nil {
+		return 0, 0, err
+	}
+	open := map[string]bool{}
+	for _, t := range before {
+		if t.Name == b.Name || !t.Spec.Suspend {
+			continue
+		}
+		run, err := openApproval(ctx, d.temporal, d.namespace, t.Name)
+		if err != nil {
+			return 0, 0, err
+		}
+		open[t.Name] = run != nil
+	}
+	after, err := list()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, t := range after {
+		switch {
+		case t.Name == b.Name:
+		case !t.Spec.Suspend:
+			live++
+		case open[t.Name]:
+			waiting++
+		}
+	}
+	return live, waiting, nil
 }
 
 // Delete closes the approval open for the agent's trigger and workflow named name, then
@@ -290,16 +353,21 @@ func (d *directApply) Delete(ctx context.Context, agent, name string) (Receipt, 
 	key := &metav1.PartialObjectMetadata{Namespace: d.namespace, Name: name}
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
-	haveTrig, err := owned(ctx, d.kube, agent, key, &trig)
-	if err != nil {
-		return Receipt{}, err
+	haveTrig, trigErr := owned(ctx, d.kube, agent, key, &trig)
+	haveWf, wfErr := owned(ctx, d.kube, agent, key, &wf)
+	for _, err := range []error{trigErr, wfErr} {
+		if err != nil && !errors.Is(err, ErrNotYours) {
+			return Receipt{}, err
+		}
 	}
-	haveWf, err := owned(ctx, d.kube, agent, key, &wf)
-	if err != nil {
-		return Receipt{}, err
+	// An agent that holds one of the two already knows the name exists, so it hears that the
+	// other isn't its own, as TestDeletingAWatchWhoseTriggerAPersonHoldsSaysSo shows.
+	mineTrig, mineWf := haveTrig && trigErr == nil, haveWf && wfErr == nil
+	if !mineTrig && !mineWf {
+		return Receipt{}, notYours(name)
 	}
-	if !haveTrig && !haveWf {
-		return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+	if err := cmp.Or(trigErr, wfErr); err != nil {
+		return Receipt{}, err
 	}
 	open, err := openApproval(ctx, d.temporal, d.namespace, name)
 	if err != nil {
@@ -512,7 +580,9 @@ func failureOf(e *historypb.HistoryEvent) string {
 // SubmitTool refuses a takeover, dry-runs the tool so schema and policy errors come back
 // before a person sees it, returns live for an unchanged live tool, and otherwise opens an
 // approval that creates the tool once a person approves it. Nothing reaches the cluster
-// before then. Submitting again replaces the agent's open approval for the name.
+// before then. Submitting again replaces the agent's open approval for the name. It
+// withdraws that approval before it compares the specs, and starts over if the approval
+// changed the tool meanwhile, as TestAskingForTheLiveSpecDuringAnApprovedWriteKeepsIt shows.
 func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Receipt, error) {
 	obj, err := t.object()
 	if err != nil {
@@ -532,43 +602,68 @@ func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Rec
 		return Receipt{}, lost(ctx, d.kube, agent, err, obj)
 	}
 	id := toolApprovalID(d.namespace, agent, t.Name)
+	run, err := d.withdrawTool(ctx, id)
+	if err != nil {
+		return Receipt{}, err
+	}
+	again := &unstructured.Unstructured{}
+	again.SetGroupVersionKind(toolGVK)
+	if _, err := owned(ctx, d.kube, agent, obj, again); err != nil {
+		return Receipt{}, err
+	}
+	if again.GetResourceVersion() != have.GetResourceVersion() {
+		return d.SubmitTool(ctx, agent, t)
+	}
 	if exists && equality.Semantic.DeepEqual(have.Object["spec"], obj.Object["spec"]) {
 		// Asking for the live spec withdraws a change still waiting, as TestDirectMode shows.
-		err := d.temporal.TerminateWorkflow(ctx, id, "", "the live spec was asked for again")
-		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
+		if err := d.closeTool(ctx, id, run, "the live spec was asked for again"); err != nil {
 			return Receipt{}, err
 		}
 		return Receipt{Name: t.Name, State: StateLive, Detail: "unchanged"}, nil
 	}
+	if err := d.closeTool(ctx, id, run, "a new request replaced it"); err != nil {
+		return Receipt{}, err
+	}
 	_, err = d.temporal.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{
 		ID:                       id,
 		TaskQueue:                engine.TaskQueue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_TERMINATE_EXISTING,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
 	}, ToolApprovalWorkflowName, ToolRequest{Tool: t, Policy: d.policy})
+	if _, opened := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); opened {
+		// Another call opened an approval after the withdrawal.
+		return d.SubmitTool(ctx, agent, t)
+	}
 	if err != nil {
 		return Receipt{}, fmt.Errorf("the approval could not be opened: %w", err)
 	}
 	return Receipt{Name: t.Name, State: StatePending, Detail: "created once " + approversOf(d.policy) + " approve it in the inbox"}, nil
 }
 
-// DeleteTool closes the agent's open approval for the tool and deletes the tool if the
-// agent authored it.
+// DeleteTool withdraws and closes the agent's open approval for the tool, then deletes the
+// tool if the agent authored it, including one the approval created before the withdrawal,
+// as TestDeleteToolDuringAnApprovedWriteLeavesNoTool shows.
 func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Receipt, error) {
+	id := toolApprovalID(d.namespace, agent, name)
+	run, err := d.withdrawTool(ctx, id)
+	if err != nil {
+		return Receipt{}, err
+	}
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(toolGVK)
 	obj.SetNamespace(d.namespace)
 	obj.SetName(name)
 	exists, err := owned(ctx, d.kube, agent, obj, obj)
+	if errors.Is(err, ErrNotYours) {
+		return Receipt{}, notYours(name)
+	}
 	if err != nil && !meta.IsNoMatchError(err) {
 		return Receipt{}, err
 	}
-	err = d.temporal.TerminateWorkflow(ctx, toolApprovalID(d.namespace, agent, name), "", "tool deleted")
-	_, noApproval := errors.AsType[*serviceerror.NotFound](err)
-	if err != nil && !noApproval {
+	if err := d.closeTool(ctx, id, run, "tool deleted"); err != nil {
 		return Receipt{}, err
 	}
-	if !exists && noApproval {
-		return Receipt{}, fmt.Errorf("nothing named %q is yours", name)
+	if !exists && run == "" {
+		return Receipt{}, notYours(name)
 	}
 	if exists {
 		uid := obj.GetUID()
@@ -577,6 +672,85 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 		}
 	}
 	return Receipt{Name: name, State: StateDeleted}, nil
+}
+
+// withdrawTool sends withdrawToolUpdate to the tool approval id and returns the run it
+// reached, or "" when none is open. It fails after a minute, when no worker runs the
+// approval or its CreateTool runs or retries that long, as
+// TestADeleteToolNoWorkerAnswersSaysTryAgain and
+// TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
+// rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows.
+func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	creating := false
+	for {
+		h, err := d.temporal.UpdateWorkflow(ctx, temporalclient.UpdateWorkflowOptions{
+			WorkflowID: id, UpdateName: withdrawToolUpdate, WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
+		if err == nil {
+			err = h.Get(ctx, nil)
+		}
+		rejected, _ := errors.AsType[*temporal.ApplicationError](err)
+		_, none := errors.AsType[*serviceerror.NotFound](err)
+		switch {
+		case err == nil:
+			return h.RunID(), nil
+		case none:
+			return "", nil
+		case rejected != nil && rejected.Type() == toolBeingCreated:
+			creating = true
+		// The SDK rejects an update the workflow has no handler for with a plain error that
+		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
+		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
+			// A terminate doesn't stop a CreateTool the old worker started, so wait for it to
+			// end, and wait too when the describe fails, as
+			// TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool and
+			// TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool show.
+			run, err := d.temporal.DescribeWorkflow(ctx, id, h.RunID())
+			if err == nil && !writingTool(run) {
+				return h.RunID(), nil
+			}
+			creating = true
+		case ctx.Err() == nil:
+			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
+		case !creating:
+			return "", errors.New("no worker answered within a minute; try again")
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("the approved tool is still being created; try again")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// writingTool reports whether an attempt of the approval's CreateTool may be running on a
+// worker. That includes one an operator paused, as
+// TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool shows.
+func writingTool(run *temporalclient.WorkflowExecutionDescription) bool {
+	for _, a := range run.RawResponse.GetPendingActivities() {
+		if a.GetActivityType().GetName() != "CreateTool" {
+			continue
+		}
+		switch a.GetState() {
+		case enumspb.PENDING_ACTIVITY_STATE_STARTED, enumspb.PENDING_ACTIVITY_STATE_PAUSE_REQUESTED, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
+			return true
+		}
+	}
+	return false
+}
+
+// closeTool terminates run, a tool approval withdrawTool withdrew. An approval another call
+// opened after the withdrawal stays open.
+func (d *directApply) closeTool(ctx context.Context, id, run, reason string) error {
+	if run == "" {
+		return nil
+	}
+	err := d.temporal.TerminateWorkflow(ctx, id, run, reason)
+	if _, closed := errors.AsType[*serviceerror.NotFound](err); closed {
+		return nil
+	}
+	return err
 }
 
 // attempts is the attempt of the approval's pending workflow task, which climbs while the

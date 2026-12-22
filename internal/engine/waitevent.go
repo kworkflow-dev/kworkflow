@@ -26,25 +26,47 @@ type waits struct {
 	feeds   map[MailboxKey]*feed
 	subs    map[string]*cursor
 	waiting int
+	// consumed holds, for each wait's site in a graph run, the IDs of the events its visits
+	// ended on. A wait never takes an event an earlier visit of it took, whether the event
+	// is forwarded again or already in a feed it joins (TestARevisitedWaitTakesANewEvent,
+	// TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent). Other waits can take it
+	// (TestTwoWaitsInAParallelStageTakeTheSameEvent, TestWaitsInTwoStagesTakeTheSameEvent).
+	// It is nil in a linear run.
+	consumed map[string]map[string]bool
 }
 
 // feed is the run's subscription to one mailbox and the events forwarded to it, in arrival
 // order and each ID once. The mailbox knows it as name, the path of the first wait that
-// subscribed, and keeps it until until. readers counts the waits on it.
+// subscribed, and keeps it until until. readers counts the waits on it. subscribed is the
+// last Subscribe sent for it, and needs holds the Until each wait on it needs, by path.
 type feed struct {
-	key     MailboxKey
-	name    string
-	until   time.Time
-	readers int
-	seen    map[string]bool
-	events  []map[string]any
+	key        MailboxKey
+	name       string
+	until      time.Time
+	readers    int
+	seen       map[string]bool
+	events     []map[string]any
+	subscribed workflow.Future
+	needs      map[string]time.Time
+}
+
+// need is the latest Until a wait on the feed needs.
+func (f *feed) need() time.Time {
+	var until time.Time
+	for _, u := range f.needs {
+		if u.After(until) {
+			until = u
+		}
+	}
+	return until
 }
 
 // cursor is one wait's place in its mailbox's feed. Events before next have been tested
-// against the step's filter.
+// against the step's filter. joined is set when the wait joined another wait's Subscribe.
 type cursor struct {
-	feed *feed
-	next int
+	feed   *feed
+	next   int
+	joined bool
 }
 
 func newWaits(ctx workflow.Context) waits {
@@ -85,25 +107,29 @@ type matchInput struct {
 	Filter string
 	Vars   map[string]any
 	Events []map[string]any
+	// Taken holds the IDs of the events earlier visits of the wait took.
+	Taken map[string]bool `json:",omitempty"`
 }
 
 func evalMatch(ctx context.Context, in matchInput) (matched, error) {
-	out := matchEvent(ctx, in.Filter, in.Vars, in.Events)
+	out := matchEvent(ctx, in.Filter, in.Vars, in.Events, in.Taken)
 	return out, out.attemptError()
 }
 
-// matchEvent finds the first pending event the filter accepts. The events the budget did
-// not reach are Untested, and the next evaluation starts from the first of them.
-func matchEvent(ctx context.Context, filter string, vars map[string]any, events []map[string]any) matched {
+// matchEvent finds the first pending event that isn't taken and that the filter accepts.
+// The events the budget did not reach are Untested, and the next evaluation starts from the
+// first of them.
+func matchEvent(ctx context.Context, filter string, vars map[string]any, events []map[string]any, taken map[string]bool) matched {
 	out := matched{Index: -1}
-	if filter == "" {
-		if len(events) > 0 {
-			out.Index = 0
-		}
-		return out
-	}
 	b := expr.NewBudget(ctx)
 	for i, ev := range events {
+		if id, _ := ev["id"].(string); taken[id] {
+			continue
+		}
+		if filter == "" {
+			out.Index = i
+			return out
+		}
 		v := maps.Clone(vars)
 		v["event"] = ev
 		ok, err := b.Bool(filter, v)
@@ -136,23 +162,34 @@ type waitValue struct {
 	Vars map[string]any
 }
 
-func evalWaitValues(ctx context.Context, values []waitValue) ([]renderedStep, error) {
-	out := make([]renderedStep, len(values))
+type waitValues struct {
+	Values []waitValue
+	Limit  int
+}
+
+func evalWaitValues(ctx context.Context, in waitValues) ([]renderedStep, error) {
+	out := make([]renderedStep, len(in.Values))
 	b := expr.NewBudget(ctx)
-	for i, v := range values {
+	for i, v := range in.Values {
 		out[i] = renderWaitValue(b, v.Wait, v.Vars)
 		if err := out[i].attemptError(); err != nil {
 			return out, err
+		}
+	}
+	if f, ok := tooLarge(ErrInputTooLarge, "the correlation values", out, in.Limit); ok {
+		for i := range out {
+			out[i] = renderedStep{failure: f}
 		}
 	}
 	return out, nil
 }
 
 // earlyValues renders the values of waits that subscribe before their steps start. A batch
-// whose evaluation gave up is logged and left out, and each of its waits subscribes when
-// its step starts, which renders the value again and reports the error or skips the step.
+// whose evaluation gave up, or whose values are too large, is left out, and each of its
+// waits subscribes when its step starts, which renders the value again and reports the
+// error or skips the step.
 func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]renderedStep, error) {
-	rendered, err := evaluate(ctx, r, evalWaitValues, values)
+	rendered, err := evaluate(ctx, r, evalWaitValues, waitValues{Values: values, Limit: r.limit})
 	if err != nil {
 		if temporal.IsCanceledError(err) {
 			return nil, err
@@ -236,7 +273,7 @@ func (r *runner) subscribeWait(ctx workflow.Context, step ir.Step, value string,
 
 // subscribeItems subscribes every item's early waits before the first item starts, so an
 // event for an item queued behind concurrency still reaches it. The subscriptions run at
-// once, and the forEach's timeout bounds them.
+// once.
 func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*scope) error {
 	if len(scopes) == 0 {
 		return nil
@@ -272,7 +309,14 @@ func (r *runner) subscribeItems(ctx workflow.Context, step ir.Step, scopes []*sc
 
 // subscribe makes the wait at path a reader of value's mailbox for bound from now. The
 // first wait on a mailbox subscribes, and a later one subscribes again only to keep the
-// subscription longer. It returns that Subscribe, or nil when there is none.
+// subscription longer. It returns the Subscribe the wait must see succeed, or nil when
+// there is none. A wait that joins a Subscribe still in flight waits for it. When that
+// Subscribe fails, the first joined wait to see it sends one Subscribe for every wait on the
+// feed, and the others wait for that one, so it doesn't wait with no subscription
+// (TestAJoinedWaitSubscribesWhenTheSubscribeItJoinedFails,
+// TestJoinedWaitsResubscribeOnceForTheLongestOfThem). A cancelled joined wait stops
+// waiting at once and leaves f.until to the Subscribe it joined
+// (TestAJoinedWaitEndsWithItsFanOutsTimeout, TestACancelledJoinedWaitLeavesTheSubscribeItJoined).
 func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value string, bound time.Duration) workflow.Future {
 	key := MailboxKey{Namespace: r.in.Definition.Namespace, Source: step.WaitEvent.Source, Key: step.WaitEvent.Key, Value: value}
 	f := r.feeds[key]
@@ -280,7 +324,7 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 		// The event that started the run can carry the key the run waits on. It doesn't end
 		// the wait (TestWaitEventDoesNotMatchTheEventThatStartedTheRun).
 		self, _ := r.in.Event["id"].(string)
-		f = &feed{key: key, name: path, seen: map[string]bool{self: true}}
+		f = &feed{key: key, name: path, seen: map[string]bool{self: true}, needs: map[string]time.Time{}}
 		r.feeds[key] = f
 	}
 	f.readers++
@@ -288,13 +332,66 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 	// Subscribe can retry for as long as its ScheduleToCloseTimeout before the mailbox has
 	// the subscription, so Until allows for that too.
 	until := workflow.Now(ctx).Add(bound + startRunOptions.ScheduleToCloseTimeout)
-	if !until.After(f.until) {
+	f.needs[path] = until
+	if until.After(f.until) {
+		return r.sendSubscribe(ctx, f, until)
+	}
+	joined := f.subscribed
+	if joined == nil || joined.IsReady() || workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 		return nil
+	}
+	r.subs[path].joined = true
+	done, settle := workflow.NewFuture(ctx)
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		sub := joined
+		err := awaitSubscribe(ctx, sub)
+		if err != nil && ctx.Err() == nil {
+			f.failed(sub)
+			if need := f.need(); need.After(f.until) {
+				// Disconnected, so it goes on for the other waits when this one is cancelled.
+				dctx, _ := workflow.NewDisconnectedContext(ctx)
+				r.sendSubscribe(dctx, f, need)
+			}
+			sub = f.subscribed
+			if err = awaitSubscribe(ctx, sub); err != nil && ctx.Err() == nil {
+				f.failed(sub)
+			}
+		}
+		settle.Set(nil, err)
+	})
+	return done
+}
+
+// awaitSubscribe waits for sub, or for ctx to be cancelled, which Future.Get ignores.
+func awaitSubscribe(ctx workflow.Context, sub workflow.Future) error {
+	var err error
+	workflow.NewSelector(ctx).
+		AddFuture(sub, func(sub workflow.Future) { err = sub.Get(ctx, nil) }).
+		AddReceive(ctx.Done(), func(workflow.ReceiveChannel, bool) { err = ctx.Err() }).
+		Select(ctx)
+	return err
+}
+
+// failed zeroes until when sub, the feed's latest Subscribe, failed, so the next wait on the
+// key subscribes.
+func (f *feed) failed(sub workflow.Future) {
+	if f.subscribed == sub {
+		f.until = time.Time{}
+	}
+}
+
+// sendSubscribe subscribes the feed until until. The mailbox replaces the run's subscriber
+// with each Subscribe, so a Subscribe after a failed one asks for the latest Until a wait on
+// the feed needs, not only the sender's.
+func (r *runner) sendSubscribe(ctx workflow.Context, f *feed, until time.Time) workflow.Future {
+	if need := f.need(); need.After(until) && workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		until = need
 	}
 	f.until = until
 	var a *Activities
 	sub := Subscriber{Run: r.id, Step: f.name, Until: until}
-	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, startRunOptions), a.Subscribe, SubscribeInput{MailboxKey: key, Subscriber: sub})
+	f.subscribed = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, startRunOptions), a.Subscribe, SubscribeInput{MailboxKey: f.key, Subscriber: sub})
+	return f.subscribed
 }
 
 // waitBound is the longest the run can take from now to the end of the named step: each
@@ -325,6 +422,7 @@ func (r *runner) unsubscribe(ctx workflow.Context, path string) {
 	}
 	delete(r.subs, path)
 	f := c.feed
+	delete(f.needs, path)
 	if f.readers--; f.readers > 0 {
 		return
 	}
@@ -355,14 +453,24 @@ func (r *runner) unsubscribeAll(ctx workflow.Context) {
 func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	path := sc.path(step.Name)
 	if _, ok := r.subs[path]; !ok {
-		bound := r.waitBound(step.Name)
-		if !sc.deadline.IsZero() {
+		var bound time.Duration
+		switch {
+		case !sc.deadline.IsZero():
 			bound = sc.deadline.Sub(workflow.Now(ctx))
+		case sc.visit > 0:
+			bound = step.Timeout
+		default:
+			bound = r.waitBound(step.Name)
 		}
 		if sub := r.subscribe(ctx, step, path, rendered.Value, bound); sub != nil {
 			if err := sub.Get(ctx, nil); err != nil {
-				// The mailbox has no subscription, so the next wait on the key subscribes.
-				r.subs[path].feed.until = time.Time{}
+				// The mailbox has no subscription, so the next wait on the key subscribes. A
+				// joined wait leaves that to the Subscribe it joined.
+				c := r.subs[path]
+				delete(c.feed.needs, path)
+				if !c.joined {
+					c.feed.until = time.Time{}
+				}
 				return StepResult{}, err
 			}
 		}
@@ -399,6 +507,14 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 			return StepResult{}, err
 		}
 		if ev != nil {
+			if r.consumed != nil {
+				site := sc.site(step.Name)
+				if r.consumed[site] == nil {
+					r.consumed[site] = map[string]bool{}
+				}
+				id, _ := ev["id"].(string)
+				r.consumed[site][id] = true
+			}
 			return StepResult{Status: StatusSucceeded, Output: map[string]any{"event": ev}}, nil
 		}
 		// Whichever wait wakes first moves every forward into its mailbox's feed, and the
@@ -432,7 +548,7 @@ func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor)
 	if len(pending) == 0 {
 		return nil, nil
 	}
-	m, err := evaluate(ctx, r, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending})
+	m, err := evaluate(ctx, r, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: r.consumed[sc.site(step.Name)]})
 	if err != nil {
 		return nil, expressionFailed("step "+step.Name, err)
 	}

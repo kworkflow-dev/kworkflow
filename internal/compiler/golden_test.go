@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,38 +15,57 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
 
-// exampleDigest pins the compiled shape of examples/pr-review/workflow.yaml. A change
-// here means every run would see a new revision, so it must be deliberate.
-const exampleDigest = "sha256:8985faa25e4623fb0216a20ee8d2d5d766849bdc3e89bbd905479685016a73f0"
+// exampleDigests pins the compiled shape of each example Workflow. A change here means
+// every run would see a new revision, so it must be deliberate.
+var exampleDigests = map[string]string{
+	"agent-authoring/jira-dashboard-watch.yaml": "sha256:ae588134ad0571091b9c5f8efea46ef02be5b6a66c99b0917dd972603ef02fdc",
+	"agentevals-regression/workflow.yaml":       "sha256:03d79daa810e8b2aae349cf2035cee67b6a6621ab0f8450d756ddc75ba0e4e85",
+	"alert-remediation/workflow.yaml":           "sha256:7a00ef79f069bc430d79cd876bfebd0995991210b60003daafa50a998a572f88",
+	"cluster-digest/workflow.yaml":              "sha256:549df93cca46a68e2607de47158768c8c1ab336b8666900fcc3ac774793b93d6",
+	"cost-review/workflow.yaml":                 "sha256:ea912d5d1b24092f7bb5f125f1696c2973f90e6e406d0352346b62073737b970",
+	"ops-triage/workflow.yaml":                  "sha256:3b34c74b4bc71f251b84a9dfd372b933b4d2738c30282a6c93e9c8045f43a5e0",
+	"order-approval/workflow.yaml":              "sha256:ba329ed1001983417ede0ead21c4afd4bfc1cf478b8ff3d13e195eb34beb2746",
+	"pr-review/ci.yaml":                         "sha256:5f570b5b00d855337ae4b0eaf04161c55a50f315ddb89f379882aaaedcb62010",
+	"pr-review/workflow.yaml":                   "sha256:8985faa25e4623fb0216a20ee8d2d5d766849bdc3e89bbd905479685016a73f0",
+	"review-loop/workflow.yaml":                 "sha256:ce69a4417bd391ec1d907a5251799e4b228732c9396910cc6fc9418fc9857552",
+	"release-review/workflow.yaml":              "sha256:eb0f66e65e485741d81f7c65792ebcf0fb9f156baeb74bea6de1463aacba3c3c",
+	"web-research/workflow.yaml":                "sha256:131e5e4b7395638515aab5046438957388b2c9c2c916885a596341e3be6fa8fb",
+}
 
-func TestExampleCompilesToAKnownDigest(t *testing.T) {
-	const file = "../../examples/pr-review/workflow.yaml"
-	found := false
-	for _, doc := range documents(t, file) {
-		if doc.kind != "Workflow" {
-			continue
-		}
-		found = true
-		def, err := Compile(decode[v1alpha1.Workflow](t, file, doc.raw), 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if def.Digest != exampleDigest {
-			t.Errorf("digest = %s, want %s", def.Digest, exampleDigest)
+func TestExamplesCompileToKnownDigests(t *testing.T) {
+	files, err := filepath.Glob("../../examples/*/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, file := range files {
+		for _, doc := range documents(t, file) {
+			if doc.kind != "Workflow" {
+				continue
+			}
+			found++
+			def, err := Compile(decode[v1alpha1.Workflow](t, file, doc.raw), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := exampleDigests[strings.TrimPrefix(file, "../../examples/")]; def.Digest != want {
+				t.Errorf("%s: digest = %s, want %s", file, def.Digest, want)
+			}
 		}
 	}
-	if !found {
-		t.Fatal("no Workflow in the example")
+	if found != len(exampleDigests) {
+		t.Errorf("found %d example Workflows, want %d", found, len(exampleDigests))
 	}
 }
 
-// TestExamplesCompile compiles every Workflow and WorkflowTrigger under examples/, so a
-// compiler or API change can't leave an example behind.
+// TestExamplesCompile compiles every Workflow and WorkflowTrigger under examples/, and the
+// chart's quickstart demo, so a compiler or API change can't leave one behind.
 func TestExamplesCompile(t *testing.T) {
 	files, err := filepath.Glob("../../examples/*/*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	files = append(files, "../../charts/kworkflow/files/quickstart-workflow.yaml")
 	compiled := 0
 	for _, file := range files {
 		for _, doc := range documents(t, file) {

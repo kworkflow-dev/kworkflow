@@ -45,22 +45,47 @@ func canRespond(in TaskInput, r Response) error {
 // case. A task with no system was opened before systems were recorded, and it refuses a
 // user whose username or any account matches the initiator in any case.
 func InitiatorRefusal(initiator, system, user string, accounts map[string]string) string {
-	const refused = "the run's initiator may not respond"
-	if system == "" {
-		names := append(slices.Collect(maps.Values(accounts)), user)
-		if initiator != "" && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) }) {
-			return refused
-		}
-		return ""
-	}
-	account := accounts[system]
 	switch {
-	case account == "":
+	case isInitiator(initiator, system, user, accounts):
+		return "the run's initiator may not respond"
+	case system != "" && account(system, user, accounts) == "":
 		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't cause this run", system, user)
-	case account == initiator, system == SystemGitHub && strings.EqualFold(account, initiator):
-		return refused
 	}
 	return ""
+}
+
+// isInitiator says whether user, with accounts in other systems, is the run's initiator:
+// by their account in system, or with no system, by their username or any account, in any
+// case. GitHub logins ignore case.
+func isInitiator(initiator, system, user string, accounts map[string]string) bool {
+	if initiator == "" {
+		return false
+	}
+	if system == "" {
+		names := append(slices.Collect(maps.Values(accounts)), user)
+		return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, initiator) })
+	}
+	return verifiedInitiator(initiator, system, user, accounts)
+}
+
+// verifiedInitiator says whether user's account in system is the run's initiator, a name
+// that system verified. With no system, the initiator's name came from the event, so
+// nothing matches it. GitHub logins ignore case.
+func verifiedInitiator(initiator, system, user string, accounts map[string]string) bool {
+	name := account(system, user, accounts)
+	return system != "" && name != "" && (name == initiator || system == SystemGitHub && strings.EqualFold(name, initiator))
+}
+
+// account is user's name in system: their inbox user name in SystemInbox, none in
+// SystemAgent, and otherwise their account there, or "" when the inbox knows none.
+func account(system, user string, accounts map[string]string) string {
+	switch system {
+	case SystemInbox:
+		return user
+	case SystemAgent:
+		return ""
+	}
+	return accounts[system]
 }
 
 // initiatorUnmapped says the inbox can't tell whether a responder is the run's initiator.
@@ -212,6 +237,7 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 			if decision == nil {
 				decision = &Decision{
 					Responder: r.Responder,
+					Via:       r.Via,
 					Approved:  r.Approved,
 					Answers:   r.Answers,
 					Reason:    r.Reason,

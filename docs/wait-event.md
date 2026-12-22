@@ -151,7 +151,7 @@ a `continue` timeout the output is `{}`, and `steps.ci.status == 'timed_out'` te
 cases apart.
 
 `ir.Step` gains `WaitEvent *ir.WaitEventStep` with `json:",omitempty"`. Without the tag every
-existing definition's digest changes, which `TestExampleCompilesToAKnownDigest` catches. The
+existing definition's digest changes, which `TestExamplesCompileToKnownDigests` catches. The
 compiler marks the step `Early` when `correlation.value` reads no `steps`, from the AST walk
 that `checkScope` already does. The compiler does not read the `EventSource`, so `Compile`
 stays a pure function. The workflow reconciler reports `Compiled=False` when the source or
@@ -198,7 +198,8 @@ started the run and repeats of events it already holds. A wait that starts while
 holds a feed for its mailbox key value joins that feed and reads it from its first event.
 Early waits do, and so do waits in parallel branches, forEach items whose values render the
 same, and a wait that runs while an early wait on the key is still subscribed. A forEach's
-early waits subscribe when the forEach starts. The run drops a feed when its last wait ends.
+early waits subscribe when the forEach starts, and the forEach's timeout ends their
+`Subscribe` calls too. The run drops a feed when its last wait ends.
 A wait that starts after that gets a new feed, and `subscribe` forwards the whole buffer to
 it again. So two waits whose filters accept the same event can both match it.
 `TestTwoWaitsOnOneKeyCanMatchTheSameEvent` covers the run's side of both cases. The "event
@@ -216,7 +217,8 @@ passes, such as a test on `item` or `index` for forEach items, or wait on differ
 key values.
 
 A forward is `SignalExternalWorkflow` with the signal name `kw-wait-event` and the payload
-`{step, event}`. A forward to a closed run fails, and the mailbox drops that subscriber. It
+`{step, event}`. A forward fails to a closed run, or to a run that has taken Temporal's
+limit of signals per execution, 10000 by default. The mailbox then drops that subscriber. It
 also drops a subscriber past its `Until`, which is the subscription time plus the timeouts of
 the steps up to and including the wait, each agent step's timeout counted once per attempt,
 plus the `Subscribe` activity's 24-hour schedule-to-close timeout. `waitBound` in
@@ -241,7 +243,15 @@ mailbox drops a repeated signal as a duplicate.
 
 On the run side, `Subscribe` is an activity, because workflow code cannot Signal-With-Start.
 A repeated `Subscribe` replaces the same subscriber and re-sends the buffer, which the run
-dedupes. `unsubscribe` is a plain `SignalExternalWorkflow` that the run sends when the step
+dedupes. A wait starts waiting once its `Subscribe` succeeds. A wait that shares a mailbox
+with a wait whose `Subscribe` is still running waits for that one. When that `Subscribe`
+fails after its 24 hours of retries, the wait that sent it fails. The first wait that joined
+it sends one new `Subscribe` for every wait still on the mailbox, with the latest `Until` any
+of them needs, and the other joined waits wait for that one. The mailbox keeps only the last
+`Subscribe`'s `Until`, so one `Subscribe` per joined wait could shorten another's. A joined
+wait whose parallel or forEach times out or is cancelled ends at once. The `Subscribe` it
+joined goes on for the other waits, and so does one it sent for them after a failure.
+`unsubscribe` is a plain `SignalExternalWorkflow` that the run sends when the step
 ends and, in a disconnected context, when the run ends. Every operation on both sides is safe
 to repeat. The `Until` and failed-forward rules clean up after a run that was terminated
 without unsubscribing.

@@ -28,7 +28,9 @@ AgentStep runs one kagent agent task in its own session.
 
 
 _Appears in:_
+- [LeafBody](#leafbody)
 - [LeafStep](#leafstep)
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -37,6 +39,8 @@ _Appears in:_
 | `message` _string_ | Message is the prompt. May contain $\{\{ \}\} expressions. A blank message doesn't<br />compile, and a message that renders blank fails the step. |  | Required: \{\} <br /> |
 | `data` _object (keys:string, values:string)_ | Data is sent after the message as a fenced JSON block labelled as content rather<br />than instructions. Put untrusted content here. When the worker sends a kagent token,<br />an agent on a kagent Harness gets it in a second text part. Any other agent gets it<br />in the message's text part. |  | Optional: \{\} <br /> |
 | `policy` _string_ | Policy answers the agent's questions and tool approvals. Without one, a pause fails the step. |  | Optional: \{\} <br /> |
+| `continueFrom` _string_ | ContinueFrom names an agent stage that runs before this one, whose kagent session<br />this step continues. The agent gets the message as a new turn, with the earlier turns<br />in context. Only a stage's own agent step may set it, and only for a stage with the<br />same agentRef. The step continues the session of the named stage's latest successful<br />visit, and opens a new session when there is none or when it retries. The worker must<br />send as the identity that opened the session. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+| `onMissing` _[OnMissing](#onmissing)_ | OnMissing is what the step does when the session ContinueFrom names is gone, or<br />belongs to another identity. fresh, the default, opens a new session, and fail fails<br />the step with ConversationLost. Only a step with continueFrom may set it. |  | Enum: [fresh fail] <br />Optional: \{\} <br /> |
 
 
 #### ApprovalStep
@@ -48,7 +52,9 @@ ApprovalStep waits for a human decision with no agent involved.
 
 
 _Appears in:_
+- [LeafBody](#leafbody)
 - [LeafStep](#leafstep)
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -92,6 +98,22 @@ _Appears in:_
 | `queue` | ConcurrencyQueue starts the event's run when the running one ends. Only the newest<br />waiting event per key is kept.<br /> |
 | `skip` | ConcurrencySkip drops the event.<br /> |
 | `replace` | ConcurrencyReplace cancels the running run and starts the event's run once it has<br />closed.<br /> |
+
+
+#### Conversation
+
+
+
+Conversation configures the messages people send to a run.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
 
 
 #### Correlation
@@ -212,6 +234,7 @@ ForEachStep runs its steps once per element of a list, read in them as item and 
 
 
 _Appears in:_
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -265,6 +288,30 @@ _Appears in:_
 | `tls` _boolean_ | TLS connects to the brokers over TLS, verified against the system roots. |  | Optional: \{\} <br /> |
 | `maxDeliver` _integer_ | MaxDeliver is how many failed attempts a message gets before it is dead-lettered.<br />A malformed message is dead-lettered at once. When the server can't reach Temporal or<br />Kubernetes, it retries the message for an hour first. Defaults to 5. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `deadLetterTopic` _string_ | DeadLetterTopic receives malformed messages and messages out of attempts, with a<br />kw-error header. Without one, those messages are dropped. |  | Pattern: `^[A-Za-z0-9._-]+$` <br />Optional: \{\} <br /> |
+
+
+#### LeafBody
+
+
+
+LeafBody is a LeafStep without its name. A Stage embeds it, because a stage's name is
+its key in stages.
+
+
+
+_Appears in:_
+- [LeafStep](#leafstep)
+- [Stage](#stage)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
+| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
+| `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
+| `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
+| `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 
 
 #### LeafStep
@@ -375,6 +422,24 @@ _Appears in:_
 | `continue` |  |
 
 
+#### OnMissing
+
+_Underlying type:_ _string_
+
+OnMissing is what a continueFrom step does when its session is gone.
+
+_Validation:_
+- Enum: [fresh fail]
+
+_Appears in:_
+- [AgentStep](#agentstep)
+
+| Field | Description |
+| --- | --- |
+| `fresh` |  |
+| `fail` |  |
+
+
 #### OnReject
 
 _Underlying type:_ _string_
@@ -420,6 +485,7 @@ ParallelStep runs its branches at the same time.
 
 
 _Appears in:_
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -455,7 +521,9 @@ RetryPolicy retries a failed agent step in a new session.
 
 
 _Appears in:_
+- [LeafBody](#leafbody)
 - [LeafStep](#leafstep)
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -542,6 +610,26 @@ _Appears in:_
 | `keys` _string array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
 
 
+#### Senders
+
+
+
+Senders are the people who may send a run a message. A person may send when any field
+names them. The compiler refuses a Senders with no field set.
+
+
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `starter` _boolean_ | Starter lets the run's initiator send, when a system such as GitHub or Kubernetes<br />verified them. It matches the sender's account in that system exactly, ignoring case<br />only for GitHub. An initiator named only in the event's body never matches. |  | Optional: \{\} <br /> |
+| `policies` _string array_ | Policies names humanPolicies whose users and groups may send. |  | Optional: \{\} <br /> |
+| `users` _string array_ | Users who may send. |  | Optional: \{\} <br /> |
+| `groups` _string array_ | Groups whose members may send. |  | Optional: \{\} <br /> |
+
+
 #### SeparationOfDuties
 
 _Underlying type:_ _string_
@@ -558,6 +646,55 @@ _Appears in:_
 | --- | --- |
 | `none` |  |
 | `excludeInitiator` |  |
+
+
+#### Stage
+
+
+
+Stage is one step of a workflow that runs as a graph, and the transitions after it. Its
+name is its key in stages. Exactly one of agent, approval, waitEvent, parallel or forEach
+is set.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
+| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
+| `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
+| `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
+| `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
+| `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
+| `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
+| `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `maxVisits` _integer_ | MaxVisits is how many times the stage may run in one run. Defaults to 10. A<br />transition into a stage that has run maxVisits times fails the run. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+
+
+#### Starters
+
+
+
+Starters are the people and agents who may start a run. A person may start one through
+the inbox when policies, users or groups name them. An agent may start one through the
+authoring server's startRun tool only when agents names it. The compiler refuses a
+Starters with no field set.
+
+
+
+_Appears in:_
+- [WorkflowSpec](#workflowspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `policies` _string array_ | Policies names humanPolicies whose users and groups may start a run. |  | Optional: \{\} <br /> |
+| `users` _string array_ | Users who may start a run. |  | Optional: \{\} <br /> |
+| `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
+| `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
 
 
 #### Step
@@ -583,6 +720,23 @@ _Appears in:_
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
+
+
+#### Transition
+
+
+
+Transition is one way out of a stage.
+
+
+
+_Appears in:_
+- [Stage](#stage)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `when` _string_ | When is a CEL condition. The first transition whose condition is true is taken. The<br />last transition leaves it out, and only the last. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `to` _string_ | To names the next stage, or is end to end the run. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
 
 
 #### TriggerConcurrency
@@ -647,7 +801,9 @@ WaitEventStep pauses the run until a correlated event arrives.
 
 
 _Appears in:_
+- [LeafBody](#leafbody)
 - [LeafStep](#leafstep)
+- [Stage](#stage)
 - [Step](#step)
 
 | Field | Description | Default | Validation |
@@ -741,7 +897,8 @@ WorkflowList is a list of Workflows.
 
 
 
-WorkflowSpec defines a workflow.
+WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
+as a graph from start.
 
 
 
@@ -751,8 +908,12 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `humanPolicies` _object (keys:string, values:[HumanPolicy](#humanpolicy))_ | HumanPolicies names the policies that approval and agent steps refer to. |  | Optional: \{\} <br /> |
-| `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Required: \{\} <br /> |
+| `steps` _[Step](#step) array_ |  |  | MinItems: 1 <br />Optional: \{\} <br /> |
+| `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+| `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
+| `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
+| `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,<br />expressions may read event only in a waitEvent's filter. |  | Optional: \{\} <br /> |
 
 
 #### WorkflowStatus

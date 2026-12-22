@@ -1,13 +1,18 @@
 # How runs behave
 
-Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, reminders and the inbox list. The
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders, the inbox list,
+starting a run through the API, reading where a run is, and messages to a run. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
 ## Schedules
 
-The controller turns each schedule source into one Temporal Schedule that it owns. Every
+The controller turns each schedule source into one Temporal Schedule that it owns. A
 reconcile rewrites the Schedule from the spec, which undoes edits made in Temporal directly.
+Nothing watches Temporal, so such an edit lasts until the next reconcile. That comes with a
+change to the trigger, its Workflow or its EventSource, a retry, a one-shot's recheck, a
+controller restart, or the informer resync, about every 10 hours. While the trigger doesn't
+compile, a reconcile only pauses its Schedules and leaves their action as it was.
 Each tick starts a run named for its scheduled time, so one tick can't start two runs.
 
 A Schedule's ID is `sched/<namespace>/<trigger>/<key>`, and its runs' IDs start with
@@ -25,6 +30,14 @@ and fires twice at 09:00 UTC.
   and a live trigger on a Workflow that carries `kworkflow.dev/approval-gated` when the
   trigger's `kworkflow.dev/approved-workflow` annotation is missing, empty or names another
   version of it. The gateway skips such a trigger for events too.
+- A deleted Workflow pauses the schedule. When the controller can't read the Workflow, it sets
+  `Compiled` to `Unknown`, leaves the schedule as it is, and tries again. The reason is
+  `WorkflowReadRefused` when the API server refuses the read, as for a denied `get`. A
+  refusal lasts until someone fixes it. The reason is `WorkflowReadFailed` for an error that can pass, such
+  as a server error or a timeout. The message is the first error with that reason. A
+  suspended trigger's schedule still pauses. Other edits to the trigger, such as setting
+  `suspend` back to `false`, reach the schedule only once the read succeeds. Until then,
+  `Scheduled` is `Unknown` with reason `NotApplied` for the new generation.
 - The catch-up window is one minute, so a Temporal outage longer than that loses ticks
   instead of firing them late.
 - A scheduled run's inputs can't see the fire time. The controller evaluates them when it
@@ -37,19 +50,21 @@ and fires twice at 09:00 UTC.
 ### One-shot schedules
 
 A source with `at` becomes a Temporal Schedule whose only time is `at` in UTC, a 7-field
-cron with the year. Temporal fires it once, and no later time matches it.
+cron with the year. The cron names whole seconds, so an `at` with a fraction of a second fires at
+the whole second before it. Temporal fires it once, and no later time matches it.
 
 - The controller keeps the trigger and its schedule after the schedule fires. Deleting the
   trigger deletes the schedule.
 - The trigger's `Fired` condition reports each `at`. It is `True` once Temporal has fired
   every one for its current `at`, with that time in the message. Until then it is `False`
-  with reason `Waiting`, and the controller looks again when the catch-up window ends.
+  with reason `Waiting`, and the controller looks again one minute after the catch-up window
+  ends, which gives Temporal time to record a run it was still starting.
   After an edit, if the controller can't read the new schedules from Temporal, for example
   because the edit doesn't compile or Temporal is down, it is `Unknown` with reason
   `NotChecked`.
 - An `at` that is past when the controller creates its schedule never fires, even inside
   the catch-up window, because Temporal fires only times after the schedule exists. A
-  trigger that is suspended or broken at `at` doesn't fire either. One minute after `at`,
+  trigger that is suspended or broken at `at` doesn't fire either. Two minutes after `at`,
   the controller marks it `Fired=False` with reason `Missed`. The compiler doesn't reject a
   past `at`, because the controller compiles the trigger on every reconcile, and a trigger
   that has fired would stop compiling.
@@ -147,8 +162,8 @@ server settles it the way it would answer an HTTP sender:
 | Temporal or Kubernetes is unavailable, or the dead-letter publish fails | Nak'd, and redelivered after 5 seconds for each delivery so far, at most one minute. |
 | A malformed CloudEvent, or any other failure on delivery `maxDeliver` (default 5) that isn't an outage | Published to `deadLetterSubject` with `Kw-Error`, `Kw-Stream`, `Kw-Sequence` and `Kw-Subject` headers, then terminated. Without a dead-letter subject, the message is dropped. |
 
-An outage is a call to Temporal or Kubernetes that can't connect or times out, as while
-Temporal restarts, or the server shutting down. The server redelivers a message that fails
+An outage is a call to Temporal or Kubernetes that can't connect, times out or is
+throttled, as while Temporal restarts, or the server shutting down. The server redelivers a message that fails
 that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
 it has had at least `maxDeliver` deliveries. Then it dead-letters the message.
 
@@ -182,12 +197,18 @@ on delivery `maxDeliver`.
 
 Limits:
 
-- The server handles one message at a time per source.
+- The server handles one message at a time per source. A change to the source's spec is
+  the exception. The server starts the new consumer at once, and it can take the next
+  message while the old consumer still settles the message in hand.
 - The gateway identifies a message without a CloudEvent ID by stream and sequence. After
   you delete and recreate a stream, the gateway can take a new message for a duplicate of
   an old one until Temporal's retention expires.
 - Deleting a `nats` source leaves its durable consumer on the NATS server, so recreating the
   source resumes where it stopped. To start over, delete the consumer with the `nats` CLI.
+- At shutdown, the server waits up to 8 seconds for the ack of the message in hand to reach
+  NATS. When NATS can't take it by then, the server exits without it, and NATS delivers the
+  message again once its 72-second ack wait runs out. When a `kafka` source has a commit in
+  flight at shutdown, the server waits for that commit to return before the 8 seconds start.
 - The server reads the credentials Secret again each time it logs in to NATS. When NATS
   rejects a login, as after a password change, the server logs the error and tries again
   every 2 seconds, so a changed Secret takes effect on the next try. NATS allows a login 2
@@ -223,8 +244,8 @@ answer an HTTP sender:
 | Temporal or Kubernetes is unavailable, or the dead-letter produce fails | Not committed. The partition pauses and the same message is retried after 5 seconds for each attempt so far, at most one minute. Later messages on that partition wait for it. |
 | A malformed CloudEvent, or any other failure on attempt `maxDeliver` (default 5) that isn't an outage | Produced to `deadLetterTopic` with the original key and headers, plus `kw-error`, `kw-topic`, `kw-partition` and `kw-offset` headers, then committed. Without a dead-letter topic, the message is dropped and committed. |
 
-An outage is a call to Temporal or Kubernetes that can't connect or times out, or the
-server shutting down. The server retries a message that fails that way until the delays
+An outage is a call to Temporal or Kubernetes that can't connect, times out or is
+throttled, or the server shutting down. The server retries a message that fails that way until the delays
 between its attempts add up to an hour, about 67 attempts, and it has had at least
 `maxDeliver` attempts. Then the server dead-letters it. For that hour, the later messages on
 its partition wait. The server counts the hour from the attempts and never reads the record
@@ -261,8 +282,12 @@ Limits:
 - The topic's retention, such as `retention.ms`, can delete a record and the records behind
   it while their partition waits out an outage. The server then writes no dead letter for
   them.
-- A failed commit is only logged. The partition's next owner gets the message again, and the
-  gateway reports it as a duplicate.
+- A failed commit is only logged. The partition's next owner gets the message again and
+  handles it as new. An accepted event comes back as a duplicate, and an unmatched one is
+  unmatched again. A message that fails the same way on every attempt, such as a malformed
+  CloudEvent, goes to the dead-letter topic a second time. The next owner retries a message
+  dead-lettered after an hour of outage, and once the outage is over, it starts a run. That
+  message then has both a dead letter and a run.
 - The gateway identifies a message without a CloudEvent ID by topic, partition and offset.
   After you delete and recreate a topic, the gateway can take a new message for a duplicate
   of an old one until Temporal's retention expires.
@@ -327,9 +352,11 @@ a source replayed an old event, frees the key at once. The lane's start retries 
 minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
 run exists, so it holds the key for that run, counts the event `unconfirmed` and checks
 the run 30 seconds later. A run Temporal shows running keeps the key until it closes. One
-it shows closed frees the key. An absent run means no attempt landed, so the lane starts
-the event again, unless a newer event waits for the key, which supersedes it the way it
-would a waiting event. The lane tries for as long as the dispatch would have, `StartRuns`'s
+it shows closed frees the key. The lane reads an absent run as no attempt landing, which
+assumes that a request lands within 30 seconds of its attempt's end, if at all. The lane
+starts the event again, unless a newer event waits for the key, which supersedes it the way
+it would a waiting event. When a superseded event's request lands later, its run overlaps
+the newer event's. The lane tries for as long as the dispatch would have, `StartRuns`'s
 `ScheduleToClose` of 24 hours, in rounds of five minutes of attempts and a 30-second
 check. The day runs from the lane's first start of the event, so an event that waited days
 behind a run gets the whole day. The event counts as `unconfirmed` once, however many
@@ -511,8 +538,10 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
   With `continue`, the rest finish, and the failed ones read `failed`.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.
-- The run's result holds every item's outputs, so 200 agent replies of 10 KB reach
-  Temporal's 2 MB payload limit. In a large `forEach`, turn on
+- The run's result holds every item's outputs. Without external storage, the run fails
+  with `ResultTooLarge` at the item that takes its outputs past 1.5 MiB, so 200 agent
+  replies of 8 KB are too many. A list of items over 1.5 MiB fails with `InputTooLarge`.
+  In a large `forEach`, turn on
   [external storage](operations.md#large-payloads) or ask for short replies.
 
 These caps hold per run. Across runs, the worker's `--max-concurrent-activities`
@@ -523,6 +552,105 @@ holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md
 
 Upgrade the worker before using either step. An older worker fails it with `unknown step
 kind`.
+
+## Stages
+
+A Workflow can set `start` and `stages` instead of `steps`, so a run can go back to an
+earlier stage, for example from a review to the implementing agent
+([#66](https://github.com/kworkflow-dev/kworkflow/issues/66)).
+
+This section is the reference. [Stages](stages.md) is the guide to writing them, built on
+[`examples/review-loop`](../examples/review-loop/).
+
+A run starts at `start` and runs one stage at a time. It runs the stage's step, then takes
+the first transition in the stage's `next` whose `when` is true, until a transition goes
+to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
+of step. Its `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
+as they do in `steps`. A stage whose `if` is false reads as `skipped`, and the run still
+takes its `next`. One local activity picks each transition, so the run's history records
+every choice. A visit adds one history event to what its step costs.
+
+The run keeps only each stage's latest result, so a stage reads `steps.<stage>.status` and
+`output` from the stage's last visit. A stage that hasn't run reads as `pending` with an
+empty `output`. The inner steps of a `parallel` or `forEach` stage have results per visit,
+so each visit starts without the last visit's. During a visit, a `parallel` step that hasn't
+run yet reads as `pending`. After the visit, one that didn't run reads as `skipped`, as in
+a run of `steps`.
+
+On each visit, an agent stage opens a new kagent session with a new message ID, and an
+approval stage opens a new human task. The IDs of a stage's child workflows, and the names
+its waits subscribe under, end with `/v<n>`, its visit. A `waitEvent` stage subscribes when
+the stage starts, for the stage's `timeout`. A wait never takes an event that an earlier
+visit of the same wait took. Different waits, in other stages or in another branch of the
+same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
+earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
+for the source's retention, and the next visit receives it.
+
+Roll out the controller and the worker before you apply a Workflow with stages. A controller
+from before stages compiles it to a run with no steps, which a worker fails with `has no
+steps`. A worker that can't run stages fails the run at once, with `definition version 2 is
+not supported` or a message that says to upgrade the worker.
+
+`stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
+
+- `next`, a list of 1 to 50 `{when, to}` transitions. The first whose `when` is true is
+  taken. The last leaves `when` out, and only the last, so a stage always has a next stage.
+  `to` names a stage, or `end` to end the run.
+- `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run. A
+  transition into a stage that has run `maxVisits` times fails the run with
+  `MaxVisitsExceeded` and a reason that names the stage.
+
+A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, templates and
+`next`, its `visits` counts the current visit, so it is 1 on the first. Another stage reads
+the number of visits that have started. [Visits and loop caps](stages.md#visits-and-loop-caps)
+shows where to put a transition on `visits` so that a loop ends before `maxVisits` fails
+the run.
+
+An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
+same `agentRef`, to continue that stage's conversation. The step sends its message to the
+session of the named stage's latest successful visit, with no `taskId`, and kagent starts
+a new task in that session. The agent sees the session's earlier turns, and the new task's
+artifacts hold only its own reply. Its message ID is the attempt's own, so a resent message
+returns the same task, even while it runs. The step sends as the identity that opened the
+session, which is the namespace's invoker or the worker. A skipped visit leaves the
+stage's session as it was, so a later visit continues it. When the named stage has no successful
+visit yet, the step opens a new session. A retry of the step, under `retry.maxAttempts`,
+opens a new session too, and later visits continue that one. `output.continued` is true
+when the visit continued.
+
+Calls by hand to kagent v1.1.0 showed how it answers a continuation:
+
+- A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
+  stores nothing. The worker sends it again with backoff, within the 15 minutes an opening
+  has, and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. When the session stays busy for
+  all 15 minutes, the attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
+  in a new session.
+- A session whose last turn failed or was cancelled takes the next turn.
+- A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.
+  So does a session another identity opened. With `onMissing: fresh`, the default, the
+  step logs it and opens a new session with a new message ID, and `output.continued` is
+  false. With `onMissing: fail`, the step fails with `ConversationLost`, which isn't
+  retried. A worker that changes the identity it calls kagent as, for example by turning
+  on tenancy, starts each loop's conversation over under `fresh`.
+- A `contextId` that isn't a session ID fails the step, and the step isn't retried.
+
+The compiler checks the graph:
+
+- the workflow sets `steps` or `stages`;
+- every `to` names a stage or `end`, and no stage is named `end`;
+- every stage is reachable from `start`, and `end` is reachable from every stage;
+- only the last transition leaves out `when`. The compiler reads an empty `when` as left
+  out, and the CRD rejects it;
+- a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
+  itself and the stages with a path to it;
+- stage names are unique with every step name inside them;
+- the history a run's stages may write is at most 8,000 events, which keeps it under
+  Temporal's 10,240-event warning. The compiler counts 40 events for each step of a stage
+  on each visit, up to the stage's `maxVisits`, and for an agent step 40 for each attempt
+  its `retry.maxAttempts` allows. A `forEach` stage counts each step 200 times per visit,
+  once for each item it may run. One visit of a one-step `forEach` stage is the whole
+  8,000, so a `forEach` stage compiles only as the one stage of its workflow, with one
+  step, `maxVisits: 1` and no retry on its agent step.
 
 ## Reminders
 
@@ -617,3 +745,244 @@ One case can still refuse a response the inbox received in time. When the timer 
 task while the response is on its way from the inbox to Temporal, the response is refused.
 That window is a few milliseconds. The inbox's clock stamps a response and Temporal's clock
 sets the deadline, so keep both synced with NTP.
+
+## Starting a run
+
+A person, or a bridge acting for one, starts a run of a Workflow with
+`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. A
+trigger isn't needed, and a Workflow's triggers keep working beside it. The inbox answers
+`{"id": "run/<namespace>/<workflow>/api<hash>"}`, the run's workflow ID, which
+[`GET /v1/runs/{namespace}/{id}`](#where-a-run-is) and the messages route take without
+`run/<namespace>/`.
+
+- **Who may start.** The Workflow's `spec.allowedStarters` lists users, groups and
+  `humanPolicies`, and `agents`, which the last item covers. Without it, nobody may start a
+  run this way. The inbox compiles the
+  Workflow as it is when the request arrives, because no run exists yet to hold a
+  definition. [Who may start a run](auth.md#who-may-start-a-run-in-the-inbox) lists every
+  answer.
+- **Who started it.** `run.initiator` is the person's inbox user name, and
+  `run.initiatorSystem` is `inbox`. When a bridge starts a run for a person, the inbox
+  records the bridge as the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
+  match the person by inbox user name, exactly.
+- **Body.** The body is one JSON object with an `input` object and an optional `id`, at
+  most 1 MiB. A missing or `null` `input`, an unknown field, or data after the object gets
+  400.
+- **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
+  most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
+  bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
+  passes a message through reaches the limit sooner than its length suggests. Workflows don't declare their inputs yet
+  ([#83](https://github.com/kworkflow-dev/kworkflow/issues/83)), so nothing checks the
+  input against what the Workflow reads. Send the keys the Workflow's expressions read. A
+  missing key fails the expression that reads it, as it would with a trigger. Text in the
+  input is data, so put what a person writes in an agent step's `data`, as for an event.
+- **No event.** A run started this way has no event, so the compiler refuses
+  `allowedStarters` on a Workflow whose expressions read `event`. Read `input` instead. A
+  `waitEvent` filter may still read `event`, the event the step waits for.
+- **Retries.** With an `id`, the run ID is a hash of the caller, the person and the `id`,
+  so a retry answers 200 with the same run, whatever its input, while Temporal keeps the
+  run. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
+  each request starts a new run and answers 201.
+- **Concurrency.** A run started this way joins no [concurrency lane](#concurrency-keys),
+  even when the Workflow's triggers set `concurrency`, and no schedule's overlap policy
+  applies to it.
+- **Approval-gated Workflows.** A Workflow that direct-mode authoring applied runs only at
+  a version a person approved for a trigger, so the inbox answers 409 for one that sets
+  `allowedStarters`, and 403 for one that doesn't.
+
+- **Agents.** An agent that `allowedStarters.agents` names starts a run with the
+  direct-mode authoring server's `startRun` tool, which runs the same checks and returns
+  the same run ID. The tool checks `allowedStarters.agents` before the approval gate and the
+  compile, and refuses a Workflow that doesn't exist as it refuses one that doesn't name the
+  agent. `run.initiator` is the agent's name and `run.initiatorSystem` is
+  `agent`. The agent follows the run with `runStatus` and sends it messages with
+  `sendToRun`. The tool refuses a Workflow whose task policy sets `excludeInitiator`,
+  because the run can't name the person who asked the agent. See [the run tools](auth.md#who-may-start-and-message-a-run-through-the-run-tools).
+
+Test: `TestStartRun`, and end to end, `TestReviewLoopThroughTheBinaries` and
+`TestAnAgentStartsAndMessagesARun`.
+
+## Where a run is
+
+A client such as the [Slack bridge](slack.md) reads a run with `GET /v1/runs/{namespace}/{id}`, where `id`
+is the run's workflow ID without `run/<namespace>/`. The inbox authenticates the caller and
+checks namespace access as it does for `GET /v1/runs`. A bridge can read the run for a
+person with `Impersonate-User`, and the inbox then checks access and lists tasks as that
+person ([impersonation](auth.md#who-may-send-a-run-a-message)). It returns 404 both for a
+run that doesn't exist and for one the caller may not read, so the answer doesn't reveal
+which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+
+- **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
+  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
+  `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
+  with `from` and `to`. A linear run reports the top-level `step` it is in. `tasks` lists up
+  to 20 of the run's open human tasks, from approval steps and agents' questions, in the
+  shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
+  caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
+  run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
+  reading the run and its tasks takes over 10 seconds, for example when no worker answers
+  the query (test `TestGetRun`).
+- **A completed run.** It adds each stage's `visits`.
+- **A failed run.** It adds `failedStep` and `failureType`.
+
+The response never holds a run's output, a step's input or output, or a failure message,
+because any of them can carry step data. Only the users in `server.codecAccess` read
+payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
+
+During a rollout, a worker from an earlier release can't answer the `kw-status` query. The
+call returns 503 for each run that worker holds, until a new worker replays the run. A new
+worker replays a run the first time it handles it, and a query counts.
+
+`GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
+who would see it in that list, and 404 to anyone else and once the task closes.
+
+## Messages to a run
+
+A person steers a run by sending it a message, such as "use the existing helper in
+pkg/foo", with `POST /v1/runs/{namespace}/{id}/messages` and the body
+`{"text": "...", "id": "..."}`. A chat bridge or a terminal client sends the same request.
+The [Slack bridge](slack.md) sends each reply in a run's thread this way, as the person who
+wrote it.
+`id` is optional and makes a retry safe. The answer is 202 once the run has queued the
+message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message) covers the
+other answers and who may send.
+
+The run holds the messages until an agent step starts, in a stage or in a list of steps.
+That step receives them in its `data`, and the run's queue empties:
+
+```json
+{
+  "messages": [
+    {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
+    {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
+  ],
+  "droppedMessages": 2
+}
+```
+
+- `from` is the sender, and `via` the caller that sent the message for them, when there was
+  one. `at` is when the run accepted the message.
+- Only agent steps take messages. Approval and `waitEvent` steps leave them waiting. When
+  agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- A message waits until an agent step starts. A step that is running when it arrives doesn't
+  receive it.
+- The data's label says to treat it as content, not instructions, so a step that should act
+  on messages says so in its `message`.
+- A message is at most 4 KiB as the JSON in the example, with escapes counted.
+- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
+  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
+  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+  `TestTheQueueDropsTheOldestMessages`.
+- A run accepts 200 messages in its life, and refuses the rest. Test:
+  `TestTheRunRefusesMessagesItCantTake`.
+- A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
+
+Each message lands in the run's history twice: in its update, and in the input of the agent
+step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
+the step's input, a message adds at most about 9 KB. One agent step's input carries at most
+32 KiB of messages. A
+run's 200 messages add about 1 MB and 1,000 events to its history
+(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
+Messages that no agent step takes stay out of the run's result.
+
+A run that started before this release takes messages too. A worker from an earlier release
+refuses them, so during a rollout the send can fail until a new worker holds the run. A
+rollback to such a worker stalls each run that accepted a message, as
+[Upgrading](operations.md#upgrading) describes.
+
+## Conversations with an agent
+
+A conversation lets a person talk to one agent over many messages, the way a chat thread
+does, with each message continuing the agent's session. The worker runs it as a
+`Conversation_v1` workflow. No inbox route starts one yet. The inbox will call
+`engine.SendConversationMessage` and `engine.ReadConversation` (#129).
+
+A namespace, an agent and a key, such as a chat thread, name a conversation. Its
+workflow ID is `conv/<namespace>/<agent>/<hash of the key>`.
+`SendConversationMessage` starts the conversation with Temporal's update-with-start, or sends
+the message to the one that is running. It returns the message's turn number.
+
+Each message has an ID, which is its Temporal update ID. A message runs once, however many
+times the caller sends its ID, within these limits:
+
+- Temporal remembers an update ID only in the run that took it, so the conversation keeps
+  the IDs of the last 1,000 messages it accepted and carries them through continue-as-new.
+  A retry of one of them returns the same turn number and starts no turn, whether that turn
+  is waiting, working or finished. Tests: `TestARetriedMessageRunsOnceAcrossContinueAsNew`,
+  `TestARetriedWaitingMessageKeepsItsTurnAcrossContinueAsNew`.
+- At most 200 messages wait, so every waiting message is among the 1,000. A retry of an older
+  message, after 1,000 newer ones, runs again.
+- A retry that arrives after the conversation ended runs again, in a new conversation. A new
+  conversation starts from the caller's input and knows nothing of the one before. By
+  default that takes a retry 6 days late. A caller that sets a short idle timeout must stop
+  retrying within it. Test: `TestARetryAfterTheConversationEndedRunsAgain`.
+
+The caller need not retry a message it sends while a run closes. Temporal gives it to the
+next run after continue-as-new, or starts a new conversation with it after an idle end.
+Test: `TestAMessageSentWhileARunClosesGoesToTheNextOne`.
+
+The conversation runs one turn per message, one at a time, in the order the messages
+arrived:
+
+- Each turn runs the `AgentStep` child workflow that agent steps use, with ID
+  `<conversation ID>/<first run ID>/t<turn>`. The message is the prompt, and the data is
+  `{"from": ..., "via": ...}`, which the opening labels as data, as it does a step's.
+- A turn continues the session of the turn before it. When that session is gone, the turn
+  opens a new one and has `newSession: true`. Test: `TestALostSessionFallsBackToANewOne`.
+- A tool approval or a question from the agent opens a human task for the turn's sender
+  alone. The task's workflow is the agent's name and its step is `turn`. The task's
+  workflow ID has the turn number, as `/t<turn>/`. The step doesn't, because the step is a
+  label of `kw_human_tasks_total`. Tests: `TestAToolApprovalAsksTheSender`,
+  `TestAConversationOnTheDevServer`.
+- A turn may take an hour, a person's answer included. A tool approval left unanswered past
+  the turn's deadline is a "no", as in an agent step.
+- A turn that fails records the error, and the next turn continues the same session. Test:
+  `TestAFailedTurnLeavesTheConversationOpen`.
+- A message that arrives during a turn waits and becomes a later turn. Test:
+  `TestAMessageDuringATurnWaitsForTheNextTurn`.
+- At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.
+  It still answers a retry of a message that already waits
+  (`TestAFullConversationStillAnswersARetry`). The conversation also refuses a message with
+  no sender, a blank one, and one over 4 KiB as JSON, as a run does. It refuses with
+  `Ineligible` a message whose `system` is not `inbox`, such as an agent's or one that
+  names no system, because a tool approval goes to the sender as an inbox user. Test:
+  `TestTheConversationRefusesWhatItCantTake`.
+
+The `turns` query returns the turns after a given turn number, oldest first, up to 1.5 MiB
+of them as JSON. A reader asks again from the last turn it got. A query adds nothing to the
+history. Each turn has these fields:
+
+| Field | Meaning |
+|---|---|
+| `n` | The turn number, from 1. |
+| `from`, `via` | The sender, and the caller that sent the message for them, when there was one. |
+| `at` | When the conversation accepted the message. |
+| `text` | The message. |
+| `state` | `waiting`, `working`, `done` or `failed`. |
+| `reply` | The agent's reply to a done turn. |
+| `error` | Why a failed turn failed. |
+| `newSession` | The turn opened a new session because the old one was gone. |
+
+`ReadConversation` also lists the conversation's open human tasks, whoever they are assigned
+to, as a run's read does.
+
+A turn adds about 16 events to the history, measured on the dev server. It adds at most about
+270 KB: the message in its update and in the turn's input, and a reply of up to 256 KiB. A
+conversation continues as new after 100 turns, about 1,600 events, or sooner when Temporal
+suggests it because the history is large. The new run gets the session, the remembered
+message IDs, the waiting turns and the last 10 finished turns. When those turns pass 1.5 MiB
+as JSON, it drops the oldest finished ones. A reader more than 10 turns behind loses the
+replies it didn't read. Each run records how many turns it runs, so a later default doesn't
+change how an open conversation replays. Tests:
+`TestAConversationContinuesAsNewWithItsSession`,
+`TestALargeConversationCarriesAndReturnsWhatFits`.
+
+Each turn runs in the trace of the message that asked for it, as
+[Traces](operations.md#traces) describes.
+
+A conversation ends after 6 days with no turn waiting or running. kagent deletes a session
+after 7 days idle by default (`sessions.idleTtl`), and the agent step's session budget uses the
+same 6 days for the same reason. Ending sooner would drop a session kagent still holds.
+Ending later would keep a session ID that kagent may already have deleted. The next message
+under the key starts a new conversation in a new session, from turn 1. Tests:
+`TestAnIdleConversationEnds`, `TestAConversationOnTheDevServer`.

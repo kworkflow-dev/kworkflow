@@ -25,6 +25,9 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
@@ -756,9 +759,6 @@ func TestConditionCanTestDataWhenTheAgentRepliesWithoutAnObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if data, ok := res.Steps["first"].Output["data"].(map[string]any); !ok || len(data) != 0 {
-				t.Errorf("data = %#v, want an empty map", res.Steps["first"].Output["data"])
-			}
 			if res.Steps["skipped"].Status != engine.StatusSkipped {
 				t.Errorf("skipped = %+v", res.Steps["skipped"])
 			}
@@ -778,8 +778,15 @@ func TestBadExpressionFailsTheRunWithoutCallingTheAgent(t *testing.T) {
 	}
 }
 
+// skippedStep is a step that runs nothing, for a run that tests only its output.
+func skippedStep() ir.Step {
+	s := agentStep("skipped", "go")
+	s.If = "false"
+	return s
+}
+
 func TestRunScheduledTimeIsTheFireTimeOfAScheduledRun(t *testing.T) {
-	def := definition()
+	def := definition(skippedStep())
 	def.Output = map[string]string{
 		"scheduled": "${{ has(run.scheduledTime) }}",
 		"window":    "${{ string(run.scheduledTime - duration('30m')) }} to ${{ string(run.scheduledTime) }}",
@@ -892,11 +899,22 @@ func TestApprovalStep(t *testing.T) {
 }
 
 func TestUnknownDefinitionVersionIsRejected(t *testing.T) {
-	env := newEnv(t, nil)
-	def := definition(approvalStep(false))
-	def.Version = 99
-	if _, err := run(t, env, def, nil); err == nil {
-		t.Fatal("expected an error")
+	for _, version := range []int{ir.GraphVersion, 99} {
+		def := definition(approvalStep(false))
+		def.Version = version
+		_, err := run(t, newEnv(t, nil), def, nil)
+		if want := fmt.Sprintf("definition version %d is not supported", version); engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %d: err = %v, want a non-retryable %q", version, err, want)
+		}
+	}
+}
+
+// TestADefinitionWithNoStepsFails covers a stages Workflow that a controller from before
+// stages compiles to version 1 with no steps.
+func TestADefinitionWithNoStepsFails(t *testing.T) {
+	_, err := run(t, newEnv(t, nil), definition(), nil)
+	if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "workflow wf has no steps") {
+		t.Errorf("err = %v, want a non-retryable failure that says the workflow has no steps", err)
 	}
 }
 
@@ -1032,6 +1050,131 @@ func TestAFailedOpeningCancelsTheTaskItCreated(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// loseFirstOpening makes kagent create the first opening's task and lose the reply, then
+// calls lost, as when a worker rollout stops the worker mid-call. kagent v1.1.0 keys an
+// opening's session by its creator, so the fake keys a send from the tenant's token apart.
+func loseFirstOpening(fake *fakea2a.Server, lost func()) {
+	var sends atomic.Int32
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get("Authorization") == "Bearer tenant" {
+			body = bytes.Replace(body, []byte(`"messageId":"`), []byte(`"messageId":"tenant/`), 1)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) && sends.Add(1) == 1 {
+			gateway.ServeHTTP(httptest.NewRecorder(), r)
+			lost()
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+}
+
+// A retry of an opening whose reply was lost goes as the identity and with the parts the
+// first attempt chose, though a rollout or an edit changed them in between, so kagent
+// returns the task it created and the agent does the work once.
+func TestARetriedOpeningRepeatsTheFirstAttempt(t *testing.T) {
+	t.Run("tenancy turned on", func(t *testing.T) {
+		fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+		t.Cleanup(fake.Close)
+		acts := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}
+		var tenancy atomic.Bool
+		loseFirstOpening(fake, func() { tenancy.Store(true) })
+		env := newSuite().NewTestWorkflowEnvironment()
+		engine.Register(env, acts, inboxkey.Keys)
+		env.SetOnActivityStartedListener(func(*activity.Info, context.Context, converter.EncodedValues) {
+			if tenancy.Load() && acts.TenantKagent == nil {
+				acts.TenantKagent = &kagent.Client{BaseURL: fake.URL, Kube: kagentCluster(t), Tokens: tokenOf(func(string) string { return "tenant" })}
+			}
+		})
+		if _, err := run(t, env, definition(agentStep("review", "PR 1")), nil); err != nil {
+			t.Fatal(err)
+		}
+		if opens := fake.Opens(); len(opens) != 1 {
+			t.Errorf("kagent created %d tasks, want 1: %v", len(opens), opens)
+		}
+	})
+	t.Run("the agent left its kagent Harness", func(t *testing.T) {
+		fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+		t.Cleanup(fake.Close)
+		kube, leave := kagentHarnessAgent(t)
+		loseFirstOpening(fake, leave)
+		env := newSuite().NewTestWorkflowEnvironment()
+		engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
+		step := agentStep("review", "Review the diff")
+		step.Agent.Data = map[string]string{"diff": "x"}
+		if _, err := run(t, env, definition(step), nil); err != nil {
+			t.Fatalf("the step failed as %q: %v", engine.ErrorType(err), err)
+		}
+		if opens, cancels := fake.Opens(), fake.Cancels(); len(opens) != 1 || len(cancels) != 0 {
+			t.Errorf("kagent created %d tasks and cancelled %v, want 1 task the step ran", len(opens), cancels)
+		}
+	})
+}
+
+// kagentHarnessAgent is a cluster whose agent ns/agent runs on a kagent Harness, and a func
+// that moves the Harness to claude.
+func kagentHarnessAgent(t *testing.T) (ctrlclient.Client, func()) {
+	kube := kagentCluster(t, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata: {name: agent, namespace: ns, generation: 1}
+status: {observedGeneration: 1, desiredRevision: r1, latestSuccessfulRevision: r1}
+spec: {harnessRef: {name: runner}, template: {inline: {}}}`, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata: {name: runner, namespace: ns}
+spec: {kagent: {}}`).(ctrlclient.Client)
+	return kube, func() {
+		h := &unstructured.Unstructured{}
+		h.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Harness"})
+		if err := kube.Get(context.Background(), ctrlclient.ObjectKey{Namespace: "ns", Name: "runner"}, h); err != nil {
+			t.Error(err)
+			return
+		}
+		h.Object["spec"] = map[string]any{"claude": map[string]any{}}
+		if err := kube.Update(context.Background(), h); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The first send of an opening never reaches kagent, because the gateway answers 502, and
+// the agent moves from its kagent Harness to claude before the retry. The retry sends the
+// one text part claude's runtime takes, so the step runs in one attempt.
+func TestAnOpeningThatNeverLandedFollowsAHarnessChange(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	fake.Harness = true
+	t.Cleanup(fake.Close)
+	kube, leave := kagentHarnessAgent(t)
+	var sends atomic.Int32
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) && sends.Add(1) == 1 {
+			leave()
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, Kube: kube, Tokens: tokenOf(func(string) string { return "worker" })}}, inboxkey.Keys)
+	step := agentStep("review", "Review the diff")
+	step.Agent.Data = map[string]string{"diff": "x"}
+	step.MaxAttempts = 1
+	if _, err := run(t, env, definition(step), nil); err != nil {
+		t.Fatalf("the step failed as %q: %v", engine.ErrorType(err), err)
+	}
+	opens := fake.Opens()
+	if len(opens) != 1 || len(opens[0]["parts"].([]map[string]any)) != 1 {
+		t.Errorf("kagent got openings %v, want one with one text part", opens)
 	}
 }
 

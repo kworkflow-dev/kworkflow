@@ -26,6 +26,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-logr/logr" //nolint:depguard // controller-runtime takes a logr.Logger; this is its one adapter to slog
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/aws/s3driver"
@@ -54,6 +56,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/slackbridge"
 	"github.com/kworkflow-dev/kworkflow/internal/tracing"
 )
 
@@ -165,6 +168,7 @@ var components = []componentEntry{
 	{"server", func() component { return &serverFlags{} }},
 	{"authoring", func() component { return &authoringFlags{} }},
 	{"authoring-gitops", func() component { return &gitOpsFlags{} }},
+	{"slack", func() component { return &slackFlags{} }},
 }
 
 // flagEnv names the environment variable of every flag. parse reads each the way the flag
@@ -188,6 +192,8 @@ var flagEnv = map[string]string{
 	"github-dir":                  "GITHUB_DIR",
 	"github-repo":                 "GITHUB_REPO",
 	"github-token-file":           "GITHUB_TOKEN_FILE",
+	"inbox-token":                 "INBOX_TOKEN_FILE",
+	"inbox-token-audience":        "INBOX_TOKEN_AUDIENCE",
 	"inbox-tokens":                "INBOX_TOKENS_FILE",
 	"inbox-url":                   "INBOX_URL",
 	"invoker-service-account":     "INVOKER_SERVICE_ACCOUNT",
@@ -196,6 +202,8 @@ var flagEnv = map[string]string{
 	"kagent-token-file":           "KAGENT_TOKEN_FILE",
 	"kagent-url":                  "KAGENT_URL",
 	"kagent-user-id":              "KAGENT_USER_ID",
+	"leader-election-id":          "LEADER_ELECTION_ID",
+	"leader-election-namespace":   "LEADER_ELECTION_NAMESPACE",
 	"listen":                      "LISTEN",
 	"mapped-systems":              "MAPPED_SYSTEMS",
 	"max-concurrent-activities":   "MAX_CONCURRENT_ACTIVITIES",
@@ -213,9 +221,13 @@ var flagEnv = map[string]string{
 	"oidc-username-claim":         "OIDC_USERNAME_CLAIM",
 	"oidc-username-prefix":        "OIDC_USERNAME_PREFIX",
 	"payload-keys-dir":            "PAYLOAD_KEYS_DIR",
+	"poll-interval":               "POLL_INTERVAL",
 	"response-keys-dir":           "RESPONSE_KEYS_DIR",
 	"response-signing-key":        "RESPONSE_SIGNING_KEY_FILE",
 	"session-idle-budget":         "SESSION_IDLE_BUDGET",
+	"slack-app-token":             "SLACK_APP_TOKEN_FILE",
+	"slack-bot-token":             "SLACK_BOT_TOKEN_FILE",
+	"slack-config":                "SLACK_CONFIG_FILE",
 	"sticky-cache-size":           "STICKY_CACHE_SIZE",
 	"temporal-address":            "TEMPORAL_ADDRESS",
 	"temporal-namespace":          "TEMPORAL_NAMESPACE",
@@ -268,14 +280,14 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.tls.ServerName, "temporal-tls-server-name", "", "Name to verify Temporal's certificate against. Empty means the host in --temporal-address")
 	fs.StringVar(&c.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
 	fs.StringVar(&c.bucket, "external-storage-bucket", "", "S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables")
-	fs.IntVar(&c.threshold, "external-storage-threshold", 256*1024, "Size in bytes from which a payload goes to the bucket")
+	fs.IntVar(&c.threshold, "external-storage-threshold", 256*1024, "Size in bytes from which a payload goes to the bucket. At most 262144")
 	fs.BoolVar(&c.pathStyle, "external-storage-path-style", false, "Address the bucket by path, as self-hosted stores such as MinIO need")
 	fs.StringVar(&c.payloadKeys, "payload-keys-dir", "", "Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted")
 }
 
 func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client.Options, error) {
 	// It fails only for options it can't apply, and it is given none.
-	tracer, _ := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{})
+	tracer, _ := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
 	opts := client.Options{
 		HostPort:  c.address,
 		Namespace: c.namespace,
@@ -314,6 +326,9 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	}
 	if c.bucket == "" {
 		return opts, nil
+	}
+	if c.threshold > engine.MaxReplyBytes {
+		return opts, fmt.Errorf("--external-storage-threshold is %d, more than %d: a payload under it would stay in history, where the engine no longer checks its size", c.threshold, engine.MaxReplyBytes)
 	}
 	cfg, err := config.LoadDefaultConfig(ctx)
 	if err != nil {
@@ -354,12 +369,16 @@ type controllerFlags struct {
 	commonFlags
 	idleBudget    time.Duration
 	mappedSystems string
+	leaseID       string
+	leaseNS       string
 }
 
 func (f *controllerFlags) register(fs *flag.FlagSet) {
 	f.commonFlags.register(fs)
 	idleBudgetFlag(fs, &f.idleBudget)
 	fs.StringVar(&f.mappedSystems, "mapped-systems", "", "Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced")
+	fs.StringVar(&f.leaseID, "leader-election-id", "kworkflow-controller", "Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own")
+	fs.StringVar(&f.leaseNS, "leader-election-namespace", "", "Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it")
 }
 
 func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
@@ -374,24 +393,36 @@ func (f *controllerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer tc.Close()
 
-	// The manager's own metrics server stays off: its registry is served by metrics.Serve.
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:  v1alpha1.Scheme,
-		Metrics: metricsserver.Options{BindAddress: "0"},
-	})
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), controllerOptions(f.leaseID, f.leaseNS))
 	if err != nil {
 		return err
 	}
 	if err := (&controller.WorkflowReconciler{Client: mgr.GetClient(), SessionIdleBudget: f.idleBudget}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems)}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.WorkflowTriggerReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Schedules: controller.TemporalSchedules{ScheduleClient: tc.ScheduleClient()}, SessionIdleBudget: f.idleBudget, MappedSystems: commaList(f.mappedSystems)}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
 	g.Go(func() error { return mgr.Start(ctx) })
 	return g.Wait()
+}
+
+// controllerOptions elects one controller to reconcile, so two never write a trigger's
+// schedules at once. A stopping leader releases the Lease once its reconciles return, so
+// the next one takes over in seconds, not after the 15-second lease runs out
+// (TestOneControllerReconcilesAtATime). The manager's own metrics server stays off: its
+// registry is served by metrics.Serve.
+func controllerOptions(leaseID, leaseNamespace string) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                        v1alpha1.Scheme,
+		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		LeaderElection:                true,
+		LeaderElectionID:              leaseID,
+		LeaderElectionNamespace:       leaseNamespace,
+		LeaderElectionReleaseOnCancel: true,
+	}
 }
 
 type workerFlags struct {
@@ -459,10 +490,11 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 
 	httpClient := &http.Client{Timeout: 2 * time.Minute, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	activities := &engine.Activities{
-		Kagent:    &kagent.Client{BaseURL: f.kagentURL, UserID: f.userID, HTTP: httpClient},
-		Temporal:  tc,
-		NotifyURL: f.notifyURL,
-		InboxURL:  f.inboxURL,
+		Kagent:          &kagent.Client{BaseURL: f.kagentURL, UserID: f.userID, HTTP: httpClient},
+		Temporal:        tc,
+		NotifyURL:       f.notifyURL,
+		InboxURL:        f.inboxURL,
+		ExternalStorage: f.bucket != "",
 	}
 	var kube ctrlclient.Client
 	if f.tokenFile != "" || f.invoker != "" || f.authoringNamespace != "" {
@@ -537,6 +569,7 @@ type serverFlags struct {
 	codecAccess     string
 	tenancy         bool
 	eventAudience   string
+	inboxAudience   string
 	signingKey      string
 	idleBudget      time.Duration
 }
@@ -558,6 +591,7 @@ func (f *serverFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.codecAccess, "codec-access", "", "Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one")
 	fs.BoolVar(&f.tenancy, "tenancy", false, "Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get")
 	fs.StringVar(&f.eventAudience, "event-token-audience", "kworkflow", "Audience a Kubernetes token must carry to send to a direct or alertmanager source")
+	fs.StringVar(&f.inboxAudience, "inbox-token-audience", "", "Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token")
 	fs.StringVar(&f.signingKey, "response-signing-key", "", "PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start")
 	idleBudgetFlag(fs, &f.idleBudget)
 }
@@ -568,6 +602,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if f.signingKey == "" {
 		return errors.New("--response-signing-key is required: human tasks accept only responses the inbox signed")
+	}
+	if f.inboxAudience != "" && f.inboxAudience == f.eventAudience {
+		return errors.New("--inbox-token-audience must differ from --event-token-audience, or a token minted to send events also signs in to the inbox")
 	}
 	key, err := engine.LoadSigningKey(f.signingKey)
 	if err != nil {
@@ -618,7 +655,8 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience}}
 	gw.Routes(mux)
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
-	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger}
+	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: inbox.Impersonators{Kube: kube},
+		Workflows: kube, SessionIdleBudget: f.idleBudget}
 	if f.tokensFile != "" {
 		if ib.Tokens, err = inbox.WatchTokens(ctx, f.tokensFile, logger); err != nil {
 			return err
@@ -631,6 +669,9 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		}
 		ib.OIDC = &inbox.OIDC{Verifier: verifier, UserClaim: f.userClaim,
 			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer), GroupsClaim: f.groupsClaim, GroupsPrefix: inbox.GroupsPrefix(f.groupsPrefix), AccountClaims: claims}
+	}
+	if f.inboxAudience != "" {
+		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience}
 	}
 	gw.Maps = ib.Maps
 	if f.tenancy {
@@ -868,5 +909,48 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, authoringHandler(srv, verify))
 	})
+	return g.Wait()
+}
+
+// slackFlags run the Slack bridge, which reaches Slack over Socket Mode and the inbox over
+// HTTP, so it takes no Temporal flags.
+type slackFlags struct {
+	metricsAddr, inboxURL, inboxToken, config, botToken, appToken string
+	interval                                                      time.Duration
+}
+
+func (f *slackFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
+	fs.StringVar(&f.inboxURL, "inbox-url", "", "Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080")
+	fs.StringVar(&f.inboxToken, "inbox-token", "", "File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call")
+	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people and runs to channels")
+	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
+	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
+	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs from the inbox")
+}
+
+func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
+	if f.inboxURL == "" || f.inboxToken == "" || f.config == "" || f.botToken == "" || f.appToken == "" {
+		return errors.New("--inbox-url, --inbox-token, --slack-config, --slack-bot-token and --slack-app-token are required")
+	}
+	config, err := slackbridge.LoadConfig(f.config)
+	if err != nil {
+		return err
+	}
+	var tokens [2]string
+	for i, path := range []string{f.botToken, f.appToken} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		tokens[i] = strings.TrimSpace(string(data))
+	}
+	httpClient := slackbridge.HTTPClient(30 * time.Second)
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient))
+	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
+	bridge := slackbridge.New(api, ib, config, f.interval, logger)
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
 	return g.Wait()
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -37,12 +38,15 @@ type Consumers struct {
 	Status     ctrlclient.SubResourceWriter
 	Namespaces []string
 	Interval   time.Duration
+	stopped    sync.WaitGroup
 }
 
 // consumer is a running nats or kafka source.
 type consumer interface {
 	// stop lets the message in hand finish and settle, then disconnects.
 	stop()
+	// wait returns once a stopped consumer has settled its message.
+	wait()
 	// closed reports that the consumer ended by itself.
 	closed() bool
 }
@@ -53,12 +57,26 @@ type running struct {
 	generation int64
 }
 
-// Run consumes until ctx is done.
+// Run consumes until ctx is done. It returns once every consumer it stopped has settled its
+// message, so the process doesn't exit before the settle reaches the broker
+// (TestJetStreamAckAfterAShutdownDuringAnOutageLands). Once it has stopped the consumers, it
+// waits at most acceptTimeout for a JetStream settle. A broker that can't take the settle by
+// then won't take it before the pod's termination grace period ends, and the process still
+// has to flush its traces (TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer).
 func (s *Consumers) Run(ctx context.Context) error {
 	current := map[ctrlclient.ObjectKey]running{}
 	defer func() {
 		for _, c := range current {
-			c.stop()
+			s.stop(c)
+		}
+		settled := make(chan struct{})
+		go func() {
+			s.stopped.Wait()
+			close(settled)
+		}()
+		select {
+		case <-settled:
+		case <-time.After(acceptTimeout):
 		}
 	}()
 	tick := time.NewTicker(s.Interval)
@@ -98,7 +116,7 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		if src, ok := want[key]; ok && src.UID == c.uid && src.Generation == c.generation && !c.closed() {
 			continue
 		}
-		c.stop()
+		s.stop(c)
 		delete(current, key)
 	}
 	for key, src := range want {
@@ -119,6 +137,11 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		}
 		current[key] = running{c, src.UID, src.Generation}
 	}
+}
+
+func (s *Consumers) stop(c consumer) {
+	c.stop()
+	s.stopped.Go(c.wait)
 }
 
 // report sets src's Ready condition from the outcome of starting it, when that changed it.
@@ -184,13 +207,19 @@ func deadLetterDue(err error, attempts, maxDeliver int, expiring func() bool) bo
 }
 
 // outage reports whether err is what Temporal or Kubernetes being down produces: a
-// connection that fails or times out, or an API server that is overloaded. A shutdown, as
-// in a node drain, counts too.
+// connection that fails or times out, or a server that is overloaded. A shutdown, as
+// in a node drain, counts too. The Temporal client reports one as *serviceerror.Canceled
+// (TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted, TestJetStreamShutdownDuringAStartRedeliversTheMessage).
+// A start over gRPC's message size limit isn't an outage, and the Temporal client reports
+// it as a GrpcMessageTooLargeError, not a ResourceExhausted (TestTemporalThrottlingIsAnOutage,
+// TestAnOversizedStartIsNotAnOutage).
 func outage(err error) bool {
 	_, unavailable := errors.AsType[*serviceerror.Unavailable](err)
 	_, deadline := errors.AsType[*serviceerror.DeadlineExceeded](err)
+	_, canceled := errors.AsType[*serviceerror.Canceled](err)
+	_, throttled := errors.AsType[*serviceerror.ResourceExhausted](err)
 	_, network := errors.AsType[net.Error](err)
-	return unavailable || deadline || network || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	return unavailable || deadline || canceled || throttled || network || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsTooManyRequests(err)
 }
 

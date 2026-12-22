@@ -96,6 +96,15 @@ func waitingInForEach() *v1alpha1.Workflow {
 	return wf
 }
 
+// waitingInStage waits in a stage.
+func waitingInStage() *v1alpha1.Workflow {
+	wf := waitingWorkflow()
+	ci := wf.Spec.Steps[1]
+	wf.Spec.Steps, wf.Spec.Start = nil, "ci"
+	wf.Spec.Stages = map[string]v1alpha1.Stage{"ci": {LeafBody: ci.LeafBody, Next: []v1alpha1.Transition{{To: "end"}}}}
+	return wf
+}
+
 func source(keys map[string]string) *v1alpha1.EventSource {
 	src := &v1alpha1.EventSource{Namespace: "ns", Name: "github", Spec: v1alpha1.EventSourceSpec{
 		Webhook: &v1alpha1.WebhookSource{Profile: "github", SecretRef: &v1alpha1.SecretRef{Name: "s", Keys: []string{"k"}}},
@@ -120,9 +129,9 @@ func TestAWaitNeedsItsSourceAndKey(t *testing.T) {
 		{"only a sibling key fails", []client.Object{source(map[string]string{"commit": "${{ event.subject }}", "pr": "${{ input.pr }}"})}, ""},
 	}
 	for _, tt := range tests {
-		for _, wf := range []*v1alpha1.Workflow{waitingWorkflow(), waitingInForEach()} {
-			t.Run(tt.name+" "+wf.Spec.Steps[1].Name, func(t *testing.T) {
-				got := reconcileWorkflow(t, wf, tt.objects...)
+		for kind, waiting := range map[string]func() *v1alpha1.Workflow{"step": waitingWorkflow, "forEach": waitingInForEach, "stage": waitingInStage} {
+			t.Run(tt.name+" in a "+kind, func(t *testing.T) {
+				got := reconcileWorkflow(t, waiting(), tt.objects...)
 				cond := meta.FindStatusCondition(got.Status.Conditions, "Compiled")
 				switch {
 				case tt.want == "" && (cond.Status != metav1.ConditionTrue || got.Status.LatestRevision == ""):
@@ -140,10 +149,12 @@ func TestAnEventSourceEditRecompilesTheWorkflowsThatWaitOnIt(t *testing.T) {
 	other.Name = "no-wait"
 	each := waitingInForEach()
 	each.Name = "each"
-	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(waitingWorkflow(), other, each).Build()
+	stage := waitingInStage()
+	stage.Name = "stage"
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(waitingWorkflow(), other, each, stage).Build()
 	r := &WorkflowReconciler{Client: kube}
 	reqs := r.waitersOf(t.Context(), source(nil))
-	if len(reqs) != 2 || reqs[0].Name != "each" || reqs[1].Name != "wf" {
+	if len(reqs) != 3 || reqs[0].Name != "each" || reqs[1].Name != "stage" || reqs[2].Name != "wf" {
 		t.Errorf("requests = %v", reqs)
 	}
 	unrelated := source(nil)

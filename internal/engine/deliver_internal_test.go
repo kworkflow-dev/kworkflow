@@ -1,12 +1,10 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +18,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -80,10 +79,6 @@ func TestDeliverAnswerCountsAnOutageBetweenAttemptsAsOneRetryDelay(t *testing.T)
 // timeout, so only the attempt's own deadline ends an attempt.
 func hungKagent(t *testing.T, stc, budget time.Duration) (client.Client, client.WorkflowRun, *Activities, string, *atomic.Int32) {
 	t.Helper()
-	addr := os.Getenv("TEMPORAL_ADDRESS")
-	if addr == "" {
-		t.Skip("needs TEMPORAL_ADDRESS")
-	}
 	const timeScale = 60
 	saved := deliveryBudget
 	t.Cleanup(func() { deliveryBudget = saved })
@@ -107,12 +102,8 @@ func hungKagent(t *testing.T, stc, budget time.Duration) (client.Client, client.
 	t.Cleanup(hung.Close)
 	t.Cleanup(func() { close(done) })
 
-	tc, err := client.Dial(client.Options{HostPort: addr, Namespace: cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
-	queue := "deliver-hung-" + time.Now().Format("150405.000000")
+	tc := testutil.Temporal(t, client.Options{})
+	queue := testutil.Queue(t)
 	workflows := worker.New(tc, queue, worker.Options{LocalActivityWorkerOnly: true})
 	a := &Activities{Kagent: &kagent.Client{BaseURL: hung.URL, HTTP: &http.Client{}}}
 	workflows.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {

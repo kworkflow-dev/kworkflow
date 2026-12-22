@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -160,4 +162,28 @@ func TestRegisterSearchAttributes(t *testing.T) {
 			t.Errorf("added %v despite the clash", f.added)
 		}
 	})
+}
+
+// The quickstart's dev server must register what the worker registers.
+func TestQuickstartSearchAttributes(t *testing.T) {
+	tmpl, err := os.ReadFile("../../charts/kworkflow/templates/quickstart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range regexp.MustCompile(`--search-attribute=(\w+)=(\w+)`).FindAllStringSubmatch(string(tmpl), -1) {
+		got[m[1]] = m[2]
+	}
+	cliType := map[enumspb.IndexedValueType]string{
+		enumspb.INDEXED_VALUE_TYPE_KEYWORD:      "Keyword",
+		enumspb.INDEXED_VALUE_TYPE_KEYWORD_LIST: "KeywordList",
+		enumspb.INDEXED_VALUE_TYPE_DATETIME:     "Datetime",
+	}
+	want := map[string]string{}
+	for _, key := range engine.SearchAttributes {
+		want[key.GetName()] = cliType[key.GetValueType()]
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("quickstart.yaml registers %v, want %v", got, want)
+	}
 }

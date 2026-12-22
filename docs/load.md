@@ -92,7 +92,8 @@ and waits until every run has finished.
 
 ## Run it
 
-You need the envtest binaries and a Temporal namespace that already exists. The worker
+You need the envtest binaries and a Temporal namespace. The test registers the namespace
+when it's missing. If the server refuses to register it, create it first. The worker
 registers the search attributes it needs in that namespace.
 
 ```sh
@@ -111,7 +112,8 @@ TEMPORAL_ADDRESS=127.0.0.1:17233 TEMPORAL_NAMESPACE=kw-load \
 ### Against a real Temporal
 
 Use a namespace that holds nothing else, so the load does not compete with real runs and
-the inbox user sees only the test's tasks. Create it once:
+the inbox user sees only the test's tasks. If the test's credentials can't register a
+namespace, create it once:
 
 ```sh
 temporal operator namespace create --address <host:port> --namespace kw-load --retention 24h
@@ -140,7 +142,7 @@ terminating 10,000 tasks loads its persistence for every namespace (see
 | Variable | Default | Meaning |
 |---|---|---|
 | `TEMPORAL_ADDRESS` | none, required | Temporal frontend, `host:port` |
-| `TEMPORAL_NAMESPACE` | none, required | Namespace to load. It must exist |
+| `TEMPORAL_NAMESPACE` | none, required | Namespace to load. The test registers it when it's missing, unless the server refuses |
 | `KW_LOAD_RATES` | `25,50,100,200,400` | Events per second of each gateway step |
 | `KW_LOAD_STEP` | `30s` | Length of each step. It must be longer than 0 |
 | `KW_LOAD_REPLY_DELAY` | `2s` | How long each fake agent task stays working |

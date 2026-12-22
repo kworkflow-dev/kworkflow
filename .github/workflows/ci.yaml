@@ -19,6 +19,7 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       chart: ${{ steps.scope.outputs.chart }}
       short: ${{ steps.scope.outputs.short }}
+      quickstart: ${{ steps.scope.outputs.quickstart }}
     steps:
       # A pull request checks out its merge commit, whose first parent is the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,22 +31,23 @@ jobs:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          e2e=full chart=true short=false
+          e2e=full chart=true short=false quickstart=true
           if [ "$EVENT" = pull_request ] && [ "$HEAD_REF" != release-please--branches--main ] &&
             files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] &&
             ! grep -qE '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)' <<<"$files"; then
-            e2e=none chart=false short=true
+            e2e=none chart=false short=true quickstart=false
             if grep -qvE '^(docs|skills|hack|\.github)/|\.md$' <<<"$files"; then e2e=smoke; fi
-            if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true; fi
+            if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true quickstart=true; fi
             if grep -qE '^internal/engine/|^go\.(mod|sum)$' <<<"$files"; then short=false; fi
+            if grep -qE '^(README\.md|hack/(readme_shell\.py|quickstart-mockllm\.json))$' <<<"$files"; then quickstart=true; fi
           fi
-          printf 'e2e=%s\nchart=%s\nshort=%s\n' "$e2e" "$chart" "$short" | tee -a "$GITHUB_OUTPUT"
+          printf 'e2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
 
   static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Check formatting
@@ -53,7 +55,7 @@ jobs:
       # The skill image builder needs Python 3.9 or newer.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.13"
+          python-version: "3.15"
       - name: Test the hack scripts
         run: python3 -B -m unittest discover -s hack
       - name: Check go.mod and go.sum are tidy
@@ -92,7 +94,7 @@ jobs:
       # The external storage tests run a worker against a real Temporal server, with S3
       # faked in process. Started first, so it is up by the time the tests run.
       - uses: ./.github/actions/temporal-dev-server
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       # A test renders the chart with helm template.
@@ -161,7 +163,7 @@ jobs:
           echo "eef6581f6509f43ece007a6f2eb4c5e3ce41498c8956e919a7ac7b4b170fa431  minio" | sha256sum -c
           chmod +x minio
           MINIO_ROOT_USER=minioadmin MINIO_ROOT_PASSWORD=minioadmin nohup ./minio server minio-data --address :9000 > minio.log 2>&1 &
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       # Some tests render the chart with helm template.
@@ -181,7 +183,7 @@ jobs:
           TEMPORAL_ADDRESS: localhost:7233
         run: >-
           go test -tags e2e ./test/e2e -race -count=1 -timeout 15m
-          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestUpgradeWithInFlightRuns|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestGenericHMACWebhookSignsTheEventsIdentity|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
+          -run 'TestRealTemporalSemantics|TestInboxListsFromSearchAttributes|TestScheduledTriggerStartsAPinnedRun|TestWaitEventRace|TestFanOutRespectsLimits|TestTraceFromWebhookToKagent|TestTraceFromAConversationMessageToKagent|TestDisposableClusterRefusesARealCluster|TestFixtureStartsNothingWithoutADisposableCluster|TestABinaryNeverInheritsKUBECONFIG|TestUpgradeWithInFlightRuns|TestPayloadsAreEncryptedAcrossTheBinaries|TestGitHubWebhookStartsARunThroughTheBinaries|TestAlertmanagerNotificationStartsARunThroughTheBinaries|TestScheduleFiresThroughTheController|TestOneShotScheduleFiresOnce|TestAgentStepOutcomesThroughTheBinaries|TestReviewLoopThroughTheBinaries|TestKeyedEventsRunOneAtATime|TestReplacedRunIsCancelled|TestASecretIsSentOnlyToASourceItIsSharedWith|TestOnlyASecretReaderMayWriteASourceThatUsesIt|TestTokenPassthroughIsRefusedAtRunTime|TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem|TestFiredFollowsItsSourceAcrossAReorder|TestGenericHMACWebhookSignsTheEventsIdentity|TestSeparationOfDutiesUnenforcedFollowsTheSourceAndPolicy'
       # The smoke set sends a webhook through the binaries to a run, checks an agent step's
       # outcomes and a tool approval, runs approvals with real deadlines and concurrent responders, and
       # fires a schedule through the controller.
@@ -234,6 +236,7 @@ jobs:
           echo "6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  prometheus-3.15.1.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.1.linux-amd64.tar.gz --strip-components=1 prometheus-3.15.1.linux-amd64/promtool
           ./promtool check rules "$GITHUB_WORKSPACE/charts/kworkflow/files/alerts.yaml"
+          ./promtool test rules "$GITHUB_WORKSPACE/charts/kworkflow/tests/alerts.promtool.yaml"
       - name: Check the dashboards match their generator
         working-directory: charts/kworkflow
         run: python3 dashboards/generate.py dashboards && git diff --exit-code
@@ -284,7 +287,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
       # The libraries Puppeteer's chrome-headless-shell links against. The names are Ubuntu
       # 24.04's.
       - name: Install Chrome's libraries
@@ -312,7 +315,7 @@ jobs:
       TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -394,7 +397,7 @@ jobs:
           # Each test builds the binary inside its own time limit, so build it once first.
           go build -o /dev/null ./cmd/kworkflow
           go test -tags e2e ./test/e2e -race -count=1 -timeout 10m \
-            -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestTwoTenantsAreIsolated'
+            -run 'TestJetStreamMessageStartsARun|TestKafkaMessageStartsARun|TestAgentAuthorsAWorkflowUnderApproval|TestAgentProposesAWorkflowByPullRequest|TestAgentAddsAToolUnderApproval|TestAnAgentStartsAndMessagesARun|TestTwoTenantsAreIsolated'
       # Each cleanup runs only if the step that made what it deletes ran, so an early failure
       # stays the job's only error.
       - name: Delete the kind cluster
@@ -415,13 +418,26 @@ jobs:
           id=$(jq -r --arg tag "$TAG" 'select(length > 1) | .[] | select(.metadata.container.tags | index($tag)) | .id' <<<"$list")
           if [ -n "$id" ]; then curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $TOKEN" "$versions/$id"; fi
 
+  # The README's Quickstart in a new kind cluster, with kagent's model pointed at a mock.
+  # release.yaml waits for it to pass before it publishes a release.
+  quickstart:
+    needs: scope
+    if: needs.scope.outputs.quickstart == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/quickstart
+
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Check the generated references
@@ -433,7 +449,7 @@ jobs:
 
   nightly-issue:
     if: always() && github.event_name == 'schedule'
-    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, generated-docs]
+    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
     runs-on: ubuntu-latest
     permissions:
       issues: write

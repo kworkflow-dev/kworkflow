@@ -57,6 +57,21 @@ var (
 // times that left keeps a tenth of it instead.
 const answerMargin = 5 * time.Minute
 
+// pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
+// earlier attempt created.
+func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
+	if workflow.GetVersion(ctx, "pin-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return nil
+	}
+	var a *Activities
+	in := SendOpeningInput{Namespace: opening.Namespace, Agent: opening.Agent, ContextID: opening.ContextID, Tenant: opening.Tenant}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, sendOpeningOptions), a.PinOpening, in).Get(ctx, &opening.Tenant); err != nil {
+		return err
+	}
+	opening.Pinned = true
+	return nil
+}
+
 // AgentStep runs one attempt: one session, one task, any number of human questions.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
@@ -69,10 +84,16 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		MessageID: deterministicID(id + "/open"),
 		Text:      in.Message,
 		Data:      in.Data,
+		ContextID: in.ContextID,
+		Tenant:    in.Tenant,
+	}
+	if err := pinOpening(ctx, &opening); err != nil {
+		return nil, err
 	}
 	var opened TaskRef
 
-	// Leave no agent task running or paused behind a failed or cancelled step.
+	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
+	// covers this and the cases that leave a task running.
 	defer func() {
 		if err == nil {
 			return
@@ -89,6 +110,11 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		// TestAFailedOpeningCancelsTheTaskItCreated shows. Finding the task without a resend is on the
 		// roadmap.
 		if opened.TaskID == "" {
+			// kagent stores nothing for a refused continuation, so a resend would only start a
+			// turn once the busy one ends (TestACleanupAfterSessionBusyLandsNoTurn).
+			if ErrorType(err) == ErrSessionBusy {
+				return
+			}
 			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 				return
 			}
@@ -108,7 +134,18 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, sendOpeningOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+	octx = workflow.WithActivityOptions(octx, sendOpeningOptions)
+	err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
+		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
+		fresh := opening
+		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
+		if err = pinOpening(ctx, &fresh); err == nil {
+			opening = fresh
+			err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -143,7 +180,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 
 		switch snap.Outcome {
 		case OutcomeCompleted:
-			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text}, nil
+			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {
 				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -41,10 +42,10 @@ func tools(t *testing.T, srv *authoring.Server) []string {
 
 func TestEachModeOffersOnlyItsLandingTool(t *testing.T) {
 	direct := authoring.NewDirect(nil, nil, testNS, ir.Policy{}, nil, nil, 0, slog.Default())
-	require.Equal(t, []string{"applyTool", "applyWorkflow", "compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns"}, tools(t, direct))
+	require.Equal(t, []string{"applyTool", "applyWorkflow", "compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "runStatus", "sendToRun", "startRun"}, tools(t, direct))
 	gitops, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.Default())
 	require.NoError(t, err)
-	require.Equal(t, []string{"compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "proposeTool", "proposeWorkflow"}, tools(t, gitops))
+	require.Equal(t, []string{"compileWorkflow", "deleteTool", "deleteWorkflow", "listMine", "listRuns", "proposeTool", "proposeWorkflow", "runStatus"}, tools(t, gitops))
 }
 
 // readWatch decodes the file GitOps mode wrote.
@@ -140,9 +141,9 @@ func TestGitOpsMode(t *testing.T) {
 		require.Empty(t, msg)
 		require.Equal(t, authoring.Runs{Runs: []authoring.Run{}}, got)
 		_, _, msg = listRuns(t, intruder, map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "was not authored by you")
-		_, _, msg = listRuns(t, assistant, map[string]any{"name": "never-proposed"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is merged as yours`, msg)
+		_, _, msg = listRuns(t, intruder, map[string]any{"name": "never-proposed"})
+		require.Equal(t, `nothing named "never-proposed" is merged as yours`, msg, "a missing name and another agent's get one refusal")
 	})
 	t.Run("proposing the merged file while a change is open closes that pull request", func(t *testing.T) {
 		r, _ := propose(assistant, watch)
@@ -157,7 +158,7 @@ func TestGitOpsMode(t *testing.T) {
 		_, msg := propose(intruder, watch)
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 		require.Empty(t, list(t, intruder).Items)
 		require.Len(t, repo.Pulls(), 2)
 	})
@@ -187,7 +188,7 @@ func TestGitOpsMode(t *testing.T) {
 		require.NotContains(t, repo.Branches(), watchBranch, "withdrawing a proposal deletes its branch")
 		require.Empty(t, list(t, assistant).Items)
 		_, msg := call(t, assistant, "deleteWorkflow", map[string]any{"name": "jira-dashboard-watch"})
-		require.Contains(t, msg, "nothing named")
+		require.Equal(t, `nothing named "jira-dashboard-watch" is yours`, msg)
 	})
 	t.Run("a rotated token takes effect without a restart", func(t *testing.T) {
 		repo.SetToken("token-2")
@@ -255,7 +256,7 @@ func TestGitOpsModeTools(t *testing.T) {
 		_, msg := call(t, intruder, "proposeTool", map[string]any{"yaml": jiraTool})
 		require.Contains(t, msg, "was not authored by you")
 		_, msg = call(t, intruder, "deleteTool", map[string]any{"name": "jira"})
-		require.Contains(t, msg, "was not authored by you")
+		require.Equal(t, `nothing named "jira" is yours`, msg)
 		require.Empty(t, list(t, intruder).Tools)
 	})
 	t.Run("deleteTool opens a pull request that removes the file", func(t *testing.T) {
@@ -266,6 +267,8 @@ func TestGitOpsModeTools(t *testing.T) {
 		_, onMain := repo.File("main", toolFile)
 		require.False(t, onMain)
 		require.Empty(t, list(t, assistant).Tools)
+		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
+		require.Equal(t, `nothing named "jira" is yours`, msg, "a missing name and another agent's get one refusal")
 	})
 }
 
@@ -278,4 +281,51 @@ func TestACallThatNamesNoAgentIsRefused(t *testing.T) {
 	t.Cleanup(web.Close)
 	_, msg := call(t, connect(t, web.URL, "anonymous-token"), "compileWorkflow", map[string]any{"yaml": watch})
 	require.Contains(t, msg, "no authenticated agent")
+}
+
+// A file in the repository gets a digest only when it compiles and the Workflow's CRD schema
+// accepts it, as a proposed one must. The compiler accepts these empty parallel branches,
+// and the schema refuses them.
+func TestGitOpsModeReadsOnlyWhatTheSchemaAccepts(t *testing.T) {
+	repo := fakegithub.New("example", "gitops", "main", "token")
+	gh := httptest.NewServer(repo)
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+
+	api := gh.URL + "/"
+	client, err := github.NewClient(github.WithURLs(&api, nil), github.WithAuthToken("token"))
+	require.NoError(t, err)
+	_, _, err = client.Repositories.CreateFile(t.Context(), "example", "gitops", "workflows/empty-branches.yaml", &github.RepositoryContentFileOptions{
+		Message: new("Add empty-branches"), Branch: new("main"), Content: []byte(`
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: empty-branches
+  labels: {kworkflow.dev/authored-by: assistant}
+spec:
+  start: fan
+  stages:
+    fan:
+      parallel:
+        branches: [{steps: []}, {steps: []}]
+      next: [{to: end}]
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: WorkflowTrigger
+metadata:
+  name: empty-branches
+  labels: {kworkflow.dev/authored-by: assistant}
+spec:
+  workflowRef: {name: empty-branches}
+  sources: [{schedule: {cron: "*/10 * * * *"}}]
+`)})
+	require.NoError(t, err)
+
+	mine := list(t, connect(t, web.URL, "assistant-token"))
+	require.Equal(t, []authoring.Receipt{{Name: "empty-branches", State: authoring.StateMerged}}, mine.Items, "a merged file the API server refuses has no digest")
 }

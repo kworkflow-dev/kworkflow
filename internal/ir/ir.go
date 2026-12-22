@@ -4,6 +4,7 @@ package ir
 
 import (
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -11,6 +12,10 @@ import (
 
 // Version is bumped for changes the current interpreter can't read.
 const Version = 1
+
+// GraphVersion is the version of a definition with stages. A worker refuses a version it
+// doesn't know (TestUnknownDefinitionVersionIsRejected).
+const GraphVersion = 2
 
 // DefaultSessionIdleBudget is the longest an agent step waits for a person when the engine
 // sets no budget. It sits under kagent's default 7-day sessions.idleTtl, after which kagent
@@ -29,6 +34,57 @@ type Definition struct {
 	// so a run keeps the one it started with. Zero means DefaultSessionIdleBudget, and is
 	// omitted so a definition compiled without one keeps its digest.
 	SessionIdleBudget time.Duration `json:",omitempty"`
+	// Start and Stages are set instead of Steps when the workflow runs as a graph. Stages
+	// are sorted by name.
+	Start  string  `json:",omitempty"`
+	Stages []Stage `json:",omitempty"`
+	// Senders says who may send the run a message. Nil means the run's initiator and every
+	// step policy's users and groups.
+	Senders *Senders `json:",omitempty"`
+	// Starters says who may start a run through the inbox or the startRun tool. Nil means
+	// nobody.
+	Starters *Senders `json:",omitempty"`
+}
+
+// Senders are who may send a run a message. Starter is the run's initiator.
+type Senders struct {
+	Starter bool     `json:",omitempty"`
+	Users   []string `json:",omitempty"`
+	Groups  []string `json:",omitempty"`
+	// Agents may start a run through the startRun tool. Only Starters sets it.
+	Agents []string `json:",omitempty"`
+}
+
+// AllSteps returns the steps, then each stage's step.
+func (d *Definition) AllSteps() []Step {
+	out := slices.Clone(d.Steps)
+	for _, s := range d.Stages {
+		out = append(out, s.Step)
+	}
+	return out
+}
+
+// End is the transition target that ends a run.
+const End = "end"
+
+// DefaultMaxVisits is how many times a stage may run when it doesn't say, and
+// MaxMaxVisits the most it may say, as the CRD allows.
+const (
+	DefaultMaxVisits = 10
+	MaxMaxVisits     = 50
+)
+
+// Stage is a step that runs as part of a graph, and where the run goes after it.
+type Stage struct {
+	Step
+	Next      []Transition
+	MaxVisits int
+}
+
+// Transition is taken when When is empty or true. To is a stage or End.
+type Transition struct {
+	When string `json:",omitempty"`
+	To   string
 }
 
 // Policy says who may answer a human task.
@@ -130,6 +186,11 @@ type AgentStep struct {
 	Message string
 	Data    map[string]string
 	Policy  *Policy
+	// ContinueFrom is the agent stage whose conversation this step continues.
+	ContinueFrom string `json:",omitempty"`
+	// FailOnMissing fails the step when ContinueFrom's session is gone, instead of opening
+	// a new one.
+	FailOnMissing bool `json:",omitempty"`
 }
 
 // ApprovalStep waits for a human decision.
@@ -211,3 +272,10 @@ func (s Schedule) Key() string {
 	}
 	return ids.Short(s.Cron + "\x00" + s.TimeZone)
 }
+
+// The data keys an agent step receives the run's waiting messages under. The compiler
+// refuses a step that sets either (TestCompileErrors).
+const (
+	MessagesKey        = "messages"
+	DroppedMessagesKey = "droppedMessages"
+)

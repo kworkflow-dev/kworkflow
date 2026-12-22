@@ -5,6 +5,9 @@
 package v1alpha1
 
 import (
+	"maps"
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -102,7 +105,30 @@ type AgentStep struct {
 	// Policy answers the agent's questions and tool approvals. Without one, a pause fails the step.
 	// +optional
 	Policy string `json:"policy,omitempty"`
+	// ContinueFrom names an agent stage that runs before this one, whose kagent session
+	// this step continues. The agent gets the message as a new turn, with the earlier turns
+	// in context. Only a stage's own agent step may set it, and only for a stage with the
+	// same agentRef. The step continues the session of the named stage's latest successful
+	// visit, and opens a new session when there is none or when it retries. The worker must
+	// send as the identity that opened the session.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +optional
+	ContinueFrom string `json:"continueFrom,omitempty"`
+	// OnMissing is what the step does when the session ContinueFrom names is gone, or
+	// belongs to another identity. fresh, the default, opens a new session, and fail fails
+	// the step with ConversationLost. Only a step with continueFrom may set it.
+	// +optional
+	OnMissing OnMissing `json:"onMissing,omitempty"`
 }
+
+// OnMissing is what a continueFrom step does when its session is gone.
+// +kubebuilder:validation:Enum=fresh;fail
+type OnMissing string
+
+const (
+	OnMissingFresh OnMissing = "fresh"
+	OnMissingFail  OnMissing = "fail"
+)
 
 // ApprovalStep waits for a human decision with no agent involved.
 type ApprovalStep struct {
@@ -163,7 +189,13 @@ type RetryPolicy struct {
 type LeafStep struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +required
-	Name string `json:"name"`
+	Name     string `json:"name"`
+	LeafBody `json:",inline"`
+}
+
+// LeafBody is a LeafStep without its name. A Stage embeds it, because a stage's name is
+// its key in stages.
+type LeafBody struct {
 	// If is a CEL condition. The step is skipped when it is false.
 	// +optional
 	If string `json:"if,omitempty"`
@@ -257,7 +289,52 @@ func (s *Step) Leaves() []LeafStep {
 	return []LeafStep{s.LeafStep}
 }
 
-// WorkflowSpec defines a workflow.
+// Transition is one way out of a stage.
+type Transition struct {
+	// When is a CEL condition. The first transition whose condition is true is taken. The
+	// last transition leaves it out, and only the last.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	When string `json:"when,omitempty"`
+	// To names the next stage, or is end to end the run.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +required
+	To string `json:"to"`
+}
+
+// Stage is one step of a workflow that runs as a graph, and the transitions after it. Its
+// name is its key in stages. Exactly one of agent, approval, waitEvent, parallel or forEach
+// is set.
+// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, parallel or forEach"
+type Stage struct {
+	LeafBody `json:",inline"`
+	// +optional
+	Parallel *ParallelStep `json:"parallel,omitempty"`
+	// +optional
+	ForEach *ForEachStep `json:"forEach,omitempty"`
+	// Next lists the transitions after the stage, tried in order. The last has no when.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !has(self[size(self)-1].when)",message="the last transition must leave out when"
+	// +required
+	Next []Transition `json:"next"`
+	// MaxVisits is how many times the stage may run in one run. Defaults to 10. A
+	// transition into a stage that has run maxVisits times fails the run.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=50
+	// +optional
+	MaxVisits int `json:"maxVisits,omitempty"`
+}
+
+// Step returns the stage as a step with the given name.
+func (s *Stage) Step(name string) Step {
+	return Step{Name: name, LeafBody: s.LeafBody, Parallel: s.Parallel, ForEach: s.ForEach}
+}
+
+// WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
+// as a graph from start.
+// +kubebuilder:validation:XValidation:rule="(has(self.steps) ? 1 : 0) + (has(self.stages) ? 1 : 0) == 1",message="set exactly one of steps or stages"
+// +kubebuilder:validation:XValidation:rule="has(self.start) == has(self.stages)",message="set start with stages, and only with stages"
 type WorkflowSpec struct {
 	// HumanPolicies names the policies that approval and agent steps refer to.
 	// +optional
@@ -265,11 +342,95 @@ type WorkflowSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map
 	// +listMapKey=name
-	// +required
-	Steps []Step `json:"steps"`
+	// +optional
+	Steps []Step `json:"steps,omitempty"`
+	// Start names the first stage.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +optional
+	Start string `json:"start,omitempty"`
+	// Stages are the workflow's steps as a graph, keyed by name. A run starts at start and
+	// runs one stage at a time, then follows the stage's next.
+	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=200
+	// +optional
+	Stages map[string]Stage `json:"stages,omitempty"` //nolint:kubeapilinter // nomaps: stages are keyed by name, as #66 proposes
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
+	// Conversation says who may send a run messages, which its next agent step receives in
+	// its data.
+	// +optional
+	Conversation *Conversation `json:"conversation,omitempty"`
+	// AllowedStarters says who may start a run. People start one through the inbox, with
+	// POST /v1/runs/{namespace}/{workflow}, and agents through the authoring server's
+	// startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,
+	// expressions may read event only in a waitEvent's filter.
+	// +optional
+	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
+}
+
+// Conversation configures the messages people send to a run.
+type Conversation struct {
+	// AllowedSenders says who may send a run a message. When it is unset, the run's
+	// initiator and the users and groups of every humanPolicy a step uses may.
+	// +optional
+	AllowedSenders *Senders `json:"allowedSenders,omitempty"`
+}
+
+// Senders are the people who may send a run a message. A person may send when any field
+// names them. The compiler refuses a Senders with no field set.
+type Senders struct {
+	// Starter lets the run's initiator send, when a system such as GitHub or Kubernetes
+	// verified them. It matches the sender's account in that system exactly, ignoring case
+	// only for GitHub. An initiator named only in the event's body never matches.
+	// +optional
+	Starter bool `json:"starter,omitempty"`
+	// Policies names humanPolicies whose users and groups may send.
+	// +listType=set
+	// +optional
+	Policies []string `json:"policies,omitempty"`
+	// Users who may send.
+	// +listType=set
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// Groups whose members may send.
+	// +listType=set
+	// +optional
+	Groups []string `json:"groups,omitempty"`
+}
+
+// Starters are the people and agents who may start a run. A person may start one through
+// the inbox when policies, users or groups name them. An agent may start one through the
+// authoring server's startRun tool only when agents names it. The compiler refuses a
+// Starters with no field set.
+type Starters struct {
+	// Policies names humanPolicies whose users and groups may start a run.
+	// +listType=set
+	// +optional
+	Policies []string `json:"policies,omitempty"`
+	// Users who may start a run.
+	// +listType=set
+	// +optional
+	Users []string `json:"users,omitempty"`
+	// Groups whose members may start a run.
+	// +listType=set
+	// +optional
+	Groups []string `json:"groups,omitempty"`
+	// Agents in the Workflow's namespace that may start a run with the authoring server's
+	// startRun tool.
+	// +listType=set
+	// +optional
+	Agents []string `json:"agents,omitempty"`
+}
+
+// AllSteps returns the steps, then each stage as a step, sorted by name.
+func (s *WorkflowSpec) AllSteps() []Step {
+	out := slices.Clone(s.Steps)
+	for _, name := range slices.Sorted(maps.Keys(s.Stages)) {
+		st := s.Stages[name]
+		out = append(out, st.Step(name))
+	}
+	return out
 }
 
 // WorkflowStatus reports compilation results.

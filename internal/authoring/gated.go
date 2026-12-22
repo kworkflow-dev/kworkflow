@@ -40,7 +40,7 @@ func checkAgents(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow)
 			errs = append(errs, fmt.Errorf("%s: agent %s asks a person before calling %s, and %s", where, name, strings.Join(gated, ", "), gatedFix))
 		}
 	}
-	for _, step := range wf.Spec.Steps {
+	for _, step := range wf.Spec.AllSteps() {
 		for _, s := range step.Leaves() {
 			if s.Agent == nil {
 				continue
@@ -49,7 +49,11 @@ func checkAgents(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow)
 			if s.Agent.Policy != "" {
 				fix = ""
 			}
-			check("step "+s.Name, s.Agent.AgentRef.Name, fix)
+			where := "step " + s.Name
+			if _, ok := wf.Spec.Stages[s.Name]; ok && s.Name == step.Name {
+				where = "stage " + s.Name
+			}
+			check(where, s.Agent.AgentRef.Name, fix)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wf.Spec.HumanPolicies)) {

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +27,10 @@ import (
 // Register adds every workflow and activity to a worker. Human tasks accept responses
 // signed with any of keys.
 func Register(w Registry, a *Activities, keys ResponseKeys) {
-	w.RegisterWorkflowWithOptions(WorkflowRun, workflow.RegisterOptions{Name: RunWorkflowName})
+	external := a != nil && a.ExternalStorage
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in RunInput) (*RunResult, error) {
+		return WorkflowRun(ctx, in, external)
+	}, workflow.RegisterOptions{Name: RunWorkflowName})
 	w.RegisterWorkflowWithOptions(AgentStep, workflow.RegisterOptions{Name: AgentStepWorkflowName})
 	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, in TaskInput) (*Decision, error) {
 		return humanTask(ctx, in, keys)
@@ -34,9 +39,11 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 	w.RegisterWorkflowWithOptions(eventDispatchV1, workflow.RegisterOptions{Name: DispatchV1WorkflowName})
 	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
 	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
+	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: ConversationWorkflowName})
 	if activities, ok := w.(worker.ActivityRegistry); ok {
 		activities.RegisterActivity(a)
 	}
+	exportDrops()
 }
 
 // DataConverter encodes JSON and then applies codecs, for a worker's client. The SDK's
@@ -143,13 +150,35 @@ func expressionFailed(where string, err error) error {
 	return finalError(ErrExpression, "%s: %v", where, err)
 }
 
+// tooLarge is the failure of a value whose JSON is over limit bytes, or that has none. A
+// limit of 0 checks nothing. A local activity returns this failure in place of the value,
+// because history can't hold the value (TestOversizedValuesFailWithinOneWorkflowTask).
+func tooLarge(kind, what string, v any, limit int) (failure, bool) {
+	if limit == 0 {
+		return failure{}, false
+	}
+	b, err := json.Marshal(v)
+	switch {
+	case err != nil:
+		return failure{Err: fmt.Sprintf("%s has no JSON encoding: %v", what, err)}, true
+	case len(b) > limit:
+		return failure{Err: fmt.Sprintf("%s is %d bytes of JSON, more than the %d a run keeps in history", what, len(b), limit), ErrType: kind}, true
+	}
+	return failure{}, false
+}
+
 type stepInput struct {
 	Step ir.Step
 	Vars map[string]any
+	// Limit is the run's maxValueBytes, or 0 with external storage.
+	Limit int
 }
 
 func evalStep(ctx context.Context, in stepInput) (renderedStep, error) {
 	out := renderStep(ctx, in.Step, in.Vars)
+	if f, ok := tooLarge(ErrInputTooLarge, "the rendered step", out, in.Limit); ok {
+		out = renderedStep{failure: f}
+	}
 	return out, out.attemptError()
 }
 
@@ -229,10 +258,14 @@ type renderedOutput struct {
 type outputInput struct {
 	Templates map[string]string
 	Vars      map[string]any
+	Limit     int
 }
 
 func evalOutput(ctx context.Context, in outputInput) (renderedOutput, error) {
 	out := renderOutput(ctx, in.Templates, in.Vars)
+	if f, ok := tooLarge(ErrResultTooLarge, "the run's output", out, in.Limit); ok {
+		out = renderedOutput{failure: f}
+	}
 	return out, out.attemptError()
 }
 
@@ -302,9 +335,9 @@ func NewRun(b *expr.Budget, trig *ir.Trigger, def *ir.Definition, event map[stri
 // RunClosedSignal carries the workflow ID of a run that closed to its lane.
 const RunClosedSignal = "run-closed"
 
-// WorkflowRun interprets a compiled definition.
-func WorkflowRun(ctx workflow.Context, in RunInput) (*RunResult, error) {
-	result, err := interpret(ctx, in)
+// WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
+func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
+	result, err := interpret(ctx, in, externalStorage)
 	status := "completed"
 	switch {
 	case temporal.IsCanceledError(err):
@@ -339,7 +372,28 @@ type runner struct {
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run   map[string]any
 	local bool
+	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds
+	// the JSON size of each top-level step's result as the run's result keeps it, and total
+	// their sum.
+	limit int
+	sizes map[string]int
+	total int
+	// sessions holds each agent step's session from its latest success, for continueFrom. A
+	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
+	// TestARetriedContinuationOpensANewSession).
+	sessions map[string]session
+	// top is the run's own scope. at is the top-level step or stage the run is in, and
+	// transitions the graph's latest moves, for StatusQuery.
+	top         *scope
+	at          string
+	transitions []Transition
+	messages    queue
 	waits
+}
+
+type session struct {
+	contextID string
+	tenant    bool
 }
 
 // scheduledStartKey is the fire time a Temporal Schedule records on each run it starts.
@@ -352,14 +406,30 @@ type scope struct {
 	steps    map[string]StepResult
 	item     *item
 	deadline time.Time
+	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
+	visit int
 }
 
-func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
+func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
 	def := in.Definition
-	if def.Version != ir.Version {
+	graph := len(def.Stages) > 0
+	want := ir.Version
+	if graph {
+		want = ir.GraphVersion
+	}
+	if def.Version != want {
 		return nil, finalError(ErrExpression, "definition version %d is not supported", def.Version)
 	}
-	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, waits: newWaits(ctx)}
+	if !graph && len(def.Steps) == 0 {
+		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
+	}
+	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
+	if !externalStorage {
+		r.limit = maxValueBytes
+	}
+	if graph {
+		r.consumed = map[string]map[string]bool{}
+	}
 	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
 	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}
 	// Search attributes set at start are in the started event, so a replay reads the same time.
@@ -367,27 +437,103 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 		r.run["scheduledTime"] = at
 	}
 	top := &scope{steps: map[string]StepResult{}}
+	r.top = top
+	if err := r.setStatusQuery(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.setMessageHandlers(ctx); err != nil {
+		return nil, err
+	}
 	defer r.unsubscribeAll(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}
-	if err := r.runSteps(ctx, top, def.Steps); err != nil {
+	var err error
+	if graph {
+		err = r.runGraph(ctx, top)
+	} else {
+		err = r.runSteps(ctx, top, def.Steps)
+	}
+	if err != nil {
 		return nil, err
 	}
 
 	result := &RunResult{Digest: def.Digest, Steps: top.steps}
 	if len(def.Output) > 0 {
-		out, err := evaluate(ctx, r, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top)})
+		out, err := evaluate(ctx, r, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top), Limit: r.limit})
 		if err != nil {
 			return nil, expressionFailed("output", err)
 		}
 		if out.Err != "" {
-			return nil, finalError(ErrExpression, "%s", out.Err)
+			return nil, finalError(cmp.Or(out.ErrType, ErrExpression), "%s", out.Err)
 		}
 		result.Output = out.Values
 	}
+	dropReplyData(def, top.steps)
+	if f, ok := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit); ok {
+		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
+	}
 	return result, nil
 }
+
+// dropReplyData removes each agent step's data, which jsonData parses from its text, from
+// the run's result, forEach items included.
+func dropReplyData(def ir.Definition, steps map[string]StepResult) {
+	all := slices.Clone(def.Steps)
+	for _, st := range def.Stages {
+		all = append(all, st.Step)
+	}
+	agents := map[string]bool{}
+	for s := range ir.Leaves(all) {
+		agents[s.Name] = s.Kind == ir.KindAgent
+	}
+	for name, sr := range steps {
+		if agents[name] {
+			delete(sr.Output, "data")
+		}
+		items, _ := sr.Output["items"].([]any)
+		for _, it := range items {
+			entry, _ := it.(map[string]any)
+			inner, _ := entry["steps"].(map[string]any)
+			for n, v := range inner {
+				result, _ := v.(map[string]any)
+				if out, _ := result["output"].(map[string]any); agents[n] {
+					delete(out, "data")
+				}
+			}
+		}
+	}
+}
+
+// keptSize is the JSON size of a step's output as the run's result keeps it, without an
+// agent's data.
+func keptSize(kind ir.StepKind, output map[string]any) int {
+	if kind == ir.KindAgent {
+		output = maps.Clone(output)
+		delete(output, "data")
+	}
+	b, _ := json.Marshal(output)
+	return len(b)
+}
+
+// keep records the size of a top-level step's result.
+func (r *runner) keep(name string, size int) {
+	r.total += size - r.sizes[name]
+	r.sizes[name] = size
+}
+
+// fits fails the run once its results, with extra bytes not yet kept, pass the limit, so a
+// run stops as soon as its result can't be kept (TestAResultFailsAsSoonAsItPassesTheLimit).
+// A run recorded before this check replays without it, and the check at its end fails it
+// instead (TestARunOpenAcrossTheUpgradeFailsAtItsEnd).
+func (r *runner) fits(ctx workflow.Context, extra int) error {
+	if r.limit == 0 || r.total+extra <= r.limit || workflow.GetVersion(ctx, failEarly, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return nil
+	}
+	return finalError(ErrResultTooLarge, "the run's results reach %d bytes of JSON, more than the %d a run keeps in history", r.total+extra, r.limit)
+}
+
+const failEarly = "fail-result-too-large-early"
 
 // runSteps runs steps in order and stops at the first that fails, recording how it ended.
 // The top-level list runs in the run's own coroutine, so a definition without a fan-out
@@ -395,6 +541,9 @@ func interpret(ctx workflow.Context, in RunInput) (*RunResult, error) {
 func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
 	def := r.in.Definition
 	for _, step := range steps {
+		if sc == r.top {
+			r.at = step.Name
+		}
 		sr, err := r.step(ctx, sc, step)
 		status := stepStatus(sr, err)
 		count(ctx, "kw_steps_total", map[string]string{
@@ -402,9 +551,19 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		})
 		if err != nil {
 			sc.steps[step.Name] = StepResult{Status: StepStatus(status), Output: map[string]any{}}
+			if sc.item == nil {
+				r.keep(step.Name, 0)
+			}
 			return err
 		}
 		sc.steps[step.Name] = sr
+		// A forEach keeps its own size as its items end.
+		if sc.item == nil && step.Kind != ir.KindForEach {
+			r.keep(step.Name, keptSize(step.Kind, sr.Output))
+		}
+		if err := r.fits(ctx, 0); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -414,6 +573,7 @@ func (r *runner) vars(sc *scope) map[string]any {
 	for name, sr := range sc.steps {
 		steps[name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
 	}
+	r.stageVars(sc, steps)
 	vars := map[string]any{
 		"input": r.in.Input,
 		"event": r.in.Event,
@@ -427,7 +587,7 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
-	rendered, err := evaluate(ctx, r, evalStep, stepInput{Step: step, Vars: r.vars(sc)})
+	rendered, err := evaluate(ctx, r, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: r.limit})
 	if err != nil {
 		return StepResult{}, expressionFailed("step "+step.Name, err)
 	}
@@ -441,6 +601,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		if step.Parallel != nil {
 			for inner := range ir.Leaves([]ir.Step{step}) {
 				sc.steps[inner.Name] = skipped
+				r.keep(inner.Name, 0)
 				r.unsubscribe(ctx, inner.Name)
 			}
 		}
@@ -510,7 +671,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Step:              step.Name,
 		Agent:             step.Agent.Agent,
 		Message:           rendered.Message,
-		Data:              rendered.Data,
+		Data:              r.takeMessages(rendered.Data),
 		Policy:            step.Agent.Policy,
 		Initiator:         r.in.Initiator,
 		InitiatorSystem:   r.in.InitiatorSystem,
@@ -518,6 +679,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Timeout:           step.Timeout,
 		Item:              sc.index(),
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
+		FailOnMissing:     step.Agent.FailOnMissing,
+	}
+	if s, ok := r.sessions[step.Agent.ContinueFrom]; ok {
+		input.ContextID, input.Tenant = s.contextID, s.tenant
 	}
 	if step.MaxAttempts < 1 {
 		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
@@ -526,7 +691,11 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
 	for attempt := 1; ; attempt++ {
-		// Each attempt is a new child, so it gets a new messageId and a new session.
+		// Each attempt is a new child with a new messageId, and a retry opens a new session
+		// (TestARetriedContinuationOpensANewSession).
+		if attempt > 1 {
+			input.ContextID, input.Tenant = "", false
+		}
 		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
 			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
@@ -537,6 +706,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
 		if err == nil {
 			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+			if step.Agent.ContinueFrom != "" {
+				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
+			}
+			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {

@@ -43,6 +43,11 @@ type Activities struct {
 	NotifyURL string
 	// InboxURL is linked from notifications.
 	InboxURL string
+	// ExternalStorage is set when payloads over MaxReplyBytes go to a bucket instead of
+	// history, and turns off every size check. TestExternalStorageThresholdIsAtMostTheReplyCap
+	// proves the worker refuses a larger threshold, and TestAnOversizedReplyGoesToTheBucket
+	// that a reply and a result too large for history complete with storage.
+	ExternalStorage bool
 
 	lanes laneGates
 }
@@ -91,14 +96,26 @@ func (g *laneGates) enter(ctx context.Context, k LaneKey) (func(), error) {
 	}
 }
 
-// SendOpeningInput starts an agent task. It is the activity argument, so the body is
-// byte-stable across retries.
+// SendOpeningInput starts an agent task.
 type SendOpeningInput struct {
 	Namespace string
 	Agent     string
 	MessageID string
 	Text      string
 	Data      map[string]any
+	// ContextID continues that session, as the identity Tenant names, instead of opening one.
+	ContextID string `json:",omitempty"`
+	Tenant    bool   `json:",omitempty"`
+	// Pinned is set by PinOpening, and then Tenant is the identity every attempt sends as.
+	// An input from before PinOpening has it unset, and each attempt decides again.
+	Pinned bool `json:",omitempty"`
+}
+
+// PinOpening decides once whether an opening goes as the namespace's invoker. kagent keys
+// an opening's message ID by its sender, so a retry that decided again could open a second
+// task as another identity (TestARetriedOpeningRepeatsTheFirstAttempt).
+func (a *Activities) PinOpening(_ context.Context, in SendOpeningInput) (bool, error) {
+	return a.TenantKagent != nil && (in.ContextID == "" || in.Tenant), nil
 }
 
 // TaskRef identifies a kagent task. Session IDs are assigned by the server.
@@ -127,10 +144,19 @@ func counted(ctx context.Context, method string, err error) error {
 	return err
 }
 
-// SendOpening starts the task. Retrying with the same message ID returns the same task.
+// SendOpening starts the task. A retry of a pinned input returns the task an earlier
+// attempt created.
 func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*TaskRef, error) {
 	tenant := a.TenantKagent != nil
-	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, in.MessageID, in.Text, in.Data)
+	switch {
+	case in.Pinned && in.Tenant && !tenant:
+		return nil, errors.New("the opening goes as the namespace's invoker, and this worker has no tenant kagent client")
+	case in.Pinned:
+		tenant = in.Tenant
+	case in.ContextID != "":
+		tenant = in.Tenant && tenant
+	}
+	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID}, in.Text, in.Data)
 	if errors.Is(err, kagent.ErrBlankMessage) {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrExpression, err)
 	}
@@ -145,6 +171,12 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrOpeningRefused, err)
 		case kagent.ReasonOf(err) == kagent.ReasonRuntimeCrashed:
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrAgentFailed, err)
+		case in.ContextID != "" && kagent.ReasonOf(err) == kagent.ReasonTaskNotFound:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrConversationLost, err)
+		case kagent.ReasonOf(err) == kagent.ReasonInvalidSession:
+			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrStepFailed, err)
+		case in.ContextID != "" && (kagent.ReasonOf(err) == kagent.ReasonConflict || kagent.ReasonOf(err) == kagent.ReasonNotAccepted || kagent.ReasonOf(err) == kagent.ReasonSessionLocked):
+			return nil, temporal.NewApplicationErrorWithCause(err.Error(), ErrSessionBusy, err)
 		}
 		return nil, err
 	}
@@ -216,6 +248,25 @@ func classify(task *kagent.Task) (TaskSnapshot, error) {
 	return TaskSnapshot{Outcome: OutcomeRunning}, nil
 }
 
+// checkSnapshotSize fails a reply or a request for input over MaxReplyBytes, which a step
+// can't keep in history.
+func checkSnapshotSize(snap TaskSnapshot) error {
+	if len(snap.Text) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent replied with %d bytes, more than the %d a step keeps", len(snap.Text), MaxReplyBytes)
+	}
+	if snap.Request == nil {
+		return nil
+	}
+	b, err := json.Marshal(snap.Request)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent asked for input with %d bytes of JSON, more than the %d a step keeps", len(b), MaxReplyBytes)
+	}
+	return nil
+}
+
 // errNoChange is AwaitTask's retry signal. AgentStep reads it back as a timeout: when the
 // next poll would pass the deadline, the activity reports its last failure rather than
 // a timeout, so "no change" at the workflow means the step ran out of time.
@@ -230,6 +281,9 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 		return nil, err
 	}
 	snap, err := classify(task)
+	if err == nil && !a.ExternalStorage {
+		err = checkSnapshotSize(snap)
+	}
 	switch {
 	case err != nil:
 		return nil, err
@@ -434,6 +488,7 @@ func (a *Activities) Audit(ctx context.Context, in TaskInput, d Decision) error 
 		"step", in.Step,
 		"kind", in.Kind,
 		"responder", d.Responder,
+		"via", d.Via,
 		"approved", d.Approved,
 		"timedOut", d.TimedOut,
 		"decidedAt", d.DecidedAt,

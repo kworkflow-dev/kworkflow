@@ -24,6 +24,25 @@ add a CEL function.
   limit, or the shape of an event. `internal/compiler/skill_test.go` fails when an example
   stops compiling or `references/schema.md` misses a CRD field. No test checks the prose,
   so reread the skill's rules against your change.
+- The README, `docs/` and `examples/` are part of the API in the same way. A pull request
+  that changes what users write or how it behaves, such as a CRD field, an endpoint, an
+  authoring tool or run behavior, brings each of these up to date in the same pull request:
+  - `README.md`: the resource table when a resource gains something users write, and the
+    docs table when you add a doc or a doc covers something new.
+  - The doc under `docs/` that describes the behavior, such as `runtime.md` for how runs
+    behave, `auth.md` for who may do what, and `agent-authored-workflows.md` for the
+    authoring tools.
+  - `skills/kworkflow`, as the rule above says.
+  - `examples/`: a new feature users write gets an example, new or in an existing scenario,
+    and the scenario's README and the table in `examples/README.md` say what it shows.
+    `hack/validate-examples.sh`, which CI runs, checks every example against the CRDs.
+    `TestExamplesCompile` in `internal/compiler/golden_test.go` compiles each Workflow and
+    WorkflowTrigger, and `TestExamplesCompileToKnownDigests` pins each example Workflow's
+    digest in `exampleDigests`, so a new or changed example Workflow updates that map.
+
+  The "Docs required" check fails a code change that touches no doc, but it can't tell
+  whether the right doc changed. No test checks the prose, so reread each of these against
+  your change.
 - The recorded Temporal histories in `internal/engine/testdata` come from real runs.
   Re-record them with `hack/record-histories.sh`. Don't edit them by hand.
 - Conventions are in kagent's [STYLE.md](https://github.com/kagent-dev/kagent/blob/main/STYLE.md),
@@ -78,7 +97,8 @@ code you aren't changing.
 2. Change the narrowest source of truth that fixes the behavior for every caller.
 3. Add unit tests for new logic, and an end-to-end test in `test/e2e` for new CRD fields,
    endpoints, and run lifecycle behavior.
-4. Regenerate what the change affects, and update the `kworkflow` skill.
+4. Regenerate what the change affects, and update the README, docs, `kworkflow` skill and
+   examples, as [Sources of truth](#sources-of-truth) says.
 5. Run the checks below.
 
 Keep each pull request to one change. In a dirty tree, leave unrelated changes as they are.
@@ -151,6 +171,21 @@ describes.
 
 `hack/coverage.sh` prints coverage per package and fails when the total drops below the
 floor CI sets in `COVERAGE_FLOOR`. Add tests rather than lowering the floor.
+
+A test that runs a worker on the product's task queue, or on another queue with a fixed
+name, uses its package's own Temporal namespace, such as `kworkflow-test-cmd`.
+`testutil.Temporal` registers a namespace the dev server lacks, so you don't need to create
+it.
+
+**Load flakes.** A test that fails under load and passes when rerun is a bug. Don't rerun
+it until it passes and move on. Record the failure in
+[#39](https://github.com/kworkflow-dev/kworkflow/issues/39) with the CI run or command and
+the failing line. Classify it: a missing retry on a transient error, shared work or shared
+fate between callers, a test timing assumption, test isolation, or an upstream bug.
+Reproduce it with `stress` or `-count` at low `GOMAXPROCS` when that's cheap, and say when
+you couldn't. Fix the cause: wait on a signal, not a sleep, take timeouts from
+`testutil.Scale`, and give the test its own task queue or namespace. Never widen a bound
+that is a product promise. Shrink the test's work instead, or fix the product.
 
 Check that `go.mod` is tidy, run the chart's unit tests, and render every Mermaid diagram.
 The Helm tests need the helm-unittest plugin (see [CONTRIBUTING.md](CONTRIBUTING.md) for

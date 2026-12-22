@@ -30,6 +30,21 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: TENANCY}
           any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INBOX_TOKEN_AUDIENCE}
+          any: true
+
+  - it: accepts ServiceAccount tokens in the inbox when enabled
+    set:
+      server.inboxTokenReview.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INBOX_TOKEN_AUDIENCE, value: kworkflow-inbox}
 
   - it: accepts sender tokens for the audience set
     set:

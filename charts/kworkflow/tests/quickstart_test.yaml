@@ -1,0 +1,236 @@
+suite: quickstart
+templates:
+  - templates/quickstart.yaml
+  - templates/worker.yaml
+  - templates/server.yaml
+release:
+  name: kw
+  namespace: kworkflow
+set:
+  quickstart.enabled: true
+tests:
+  - it: is off by default
+    set:
+      quickstart.enabled: false
+      responseSigning.publicKeys: [k]
+    template: templates/quickstart.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs a Temporal dev server with the chart's namespace and points the processes at it
+    set:
+      temporal.namespace: demo
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - server
+            - start-dev
+            - --headless
+            - --ip=0.0.0.0
+            - --namespace=demo
+            - --search-attribute=KwNamespace=Keyword
+            - --search-attribute=KwWorkflow=Keyword
+            - --search-attribute=KwStep=Keyword
+            - --search-attribute=KwKind=Keyword
+            - --search-attribute=KwAssignees=KeywordList
+            - --search-attribute=KwDeadline=Datetime
+            - --search-attribute=KwWaitKey=Keyword
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - equal:
+          path: spec.ports[0].port
+          value: 7233
+        template: templates/quickstart.yaml
+        documentSelector: {path: kind, value: Service}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_ADDRESS, value: kw-temporal.kworkflow.svc:7233}
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+
+  - it: generates a signing key whose public half the worker trusts, with no publicKeys set
+    asserts:
+      - matchRegex:
+          path: data["key.pem"]
+          pattern: ^LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t
+        template: templates/quickstart.yaml
+        documentSelector: {path: metadata.name, value: response-signing}
+      - matchRegex:
+          path: data["key-0.pem"]
+          pattern: ^-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA
+        template: templates/worker.yaml
+        documentSelector: {path: kind, value: ConfigMap}
+
+  - it: keeps an existing key and token, and derives the public key openssl would
+    kubernetesProvider:
+      scheme:
+        "v1/Secret": {gvr: {version: v1, resource: secrets}, namespaced: true}
+      objects:
+        - kind: Secret
+          apiVersion: v1
+          metadata: {name: response-signing, namespace: kworkflow}
+          data:
+            # openssl genpkey -algorithm ed25519
+            key.pem: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1DNENBUUF3QlFZREsyVndCQ0lFSVBIb3ZPMU1IQnhzZ0tJMWxKb3NaWXkxektHY3VQb1ZqQ3VqTWZWakR4YkQKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
+        - kind: Secret
+          apiVersion: v1
+          metadata: {name: inbox-tokens, namespace: kworkflow}
+          data:
+            token: Zml4ZWQtdG9rZW4=
+    set:
+      responseSigning.publicKeys: [old-key]
+    asserts:
+      - equal:
+          path: data["key.pem"]
+          value: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1DNENBUUF3QlFZREsyVndCQ0lFSVBIb3ZPMU1IQnhzZ0tJMWxKb3NaWXkxektHY3VQb1ZqQ3VqTWZWakR4YkQKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
+        template: templates/quickstart.yaml
+        documentSelector: {path: metadata.name, value: response-signing}
+      - equal:
+          path: data
+          value:
+            token: Zml4ZWQtdG9rZW4=
+            # {"fixed-token":{"groups":["admins"],"user":"admin"}}
+            tokens.json: eyJmaXhlZC10b2tlbiI6eyJncm91cHMiOlsiYWRtaW5zIl0sInVzZXIiOiJhZG1pbiJ9fQ==
+        template: templates/quickstart.yaml
+        documentSelector: {path: metadata.name, value: inbox-tokens}
+      # openssl pkey -pubout on the key above.
+      - equal:
+          path: data
+          value:
+            key-0.pem: old-key
+            key-1.pem: |
+              -----BEGIN PUBLIC KEY-----
+              MCowBQYDK2VwAyEAGk3NPMUYMBmi+xGjZbpHipEC1Bt1SYngNkhHx8DexTY=
+              -----END PUBLIC KEY-----
+        template: templates/worker.yaml
+        documentSelector: {path: kind, value: ConfigMap}
+
+  - it: installs the demo Workflow in quickstart.namespace, named after the release
+    set:
+      quickstart.namespace: team-a
+      server.namespaces: [team-a]
+    template: templates/quickstart.yaml
+    documentSelector: {path: kind, value: Workflow}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kw-quickstart
+      - equal:
+          path: metadata.namespace
+          value: team-a
+      - equal:
+          path: spec.allowedStarters
+          value: {policies: [admins]}
+
+  - it: refuses a demo namespace the server doesn't serve
+    set:
+      quickstart.namespace: team-a
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.namespace team-a must be in server.namespaces, or the inbox can't start the demo
+
+  - it: restarts the server and the worker together when the key changes
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/response-keys"]
+          pattern: ^[0-9a-f]{64}$
+        template: templates/server.yaml
+        documentSelector: {path: kind, value: Deployment}
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/response-keys"]
+          pattern: ^[0-9a-f]{64}$
+        template: templates/worker.yaml
+        documentSelector: {path: kind, value: Deployment}
+
+  - it: leaves the server's pod template without annotations when off
+    set:
+      quickstart.enabled: false
+      responseSigning.publicKeys: [k]
+    template: templates/server.yaml
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: refuses responseSigning.secret empty, which would make the key's lookup list every Secret
+    set:
+      responseSigning.secret: ""
+    template: templates/server.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "responseSigning.secret is required: the inbox signs every answer with its key"
+
+  - it: refuses temporal.address
+    set:
+      temporal.address: other.example:7233
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.proxy.enabled
+    set:
+      temporal.proxy.enabled: true
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.enabled
+    set:
+      temporal.tls.enabled: true
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.serverName
+    set:
+      temporal.tls.serverName: temporal.example
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.caSecret
+    set:
+      temporal.tls.caSecret: ca
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.clientSecret
+    set:
+      temporal.tls.clientSecret: client
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.clientSecrets.worker
+    set:
+      temporal.tls.clientSecrets.worker: client
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.tls.certManager.issuerRef.name
+    set:
+      temporal.tls.certManager.issuerRef.name: issuer
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them
+
+  - it: refuses temporal.apiKey.secret
+    set:
+      temporal.apiKey.secret: api-key
+    template: templates/quickstart.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: quickstart.enabled runs its own Temporal without TLS, so it can't be used with temporal.address, temporal.proxy, temporal.tls or temporal.apiKey. Unset them

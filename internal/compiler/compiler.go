@@ -37,6 +37,9 @@ const minRemindEvery = time.Minute
 // its own namespace (TestCompile). idleBudget is the engine's sessionIdleBudget, and zero
 // means ir.DefaultSessionIdleBudget.
 func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, error) {
+	if err := budget(wf.Spec.Stages); err != nil {
+		return nil, err
+	}
 	def := &ir.Definition{
 		Version:           ir.Version,
 		Namespace:         wf.Namespace,
@@ -53,11 +56,33 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		}
 		policies[name] = pol
 	}
+	if c := wf.Spec.Conversation; c != nil && c.AllowedSenders != nil {
+		var err error
+		def.Senders, err = lowerSenders(c.AllowedSenders, policies)
+		errs = append(errs, err)
+	}
+	if s := wf.Spec.AllowedStarters; s != nil {
+		var err error
+		def.Starters, err = lowerPeople("allowedStarters", &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents}, s.Policies, policies)
+		errs = append(errs, err)
+	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
 	l := &lowerer{policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
+	if wf.Spec.AllowedStarters != nil {
+		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox has no event; read input instead, or read event only in a waitEvent filter"}
+	}
 	seen := map[string]bool{}
+	if len(wf.Spec.Steps) == 0 && len(wf.Spec.Stages) == 0 && wf.Spec.Start == "" {
+		errs = append(errs, errors.New("set exactly one of steps or stages"))
+	}
+	if wf.Spec.Stages != nil || wf.Spec.Start != "" {
+		var err error
+		def.Version, def.Start = ir.GraphVersion, wf.Spec.Start
+		def.Stages, seen, err = l.graph(&wf.Spec)
+		errs = append(errs, err)
+	}
 	for _, s := range wf.Spec.Steps {
 		step, err := l.step(s, seen)
 		if err != nil {
@@ -71,8 +96,13 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			}
 		}
 	}
+	for leaf := range ir.Leaves(def.Steps) {
+		if leaf.Agent != nil && leaf.Agent.ContinueFrom != "" {
+			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
+		}
+	}
 	for name, v := range wf.Spec.Output {
-		if err := expr.CheckTemplate(v, expr.StepScope(seen)); err != nil {
+		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("output %q: %w", name, err))
 		}
 	}
@@ -258,7 +288,7 @@ func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {
 	case (s.Cron == "") == (s.At == nil):
 		errs = append(errs, errors.New("set exactly one of cron or at"))
 	case s.At != nil:
-		sched.At = s.At.UTC()
+		sched.At = s.At.UTC().Truncate(time.Second) // the one-shot cron names whole seconds
 	default:
 		if _, err := cronParser.Parse(s.Cron); err != nil {
 			errs = append(errs, fmt.Errorf("cron: %w", err))
@@ -299,20 +329,48 @@ func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
 	return pol, nil
 }
 
+func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Senders, error) {
+	return lowerPeople("conversation.allowedSenders", &ir.Senders{Starter: s.Starter, Users: s.Users, Groups: s.Groups}, s.Policies, policies)
+}
+
+// lowerPeople adds the users and groups of each named policy to people, the field at path.
+func lowerPeople(path string, people *ir.Senders, names []string, policies map[string]ir.Policy) (*ir.Senders, error) {
+	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 && len(people.Agents) == 0 {
+		return nil, fmt.Errorf("%s: name at least one person, or leave it out", path)
+	}
+	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups), Agents: slices.Clone(people.Agents)}
+	var errs []error
+	for _, name := range names {
+		pol, ok := policies[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown policy %q", path, name))
+		}
+		out.Users, out.Groups = append(out.Users, pol.Users...), append(out.Groups, pol.Groups...)
+	}
+	return out, errors.Join(errs...)
+}
+
 // lowerer lowers steps and checks that each step name is used once in the workflow, which
 // the CRD checks only within one list.
 type lowerer struct {
 	policies   map[string]ir.Policy
 	names      map[string]bool
 	idleBudget time.Duration
+	// hidden is the scope's Hidden for every expression but a waitEvent's filter.
+	hidden map[string]string
+}
+
+func (l *lowerer) hide(s expr.Scope) expr.Scope {
+	s.Hidden = l.hidden
+	return s
 }
 
 // step lowers a top-level step that may read the steps in seen.
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	if s.Parallel == nil && s.ForEach == nil {
-		return l.leaf(s.LeafStep, expr.StepScope(seen), nil)
+		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
 	}
-	step, errs := l.common(s.LeafStep, expr.StepScope(seen))
+	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
@@ -340,7 +398,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
 			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
 		}
-		if err := expr.CheckTemplate(f.Items, expr.StepScope(seen)); err != nil {
+		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("items: %w", err))
 		}
 		step.ForEach.ContinueOnFailure, err = continueOnFailure(f.OnFailure)
@@ -363,7 +421,7 @@ func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEac
 	var out []ir.Step
 	var errs []error
 	for _, s := range steps {
-		step, err := l.leaf(s, scope(seen), body)
+		step, err := l.leaf(s, l.hide(scope(seen)), body)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
@@ -449,6 +507,8 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		errs = append(errs, errors.New("correlation.value cannot read event, which is the incoming event here; map what the wait needs into input in the trigger"))
 	}
 	if w.Filter != "" {
+		// The filter's event is the incoming one, which a run started through the inbox gets too.
+		scope.Hidden = nil
 		if err := expr.Check(w.Filter, scope); err != nil {
 			errs = append(errs, fmt.Errorf("filter: %w", err))
 		}
@@ -501,11 +561,17 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 		errs = append(errs, fmt.Errorf("message: %w", err))
 	}
 	for k, v := range a.Data {
+		if k == ir.MessagesKey || k == ir.DroppedMessagesKey {
+			errs = append(errs, fmt.Errorf("data.%s: the engine sets this key to the messages people sent the run", k))
+		}
 		if err := expr.CheckTemplate(v, scope); err != nil {
 			errs = append(errs, fmt.Errorf("data.%s: %w", k, err))
 		}
 	}
-	out := &ir.AgentStep{Agent: a.AgentRef.Name, Message: a.Message, Data: maps.Clone(a.Data)}
+	if a.OnMissing != "" && a.ContinueFrom == "" {
+		errs = append(errs, errors.New("onMissing applies only to a step with continueFrom"))
+	}
+	out := &ir.AgentStep{Agent: a.AgentRef.Name, Message: a.Message, Data: maps.Clone(a.Data), ContinueFrom: a.ContinueFrom, FailOnMissing: a.OnMissing == v1alpha1.OnMissingFail}
 	if a.Policy != "" {
 		pol, ok := policies[a.Policy]
 		if !ok {

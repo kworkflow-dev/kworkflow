@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,4 +61,47 @@ func (c inboxClient) Respond(id string, body map[string]any) (int, string) {
 	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/tasks/respond", bytes.NewReader(data))
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	return do(c.t, req)
+}
+
+// Run reads the run with workflow ID id, and reports the status when it isn't 200.
+func (c inboxClient) Run(id string) (inbox.RunDetail, int) {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/"), nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	status, body := do(c.t, req)
+	var v inbox.RunDetail
+	if status == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &v); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	return v, status
+}
+
+// Message sends text to the run with workflow ID id.
+func (c inboxClient) Message(id, text string) (int, string) {
+	c.t.Helper()
+	data, _ := json.Marshal(map[string]string{"text": text})
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/messages", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return do(c.t, req)
+}
+
+// Start starts a run of the Workflow ns/name with input, and returns the status and the run's
+// workflow ID, or the body when the status isn't 200 or 201. impersonate names the person
+// the caller starts it for.
+func (c inboxClient) Start(ns, name string, input map[string]any, impersonate string) (int, string) {
+	c.t.Helper()
+	data, _ := json.Marshal(map[string]any{"input": input})
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+ns+"/"+name, bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if impersonate != "" {
+		req.Header.Set("Impersonate-User", impersonate)
+	}
+	status, body := do(c.t, req)
+	var out struct{ ID string }
+	if json.Unmarshal([]byte(body), &out) == nil && out.ID != "" {
+		return status, out.ID
+	}
+	return status, body
 }

@@ -39,9 +39,10 @@ spec:
         Then call applyWorkflow with the same YAML.
         The trigger stays suspended until a person approves it in the inbox, so tell the
         person to look there, and never claim that the trigger is running. listMine shows
-        what you wrote, listRuns how one of your workflows ran and why a run failed, and
-        deleteWorkflow removes one of your objects by name. If the
-        workflow needs an MCP server no agent has, call applyTool with a RemoteMCPServer.
+        what you wrote, listRuns how one of your workflows ran and why a run failed,
+        runStatus which stage or step a run is in, and deleteWorkflow removes one of
+        your objects by name. If the workflow needs an MCP server no agent has, call applyTool with a
+        RemoteMCPServer.
         It is created only once a person approves it, and an agent can use it only once a
         person adds it to that agent's tools, so tell them both.
       # Only the direct-mode authoring tools.
@@ -50,7 +51,7 @@ spec:
             server:
               kind: RemoteMCPServer
               name: authoring
-            tools: [compileWorkflow, applyWorkflow, listMine, listRuns, deleteWorkflow, applyTool, deleteTool]
+            tools: [compileWorkflow, applyWorkflow, listMine, listRuns, runStatus, deleteWorkflow, applyTool, deleteTool]
   harnessRef:
     name: assistant
 ---
@@ -83,9 +84,10 @@ spec:
         Then call proposeWorkflow with the same YAML,
         which opens a pull request. Give the person its URL, and never claim that the
         trigger is running before they merge it. listMine shows what you wrote and your
-        open pull requests, listRuns how a merged workflow ran and why a run failed, and
-        deleteWorkflow opens a pull request that removes one. If the
-        workflow needs an MCP server no agent has, call proposeTool with a RemoteMCPServer,
+        open pull requests, listRuns how a merged workflow ran and why a run failed,
+        runStatus which stage or step a run is in, and deleteWorkflow opens a pull
+        request that removes one. If the workflow needs an MCP server no agent has, call proposeTool
+        with a RemoteMCPServer,
         and tell the person that an agent can use it only once they merge it and add it to
         that agent's tools.
       # Only the GitOps-mode authoring tools.
@@ -94,6 +96,6 @@ spec:
             server:
               kind: RemoteMCPServer
               name: authoring-gitops
-            tools: [compileWorkflow, proposeWorkflow, listMine, listRuns, deleteWorkflow, proposeTool, deleteTool]
+            tools: [compileWorkflow, proposeWorkflow, listMine, listRuns, runStatus, deleteWorkflow, proposeTool, deleteTool]
   harnessRef:
     name: assistant

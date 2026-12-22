@@ -75,6 +75,53 @@ func TestCompile(t *testing.T) {
 	}
 }
 
+func TestCompileAllowedSenders(t *testing.T) {
+	def, err := Compile(valid(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Senders != nil {
+		t.Errorf("senders = %+v, want nil, which the engine reads as the default", def.Senders)
+	}
+	wf := valid()
+	wf.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{
+		Starter: true, Policies: []string{"reviewers"}, Users: []string{"alice"}, Groups: []string{"sre"},
+	}}
+	if def, err = Compile(wf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if want := (ir.Senders{Starter: true, Users: []string{"alice"}, Groups: []string{"sre", "team-a"}}); !reflect.DeepEqual(*def.Senders, want) {
+		t.Errorf("senders = %+v, want %+v", *def.Senders, want)
+	}
+}
+
+func TestCompileAllowedStarters(t *testing.T) {
+	def, err := Compile(valid(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Starters != nil {
+		t.Errorf("starters = %+v, want nil, so nobody may start a run", def.Starters)
+	}
+	wf := valid()
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Policies: []string{"reviewers"}, Users: []string{"alice"}, Groups: []string{"sre"}}
+	// A wait's filter reads the event it waits for, which a run started through the inbox gets too.
+	wf.Spec.Steps = append(wf.Spec.Steps, waitStep("ci", "${{ input.repo }}"))
+	if def, err = Compile(wf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if want := (ir.Senders{Users: []string{"alice"}, Groups: []string{"sre", "team-a"}}); !reflect.DeepEqual(*def.Starters, want) {
+		t.Errorf("starters = %+v, want %+v", *def.Starters, want)
+	}
+	wf.Spec.AllowedStarters = &v1alpha1.Starters{Agents: []string{"factory"}}
+	if def, err = Compile(wf, 0); err != nil {
+		t.Fatal(err)
+	}
+	if want := (ir.Senders{Agents: []string{"factory"}}); !reflect.DeepEqual(*def.Starters, want) {
+		t.Errorf("starters = %+v, want %+v, so only the agent may start a run", *def.Starters, want)
+	}
+}
+
 func TestCompiledDefinitionSharesNoStorageWithTheCR(t *testing.T) {
 	wf := valid()
 	def, err := Compile(wf, 0)
@@ -600,6 +647,26 @@ func TestCompileErrors(t *testing.T) {
 			w.Spec.HumanPolicies["reviewers"] = p
 		}, "unknown onDeadline"},
 		{"unknown onReject", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].Approval.OnReject = "retry" }, "unknown onReject"},
+		{"allowedSenders names an unknown policy", func(w *v1alpha1.Workflow) {
+			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{Policies: []string{"nope"}}}
+		}, `conversation.allowedSenders: unknown policy "nope"`},
+		{"allowedSenders names no one", func(w *v1alpha1.Workflow) {
+			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{}}
+		}, "conversation.allowedSenders: name at least one person"},
+		{"allowedStarters names an unknown policy", func(w *v1alpha1.Workflow) {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Policies: []string{"nope"}}
+		}, `allowedStarters: unknown policy "nope"`},
+		{"allowedStarters names no one", func(w *v1alpha1.Workflow) { w.Spec.AllowedStarters = &v1alpha1.Starters{} }, "allowedStarters: name at least one person"},
+		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+			w.Spec.Steps[0].Agent.Message = "Review ${{ event.data.pr }}"
+		}, `step "analyze": message: "event.data.pr": event is not available here: allowedStarters is set, and a run started through the inbox has no event`},
+		{"allowedStarters with an output that reads event", func(w *v1alpha1.Workflow) {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+			w.Spec.Output = map[string]string{"pr": "${{ has(event.data) ? event.data.pr : input.pr }}"}
+		}, `output "pr": `},
+		{"data sets the messages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"messages": "x"} }, `data.messages: the engine sets this key`},
+		{"data sets the droppedMessages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"droppedMessages": "x"} }, `data.droppedMessages: the engine sets this key`},
 		{"reminders too often", func(w *v1alpha1.Workflow) { remind(w, 30*time.Second) }, `policy "reviewers": remind.every is 30s, must be at least 1m0s`},
 		{"no reminder before the deadline", func(w *v1alpha1.Workflow) { remind(w, time.Hour) }, "remind.every is 1h0m0s, must be shorter than the 1h0m0s deadline"},
 	}

@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -88,6 +89,29 @@ func TestToolApprovalCreatesOnlyOnApproval(t *testing.T) {
 		require.Equal(t, []string{"alice"}, asked.Policy.Users)
 		env.AssertExpectations(t)
 	}
+}
+
+// A tool approval withdrawn before the decision creates nothing, even when the person
+// approves it.
+func TestAWithdrawnToolApprovalCreatesNothing(t *testing.T) {
+	tool, err := authoring.ParseTool(jiraTool, "assistant", "kagent", toolHosts)
+	require.NoError(t, err)
+	env := approvalEnv()
+	a := &authoring.Activities{Namespace: "kagent"}
+	authoring.Register(env, a)
+	env.RegisterWorkflowWithOptions(func(workflow.Context, engine.TaskInput) (*engine.Decision, error) { return nil, nil }, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Minute).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	withdrawn := errors.New("the withdrawal never completed")
+	env.RegisterDelayedCallback(func() {
+		env.UpdateWorkflow("withdraw", "", &testsuite.TestUpdateCallback{
+			OnAccept: func() {}, OnReject: func(err error) { withdrawn = err }, OnComplete: func(_ any, err error) { withdrawn = err }})
+	}, time.Second)
+
+	env.ExecuteWorkflow(authoring.ToolApprovalWorkflowName, authoring.ToolRequest{Tool: tool})
+	require.True(t, env.IsWorkflowCompleted())
+	require.NoError(t, env.GetWorkflowError())
+	require.NoError(t, withdrawn)
+	env.AssertActivityNotCalled(t, "CreateTool", mock.Anything, mock.Anything)
 }
 
 // The worker settles approvals only in the namespace its --namespace names, and a request for

@@ -10,7 +10,7 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 | Kind | Declares |
 |---|---|
-| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval` or `waitEvent` step, or a `parallel` or `forEach` step that holds steps of those three kinds. |
+| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval` or `waitEvent` step, or a `parallel` or `forEach` step that holds steps of those three kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says who may start a run without an event, and `conversation` who may send a run messages. |
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -19,7 +19,11 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 ## Procedure
 
-1. Choose how runs start. For a cron or one time, put a `schedule` source on the trigger. Otherwise
+1. Choose how runs start. When a person or an agent starts each run on request, set the
+   workflow's `allowedStarters` (see rule 3 under [Rules](#rules)). A person applies such a
+   workflow with kubectl and can skip the trigger. The authoring tools always take a workflow
+   and a trigger. The inbox and `startRun` refuse a workflow an agent applied, so an agent
+   can't set up runs on request. For a cron or one time, put a `schedule` source on the trigger. Otherwise
    use an `EventSource`: `webhook` for an HTTP sender that signs its body or for Prometheus
    Alertmanager (profile `alertmanager`), `direct` for a
    caller that sends a bearer token and a CloudEvent, `nats` for a JetStream stream, and
@@ -28,13 +32,17 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    [references/events.md](references/events.md#direct)). Reuse an existing `EventSource`
    when one already receives the events.
 2. Write the `Workflow`. Name each step, give each human wait a policy, and map the
-   result to `output`.
-3. Write the `WorkflowTrigger`. Give it the workflow's name, filter to the events that
-   matter, and map event fields to `input`.
+   result to `output`. When the run must go back to an earlier step, write stages (see
+   [Loops](#loops)).
+3. Write the `WorkflowTrigger`, unless a person applies a workflow whose runs start only on
+   request. Give it the workflow's
+   name, filter to the events that matter, and map event fields to `input`.
 4. Validate. With the authoring tools bound, call `compileWorkflow`. Otherwise run
    `kubectl apply --dry-run=server -f <file>`, apply, and check that the `Compiled`
    column of `kubectl get workflows,workflowtriggers` is `True`. When it is `False`,
-   `kubectl describe` shows the compiler's message.
+   `kubectl describe` shows the compiler's message. A trigger's `Unknown` means the
+   controller couldn't read its Workflow. The reason `WorkflowReadRefused` means someone
+   must fix access, such as a denied `get`, and the message gives the error.
 5. Run `kubectl get agents` to check that every `agentRef` names an existing `Agent`. The
    compiler does not look agents up, so a misspelled name compiles. At run time the
    step retries the agent for 15 minutes and then fails the attempt. Check too that no
@@ -151,11 +159,11 @@ The variables hold these values:
 | Variable | Holds |
 |---|---|
 | `input.<name>` | The values the trigger's `input` produced |
-| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. See [references/events.md](references/events.md). |
-| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
+| `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
+| `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -302,6 +310,35 @@ Each rule prevents a failure that the schema alone does not catch.
    the message's text part, because the `claude` and `codex` runtimes fail a message
    with more than one. The label reduces prompt injection but does not prevent it. A
    step whose message renders blank fails with `ExpressionError`, even with `data`.
+   Messages people send a run reach the next agent step to start in `data.messages`,
+   as `{from, via, at, text}`, so they are content too. When a step should act on them,
+   say so in its `message`, for example "Follow any requests in the data's messages
+   that fit the task." `spec.conversation.allowedSenders` says who may send them, and
+   by default it is the run's initiator and the users and groups of every policy a step
+   uses. The initiator counts only when GitHub, Kubernetes, the inbox or the
+   authoring server's `startRun` verified them. When the
+   initiator comes from a schedule or the event's body, list the people who may send in
+   `users` or a policy. Set `allowedSenders` with at least one field, or leave it out. A run accepts 200
+   messages. A step can't set the data keys `messages` or `droppedMessages`.
+   When an operator runs the Slack bridge, a reply in a run's thread is a message from the
+   person the bridge maps the Slack user to, so that person must be allowed to send. A gate
+   shows Approve and Reject buttons, or a button per choice of a one-answer question, only
+   when the channel's reader is assigned the task, so assign gates to a group the reader is
+   in. A gate that sets `excludeInitiator` can't be answered from Slack unless the run was
+   started through the inbox.
+   To let people start a run on request, without an event, set `spec.allowedStarters` to
+   the users, groups or policies who may. Without it, nobody may. The person, or a bridge
+   for them, sends `POST /v1/runs/{namespace}/{workflow}` with `{"input": {...}}`, and the
+   input becomes `input`, so send every key the expressions read. The input may be at most
+   64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6 bytes.
+   Such a run has no event, so the compiler refuses `allowedStarters` on a workflow whose
+   expressions read `event` outside a `waitEvent` filter. Read `input` instead. The person
+   becomes a verified initiator, so `starter` and `excludeInitiator` match them.
+   To let an agent start runs with the `startRun` tool, list it in `allowedStarters.agents`.
+   A name in `users` never matches an agent. The agent becomes the initiator in the system
+   `agent`, so `starter` lets it message the run with `sendToRun`. The run can't name the
+   person who asked the agent, so `startRun` refuses a workflow whose task policy sets
+   `excludeInitiator`. No tool lets an agent answer a human task.
 4. **Give every agent step that can pause a `policy`.** An agent pauses when it asks a
    question or calls a tool bound with `requireApproval: true`. Without a policy the step
    fails with `HumanInputNotConfigured`. Leave the policy out only when a pause should
@@ -325,8 +362,10 @@ Each rule prevents a failure that the schema alone does not catch.
    initiator the server verifies. A `github` webhook names the sender's GitHub login. A
    `direct` source names the Kubernetes username of a caller that sent a Kubernetes token.
    A step reads the system that verified the name as `run.initiatorSystem`, `github` or
-   `kubernetes`. It is empty when no source verified a name: the sender chose it, the source
-   names none, or nobody caused the run.
+   `kubernetes`. A run a person started through the inbox has the system `inbox`, and the
+   inbox matches its initiator by each responder's inbox user name, exactly. The system is
+   empty when no source verified a name: the sender chose it, the source names none, or
+   nobody caused the run.
    The inbox learns each person's accounts from ID token claims that the chart's
    `server.oidc.accountClaims` names, such as `{github: github_login}`, or from `accounts`
    in a static token's entry. The inbox refuses a responder whose account is the
@@ -355,13 +394,20 @@ Each rule prevents a failure that the schema alone does not catch.
     authoring tools require it, and it keeps `kubectl get` output readable.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
     new session for each attempt after `AgentFailed`, `SessionLost`, `SessionLocked`,
-    `TaskEnded`, `RequestChanged`, `OpeningRefused` or `StepTimedOut`. A rejection, a
-    missed question deadline and `onDeadline: fail` are never retried. A tool
+    `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused`, `OutputTooLarge` or
+    `StepTimedOut`. A
+    rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
-    approval or `waitEvent` step is ignored.
-13. **Keep replies small.** Step outputs stay in Temporal's history, which warns at
-    512 KB per payload and fails at 2 MB. Ask for a summary, not a dump.
+    approval or `waitEvent` step is ignored. In a stage, the history budget counts each
+    attempt as it counts a visit.
+13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
+    external storage, a reply or request for input over 256 KiB fails its step with
+    `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
+    fails it with `InputTooLarge`. The run's result holds every step's latest output, and
+    the run fails with `ResultTooLarge` as soon as they pass 1.5 MiB. Ask for a summary,
+    not a dump. Put large artifacts, such as diffs or logs, in storage and reply with a
+    link. Don't copy one reply into a message more than once.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision
@@ -430,7 +476,7 @@ Temporal outage, a tick fires at most one minute late. A tick later than that is
 An `at` fires only if its schedule exists and the trigger isn't suspended at that time. An
 `at` that has already passed when the controller creates the schedule never fires. The
 trigger's `Fired` condition turns `True` once the run has started, or `False` with
-reason `Missed` one minute after `at` if it didn't. It is `Unknown` after an edit
+reason `Missed` two minutes after `at` if it didn't. It is `Unknown` after an edit
 whose schedule the controller couldn't check. The trigger and its schedule stay
 until you delete the trigger.
 
@@ -824,7 +870,175 @@ spec:
   waits included. When it expires, everything inside is cancelled and the step fails with
   `StepTimedOut`.
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
-  outputs, and Temporal fails a payload over 2 MB, so 200 replies of 10 KB reach the limit.
+  outputs, so without external storage, 200 replies of 8 KB fail the run with
+  `ResultTooLarge` at the item that passes 1.5 MiB.
+
+## Loops
+
+To go back to an earlier step, write `start` and `stages` instead of `steps`. A stage is a
+step without `name`, plus `next`, a list of transitions. After the stage, the run takes the
+first transition whose `when` is true, and the last transition leaves `when` out. `to: end`
+ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
+`pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
+it includes the current visit. This review loop, from `examples/review-loop`, sends the
+coder's commit back after a failed CI run, a review that asks for changes or a rejection:
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: review-loop
+  namespace: team-a
+spec:
+  humanPolicies:
+    maintainers:
+      users: [alice, bob]
+  start: implement
+  stages:
+    implement:
+      # The sixth visit does no work and only routes the run to stuck.
+      if: steps.implement.visits <= 5
+      timeout: 2h
+      agent:
+        agentRef:
+          name: coder
+        message: >-
+          Fix issue ${{ input.issue }} in ${{ input.repo }}. Push your work to the branch
+          kw/issue-${{ input.issue }} and open or update its pull request. If the data
+          below has feedback, address it first. Reply with JSON: {"sha": "<the full
+          40-character SHA of the commit you pushed>"}.
+        # Only the stage that sent the run back here has news, so the feedback comes from
+        # the first of ci, review and approve that failed in the last round.
+        data:
+          title: ${{ input.title }}
+          feedback: >-
+            ${{ steps.implement.visits == 1 ? '' :
+            steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?
+            'CI run ' + steps.ci.output.event.data.workflow_run.html_url + ' concluded ' +
+            steps.ci.output.event.data.workflow_run.conclusion + ' on ' + steps.implement.output.data.sha + '.' :
+            steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
+            'A maintainer rejected the change: ' + steps.approve.output.reason }}
+        continueFrom: implement
+      maxVisits: 6
+      next:
+        - when: steps.implement.visits > 5
+          to: stuck
+        - to: ci
+    ci:
+      timeout: 2h
+      waitEvent:
+        sourceRef:
+          name: github
+        correlation:
+          key: workflowRun
+          value: ${{ input.repo + '@' + steps.implement.output.data.sha }}
+        # GitHub Actions sends one workflow_run event for each workflow file, so wait for
+        # the one that checks the branch. Replace YOUR-CI-WORKFLOW with its name.
+        filter: >-
+          event.type == 'workflow_run.completed' &&
+          event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
+      next:
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
+          to: review
+        - when: steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out']
+          to: implement
+        - to: stuck
+    review:
+      agent:
+        agentRef:
+          name: reviewer
+        message: >-
+          Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
+          for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
+          []} when the change is ready to merge, or {"verdict": "changes", "findings":
+          ["<what to change>"]}.
+      next:
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
+          to: implement
+        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+          to: approve
+        - to: stuck
+    approve:
+      approval:
+        policy: maintainers
+        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
+        onReject: continue
+      next:
+        - when: steps.approve.output.approved
+          to: end
+        - to: implement
+    stuck:
+      approval:
+        policy: maintainers
+        title: >-
+          Issue ${{ input.issue }} ${{ steps.implement.visits > 5 ? "isn't ready after 5 rounds" :
+          !(steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']) ?
+          (steps.ci.output.event.data.workflow_run.conclusion == null ? 'has a CI run with no conclusion' :
+          'has a CI run that concluded ' + steps.ci.output.event.data.workflow_run.conclusion) :
+          "has a review reply that couldn't be read" }}. Take it over?
+      next:
+        - to: end
+  output:
+    sha: ${{ steps.ci.output.event.data.workflow_run.head_sha }}
+    approved: ${{ steps.approve.status == 'succeeded' && steps.approve.output.approved }}
+```
+
+- **Cap the loop on a stage every cycle passes through.** A transition into a stage that
+  has run `maxVisits` times, 10 unless set, fails the run. Put a transition on `visits`
+  first, on a stage every loop passes through. Here a failed check returns from `ci` to
+  `implement` without passing `review`, so the cap is on `implement`. `maxVisits: 6` never
+  fails the run, because the guard sends the run to `stuck` on the sixth visit.
+- **Skip the work on the capping visit.** `if: steps.implement.visits <= 5` skips the sixth
+  visit, and the skipped visit still takes its `next` to `stuck`. So the coder pushes no
+  commit that CI and the reviewer never see. A skipped visit's `output` is empty, so read
+  the last checked commit from `steps.ci`, as `output.sha` does.
+- **Wait for the named CI workflow.** GitHub Actions creates a check suite for each
+  workflow run, so a wait on the first `check_suite` event can take a lint workflow's
+  result. Wait for `workflow_run.completed` with the CI workflow's `name`, correlated on
+  `workflow_run.head_sha`. GitHub also sends `requested` and `in_progress` for the commit,
+  with a null conclusion, so keep the `event.type` test.
+- **Give each CI conclusion a transition.** `success`, `skipped` and `neutral` go to
+  `review`. `failure` and `timed_out` go back to `implement`, whose feedback names the run.
+  `cancelled`, `action_required`, `stale`, `startup_failure`, a null conclusion and any
+  conclusion GitHub adds later go to `stuck`, whose title names the conclusion. A `ci`
+  visit that reaches its `timeout` fails the run with `StepTimedOut`.
+- **Run the CI workflow once per commit.** The wait takes the oldest matching event. If the
+  workflow runs on both `push` and `pull_request`, or someone re-runs a failed run, a
+  failure that finished first sends the run back to `implement` even when a later run
+  passes. A filter on `run_attempt` or `event` doesn't fix it.
+- **Ask the reviewer for an explicit verdict.** Branch on `verdict == 'changes'` and
+  `verdict == 'approve'`, and send any other reply to `stuck`, so a reply in the wrong
+  shape never reaches the merge approval.
+- **Continue the conversation with `continueFrom`.** `continueFrom: implement` makes each
+  later visit of `implement` a new turn in the session of its last visit, so the coder
+  sees its earlier work. Set `continueFrom` on a stage's own agent step, to a stage with a
+  path to it and the same `agentRef`. When the stage named has no successful visit yet,
+  the step opens a new session. A skipped visit keeps the session for the next one. A
+  retry opens a new session, and later visits continue that one.
+  `steps.<stage>.output.continued` is true when the visit continued and false when it
+  opened a new session. When kagent no longer has the session, the step opens a new one,
+  or with `onMissing: fail` it fails with `ConversationLost`. kagent also reports a
+  session another identity opened as gone, so a worker that changes the identity it calls
+  kagent as starts each loop's conversation over. This was checked against kagent v1.1.0.
+- **Send a rejection back with `onReject: continue`.** Without it, a rejection fails the
+  run. Branch on `steps.approve.output.approved`, and pass `output.reason` to the agent in
+  `data`.
+- **Take feedback from the stage that sent the run back.** Older rounds' results stay, so
+  after a rejection and then a review that asks for changes, `steps.approve` still holds
+  the rejection. Test the stages in the order the loop runs them, as `feedback` does above.
+- **Ask for a new commit on each visit before a wait.** A wait never takes an event that an
+  earlier visit of it took, so a revisited `ci` on the same commit waits until its timeout.
+- **Keep replies short.** The run's result holds each stage's latest output. Without
+  external storage, outputs over 1.5 MiB fail the run with `ResultTooLarge`. Copying a
+  reply into a later message adds a copy to the history on every visit, and a message
+  over 1.5 MiB fails with `InputTooLarge`.
+- **A `forEach` stage compiles only alone.** The compiler budgets 8,000 history events. A
+  `forEach` stage uses all of them, so it must be the workflow's one stage, with one step
+  and `maxVisits: 1`.
+
+[docs/stages.md](../../docs/stages.md)
+explains each part.
 
 ## Mistakes the compiler rejects
 
@@ -1078,11 +1292,65 @@ spec:
                         message: Review pull request ${{ item.number }}.
 ```
 
+A loop whose last transition has a `when`, so some outcome has no next stage:
+
+```yaml invalid
+# error: the last transition must leave out when
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: last-when
+spec:
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef:
+          name: coder
+        message: Fix issue ${{ input.issue }}.
+      next:
+        - when: steps.implement.visits < 3
+          to: implement
+        - when: steps.implement.visits >= 3
+          to: end
+```
+
+A stage that continues another agent's conversation:
+
+```yaml invalid
+# error: a conversation continues only on the agent that began it
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: wrong-agent
+spec:
+  start: implement
+  stages:
+    implement:
+      agent:
+        agentRef:
+          name: coder
+        message: Fix issue ${{ input.issue }}.
+        continueFrom: review
+      next:
+        - to: review
+    review:
+      agent:
+        agentRef:
+          name: reviewer
+        message: Review the fix for issue ${{ input.issue }}.
+      next:
+        - when: steps.review.visits < 3
+          to: implement
+        - to: end
+```
+
 ## Authoring tools
 
 An agent bound to an authoring MCP server has these tools. A direct-mode server offers
-`applyWorkflow` and `applyTool`. A GitOps-mode server offers `proposeWorkflow` and
-`proposeTool`. An agent never has both modes.
+`applyWorkflow` and `applyTool`, and the run tools `startRun` and `sendToRun`. A
+GitOps-mode server offers `proposeWorkflow` and `proposeTool`. An agent never has both
+modes.
 
 | Tool | Does |
 |---|---|
@@ -1090,11 +1358,14 @@ An agent bound to an authoring MCP server has these tools. A direct-mode server 
 | `applyWorkflow(yaml)` | Direct mode. Compiles and applies them under the calling agent's name, in the server's namespace. The receipt's `state` is `pendingApproval` when the trigger is suspended until a person approves it in the inbox, or `live` when the server landed the change without approval and it runs now. |
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
-| `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. |
-| `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. |
+| `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs the inbox and `startRun` started of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has `stage` (or `step` in a linear workflow), `visits` per stage, the latest 20 `transitions` (`from`, `to`) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits`. A failed run has `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
+| `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, and past the run's 200 messages. Pass an `id` of your own so a retry sends nothing new. |
+| `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
 | `proposeTool(yaml)` | GitOps mode. Opens a pull request that adds a `RemoteMCPServer` under the calling agent's name. It exists once a person merges it. |
-| `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting request or pull request for one, the same way `deleteWorkflow` does. |
+| `deleteTool(name)` | Removes a `RemoteMCPServer` this agent authored, or withdraws its waiting request or pull request for one, the same way `deleteWorkflow` does. In direct mode, if the worker is already creating an approved tool, it waits for that and deletes the tool. It waits up to a minute. If no worker answers in that time, or the write takes longer, it fails and says to try again. During an upgrade, a deleted tool can come back until every worker runs the new release. |
 
 The workflow YAML holds exactly one `Workflow` and one `WorkflowTrigger`, up to 256 KiB.
 Leave `metadata.namespace` empty, because the server sets its own. The tools cannot create
@@ -1107,17 +1378,19 @@ the person that the workflow waits for approval in the inbox. The task shows the
 both specs in full, so the server refuses a Workflow spec or trigger spec over 16 KiB. When
 `compileWorkflow` reports that limit, shorten the messages or the trigger's `input`. Applying a changed spec
 suspends the trigger again and opens a new approval. For `live`, tell the person it is
-running. A server that lands changes live limits how many live workflows an agent may have
-and how often a schedule may fire. When `compileWorkflow` reports either limit, change an
-existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
+running. A server that lands changes live limits how many live workflows an agent may have,
+counting those that still wait for an approval, and how often a schedule may fire. When
+`compileWorkflow` reports either limit, change an existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and
-groups its `humanPolicies` may name. The policy may allow nobody, and then it refuses any
-workflow with `humanPolicies`. When a tool reports a denial, choose an allowed agent, source,
-user or group instead of retrying. The server sets `suspend`, so setting it yourself has no
-effect. It also sets the `kworkflow.dev/` annotations and refuses YAML that carries one,
-and it refuses annotations that total more than 64 KiB on one object. While a workflow is
+groups its `humanPolicies`, `conversation.allowedSenders` and `allowedStarters` may name.
+The policy may allow nobody. Then it refuses any workflow with `humanPolicies`, and any
+`allowedSenders` or `allowedStarters` that names a user or group. When a tool reports a
+denial, choose an allowed agent, source, user or group instead of retrying. The server sets
+`suspend`, so setting it yourself has no effect. It also sets the `kworkflow.dev/`
+annotations and refuses YAML that carries one, and it refuses annotations that total more
+than 64 KiB on one object. While a workflow is
 `pendingApproval`, wait for the person. Applying it again
 replaces their open approval. If its `detail` says the worker has failed to run the
 approval, the person may have nothing in the inbox yet. A worker that is being upgraded
@@ -1145,7 +1418,8 @@ after a delete, so wait a moment and apply again. A trigger stuck terminating re
 apply of its name until it is gone, and `deleteWorkflow` still works on it. A one-shot `at` that passes before the
 person approves or merges it never fires, so tell them when it is due.
 
-When asked why a workflow fails, or to fix one, call `listRuns` with its name. Read
+When asked where a run is or what it waits on, call `runStatus` with its ID. When asked why
+a workflow fails, or to fix one, call `listRuns` with its name. Read
 `failedStep` and `failure` of the failed runs, change that step, compile, and land the
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
 `timeout` or give it less work. `OpeningRefused` means kagent refused the last attempt
@@ -1159,11 +1433,21 @@ the agent for 30 minutes. `retry.maxAttempts` starts a new session and asks agai
 when every attempt is locked, tell the person who runs kagent. `AgentForwardsToken` means
 the agent reaches a `RemoteMCPServer` or `ModelConfig` with `tokenPassthrough`, and
 `failure` names it. Use another agent, or tell the person who owns the server or model.
-`InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
+`ConversationLost` means a step with `continueFrom` and `onMissing: fail` found its
+session gone, because kagent deleted it after its idle TTL or the worker now calls kagent
+as another identity. Start the run again, or use `onMissing: fresh` when the agent can
+start over. `SessionBusy` means another turn ran in the session a `continueFrom` step
+continues, for all 15 minutes the step had to send its message. `retry.maxAttempts` retries
+in a new session. `InitiatorUnmapped` means a policy with `excludeInitiator` met a run whose initiator the
 inbox can't map. For a GitHub or Kubernetes source, tell the person to give the inbox
 people's accounts in that system through `server.oidc.accountClaims` or static tokens. For
 any other source, drop `excludeInitiator` from the policy, because the sender chose the
-initiator.
+initiator. `OutputTooLarge` means the agent replied, or asked for input, with more than
+256 KiB. `InputTooLarge` means a step's rendered message, title, `data`, correlation value
+or items came to more than 1.5 MiB, usually because a message copies a long reply.
+`ResultTooLarge` means the run's outputs, or its `spec.output`, came to more than 1.5 MiB.
+Ask the agent for a shorter reply that links to anything large, copy less of it into
+later steps, or tell the person who runs the worker to turn on external storage.
 
 ### Tools
 

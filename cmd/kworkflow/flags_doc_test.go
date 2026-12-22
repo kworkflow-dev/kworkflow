@@ -201,7 +201,8 @@ type envRead struct {
 	variable string
 }
 
-// envReads finds every os.Getenv and os.LookupEnv call in the non-test Go files under root.
+// envReads finds every os.Getenv and os.LookupEnv call in the non-test Go files under root,
+// leaving out internal/testutil, the package of test helpers.
 func envReads(root string) ([]envRead, error) {
 	fset := token.NewFileSet()
 	var reads []envRead
@@ -209,7 +210,7 @@ func envReads(root string) ([]envRead, error) {
 		if err != nil || !d.IsDir() {
 			return err
 		}
-		if dir != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "vendor") {
+		if dir != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "vendor" || dir == filepath.Join(root, "internal", "testutil")) {
 			return filepath.SkipDir
 		}
 		if dir != root {

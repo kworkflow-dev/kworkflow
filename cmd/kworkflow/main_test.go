@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -35,9 +36,14 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
+
+// testNamespace is this package's Temporal namespace. Its tests run workers on the product's
+// task queue, which a worker from another package would also poll in a shared namespace.
+var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-cmd")
 
 func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	reply := strings.Repeat("x", 1<<20)
@@ -66,6 +72,43 @@ func TestLargeOutputStaysOutOfHistory(t *testing.T) {
 	t.Logf("the run's result is %d bytes in history", proto.Size(result))
 	if proto.Size(result) > 1<<10 {
 		t.Errorf("the run's result is %d bytes in history, want a reference", proto.Size(result))
+	}
+}
+
+// With external storage, a reply and a result too large for history complete: the engine
+// checks no size, and the bucket holds them.
+func TestAnOversizedReplyGoesToTheBucket(t *testing.T) {
+	reply := fmt.Sprintf(`{"n": %q}`, strings.Repeat("x", 3<<20))
+	c, tc, run, _ := startRun(t, fakea2a.Stage{State: string(kagent.StateCompleted), Text: reply})
+	var res engine.RunResult
+	if err := run.Get(t.Context(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
+		t.Fatalf("output is %d bytes, want the %d byte reply", len(text), len(reply))
+	}
+	h := storedHistory(t, tc, c.namespace, &common.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()})
+	if n := proto.Size(h.Events[len(h.Events)-1].GetWorkflowExecutionCompletedEventAttributes().GetResult()); n > 1<<10 {
+		t.Errorf("the run's result is %d bytes in history, want a reference", n)
+	}
+}
+
+// A threshold over the reply cap would keep a payload in history that the engine, with
+// storage on, no longer checks.
+func TestExternalStorageThresholdIsAtMostTheReplyCap(t *testing.T) {
+	t.Setenv("EXTERNAL_STORAGE_BUCKET", "payloads")
+	t.Setenv("AWS_REGION", "us-east-1")
+	for threshold, want := range map[int]bool{engine.MaxReplyBytes: true, engine.MaxReplyBytes + 1: false} {
+		t.Setenv("EXTERNAL_STORAGE_THRESHOLD", strconv.Itoa(threshold))
+		var c commonFlags
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		c.register(fs)
+		if err := parse(fs, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.temporal(t.Context(), slog.New(slog.DiscardHandler)); (err == nil) != want {
+			t.Errorf("threshold %d: error = %v, want accepted %t", threshold, err, want)
+		}
 	}
 }
 
@@ -206,11 +249,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := client.Dial(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, opts)
 	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), c.namespace); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +259,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	// Its own queue, so a worker sharing the server never takes these tasks.
 	queue := "external-storage-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -386,10 +425,6 @@ func freeAddr(t *testing.T) string {
 
 // The worker posts each new human task to --notify-webhook, with the --inbox-url link.
 func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
-	address := os.Getenv("TEMPORAL_ADDRESS")
-	if address == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
 	posts := make(chan map[string]string, 10)
 	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		var body map[string]string
@@ -398,11 +433,7 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	}))
 	t.Cleanup(hook.Close)
 
-	tc, err := client.Dial(client.Options{HostPort: address, Namespace: "kworkflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	id := "notify-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -411,7 +442,7 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	_, keys := inboxkey.Files(t)
 	go func() {
 		stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker",
-			[]string{"--notify-webhook", hook.URL, "--inbox-url", "https://inbox.example/tasks", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
+			[]string{"--temporal-namespace", testNamespace, "--notify-webhook", hook.URL, "--inbox-url", "https://inbox.example/tasks", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -427,9 +458,9 @@ func TestWorkerPostsNewTasksToTheNotifyWebhook(t *testing.T) {
 	if _, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def}); err != nil {
 		t.Fatal(err)
 	}
-	// The worker polls the shared queue, so it can also post for a run another test left
-	// behind. Wait for this run's own post.
-	timeout := time.After(30 * time.Second)
+	// The worker polls the product's queue, so it can also post for a run another test in this
+	// package left behind. Wait for this run's own post.
+	timeout := time.After(testutil.Scale(30 * time.Second))
 	for {
 		select {
 		case body := <-posts:
@@ -470,15 +501,7 @@ func TestWorkerWithATokenNeedsAKubernetesConfig(t *testing.T) {
 // size of 3 keeps two, and two parked approvals, each a run and its human task, make four.
 // The SDK's default of 10000 would evict none of them.
 func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
-	address := os.Getenv("TEMPORAL_ADDRESS")
-	if address == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
-	tc, err := client.Dial(client.Options{HostPort: address, Namespace: "kworkflow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tc.Close)
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
 	id := "sticky-" + uuid.NewString()
 	t.Cleanup(func() { terminateTree(tc, id) })
 
@@ -492,13 +515,22 @@ func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
 	l.Close()
 	cmd := exec.Command(os.Args[0])
 	_, keys := inboxkey.Files(t)
-	cmd.Env = append(os.Environ(), "KW_TEST_MAIN_ARGS=worker --metrics-addr "+metricsAddr, "STICKY_CACHE_SIZE=3", "RESPONSE_KEYS_DIR="+keys)
+	cmd.Env = append(os.Environ(), "KW_TEST_MAIN_ARGS=worker --temporal-namespace "+testNamespace+" --metrics-addr "+metricsAddr,
+		"STICKY_CACHE_SIZE=3", "RESPONSE_KEYS_DIR="+keys)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
+		<-exited
 	})
 
 	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{{
@@ -511,14 +543,16 @@ func TestWorkerKeepsOnlyStickyCacheSizeWorkflows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if evictions := scrape("http://"+metricsAddr+"/metrics", "temporal_sticky_cache_forced_eviction_total"); evictions > 0 {
-			return
+	deadline := time.After(testutil.Scale(30 * time.Second))
+	for scrape("http://"+metricsAddr+"/metrics", "temporal_sticky_cache_forced_eviction_total") == 0 {
+		select {
+		case <-exited:
+			t.Fatalf("the worker exited (%v):\n%s", exitErr, output.String())
+		case <-deadline:
+			t.Fatal("the worker evicted no open workflow from a sticky cache of 3")
+		case <-time.After(500 * time.Millisecond):
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatal("the worker evicted no open workflow from a sticky cache of 3")
 }
 
 // scrape returns the sum of every sample of metric at url, or 0 when url doesn't answer.

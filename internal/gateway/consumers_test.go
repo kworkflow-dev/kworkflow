@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,7 +19,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/durationpb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,10 +40,49 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
-type stubConsumer struct{ stopped bool }
+type stubConsumer struct {
+	stopped bool
+	// settled, when set, holds wait until it is closed.
+	settled chan struct{}
+}
 
-func (s *stubConsumer) stop()        { s.stopped = true }
+func (s *stubConsumer) stop() { s.stopped = true }
+
+func (s *stubConsumer) wait() {
+	if s.settled != nil {
+		<-s.settled
+	}
+}
+
 func (s *stubConsumer) closed() bool { return false }
+
+// Run returns only once each consumer it stopped has settled, including one a reconcile
+// pass stopped before the shutdown.
+func TestRunWaitsForAConsumerStoppedEarlier(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kube := newKube(t)
+		s := &Consumers{Gateway: &Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler)}, Status: kube.Status(), Namespaces: []string{ns}, Interval: time.Hour}
+		c := &stubConsumer{settled: make(chan struct{})}
+		s.reconcile(t.Context(), map[ctrlclient.ObjectKey]running{{Namespace: ns, Name: "gone"}: {consumer: c}})
+		require.True(t, c.stopped, "the deleted source's consumer kept running")
+
+		ctx, shutdown := context.WithCancel(t.Context())
+		shutdown()
+		returned := make(chan struct{})
+		go func() {
+			_ = s.Run(ctx)
+			close(returned)
+		}()
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("Run returned before the stopped consumer settled")
+		default:
+		}
+		close(c.settled)
+		<-returned
+	})
+}
 
 // Without the full list of sources, a running consumer can't be told from a deleted one, so
 // a failed list stops nothing. Once the list succeeds without its source, it stops.
@@ -293,6 +339,7 @@ func TestDeadLetterDue(t *testing.T) {
 		{"context deadline, 59 minutes of delays", context.DeadlineExceeded, 66, false},
 		{"connection refused, 59 minutes of delays", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, 66, false},
 		{"canceled by a shutdown, on attempt maxDeliver", context.Canceled, 5, false},
+		{"start canceled by a shutdown, on attempt maxDeliver", serviceerror.NewCanceled("context canceled"), 5, false},
 		{"lane overfill on attempt maxDeliver", httpx.Error(http.StatusServiceUnavailable, "lane"), 5, true},
 		{"invalid argument on attempt maxDeliver", serviceerror.NewInvalidArgument("too large"), 5, true},
 		{"plain error before maxDeliver", errors.New("boom"), 4, false},
@@ -301,6 +348,8 @@ func TestDeadLetterDue(t *testing.T) {
 		{"API server server timeout, 59 minutes of delays", apierrors.NewServerTimeout(schema.GroupResource{Resource: "workflowtriggers"}, "list", 1), 66, false},
 		{"API server throttling, 59 minutes of delays", apierrors.NewTooManyRequests("slow down", 1), 66, false},
 		{"API server throttling, an hour of delays", apierrors.NewTooManyRequests("slow down", 1), 67, true},
+		{"Temporal throttling, 59 minutes of delays", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, "slow down"), 66, false},
+		{"Temporal throttling, an hour of delays", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, "slow down"), 67, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := deadLetterDue(tc.err, tc.attempts, 0, nil); got != tc.want {
@@ -402,4 +451,92 @@ func TestASlowKubernetesReadIsAnOutage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// throttlingFrontend is a Temporal frontend over its namespace's rate limit, with
+// frontend.resourceExhaustedRetryDelayFloor set. Like the server, it puts the retry delay
+// after the failure's cause.
+type throttlingFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+}
+
+func (throttlingFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (throttlingFrontend) StartWorkflowExecution(context.Context, *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	throttled := &serviceerror.ResourceExhausted{Cause: enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, Message: "namespace rate limit exceeded"}
+	st, err := throttled.Status().WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(time.Second)})
+	if err != nil {
+		return nil, err
+	}
+	return nil, st.Err()
+}
+
+// throttlingTemporal is a real Temporal client of a throttlingFrontend that takes requests
+// up to maxRequest bytes.
+func throttlingTemporal(t *testing.T, maxRequest int) client.Client {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequest))
+	workflowservice.RegisterWorkflowServiceServer(srv, throttlingFrontend{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default"})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	return c
+}
+
+// A real Temporal client gives up on a throttled start once the retry delay would pass its
+// deadline. The error it returns is an outage, as the API server's 429 is.
+func TestTemporalThrottlingIsAnOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := throttlingTemporal(t, 1<<20).ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "x", TaskQueue: "q"}, "wf")
+	require.IsType(t, &serviceerror.ResourceExhausted{}, err)
+	require.False(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "a throttled start dead-lettered on attempt maxDeliver: %v", err)
+}
+
+// A start over the frontend's message size limit fails the same way on every delivery, so it
+// isn't an outage. gRPC reports it with the ResourceExhausted code too.
+func TestAnOversizedStartIsNotAnOutage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := throttlingTemporal(t, 1<<10).ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "x", TaskQueue: "q"}, "wf", strings.Repeat("x", 4<<10))
+	require.Error(t, err)
+	require.True(t, deadLetterDue(err, defaultMaxDeliver, 0, nil), "an oversized start retried past maxDeliver: %v", err)
+}
+
+// hungFrontend is a Temporal frontend that holds every start until its caller gives up.
+type hungFrontend struct {
+	workflowservice.UnimplementedWorkflowServiceServer
+	starts atomic.Int32
+}
+
+func (*hungFrontend) GetSystemInfo(context.Context, *workflowservice.GetSystemInfoRequest) (*workflowservice.GetSystemInfoResponse, error) {
+	return &workflowservice.GetSystemInfoResponse{}, nil
+}
+
+func (f *hungFrontend) StartWorkflowExecution(ctx context.Context, _ *workflowservice.StartWorkflowExecutionRequest) (*workflowservice.StartWorkflowExecutionResponse, error) {
+	f.starts.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// hungTemporal is a real Temporal client whose frontend holds every start.
+func hungTemporal(t *testing.T) (client.Client, *hungFrontend) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	front := &hungFrontend{}
+	srv := grpc.NewServer()
+	workflowservice.RegisterWorkflowServiceServer(srv, front)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	c, err := client.NewLazyClient(client.Options{HostPort: lis.Addr().String(), Namespace: "default"})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	return c, front
 }

@@ -23,6 +23,9 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
+  After a CRD upgrade that adds `stages`, roll out the controller and the worker before you
+  apply a Workflow with stages. An older controller compiles it to a run with no steps. A
+  worker without stage support refuses the run's definition version 2.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the
@@ -33,6 +36,61 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   suspends a runtime that wakes and gets no work, so it doesn't end or shorten a wait. In a
   check with `idleTimeout: 60s`, kagent took an answer sent 150 seconds after the pause on
   the first send and resumed the runtime, and the run finished.
+
+## Quickstart
+
+`quickstart.enabled` is for trying kworkflow on a test cluster, as
+[the README](../README.md#quickstart) shows. It is off by default. With it on, the chart:
+
+- Runs a Temporal dev server, `temporal server start-dev` from `quickstart.temporalImage`,
+  as the Deployment and Service `<release>-temporal`, and points every process at it in place
+  of `temporal.address`. The dev server keeps its state in memory, so a restart of its pod
+  loses every run, open or finished, and every schedule and open task. It registers
+  kworkflow's search attributes at start, so after it restarts, new runs and the inbox work
+  without a restart of the worker.
+- Writes a new Ed25519 key to the Secret `responseSigning.secret`, and gives the worker its
+  public key along with any in `responseSigning.publicKeys`. A new key restarts the server
+  and the worker, because both read the key only at start.
+- Writes the Secret `server.inboxTokensSecret` with a random token in key `token`, and
+  `tokens.json`, which maps that token to the user `admin` in the group `admins`.
+- Adds the Workflow `<release>-quickstart` in `quickstart.namespace`, `kagent` by default,
+  which must be in `server.namespaces`. `admin` may start it through the inbox. It asks
+  kagent's `platform-agent` to list the namespaces, then waits for `admin` to approve. Input
+  `{"skipAgent": true}` skips the agent step. Any other value of `skipAgent` runs it.
+
+`helm upgrade` keeps the key and the token, because the chart reads them back from the
+Secrets with `lookup`. So install and upgrade the quickstart only with `helm install` and
+`helm upgrade`, or Flux's helm-controller, as a user who may `get` Secrets in the release
+namespace. A render that can't read the cluster makes a new key and token each time: `helm
+template`, `helm template | kubectl apply`, a client-side dry run, Argo CD, and Helm run by
+a user without `get` on Secrets, where `lookup` returns nothing and Helm doesn't say so.
+Each new key restarts the server and the worker, and each new token replaces `admin`'s. The
+quickstart has no way to keep them in those flows, so don't use it with them. Helm owns both Secrets and writes `tokens.json` again from
+`token` on every upgrade, so an edit to `tokens.json` is lost. Install into a namespace that
+doesn't have Secrets with these names, or Helm refuses to take them over. The chart refuses
+`quickstart.enabled` with `temporal.address`, `temporal.proxy`, `temporal.tls` or
+`temporal.apiKey` set, because the dev server takes only plaintext.
+
+The quickstart needs Helm 3.8.0 or later. The README installs the chart from an OCI
+registry, which Helm supports without an experimental flag from 3.8.0. The chart also needs
+sprig 3.2.0, from Helm 3.5.0, which added Ed25519 to `genPrivateKey` and
+`genSelfSignedCertWithKey`.
+
+When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
+The step retries its first message for up to 15 minutes, whatever its `timeout`, and then
+tries once more to find the task to cancel.
+
+For production, install a new release with `quickstart.enabled` off, and:
+
+- Run a Temporal with durable storage, and set `temporal.address`. Set up TLS as
+  [Temporal TLS](#temporal-tls) describes.
+- Create the response signing key yourself and list its public key, as
+  [Response signing](#response-signing) describes.
+- Sign people in to the inbox with OIDC, `server.oidc`, rather than a static token, or
+  manage the tokens Secret yourself.
+
+Turning `quickstart.enabled` off on an existing release deletes the dev server with every
+run in it, the demo Workflow and both Secrets.
 
 ## Temporal TLS
 
@@ -307,9 +365,9 @@ The worker decides a task only on an answer that one of its public keys verifies
 that Temporal accepts can't answer a task in someone's name, whether or not
 [Temporal TLS](#temporal-tls) is on. It can still decide a task by polling the worker's task
 queue, as [Who can decide tasks through Temporal](#who-can-decide-tasks-through-temporal)
-describes. The signature covers the task's workflow ID and run ID,
-the responder, their groups and accounts, the decision, the answers, the reason and the time
-the inbox received the answer. Tests: `TestAnUnsignedResponseIsRefused`,
+describes. The signature covers the task's workflow ID and run ID, the responder, the
+bridge that answered for them, their groups and accounts, the decision, the answers, the
+reason and the time the inbox received the answer. Tests: `TestAnUnsignedResponseIsRefused`,
 `TestAChangedSignedResponseIsRefused`, `TestASignatureForAnotherTaskIsRefused` and, through
 the binaries, `TestOnlyTheServersSignedResponsesDecideATask`.
 
@@ -840,9 +898,11 @@ attributes again and starts if they are all there.
 Conventional Commits on `main`. It keeps a release PR open with the next version, a
 `CHANGELOG.md` entry, and the chart's `version` and `appVersion`. Before 1.0.0, a `feat` or a
 breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
-release PR tags `v<version>`, creates a GitHub Release, and publishes the image
-`ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart at `<version>`, which installs
-that image. The
+release PR publishes the image `ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart
+at `<version>`, which installs that image, then tags `v<version>` and creates a GitHub
+Release. It does so only after the README's Quickstart passed twice for that commit: in CI,
+and against the `sha-<short>` chart and image built from it, as
+[CONTRIBUTING.md](../CONTRIBUTING.md#releases) describes. The
 [agentevals regression example](../examples/agentevals-regression/README.md)'s scorer has
 its own repository and releases,
 [kworkflow-dev/agentevals-scorer](https://github.com/kworkflow-dev/agentevals-scorer).
@@ -907,6 +967,54 @@ its history has no command for it. A current worker that later replays that clos
 a query makes it do, fails the task as nondeterministic. The run's result is unchanged, and
 the lane finds the close at its next check.
 
+**Messages and rollback.** A worker older than run messages has no handler for the
+`message` update, so it can't replay a run that accepted one. A rollback to such a worker
+fails each workflow task of those runs as nondeterministic. They wait that way until a
+current worker returns. Runs that took no message replay on either worker.
+
+**Tool approvals and rollback.** `deleteTool`, and an `applyTool` that replaces a waiting
+tool, send the tool approval a `withdraw` update. A worker from a release before the update
+rejects it, and the server then terminates the approval, as the earlier server did. So the
+new authoring server works beside old workers during a rollout, as
+`TestDeleteToolWithAnOldWorker` shows. A terminate doesn't stop a tool write that the old
+worker already started, so the server first waits for such a write, as
+`TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool` shows. It also waits for a write you
+paused with `temporal activity pause` until the attempt stops, as
+`TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool` shows. When it can't read the
+approval from Temporal, it waits too, as
+`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. Two writes still land
+after `deleteTool` answers `deleted`, as they could on the earlier release. One is a write
+that starts between that check and the terminate. The other is a write whose attempt timed
+out after its request reached the API server, while the next attempt waits to retry. A deleted tool can come back until every worker runs the new release. Each
+release replays the other's open approvals, as
+`TestToolApprovalReplaysAcrossTheWithdrawUpdate` shows. The older worker can't replay a run
+that accepted a withdrawal. No open run holds one, because the approval closes in the
+workflow task that accepts it, even while it checks the namespace, as
+`TestAWithdrawnToolApprovalClosesAtOnce` and
+`TestAWithdrawalDuringCheckNamespaceClosesTheApproval` show. So a rollback needs no cleanup.
+
+**Answers through a bridge.** The inbox signs a response that a bridge sends for a person
+with the bridge as `via`. A worker from before `via` drops the field and refuses the
+response, because the signature no longer verifies. Upgrade the workers before a bridge
+answers. `TestRespond` shows that the signature doesn't verify once `via` is cleared, as an
+older worker reads it.
+
+**The controller's Lease.** A release's controllers elect a leader through the Lease
+`<release>-controller`, and only the leader reconciles. In an upgrade between releases that
+both elect, the new controller waits until the old one stops and releases the Lease
+(`TestOneControllerReconcilesAtATime`). The first upgrade to a release that elects has no such
+wait, because the old controller takes no Lease. Both controllers reconcile until the old pod
+exits, as old and new controllers did in every rollout before. While they overlap, they can
+leave a deleted trigger's schedule in Temporal, delete or pause a live one, or roll a schedule
+back to an older definition when the old controller's update lands after the new one's. If
+the new controller can't read a Workflow while the old one can, the two rewrite the
+trigger's `Compiled` condition at most once a minute
+(`TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan`). The chart's
+`maxSurge: 0` creates the new pod only once the old one is terminating. No test shows that this
+order removes the overlap. To remove it, scale `<release>-controller` to 0 replicas
+and wait for its pod to exit before you upgrade. Schedules keep firing while no controller
+runs.
+
 **Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
 kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
 install:
@@ -939,6 +1047,21 @@ install:
 to `kworkflow.dev/`. Deleting the old CRDs deletes the objects left under them, and an old
 WorkflowTrigger with a schedule waits on its `kworkflows.dev/schedules` finalizer until you
 remove it.
+
+**Stage and transition caps.** A Workflow may have at most 200 stages, and a stage at most
+50 transitions in `next`. The API server refuses a Workflow over either cap. The compiler
+refuses one already stored, with `next has N transitions, and a stage may have at most 50`,
+so no new run of it starts. Before you upgrade, join the `when`s of adjacent transitions that
+go to the same stage with `||` until each stage has 50 or fewer. `next` takes the first match,
+so joining transitions that aren't adjacent can change which stage a run goes to. The stage cap breaks nothing that
+compiled before, because 201 stages already went over the history budget.
+
+**Retries in the stage history budget.** The compiler now counts 40 history events for
+each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
+40 for each visit. A graph that compiled before may now fail with `the stages may add about
+N events to a run's history`. A `forEach` stage whose agent step sets `retry.maxAttempts`
+of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events
+each, 16,000 events in all. Lower `retry.maxAttempts` or `maxVisits` until the graph compiles.
 
 **Upgrading to `EventDispatch_v2`.** The server starts each event's dispatch as
 `EventDispatch_v2`, which an older worker doesn't have. The chart upgrades the server and
@@ -1207,6 +1330,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
 | `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
+| `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
@@ -1232,6 +1356,31 @@ So `KworkflowHumanTasksOverdue` fires only after `kw_human_tasks_overdue > 0` ho
 10 minutes. `KworkflowEventWaitsOverdue` does the same for `kw_event_waits_overdue`.
 `KworkflowLaneEventAbandoned` fires when a concurrency lane drops an event because
 no start of its run landed in a day, so the event never ran.
+`KworkflowDispatchDropped` fires when an event's dispatch drops a start or a delivery
+after a day of failed retries. The sender got a 202, so it doesn't send the event again.
+Each of these two fires for about an hour after its counter goes up, including a worker's
+first count and the first count after it restarts. A scrape outage shorter than a day
+doesn't fire them alone, and a count that went up during it fires when the scrapes come
+back. After an outage of a day or more, a series above zero fires them for an hour with no
+new count, because they can't tell it from a new pod's first count. The alerts miss two
+cases:
+
+- A worker restarts in place and counts back to exactly its old count before Prometheus
+  scrapes it again, so Prometheus never sees the reset.
+- After a scrape outage of an hour or more, a worker that restarted during it reads no more
+  than before.
+
+So read the worker's ERROR lines after an outage. A worker exports a lane series only from
+its first count, so the lane alert finds a series that appeared after a restart by comparing
+its samples with the same pod's `up{job="kworkflow"}`. The chart's PodMonitor sets that
+job, and the Prometheus Operator labels both series with the pod. With another job name it
+still fires for a series with no sample in the day before the hour, but it misses a worker's
+first count after a restart.
+[`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has these
+cases, the misses included, and CI runs it with `promtool test rules`. It also tests both
+counters' dashboard panels, and `TestPanelsMatchTheirPromtoolCases` checks that the panels
+query those expressions. The lane panel shows `increase()` per hour, so it misses a lane
+series' first count. For an `abandoned` series, the alert catches that count.
 
 ### Many triggers on one source
 
@@ -1299,7 +1448,11 @@ workflow tasks. An attempt ends 5 seconds before its 30-second timeout, even whi
 delivery hangs, and records which runs started or which mailboxes got the event, and the
 retry tries only the others. A trigger whose start or a mailbox whose delivery keeps
 failing holds its activity, and that activity's share of the 2 MiB, for the 24 hours of
-retries, and the dispatch stays open until then. When only one activity fits the 2 MiB,
+retries, and the dispatch stays open until then. After that the dispatch drops it. The
+worker logs `event dropped` at ERROR with the event's ID, the dispatch's ID
+`evt/<namespace>/<source>/...` as `dispatch`, and the trigger or mailbox as `target`, and counts it under `kw_dispatch_dropped_total`, also when the rest of
+the dispatch succeeded. The gateway answers a resend with the same event ID as a
+`duplicate`, so a resend needs a new ID. When only one activity fits the 2 MiB,
 the others wait behind it, so their runs start up to 24 hours late.
 
 Each trigger with `concurrency` sends its run, with the whole event and its Workflow, to
@@ -1452,7 +1605,7 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
 A run's workflow ID is `run/<namespace>/<trigger>/<hash>`, where the hash covers the EventSource
-and the event ID. The IDs of its steps and human tasks extend it, as in
+and the event ID. A run started through the inbox has `run/<namespace>/<workflow>/api<hash>`. The IDs of its steps and human tasks extend it, as in
 `run/team-a/review/<hash>/s/analyze/a1`. Inside a `forEach` they also carry the item's index,
 as in `.../s/reviews/3/s/analyze/a1`. In Loki:
 
@@ -1482,6 +1635,8 @@ worker            StartWorkflow:WorkflowRun_v1
 worker              RunWorkflow:WorkflowRun_v1
 worker                StartChildWorkflow:AgentStep_v1
 worker                  RunWorkflow:AgentStep_v1
+worker                    StartActivity:PinOpening
+worker                      RunActivity:PinOpening
 worker                    StartActivity:SendOpening
 worker                      RunActivity:SendOpening
 worker                    StartActivity:AwaitTask
@@ -1511,9 +1666,32 @@ kagent      the agent's spans
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.
 - A workflow span ends when its workflow does, so a run waiting on a person keeps its span
   open until that person decides.
-- Each inbox request is a server span named by its route, in its own trace.
+- Each inbox request is a server span named by its route, in its own trace unless the caller
+  sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- A message to a [conversation](runtime.md#conversations-with-an-agent) starts
+  `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
+  `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
+  the agent step's activities. `TestTraceFromAConversationMessageToKagent` checks this for
+  two messages sent from two traces. A turn that waits across continue-as-new runs in the
+  trace of the message that started the conversation instead. Find it by its
+  `temporalWorkflowID`, which ends in `t<turn>`.
+
+The Slack bridge starts a trace for each poll and for each event, click and command it
+takes from Slack. Its calls to the inbox and to Slack's Web API are client spans in that
+trace. The inbox continues the trace, so its span for each call and the spans under it
+belong to it too. One click is one trace:
+
+```text
+slack   slack interaction
+slack     POST
+server      POST /v1/tasks/respond
+```
+
+The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies and `/kw`
+commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
+`internal/slackbridge`.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,
@@ -1575,7 +1753,8 @@ Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
 
 ## Diagnose a failed run
 
-You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`. A
+You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`, or
+`run/<namespace>/<workflow>/api<hash>` for a run started through the inbox. A
 `KworkflowRunsFailing` alert names the workflow, and the dashboard's "Warnings and
 errors" panel shows the failing lines. Two lookups explain the failure without Temporal's UI.
 
@@ -1612,16 +1791,31 @@ that work again by then let a later attempt start. If every attempt fails, fix t
 credentials, then start the run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
-with `message ID was already used with a different request`. The body changes only when
-the worker builds it differently between attempts, for example after the agent moves to or
-from a kagent Harness. The engine doesn't retry the send, and `retry.maxAttempts` retries
-the step with a new message ID.
+with `message ID was already used with a different request`. The body changes between
+attempts when the agent moves to or from a kagent Harness, which decides whether the data
+goes as a separate part. Each attempt reads the Harness and sends the body the agent takes
+now. A refusal means kagent holds an earlier attempt's body, so the worker sends that body
+again and gets the earlier attempt's task. An attempt that never reached kagent leaves
+nothing to refuse.
+
+kagent keys an opening's session by its sender, so a retry as another identity would open
+a second task. Before the first attempt, the step picks once the identity the opening goes
+as, and every attempt sends as it, also after a rollout turns `--tenancy` on or off. A step
+that started before this release picks on each attempt. A worker from before this release
+ignores the pick and doesn't send a refused body again, so both hold only once every worker
+runs this release. Turn `--tenancy` on or off in a later rollout than the upgrade. The
+engine doesn't retry a refused send, and `retry.maxAttempts` retries the step with a new
+message ID.
+
+A worker without tenancy fails an opening that goes as the namespace's invoker. Temporal
+retries it for 15 minutes, so a worker with tenancy can take it. When a rollout has turned
+tenancy off on every worker, the step fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
 that send for the whole 5 minutes, such a task stays running until its agent ends it.
-Cancel it in kagent once the credentials work. After a reused message ID, kagent refuses
-that send too, so the task kagent created for the earlier body stays running. Cancel it in
+Cancel it in kagent once the credentials work. Once tenancy is off for an opening that went
+as the invoker, that send fails too, so the task kagent created stays running. Cancel it in
 kagent.
 
 ### Agent forwards token
@@ -1688,9 +1882,29 @@ setting. See [Tenancy](tenancy.md#what-kagent-does-and-does-not-do).
 ## Large payloads
 
 By default every step output, decision and input is a payload in Temporal history, and
-Temporal fails a payload over 2 MB. External storage moves each payload at or over a
-threshold to an S3 bucket and leaves a reference of about 500 bytes in history. That covers
-long agent replies, large events and task memos. It uses Temporal's
+Temporal fails a payload over 2 MB. Without external storage, the worker keeps a run under
+that limit:
+
+- An agent reply over 256 KiB, or a request for input whose JSON is over 256 KiB, fails
+  its step with `OutputTooLarge`. `retry.maxAttempts` retries it, because the agent may
+  reply with less the next time, and `onFailure: continue` in a `forEach` or `parallel`
+  lets the run go on.
+- A step whose rendered message, title, `data`, correlation value or `forEach` items come
+  to more than 1.5 MiB of JSON fails with `InputTooLarge`. A message that copies a long
+  reply several times is the usual cause.
+- The run's result holds every step's latest output. The worker adds up each step's
+  output as the step ends, and each `forEach` item's as the item ends. When the total
+  passes 1.5 MiB, the run fails with `ResultTooLarge` and starts nothing more, even under
+  `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
+
+The result holds an agent reply once, as `text`. Expressions still read
+`steps.<name>.output.data`, which the worker parses from the text.
+
+External storage moves each payload at or over a threshold to an S3 bucket and leaves a
+reference of about 500 bytes in history, and it turns off all these limits. The threshold
+can be at most 262144, the reply cap, so every payload too large for the limits goes to
+the bucket. With a larger threshold, every process that reads payloads refuses to start.
+External storage covers long agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with
 the SDK's S3 driver, which Temporal calls Public Preview.
 
@@ -1702,7 +1916,7 @@ reads only run metadata and failure messages. Without the chart, set these:
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `-external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` | empty | The bucket. Empty keeps every payload in history. |
-| `-external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | Size in bytes from which a payload goes to the bucket. |
+| `-external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | Size in bytes from which a payload goes to the bucket. At most 262144. |
 | `-external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | Address the bucket by path, as self-hosted stores such as MinIO need unless their DNS serves bucket subdomains. |
 
 The AWS SDK reads `AWS_REGION`, `AWS_ENDPOINT_URL_S3` for an S3-compatible store, and
@@ -1714,6 +1928,11 @@ because the driver checks whether an object exists before it uploads.
   longest a run can stay open plus the namespace's retention. A schedule reads its stored
   input on every tick for its whole life, so keep the expiry longer than any trigger lives,
   or keep definitions under the threshold.
+- **Runs from before the limits.** A run that completed before this release with a result
+  between 1.5 MiB and 2 MiB fails an offline replay, such as `temporal workflow replay`,
+  under this release's worker. A run still open at the upgrade runs to its end, and fails
+  there with `ResultTooLarge` if its result is over 1.5 MiB. That includes a run stuck
+  retrying its last workflow task because its result was over 2 MB.
 - **Once on, keep it on.** A process without the bucket fails with `TMPRL1105` on a stored
   payload, so open runs that stored payloads stall and the inbox can't show their tasks. Keep
   the bucket name, because each reference names its bucket.
@@ -1754,8 +1973,12 @@ pod wrote, and an activity that gets one fails.
    ```sh
    kubectl -n kworkflow patch secret payload-keys \
      -p '{"stringData":{"current":"k2026-11"}}'
-   kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow
+   kubectl -n kworkflow rollout restart deployment \
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
    ```
+
+   The selector names the release, here `kworkflow`, and leaves out the quickstart's
+   Temporal, which keeps runs only in memory and loses them all when it restarts.
 
 **Versioned worker.** With `worker.versioning.enabled`, the Worker Controller creates the
 worker's Deployments, so this `rollout restart` doesn't reach them. A change to the Secret
@@ -1798,8 +2021,26 @@ fail, and the inbox and Temporal's UI can't show them.
 A process encrypts with the new key only after every process can decrypt it, so rotation
 takes two restarts:
 
-1. Add the new key to the Secret and leave `current` as it is. Restart every Deployment:
-   `kubectl -n kworkflow rollout restart deployment -l app.kubernetes.io/name=kworkflow`.
+1. Add the new key to the Secret and leave `current` as it is. Note the pods that run now,
+   restart every Deployment, and wait until those pods are gone:
+
+   ```shell
+   old=$(kubectl -n kworkflow get pods --field-selector=status.phase=Running \
+     -l 'app.kubernetes.io/name=kworkflow,app.kubernetes.io/component!=temporal' -o name)
+   kubectl -n kworkflow rollout restart deployment \
+     -l 'app.kubernetes.io/instance=kworkflow,app.kubernetes.io/component!=temporal'
+   echo "$old" | xargs -r kubectl -n kworkflow wait --for=delete --timeout=10m
+   ```
+
+   `rollout restart` returns at once. `rollout status` returns once the new pods are ready,
+   while an old pod can still run for its termination grace period. An old pod can't
+   decrypt payloads encrypted with the new key. The selectors leave out the quickstart's
+   Temporal, which keeps runs only in memory. The block works in bash and zsh, and with no pods it waits
+   for nothing. It lists only Running pods, because a Failed or Evicted pod stays until
+   someone deletes it. With a versioned worker, delete the worker pods after `rollout
+   restart` and before `wait`. The chart's pods have no release label, so with a second
+   release in the namespace, `get pods` also lists that release's pods, and `wait` times
+   out on them ([#166](https://github.com/kworkflow-dev/kworkflow/issues/166)).
 2. Set `current` to the new key ID and restart again.
 3. Keep the old key for the longest a run stays open plus the namespace's retention, and
    as long for objects in the external storage bucket. After that, nothing written with it
@@ -1960,15 +2201,18 @@ generates the table from the code. After you change a flag, run
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |
 | `--event-token-audience` | `EVENT_TOKEN_AUDIENCE` | `kworkflow` | server | Audience a Kubernetes token must carry to send to a direct or alertmanager source |
-| `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | all | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
-| `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | all | Address the bucket by path, as self-hosted stores such as MinIO need |
-| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | all | Size in bytes from which a payload goes to the bucket |
+| `--external-storage-bucket` | `EXTERNAL_STORAGE_BUCKET` |  | controller, worker, server, authoring, authoring-gitops | S3 bucket for payloads too large for workflow history. Unset keeps every payload in history. The AWS SDK reads the endpoint, region and credentials from AWS_* variables |
+| `--external-storage-path-style` | `EXTERNAL_STORAGE_PATH_STYLE` | `false` | controller, worker, server, authoring, authoring-gitops | Address the bucket by path, as self-hosted stores such as MinIO need |
+| `--external-storage-threshold` | `EXTERNAL_STORAGE_THRESHOLD` | `262144` | controller, worker, server, authoring, authoring-gitops | Size in bytes from which a payload goes to the bucket. At most 262144 |
 | `--github-api` | `GITHUB_API_URL` | `https://api.github.com/` | authoring-gitops | GitHub REST API base URL |
 | `--github-branch` | `GITHUB_BRANCH` | `main` | authoring-gitops | Branch the pull requests target |
 | `--github-dir` | `GITHUB_DIR` |  | authoring-gitops | Directory in the repository that holds one file per watch, and tools/ under it one per tool |
 | `--github-repo` | `GITHUB_REPO` |  | authoring-gitops | Repository the pull requests go to, as owner/name |
 | `--github-token-file` | `GITHUB_TOKEN_FILE` |  | authoring-gitops | File holding the GitHub token, read on every request |
+| `--inbox-token` | `INBOX_TOKEN_FILE` |  | slack | File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call |
+| `--inbox-token-audience` | `INBOX_TOKEN_AUDIENCE` |  | server | Audience a Kubernetes ServiceAccount token must carry for the inbox to accept it, such as kworkflow-inbox. A ServiceAccount may only act for a person it may impersonate. Empty accepts no ServiceAccount token |
 | `--inbox-tokens` | `INBOX_TOKENS_FILE` |  | server | JSON file mapping inbox tokens to identities |
+| `--inbox-url` | `INBOX_URL` |  | slack | Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080 |
 | `--inbox-url` | `INBOX_URL` |  | worker | Inbox link for notifications |
 | `--invoker-service-account` | `INVOKER_SERVICE_ACCOUNT` |  | worker | ServiceAccount in each run's namespace to call kagent as, through the TokenRequest API. Empty calls every namespace's agents as the worker |
 | `--kagent-grpc` | `KAGENT_GRPC_ADDR` | `kagent-controller.kagent.svc:8083` | authoring, authoring-gitops | kagent gRPC address that resolves an actor JWT to its Agent |
@@ -1976,6 +2220,8 @@ generates the table from the code. After you change a flag, run
 | `--kagent-token-file` | `KAGENT_TOKEN_FILE` |  | worker | File holding the kagent bearer token. With a token, the worker reads each agent from the Kubernetes API before it calls it |
 | `--kagent-url` | `KAGENT_URL` | `http://kagent-controller.kagent.svc:8083` | worker | kagent gateway URL |
 | `--kagent-user-id` | `KAGENT_USER_ID` |  | worker | X-User-Id to send. Only insecure-mode kagent trusts it; development only |
+| `--leader-election-id` | `LEADER_ELECTION_ID` | `kworkflow-controller` | controller | Name of the Lease that lets one controller reconcile at a time. Give each release in a namespace its own |
+| `--leader-election-namespace` | `LEADER_ELECTION_NAMESPACE` |  | controller | Namespace of the Lease that lets one controller reconcile at a time. Empty uses the pod's namespace, so a controller outside a cluster must set it |
 | `--listen` | `LISTEN` | `:8080` | server, authoring, authoring-gitops | Listen address |
 | `--mapped-systems` | `MAPPED_SYSTEMS` |  | controller | Comma-separated systems the inbox knows people's accounts in, such as github. A trigger whose source names initiators in any other system reports SeparationOfDutiesUnenforced |
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
@@ -1993,18 +2239,22 @@ generates the table from the code. After you change a flag, run
 | `--oidc-issuer` | `OIDC_ISSUER` |  | server | OIDC issuer whose ID tokens the inbox accepts. Empty accepts only --inbox-tokens |
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
-| `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | all | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
+| `--poll-interval` | `POLL_INTERVAL` | `5s` | slack | How often the bridge reads each channel's runs from the inbox |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
+| `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp- |
+| `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
+| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people and runs to channels |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |
-| `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | all | Temporal frontend address |
-| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | all | Temporal namespace |
-| `--temporal-tls` | `TEMPORAL_TLS` | `false` | all | Connect to Temporal over TLS, trusting the system roots. Any other --temporal-tls-* flag, or TEMPORAL_API_KEY, turns TLS on as well |
-| `--temporal-tls-ca-path` | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | all | PEM file of the CA that signed Temporal's certificate, trusted in place of the system roots |
-| `--temporal-tls-cert-path` | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | all | PEM client certificate for mutual TLS. It and the key are read again at each new connection, so a rotated pair takes effect without a restart |
-| `--temporal-tls-key-path` | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | all | PEM private key of --temporal-tls-cert-path |
-| `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | all | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
+| `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | controller, worker, server, authoring, authoring-gitops | Temporal frontend address |
+| `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | controller, worker, server, authoring, authoring-gitops | Temporal namespace |
+| `--temporal-tls` | `TEMPORAL_TLS` | `false` | controller, worker, server, authoring, authoring-gitops | Connect to Temporal over TLS, trusting the system roots. Any other --temporal-tls-* flag, or TEMPORAL_API_KEY, turns TLS on as well |
+| `--temporal-tls-ca-path` | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM file of the CA that signed Temporal's certificate, trusted in place of the system roots |
+| `--temporal-tls-cert-path` | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM client certificate for mutual TLS. It and the key are read again at each new connection, so a rotated pair takes effect without a restart |
+| `--temporal-tls-key-path` | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | controller, worker, server, authoring, authoring-gitops | PEM private key of --temporal-tls-cert-path |
+| `--temporal-tls-server-name` | `TEMPORAL_TLS_SERVER_NAME` |  | controller, worker, server, authoring, authoring-gitops | Name to verify Temporal's certificate against. Empty means the host in --temporal-address |
 | `--tenancy` | `TENANCY` | `false` | server | Treat the namespaces in --event-namespaces as tenants: the runs list shows only namespaces whose Workflows the caller may get |
 | `--tool-hosts` | `TOOL_HOSTS` |  | authoring, authoring-gitops | Comma-separated hosts an authored RemoteMCPServer may reach |
 <!-- flags:end -->

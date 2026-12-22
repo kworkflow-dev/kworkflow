@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // These tests need what the SDK's test environment can't give: activity slots, resets,
@@ -33,15 +33,7 @@ const devNamespace = "kworkflow"
 
 func devClient(t *testing.T) client.Client {
 	t.Helper()
-	addr := os.Getenv("TEMPORAL_ADDRESS")
-	if addr == "" {
-		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
-	}
-	c, err := client.Dial(client.Options{HostPort: addr, Namespace: devNamespace, DataConverter: engine.DataConverter()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
+	c := testutil.Temporal(t, client.Options{Namespace: devNamespace, DataConverter: engine.DataConverter()})
 	if err := engine.RegisterSearchAttributes(context.Background(), c.OperatorService(), devNamespace); err != nil {
 		t.Fatal(err)
 	}

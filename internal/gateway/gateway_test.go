@@ -75,9 +75,14 @@ type fakeStarter struct {
 	// hold, when set, keeps each start waiting until it is closed or the start times out.
 	hold chan struct{}
 	held atomic.Int32
+	// temporal, when set, takes every start, so a test sees the errors a real client returns.
+	temporal Starter
 }
 
-func (f *fakeStarter) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, _ any, args ...any) (client.WorkflowRun, error) {
+func (f *fakeStarter) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
+	if f.temporal != nil {
+		return f.temporal.ExecuteWorkflow(ctx, o, wf, args...)
+	}
 	// The gRPC client fails a start whose context has already ended.
 	if err := ctx.Err(); err != nil {
 		return nil, err

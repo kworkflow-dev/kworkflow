@@ -29,6 +29,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -173,6 +174,11 @@ func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
 		{"a username equal to the initiator's login", "octocat", engine.SystemGitHub, engine.Response{Responder: "octocat", Groups: []string{"reviewers"}, Accounts: github("someone-else")}, ""},
 		{"the initiator, by their kubernetes username", "system:serviceaccount:ci:Deployer", engine.SystemKubernetes, engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:Deployer"}}, refused},
 		{"a kubernetes username that differs in case", "system:serviceaccount:ci:Deployer", engine.SystemKubernetes, engine.Response{Responder: "alice", Accounts: map[string]string{"kubernetes": "system:serviceaccount:ci:deployer"}}, ""},
+		{"the initiator of a run started through the inbox, by inbox user name", "alice", engine.SystemInbox, engine.Response{Responder: "alice"}, refused},
+		{"the initiator of a run started through the inbox, answering through a bridge", "alice", engine.SystemInbox, engine.Response{Responder: "alice", Via: "bridge"}, refused},
+		{"another person on a run started through the inbox, with no accounts", "alice", engine.SystemInbox, engine.Response{Responder: "bob", Via: "bridge"}, ""},
+		{"a person named as the agent that started the run", "bob", engine.SystemAgent, engine.Response{Responder: "bob"}, "knows no agent account for bob"},
+		{"a person with the agent's name as an agent account", "factory", engine.SystemAgent, engine.Response{Responder: "bob", Accounts: map[string]string{engine.SystemAgent: "factory"}}, "knows no agent account for bob"},
 		{"a task from before systems, by username", "bob", "", engine.Response{Responder: "Bob"}, refused},
 		{"a task from before systems, by any account", "octocat", "", engine.Response{Responder: "bob", Accounts: map[string]string{"kubernetes": "x", "github": "OctoCat"}}, refused},
 		{"a task from before systems, someone else", "octocat", "", engine.Response{Responder: "alice", Accounts: github("alice-gh")}, ""},
@@ -470,16 +476,7 @@ type liveTemporal struct {
 }
 
 func dialTemporal(t *testing.T) liveTemporal {
-	addr := os.Getenv("TEMPORAL_ADDRESS")
-	if addr == "" {
-		t.Skip("TEMPORAL_ADDRESS")
-	}
-	c, err := client.Dial(client.Options{HostPort: addr, Namespace: liveNamespace(), DataConverter: engine.DataConverter()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(c.Close)
-	return liveTemporal{t, c}
+	return liveTemporal{t, testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})}
 }
 
 func (c liveTemporal) startWorker(queue string) worker.Worker {
@@ -534,7 +531,7 @@ func (c liveTemporal) startTask(queue string, deadline time.Duration) (client.Wo
 func TestResponseAfterTheDeadlineInTheSameTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	c := dialTemporal(t)
-	queue := "late-" + time.Now().Format("150405.000")
+	queue := testutil.Queue(t)
 	w1 := c.startWorker(queue)
 	run, id, _ := c.startTask(queue, 3*time.Second)
 	time.Sleep(time.Second)
@@ -558,7 +555,7 @@ func TestResponseAfterTheDeadlineInTheSameTaskIsRefused(t *testing.T) {
 
 func TestResponseBeforeTheDeadlineCountsWhenTheWorkerIsDown(t *testing.T) {
 	c := dialTemporal(t)
-	queue := "early-" + time.Now().Format("150405.000")
+	queue := testutil.Queue(t)
 	w1 := c.startWorker(queue)
 	run, id, _ := c.startTask(queue, 4*time.Second)
 	time.Sleep(time.Second)
@@ -715,7 +712,7 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 	c := dialTemporal(t)
 	for name, cancel := range map[string]bool{"human_task_audited_v1": false, "human_task_cancelled_mid_audit_v1": true} {
 		t.Run(name, func(t *testing.T) {
-			queue := "audit-" + time.Now().Format("150405.000000")
+			queue := testutil.Queue(t)
 			auditing, release := make(chan struct{}, 1), make(chan struct{})
 			audited := make(chan engine.Decision, 1)
 			w := worker.New(c.Client, queue, worker.Options{})
@@ -757,7 +754,11 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 }
 
 func (c liveTemporal) history(id string) *historypb.History {
-	iter := c.GetWorkflowHistory(c.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	return c.runHistory(id, "")
+}
+
+func (c liveTemporal) runHistory(id, run string) *historypb.History {
+	iter := c.GetWorkflowHistory(c.t.Context(), id, run, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	h := &historypb.History{}
 	for iter.HasNext() {
 		e, err := iter.Next()
@@ -782,11 +783,15 @@ func (c liveTemporal) awaitTimer(id string, d time.Duration) {
 }
 
 func (c liveTemporal) record(id, name string) {
+	c.recordHistory(c.history(id), id, name)
+}
+
+func (c liveTemporal) recordHistory(h *historypb.History, id, name string) {
 	dir := os.Getenv("KW_E2E_RECORD_DIR")
 	if dir == "" {
 		return
 	}
-	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(c.history(id))
+	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
 	if err != nil {
 		c.t.Fatal(err)
 	}

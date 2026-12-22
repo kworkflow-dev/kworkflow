@@ -397,7 +397,8 @@ Each rule prevents a failure that the schema alone does not catch.
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
-    approval or `waitEvent` step is ignored.
+    approval or `waitEvent` step is ignored. In a stage, the history budget counts each
+    attempt as it counts a visit.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
@@ -1381,11 +1382,13 @@ existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fi
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and
-groups its `humanPolicies` may name. The policy may allow nobody, and then it refuses any
-workflow with `humanPolicies`. When a tool reports a denial, choose an allowed agent, source,
-user or group instead of retrying. The server sets `suspend`, so setting it yourself has no
-effect. It also sets the `kworkflow.dev/` annotations and refuses YAML that carries one,
-and it refuses annotations that total more than 64 KiB on one object. While a workflow is
+groups its `humanPolicies`, `conversation.allowedSenders` and `allowedStarters` may name.
+The policy may allow nobody. Then it refuses any workflow with `humanPolicies`, and any
+`allowedSenders` or `allowedStarters` that names a user or group. When a tool reports a
+denial, choose an allowed agent, source, user or group instead of retrying. The server sets
+`suspend`, so setting it yourself has no effect. It also sets the `kworkflow.dev/`
+annotations and refuses YAML that carries one, and it refuses annotations that total more
+than 64 KiB on one object. While a workflow is
 `pendingApproval`, wait for the person. Applying it again
 replaces their open approval. If its `detail` says the worker has failed to run the
 approval, the person may have nothing in the inbox yet. A worker that is being upgraded

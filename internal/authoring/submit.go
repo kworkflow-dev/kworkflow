@@ -200,7 +200,7 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 		if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
 			return Receipt{}, err
 		}
-		const why = "auto-approve is on, and the admission policy allows every agent, event source and assignee it names"
+		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
 		d.logger.InfoContext(ctx, "trigger set live without approval", "audit", true, "namespace", b.Trigger.Namespace, "workflow", b.Name, "agent", agent,
 			"trigger_generation", b.Trigger.Generation, "workflow_generation", b.Workflow.Generation, "digest", b.Digest, "reason", why)
 		return Receipt{Name: b.Name, Digest: b.Digest, State: StateLive, Detail: "live without approval: " + why}, nil

@@ -428,10 +428,12 @@ authoring:
     # -- The EventSources an authored WorkflowTrigger may use and an authored waitEvent may
     # wait on.
     eventSources: []
-    # -- The users and groups an authored Workflow's humanPolicies may name, compared as
-    # written. OIDC groups carry server.oidc.groupsPrefix, oidc: by default. Empty means an
-    # authored Workflow can have no humanPolicies, so it has no approval steps, and its agent
-    # steps can't use agents whose tools need approval.
+    # -- The users and groups an authored Workflow's humanPolicies,
+    # conversation.allowedSenders and allowedStarters may name, compared as written. OIDC
+    # groups carry server.oidc.groupsPrefix, oidc: by default. Empty means an authored
+    # Workflow can have no humanPolicies, so it has no approval steps, and its agent steps
+    # can't use agents whose tools need approval. Its allowedSenders and allowedStarters can
+    # name no user or group.
     assignees:
       users: []
       groups: []

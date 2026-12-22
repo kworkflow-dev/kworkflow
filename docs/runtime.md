@@ -565,11 +565,11 @@ from before stages compiles it to a run with no steps, which a worker fails with
 steps`. A worker that can't run stages fails the run at once, with `definition version 2 is
 not supported` or a message that says to upgrade the worker.
 
-`stages` maps each stage's name to a step without `name`, plus:
+`stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
 
-- `next`, a list of `{when, to}` transitions. The first whose `when` is true is taken. The
-  last leaves `when` out, and only the last, so a stage always has a next stage. `to` names
-  a stage, or `end` to end the run.
+- `next`, a list of 1 to 50 `{when, to}` transitions. The first whose `when` is true is
+  taken. The last leaves `when` out, and only the last, so a stage always has a next stage.
+  `to` names a stage, or `end` to end the run.
 - `maxVisits`, from 1 to 50 and 10 by default, the times the stage may run in one run. A
   transition into a stage that has run `maxVisits` times fails the run with
   `MaxVisitsExceeded` and a reason that names the stage.
@@ -620,10 +620,11 @@ The compiler checks the graph:
 - stage names are unique with every step name inside them;
 - the history a run's stages may write is at most 8,000 events, which keeps it under
   Temporal's 10,240-event warning. The compiler counts 40 events for each step of a stage
-  on each visit, up to the stage's `maxVisits`. A `forEach` stage counts each step 200
-  times per visit, once for each item it may run. One visit of a one-step `forEach` stage
-  is the whole 8,000, so a `forEach` stage compiles only as the one stage of its
-  workflow, with one step and `maxVisits: 1`.
+  on each visit, up to the stage's `maxVisits`, and for an agent step 40 for each attempt
+  its `retry.maxAttempts` allows. A `forEach` stage counts each step 200 times per visit,
+  once for each item it may run. One visit of a one-step `forEach` stage is the whole
+  8,000, so a `forEach` stage compiles only as the one stage of its workflow, with one
+  step, `maxVisits: 1` and no retry on its agent step.
 
 ## Reminders
 

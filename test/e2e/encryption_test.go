@@ -76,16 +76,11 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	if err := os.WriteFile(tokensFile, []byte(`{"`+aliceToken+`": {"user": "alice"}, "`+bobToken+`": {"user": "bob"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := t.ArtifactDir()
 	ring := []string{"TEMPORAL_NAMESPACE=" + ns, "PAYLOAD_KEYS_DIR=" + keys}
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "encryption-worker.log"), env: ring,
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "encryption-server.log"), env: append(ring, "KUBECONFIG="+noCluster(t)),
-		args: []string{"--inbox-tokens", tokensFile, "--oidc-issuer", issuer, "--oidc-client-id", "inbox", "--codec-access", "users=alice,groups=oidc:sre"}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	worker, server := startPair(t, bin, "encryption",
+		procSpec{ring, []string{"--kagent-url", fake.URL}},
+		procSpec{append(ring, "KUBECONFIG="+noCluster(t)),
+			[]string{"--inbox-tokens", tokensFile, "--oidc-issuer", issuer, "--oidc-client-id", "inbox", "--codec-access", "users=alice,groups=oidc:sre"}})
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")
 

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -59,16 +58,10 @@ func TestGitHubWebhookStartsARunThroughTheBinaries(t *testing.T) {
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokensFile := noInbox(t)
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "webhook-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "webhook-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	worker, server := startPair(t, bin, "webhook",
+		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile}})
 	workerMetrics, serverMetrics, serverURL := worker.addr("metrics"), server.addr("metrics"), "http://"+server.addr("http")
 
 	opened := `{"action":"opened","number":7,"pull_request":{},"sender":{"login":"bob"}}`

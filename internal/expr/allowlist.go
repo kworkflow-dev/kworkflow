@@ -24,31 +24,21 @@ const (
 	constant   chargeClass = "O(1)"
 )
 
-var preChargedBy = map[string]string{
-	"list_distinct":                          "@distinct",
-	"index_map":                              "@key",
-	"optional_map_index_value":               "@key",
-	"map_optindex_optional_value":            "@key",
-	"optional_map_optindex_optional_value":   "@key",
-	"string_format":                          "format",
-	"string_index_of_string":                 "search",
-	"string_index_of_string_int":             "search",
-	"string_last_index_of_string":            "search",
-	"string_last_index_of_string_int":        "search",
-	"json_parse_string":                      "json",
-	"matches":                                "regex",
-	"matches_string":                         "regex",
-	"regex_extract_string_string":            "regex",
-	"regex_extractAll_string_string":         "regex",
-	"regex_replace_string_string_string":     "regex",
-	"regex_replace_string_string_string_int": "regex",
-	"string_replace_string_string":           "replace",
-	"string_replace_string_string_int":       "replace",
-	"list_sets_contains_list":                "sets.contains",
-	"list_sets_equivalent_list":              "sets.equivalent",
-	"list_sets_intersects_list":              "sets.intersects",
-	"yaml_parse_string":                      "yaml",
-}
+var preChargedBy = func() map[string]string {
+	out := map[string]string{
+		"list_distinct":                        "@distinct",
+		"index_map":                            "@key",
+		"optional_map_index_value":             "@key",
+		"map_optindex_optional_value":          "@key",
+		"optional_map_optindex_optional_value": "@key",
+	}
+	for name, g := range guards {
+		for _, id := range g.ids {
+			out[id] = name
+		}
+	}
+	return out
+}()
 
 var linearIn = map[string]string{
 	"equals":                   "the size of the smaller operand",
@@ -109,14 +99,6 @@ var linearIn = map[string]string{
 	"math_@min_list_uint":      "the size of the list",
 }
 
-var sortOverloads = func() map[string]string {
-	out := map[string]string{}
-	for _, id := range sortIDs() {
-		out[id] = "sort"
-	}
-	return out
-}()
-
 var constantTime = []string{
 	"logical_not", "logical_and", "logical_or", "conditional", "not_strictly_false", "__not_strictly_false__",
 	"negate_double", "negate_int64",
@@ -157,44 +139,38 @@ var constantTime = []string{
 
 const tzReason = "loads the time zone database on every call: 23 µs charged 1, and an unknown zone 1.35 GB/s of allocation"
 
-var excluded = map[string]string{
-	"timestamp_to_day_of_month_1_based_with_tz": tzReason,
-	"timestamp_to_day_of_month_with_tz":         tzReason,
-	"timestamp_to_day_of_week_with_tz":          tzReason,
-	"timestamp_to_day_of_year_with_tz":          tzReason,
-	"timestamp_to_year_with_tz":                 tzReason,
-	"timestamp_to_hours_with_tz":                tzReason,
-	"timestamp_to_milliseconds_with_tz":         tzReason,
-	"timestamp_to_minutes_with_tz":              tzReason,
-	"timestamp_to_month_with_tz":                tzReason,
-	"timestamp_to_seconds_tz":                   tzReason,
-	"optional_unwrap":                           "copies the list and is charged 1: 5.2 GB in a loop of 1,000",
-	"optional_unwrapOpt":                        "copies the list and is charged 1: 5.2 GB in a loop of 1,000",
-	"base64_decode_url_string":                  "not measured",
-	"base64_encode_url_bytes":                   "not measured",
-	"json_parse_string_type":                    "the typed form is not measured; parse, then convert",
-	"yaml_parse_string_type":                    "the typed form is not measured; parse, then convert",
-	"cel_block_list":                            "cel-go's own optimizer writes it; a user can't",
-	"guard_list":                                "the rewriter inserts it after this check",
-	"guard_map":                                 "the rewriter inserts it after this check",
-	"guard_lists":                               "the rewriter inserts it after this check",
-	"guard_text":                                "the rewriter inserts it after this check",
-	"guard_texts":                               "the rewriter inserts it after this check",
-	"guard_replace":                             "the rewriter inserts it after this check",
-	"guard_replace_n":                           "the rewriter inserts it after this check",
-	"guarded_distinct":                          "the rewriter inserts it after this check",
-	"sorted_keys":                               "the rewriter inserts it after this check",
-	"canonical_json":                            "the rewriter inserts it after this check",
-	"canonical_yaml":                            "the rewriter inserts it after this check",
-	"json_parse_doubles":                        "the rewriter inserts it after this check",
-	"sort_by":                                   "the rewriter inserts it after this check",
-	"guard_key":                                 "the rewriter inserts it after this check",
-	"concat_lists":                              "the rewriter inserts it after this check",
-	"add_dyn":                                   "the rewriter inserts it after this check",
-}
+const rewriterReason = "the rewriter inserts it after this check"
+
+var excluded = func() map[string]string {
+	out := map[string]string{
+		"timestamp_to_day_of_month_1_based_with_tz": tzReason,
+		"timestamp_to_day_of_month_with_tz":         tzReason,
+		"timestamp_to_day_of_week_with_tz":          tzReason,
+		"timestamp_to_day_of_year_with_tz":          tzReason,
+		"timestamp_to_year_with_tz":                 tzReason,
+		"timestamp_to_hours_with_tz":                tzReason,
+		"timestamp_to_milliseconds_with_tz":         tzReason,
+		"timestamp_to_minutes_with_tz":              tzReason,
+		"timestamp_to_month_with_tz":                tzReason,
+		"timestamp_to_seconds_tz":                   tzReason,
+		"optional_unwrap":                           "copies the list and is charged 1: 5.2 GB in a loop of 1,000",
+		"optional_unwrapOpt":                        "copies the list and is charged 1: 5.2 GB in a loop of 1,000",
+		"base64_decode_url_string":                  "is not measured",
+		"base64_encode_url_bytes":                   "is not measured",
+		"json_parse_string_type":                    "the typed form is not measured; parse, then convert",
+		"yaml_parse_string_type":                    "the typed form is not measured; parse, then convert",
+		"cel_block_list":                            "cel-go's own optimizer writes it; a user can't",
+	}
+	for _, fn := range must(cel.NewCustomEnv(rewriteFunctions()...)).Functions() {
+		for _, o := range fn.OverloadDecls() {
+			out[o.ID()] = rewriterReason
+		}
+	}
+	return out
+}()
 
 var allowed = func() map[string]allowance {
-	out := make(map[string]allowance, len(constantTime)+len(linearIn)+len(preChargedBy)+len(sortOverloads))
+	out := make(map[string]allowance, len(constantTime)+len(linearIn)+len(preChargedBy))
 	for _, id := range constantTime {
 		out[id] = allowance{constant, ""}
 	}
@@ -202,9 +178,6 @@ var allowed = func() map[string]allowance {
 		out[id] = allowance{linear, measure}
 	}
 	for id, guardName := range preChargedBy {
-		out[id] = allowance{preCharged, guardName}
-	}
-	for id, guardName := range sortOverloads {
 		out[id] = allowance{preCharged, guardName}
 	}
 	return out

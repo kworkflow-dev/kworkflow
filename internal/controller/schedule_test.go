@@ -923,3 +923,37 @@ func TestUpgradeReplacesPositionalSchedules(t *testing.T) {
 	}
 	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
 }
+
+// The API server keeps the fraction of an at that kubectl applies with one. Temporal fires
+// it at the whole second, the only time a 7-field cron names, and that fire counts.
+func TestAFractionalAtCountsTheFireAtItsWholeSecond(t *testing.T) {
+	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	h.schedules.fired[atID(at)] = at
+	read := h.get(t)
+	read.Spec.Sources[1].Schedule.At = &metav1.Time{Time: at.Add(500 * time.Millisecond)}
+	if err := h.reconcileFrom(read); err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}
+
+// Temporal accepts a tick until the catch-up window ends, and records the action only once
+// the start returns. A reconcile just after the window must wait for that start, not call
+// the at missed and stop looking.
+func TestAnAtStillStartingWhenItsWindowEndsIsNotMissed(t *testing.T) {
+	at := time.Now().Add(-catchupWindow - time.Second).Truncate(time.Second)
+	h := newTriggerHarness(t, workflow("p"), oneShotTrigger(at))
+	h.reconcile(t)
+	res, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: h.key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCondition(t, h.get(t), "Fired", metav1.ConditionFalse, "waiting for "+at.UTC().Format(time.RFC3339))
+	if res.RequeueAfter <= 0 {
+		t.Errorf("requeue after %v, want a recheck for the start in flight", res.RequeueAfter)
+	}
+	h.schedules.fired[atID(at)] = at
+	wantCondition(t, h.reconcile(t), "Fired", metav1.ConditionTrue, "fired at "+at.UTC().Format(time.RFC3339))
+}

@@ -790,8 +790,8 @@ const AuthoredByLabel = "kworkflow.dev/authored-by"
 
 // ApprovalGatedAnnotation marks a Workflow the direct-mode authoring server wrote. A live
 // WorkflowTrigger runs a marked Workflow only when its ApprovedWorkflowAnnotation names the
-// Workflow's version, and an unmarked Workflow under any live trigger, as TestCheckApproved
-// in internal/compiler shows.
+// Workflow's version. An unmarked Workflow needs no pin. AuthoredByLabel limits both, as
+// TestCheckApproved in internal/compiler shows.
 const ApprovalGatedAnnotation = "kworkflow.dev/approval-gated"
 
 // ApprovedWorkflowAnnotation on a WorkflowTrigger is the version of a marked Workflow that it

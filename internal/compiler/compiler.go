@@ -154,8 +154,8 @@ func CheckApproved(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow) error {
 	case t.Spec.Suspend:
 		return nil
 	case labelled && (author == "" || wf.Labels[v1alpha1.AuthoredByLabel] != author):
-		return fmt.Errorf("the trigger was authored by agent %q and workflow %q was not, so it starts no run; a person can delete the trigger",
-			author, wf.Name)
+		return fmt.Errorf("the trigger was authored by agent %q and workflow %q was not, so it starts no run; a person can delete the trigger, or remove its %s label to take it over",
+			author, wf.Name, v1alpha1.AuthoredByLabel)
 	case !marked || approved == WorkflowVersion(wf):
 		return nil
 	case !pinned:

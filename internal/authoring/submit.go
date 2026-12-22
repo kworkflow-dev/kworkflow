@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	commonpb "go.temporal.io/api/common/v1"
@@ -143,6 +144,11 @@ type directApply struct {
 	policy    ir.Policy
 	auto      *AutoApprove
 	logger    *slog.Logger
+	// agents holds a *sync.Mutex per agent, so one agent's applies with auto-approve count
+	// its live triggers one at a time, as TestConcurrentAutoAppliesStayWithinMaxTriggers shows.
+	// shortcut: in-process only, which holds while the chart runs one authoring replica (an
+	// old pod still draining in a rollout can overlap); with more, keep the count on an object.
+	agents sync.Map
 }
 
 // Submit refuses a watch that is being deleted, as
@@ -151,6 +157,11 @@ type directApply struct {
 // a marked Workflow, so an identical apply to a watch from a release up to 0.14 marks it,
 // as TestAnIdenticalApplyToALegacyWatchMarksIt shows.
 func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
+	if d.auto != nil {
+		mu, _ := d.agents.LoadOrStore(agent, &sync.Mutex{})
+		mu.(*sync.Mutex).Lock()
+		defer mu.(*sync.Mutex).Unlock()
+	}
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
 	haveTrig, err := owned(ctx, d.kube, agent, &b.Trigger, &trig)

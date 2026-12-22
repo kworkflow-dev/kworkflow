@@ -1670,6 +1670,9 @@ kagent      the agent's spans
   sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- The authoring server's calls to GitHub are client spans under the tool's span. They carry no
+  `traceparent` or `baggage` header, so GitHub learns nothing from the caller's trace.
+  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
   `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and

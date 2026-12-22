@@ -303,19 +303,12 @@ func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {
 // lowerPolicy errors on an enum value the CRD doesn't allow rather than defaulting it.
 func lowerPolicy(p v1alpha1.HumanPolicy) (ir.Policy, error) {
 	pol := ir.Policy{Users: slices.Clone(p.Users), Groups: slices.Clone(p.Groups), Deadline: p.Deadline.Duration}
-	switch p.SeparationOfDuties {
-	case "", v1alpha1.SeparationNone:
-	case v1alpha1.SeparationExcludeInitiator:
-		pol.ExcludeInitiator = true
-	default:
-		return pol, fmt.Errorf("unknown separationOfDuties %q", p.SeparationOfDuties)
+	var err error
+	if pol.ExcludeInitiator, err = switchSetting("separationOfDuties", p.SeparationOfDuties, v1alpha1.SeparationNone, v1alpha1.SeparationExcludeInitiator); err != nil {
+		return pol, err
 	}
-	switch p.OnDeadline {
-	case "", v1alpha1.OnDeadlineReject:
-	case v1alpha1.OnDeadlineFail:
-		pol.FailOnDeadline = true
-	default:
-		return pol, fmt.Errorf("unknown onDeadline %q", p.OnDeadline)
+	if pol.FailOnDeadline, err = switchSetting("onDeadline", p.OnDeadline, v1alpha1.OnDeadlineReject, v1alpha1.OnDeadlineFail); err != nil {
+		return pol, err
 	}
 	if r := p.Remind; r != nil {
 		pol.Remind = &ir.Remind{Every: r.Every.Duration, Agent: r.AgentRef.Name}
@@ -382,7 +375,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	case s.Parallel != nil:
 		step.Kind = ir.KindParallel
 		step.Parallel = &ir.ParallelStep{}
-		step.Parallel.ContinueOnFailure, err = continueOnFailure(s.Parallel.OnFailure)
+		step.Parallel.ContinueOnFailure, err = switchSetting("onFailure", s.Parallel.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
 		errs = append(errs, err)
 		for i, b := range s.Parallel.Branches {
 			branch, err := l.list(b.Steps, seen, false)
@@ -401,7 +394,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("items: %w", err))
 		}
-		step.ForEach.ContinueOnFailure, err = continueOnFailure(f.OnFailure)
+		step.ForEach.ContinueOnFailure, err = switchSetting("onFailure", f.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
 		errs = append(errs, err)
 		step.ForEach.Steps, err = l.list(f.Steps, seen, true)
 		errs = append(errs, err)
@@ -474,14 +467,15 @@ func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bo
 	return step, errors.Join(append(errs, err)...)
 }
 
-func continueOnFailure(v v1alpha1.OnFailure) (bool, error) {
+// switchSetting reads a setting with two values. The empty string means off.
+func switchSetting[T ~string](field string, v, off, on T) (bool, error) {
 	switch v {
-	case "", v1alpha1.OnFailureFail:
+	case "", off:
 		return false, nil
-	case v1alpha1.OnFailureContinue:
+	case on:
 		return true, nil
 	}
-	return false, fmt.Errorf("unknown onFailure %q", v)
+	return false, fmt.Errorf("unknown %s %q", field, v)
 }
 
 // readsStep says whether an expression's reads select any of steps.
@@ -524,13 +518,8 @@ func lowerWaitEvent(w *v1alpha1.WaitEventStep, scope expr.Scope, body map[string
 		Filter: w.Filter,
 		Early:  early,
 	}
-	switch w.OnTimeout {
-	case "", v1alpha1.OnTimeoutFail:
-	case v1alpha1.OnTimeoutContinue:
-		out.ContinueOnTimeout = true
-	default:
-		errs = append(errs, fmt.Errorf("unknown onTimeout %q", w.OnTimeout))
-	}
+	out.ContinueOnTimeout, err = switchSetting("onTimeout", w.OnTimeout, v1alpha1.OnTimeoutFail, v1alpha1.OnTimeoutContinue)
+	errs = append(errs, err)
 	return out, errors.Join(errs...)
 }
 
@@ -601,12 +590,7 @@ func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scop
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
 	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
-	switch a.OnReject {
-	case "", v1alpha1.OnRejectFail:
-	case v1alpha1.OnRejectContinue:
-		out.ContinueOnReject = true
-	default:
-		errs = append(errs, fmt.Errorf("unknown onReject %q", a.OnReject))
-	}
+	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
+	errs = append(errs, err)
 	return out, errors.Join(errs...)
 }

@@ -939,6 +939,28 @@ func TestAutoApproveNeedsTheAdmissionPolicy(t *testing.T) {
 	var trig v1alpha1.WorkflowTrigger
 	err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "jira-dashboard-watch"}, &trig)
 	require.True(t, apierrors.IsNotFound(err), "a trigger landed without the policy: %v", err)
+
+	applyPending(t, serve(t, kube, &starts{}, nil), watch)
+	_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": watch})
+	require.Contains(t, msg, "ask the operator to set authoring.policy.enabled", "for a name that exists")
+}
+
+// needsTeam refuses a trigger without a team label, as another admission policy would.
+type needsTeam struct{ client.Client }
+
+func (c needsTeam) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*v1alpha1.WorkflowTrigger); ok && obj.GetLabels()["team"] == "" {
+		return errors.New("every trigger needs a team label")
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func TestAutoApproveBesideAnotherPolicy(t *testing.T) {
+	_, kube := cluster(t, "authoring.autoApprove=true")
+	agent := serve(t, needsTeam{kube}, &starts{}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute})
+	r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": strings.Replace(watch, "  namespace: kagent\n", "  namespace: kagent\n  labels: {team: platform}\n", 1)})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
 }
 
 // With auto-approve, the admission policy's lists are the gate: a change they allow lands

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -281,12 +282,14 @@ const unlabelled = "write only objects labelled with the agent that authored the
 
 // checkPolicy refuses auto-approve where the chart's admission policy doesn't check this
 // server's writes, as TestAutoApproveNeedsTheAdmissionPolicy shows. It sends a dry run of
-// t without its label, which that policy refuses.
+// t without its label, which that policy refuses. The rest of t stays, so another policy that
+// t passes doesn't refuse the dry run first, as TestAutoApproveBesideAnotherPolicy shows.
 func (d *directApply) checkPolicy(ctx context.Context, t *v1alpha1.WorkflowTrigger) error {
-	probe := &v1alpha1.WorkflowTrigger{Namespace: t.Namespace, GenerateName: "policy-check-", Spec: t.Spec}
+	probe := &v1alpha1.WorkflowTrigger{Namespace: t.Namespace, Name: t.Name, Labels: maps.Clone(t.Labels), Annotations: t.Annotations, Spec: t.Spec}
+	delete(probe.Labels, AuthoredBy)
 	err := d.kube.Create(ctx, probe, client.DryRunAll)
 	switch {
-	case err == nil:
+	case err == nil || apierrors.IsAlreadyExists(err):
 		return errors.New("auto-approve needs the admission policy from the chart, and the API server lets this server write a trigger the policy refuses; ask the operator to set authoring.policy.enabled")
 	case strings.Contains(err.Error(), unlabelled):
 		return nil

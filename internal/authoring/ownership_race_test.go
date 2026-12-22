@@ -409,27 +409,36 @@ func TestAHandOverLeavesATakenNameAlone(t *testing.T) {
 
 // A's live watch is deleted after A's read, and B creates the same watch under the name.
 func TestAnIdenticalWatchTakenAfterTheReadStaysItsAuthors(t *testing.T) {
-	admin, kube := cluster(t, "authoring.autoApprove=true")
-	auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
 	yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-same")
-	_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
-	require.Empty(t, msg)
-	raced := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
-		for _, obj := range []client.Object{&v1alpha1.WorkflowTrigger{}, &v1alpha1.Workflow{}} {
-			assert.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "raced-same"}, obj))
-			assert.NoError(t, admin.Delete(t.Context(), obj))
-			obj.SetResourceVersion("")
-			obj.SetUID("")
-			obj.SetManagedFields(nil)
-			obj.SetLabels(map[string]string{authoring.AuthoredBy: "agent-b"})
-			assert.NoError(t, admin.Create(t.Context(), obj))
-		}
-	}}}
-
-	_, msg = call(t, serve(t, raced, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
-
-	requireWatchIsAgentBs(t, admin, "raced-same")
-	require.Contains(t, msg, authoring.ErrNotYours.Error())
+	raced := func(t *testing.T, admin, kube client.Client, auto *authoring.AutoApprove) {
+		agentA := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
+			for _, obj := range []client.Object{&v1alpha1.WorkflowTrigger{}, &v1alpha1.Workflow{}} {
+				assert.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "raced-same"}, obj))
+				assert.NoError(t, admin.Delete(t.Context(), obj))
+				obj.SetResourceVersion("")
+				obj.SetUID("")
+				obj.SetManagedFields(nil)
+				obj.SetLabels(map[string]string{authoring.AuthoredBy: "agent-b"})
+				assert.NoError(t, admin.Create(t.Context(), obj))
+			}
+		}}}
+		_, msg := call(t, serve(t, agentA, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
+		requireWatchIsAgentBs(t, admin, "raced-same")
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+	}
+	t.Run("auto-approve with the policy", func(t *testing.T) {
+		admin, kube := cluster(t, "authoring.autoApprove=true")
+		auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
+		_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
+		require.Empty(t, msg)
+		raced(t, admin, kube, auto)
+	})
+	t.Run("approval without the policy", func(t *testing.T) {
+		admin, kube := cluster(t, "authoring.policy.enabled=false")
+		approvals := &starts{}
+		approvedLive(t, admin, kube, approvals, serve(t, kube, approvals, nil), "raced-same", yaml)
+		raced(t, admin, kube, nil)
+	})
 }
 
 // The same agent creates the watch after A reads a free name and before A's dry run.

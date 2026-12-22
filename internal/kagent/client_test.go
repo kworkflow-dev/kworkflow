@@ -84,6 +84,13 @@ const claudeHarnessReply = `{"id":"t1","contextId":"c1","status":{"state":"TASK_
       {"text":" present,"},{"text":" and its description"},{"text":" of the changes matches the di"},
       {"text":"ff. I read no"},{"text":" other files."}]}]}`
 
+// structuredOutputReply is a task from an agent with an output schema on kagent v1.1.0,
+// marshalled with its a2a-go: the go ADK executor's transformStructuredOutput replaces the
+// final artifact's parts with the one part NewStructuredOutputPart builds.
+const structuredOutputReply = `{"id":"t1","artifacts":[{"artifactId":"a1","parts":[{"text":"Let me read the issue first."}]},
+  {"artifactId":"a2","parts":[{"data":{"files":["internal/x.go"],"plan":"Add a retry."},"mediaType":"application/json",
+    "metadata":{"kagent.dev/a2a/output-schema-sha256":"9f2c"}}]}],"contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"}}`
+
 func TestFinalTextIsTheWholeLastReply(t *testing.T) {
 	for _, tc := range []struct {
 		name, task, want string
@@ -115,6 +122,19 @@ func TestFinalTextIsTheWholeLastReply(t *testing.T) {
 		name: "a whitespace-only artifact after the reply",
 		task: `{"artifacts":[{"parts":[{"text":"All "},{"text":"healthy."}]},{"parts":[{"data":{"name":"get_pods"}}]},
 			{"parts":[{"text":"\n"},{"text":" "}]}]}`,
+		want: "All healthy.",
+	}, {
+		name: "a structured-output reply",
+		task: structuredOutputReply,
+		want: `{"files":["internal/x.go"],"plan":"Add a retry."}`,
+	}, {
+		name: "a structured-output reply that isn't an object",
+		task: `{"artifacts":[{"parts":[{"text":"Listing."}]},{"parts":[{"data":["a","b"],"mediaType":"application/json",
+			"metadata":{"kagent.dev/a2a/output-schema-sha256":"9f2c"}}]}]}`,
+		want: `["a","b"]`,
+	}, {
+		name: "JSON data without a schema digest left out",
+		task: `{"artifacts":[{"parts":[{"text":"All healthy."}]},{"parts":[{"data":{"name":"get_pods"},"mediaType":"application/json"}]}]}`,
 		want: "All healthy.",
 	}, {
 		name: "no text",

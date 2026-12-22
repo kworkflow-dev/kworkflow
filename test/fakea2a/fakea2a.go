@@ -26,6 +26,8 @@ type Stage struct {
 	State   string
 	Request map[string]any
 	Text    string
+	// Artifacts, when set, are the task's artifacts in place of the one Text makes.
+	Artifacts []map[string]any
 	// Polls is how many GetTask calls this stage survives before moving to the next.
 	Polls int
 	// For is how long this stage lasts once the task reaches it, like an agent turn that
@@ -427,6 +429,9 @@ func (s *Server) view(t *task) map[string]any {
 		}
 		if stage.Text != "" {
 			artifacts = []map[string]any{{"parts": []map[string]any{{"text": stage.Text}}}}
+		}
+		if stage.Artifacts != nil {
+			artifacts = stage.Artifacts
 		}
 	}
 	return map[string]any{

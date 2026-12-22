@@ -200,7 +200,7 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 		return Receipt{}, err
 	}
 	if err := coOwnMark(ctx, d.kube, &b.Workflow); err != nil {
-		return Receipt{}, lost(ctx, d.kube, agent, err, &b.Workflow)
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, lost(ctx, d.kube, agent, err, &b.Workflow))
 	}
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
@@ -211,10 +211,10 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	// TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive show.
 	err = d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "replaced by a new apply")
 	if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
-		return Receipt{}, err
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
 	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
-		return Receipt{}, d.untake(ctx, &b.Workflow, &wf, err)
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
 	}
 	if d.auto != nil {
 		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
@@ -245,16 +245,44 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	return Receipt{Name: b.Name, Digest: b.Digest, State: StatePending, Detail: "suspended until " + approversOf(d.policy) + " approve it in the inbox"}, nil
 }
 
-// untake deletes the Workflow this call created when another author's trigger holds the
-// name, because neither agent could delete the pair, as
-// TestAWatchSplitBetweenTwoAgentsCannotHappen shows. read has no UID when write created
-// the Workflow.
-func (d *directApply) untake(ctx context.Context, wf, read *v1alpha1.Workflow, err error) error {
-	if !errors.Is(err, ErrNotYours) || read.UID != "" {
+// untake deletes the Workflow this call created when the call then fails without a trigger of
+// the agent's under the name. Left there, it would block another author's trigger of that name,
+// as TestAWatchSplitBetweenTwoAgentsCannotHappen and TestAFailedApplyTakesBackItsWorkflow
+// show. It keeps a Workflow someone changed since, as
+// TestAFailedApplyKeepsAWorkflowAPersonTookOver shows. read has no UID when write created it.
+func (d *directApply) untake(ctx context.Context, agent string, wf, read *v1alpha1.Workflow, err error) error {
+	if read.UID != "" {
 		return err
 	}
-	uid := wf.UID
-	return errors.Join(err, client.IgnoreNotFound(d.kube.Delete(ctx, wf, client.Preconditions{UID: &uid})))
+	// The caller may have hung up, which can be why the apply failed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	undoErr := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var now v1alpha1.Workflow
+		if err := d.kube.Get(ctx, client.ObjectKeyFromObject(wf), &now); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if now.UID != wf.UID || now.Generation != wf.Generation ||
+			!equality.Semantic.DeepEqual(now.Labels, wf.Labels) || !equality.Semantic.DeepEqual(now.Annotations, wf.Annotations) {
+			return nil
+		}
+		mine, err := owned(ctx, d.kube, agent, wf, &v1alpha1.WorkflowTrigger{})
+		if mine && err == nil {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrNotYours) {
+			return err
+		}
+		if err := d.kube.Delete(ctx, &now, client.Preconditions{UID: &now.UID, ResourceVersion: &now.ResourceVersion}); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		d.logger.InfoContext(ctx, "deleted the Workflow of a failed apply", "audit", true, "namespace", wf.Namespace, "workflow", wf.Name, "agent", agent)
+		return nil
+	})
+	if undoErr != nil {
+		undoErr = fmt.Errorf("this apply created the Workflow %q and could not remove it; call deleteWorkflow, and if that is refused, ask a person to delete the Workflow: %w", wf.Name, undoErr)
+	}
+	return errors.Join(err, undoErr)
 }
 
 func (d *directApply) Check(ctx context.Context, b *Bundle) error {

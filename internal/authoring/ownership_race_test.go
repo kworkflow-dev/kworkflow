@@ -548,3 +548,115 @@ func TestAWatchSplitBetweenTwoAgentsCannotHappen(t *testing.T) {
 		})
 	}
 }
+
+// workflowDeleteHook runs before once, before the first delete of a Workflow. An error from
+// before is returned instead of the delete.
+type workflowDeleteHook struct {
+	client.Client
+	before func() error
+}
+
+func (h *workflowDeleteHook) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*v1alpha1.Workflow); ok && h.before != nil {
+		before := h.before
+		h.before = nil
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	return h.Client.Delete(ctx, obj, opts...)
+}
+
+func TestAFailedApplyKeepsAWorkflowAPersonTookOver(t *testing.T) {
+	admin, kube := cluster(t)
+	for name, change := range map[string]func(*v1alpha1.Workflow){
+		"spec":              func(wf *v1alpha1.Workflow) { wf.Spec.Steps[0].Name = "alicesStep" },
+		"label-removed":     func(wf *v1alpha1.Workflow) { delete(wf.Labels, authoring.AuthoredBy) },
+		"label-changed":     func(wf *v1alpha1.Workflow) { wf.Labels[authoring.AuthoredBy] = "agent-c" },
+		"annotation-gitops": func(wf *v1alpha1.Workflow) { wf.Annotations["example.com/managed-by"] = "gitops" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := client.ObjectKey{Namespace: testNS, Name: "taken-" + name}
+			// The second write is the apply's last one to the Workflow.
+			agent := serveAs(t, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				var wf v1alpha1.Workflow
+				assert.NoError(t, admin.Get(context.Background(), key, &wf))
+				orig := wf.DeepCopy()
+				change(&wf)
+				assert.NoError(t, admin.Patch(context.Background(), &wf, client.MergeFrom(orig)))
+				_, trig := authored(t, key.Name, nil)
+				trig.Labels = nil
+				assert.NoError(t, admin.Create(context.Background(), trig))
+			}}}, &starts{}, nil, "agent-b")
+			_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", key.Name)})
+			require.Contains(t, msg, authoring.ErrNotYours.Error())
+			require.NoError(t, admin.Get(t.Context(), key, &v1alpha1.Workflow{}), "the failed apply deleted the person's Workflow")
+		})
+	}
+}
+
+func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
+	admin, kube := cluster(t)
+	othersTrigger := func(t *testing.T, name string) func() {
+		return func() {
+			_, trig := authored(t, name, nil)
+			trig.Labels[authoring.AuthoredBy] = "agent-a"
+			assert.NoError(t, admin.Create(context.Background(), trig))
+		}
+	}
+	apply := func(t *testing.T, name string, kube client.Client, approvals authoring.Approvals) string {
+		_, msg := call(t, serveAs(t, kube, approvals, nil, "agent-b"), "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", name)})
+		return msg
+	}
+	exists := func(t *testing.T, name string) bool {
+		err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &v1alpha1.Workflow{})
+		require.NoError(t, client.IgnoreNotFound(err))
+		return err == nil
+	}
+
+	t.Run("after a Temporal error", func(t *testing.T) {
+		require.Contains(t, apply(t, "temporal-down", kube, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
+		require.False(t, exists(t, "temporal-down"))
+	})
+
+	t.Run("when its trigger was deleted meanwhile", func(t *testing.T) {
+		const name = "trigger-gone"
+		require.Empty(t, apply(t, name, kube, &starts{}))
+		wf, trig := authored(t, name, nil)
+		require.NoError(t, admin.Delete(t.Context(), wf))
+		require.NotEmpty(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			assert.NoError(t, admin.Delete(context.Background(), trig))
+		}}}, &starts{}))
+		require.False(t, exists(t, name))
+	})
+
+	t.Run("when a status write lands before the delete", func(t *testing.T) {
+		const name = "status-bump"
+		hook := &workflowDeleteHook{Client: kube, before: func() error {
+			var wf v1alpha1.Workflow
+			assert.NoError(t, admin.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: name}, &wf))
+			wf.Status.LatestRevision = "sha256:abc"
+			return admin.Status().Update(context.Background(), &wf)
+		}}
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.False(t, exists(t, name))
+	})
+
+	t.Run("and says so when it can't", func(t *testing.T) {
+		const name = "delete-fails"
+		hook := &workflowDeleteHook{Client: kube, before: func() error { return errors.New("the API server went away") }}
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.Contains(t, msg, "ask a person to delete the Workflow")
+		require.True(t, exists(t, name))
+	})
+
+	t.Run("but not from the agent's other apply", func(t *testing.T) {
+		const name = "two-applies"
+		require.Contains(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			assert.Empty(t, apply(t, name, kube, &starts{}))
+		}}}, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
+		require.True(t, exists(t, name), "the accepted apply lost its Workflow")
+	})
+}

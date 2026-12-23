@@ -172,7 +172,7 @@ jobs:
         if: needs.scope.outputs.e2e == 'full'
         working-directory: ${{ runner.temp }}
         run: |
-          curl -sSfL -o minio https://github.com/minio/minio/releases/download/RELEASE.2025-07-23T15-54-02Z/minio.linux-amd64.RELEASE.2025-07-23T15-54-02Z
+          curl -sSfL -o minio --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/minio/minio/releases/download/RELEASE.2025-07-23T15-54-02Z/minio.linux-amd64.RELEASE.2025-07-23T15-54-02Z
           echo "eef6581f6509f43ece007a6f2eb4c5e3ce41498c8956e919a7ac7b4b170fa431  minio" | sha256sum -c
           chmod +x minio
           MINIO_ROOT_USER=minioadmin MINIO_ROOT_PASSWORD=minioadmin nohup ./minio server minio-data --address :9000 > minio.log 2>&1 &
@@ -220,7 +220,7 @@ jobs:
           KW_E2E_ENVOY: ${{ runner.temp }}/envoy
         run: |
           set -o pipefail
-          curl -sSfL -o "$KW_E2E_ENVOY" https://github.com/envoyproxy/envoy/releases/download/v1.40.2/envoy-1.40.2-linux-x86_64
+          curl -sSfL -o "$KW_E2E_ENVOY" --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/envoyproxy/envoy/releases/download/v1.40.2/envoy-1.40.2-linux-x86_64
           echo "1d64506e25c1844f146162ddb2ece7010fa4e784faddb40a079021491f1f03cc  $KW_E2E_ENVOY" | sha256sum -c
           chmod +x "$KW_E2E_ENVOY"
           go test -tags e2e ./test/e2e -race -count=1 -v -run 'TestOnlyTheWorkerPollsThroughTheProxy' | tee "$RUNNER_TEMP/proxy-test.log"
@@ -249,7 +249,7 @@ jobs:
       - name: Check the alert rules
         working-directory: ${{ runner.temp }}
         run: |
-          curl -sSfLO https://github.com/prometheus/prometheus/releases/download/v3.15.1/prometheus-3.15.1.linux-amd64.tar.gz
+          curl -sSfLO --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/prometheus/prometheus/releases/download/v3.15.1/prometheus-3.15.1.linux-amd64.tar.gz
           echo "6a726885328ad9efebbf36e876ce2fb6225468a71fd1e7ce3ba666d5f4d97a84  prometheus-3.15.1.linux-amd64.tar.gz" | sha256sum -c
           tar -xzf prometheus-3.15.1.linux-amd64.tar.gz --strip-components=1 prometheus-3.15.1.linux-amd64/promtool
           ./promtool check rules "$GITHUB_WORKSPACE/charts/kworkflow/files/alerts.yaml"
@@ -259,7 +259,7 @@ jobs:
         run: python3 dashboards/generate.py dashboards && git diff --exit-code
       - name: Install kubeconform
         run: |
-          curl -sSLO https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          curl -sSfLO --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
           echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform-linux-amd64.tar.gz" | sha256sum -c
           tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
           sudo mv kubeconform /usr/local/bin/
@@ -347,9 +347,9 @@ jobs:
       - name: Install kubectl and kind
         working-directory: ${{ runner.temp }}
         run: |
-          curl -sSfLO https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl
+          curl -sSfLO --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl
           echo "65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8  kubectl" | sha256sum -c
-          curl -sSfL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          curl -sSfL -o kind --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c
           sudo install kubectl kind /usr/local/bin/
       # A pull request's image is never published as a release, so it goes to its own package

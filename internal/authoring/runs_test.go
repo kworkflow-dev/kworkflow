@@ -3,6 +3,7 @@ package authoring_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
@@ -263,17 +264,19 @@ func (c oneRunPages) ListWorkflow(ctx context.Context, r *workflowservice.ListWo
 	return c.onQueue.ListWorkflow(ctx, r)
 }
 
-// othersRuns lists runs a person started, without end, after the runs in first.
+// othersRuns lists runs a person started, without end, after the runs in first. It fails a
+// call for a second page.
 type othersRuns struct {
 	temporalclient.Client
 	first []*workflowpb.WorkflowExecutionInfo
 }
 
 func (c othersRuns) ListWorkflow(_ context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
-	page := slices.Repeat([]*workflowpb.WorkflowExecutionInfo{runBy(engine.RunMemo{Initiator: "factory", InitiatorSystem: engine.SystemInbox})}, int(r.PageSize))
-	if r.NextPageToken == nil {
-		copy(page, c.first)
+	if r.NextPageToken != nil {
+		return nil, errors.New("listRuns made a second call")
 	}
+	page := slices.Repeat([]*workflowpb.WorkflowExecutionInfo{runBy(engine.RunMemo{Initiator: "factory", InitiatorSystem: engine.SystemInbox})}, int(r.PageSize))
+	copy(page, c.first)
 	return &workflowservice.ListWorkflowExecutionsResponse{Executions: page, NextPageToken: []byte("more")}, nil
 }
 
@@ -461,6 +464,7 @@ spec:
 		{"no run of the agent's before the search stops", othersRuns{Client: tc}, 10, 0, true},
 		{"fewer than the limit before the search stops", othersRuns{Client: tc, first: []*workflowpb.WorkflowExecutionInfo{mine}}, 10, 1, true},
 		{"the limit before the search stops", othersRuns{Client: tc, first: []*workflowpb.WorkflowExecutionInfo{others, mine, mine}}, 1, 1, false},
+		{"a run listed twice", othersRuns{Client: tc, first: []*workflowpb.WorkflowExecutionInfo{mine, mine}}, 10, 1, true},
 		{"every run searched", lastPage{tc, []*workflowpb.WorkflowExecutionInfo{others, mine}}, 10, 1, false},
 		{"a run whose initiator can't be read", lastPage{tc, []*workflowpb.WorkflowExecutionInfo{runBy(engine.RunMemo{}), mine}}, 10, 1, true},
 	} {

@@ -149,7 +149,8 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 	}
 	req := &workflowservice.ListWorkflowExecutionsRequest{PageSize: int32(limit), Query: query}
 	if started {
-		req.PageSize = maxRuns
+		// One call when the server allows it. A run that closes between two pages is on both.
+		req.PageSize = maxScanned
 	}
 	var found []*workflowpb.WorkflowExecutionInfo
 	runs := Runs{Runs: []Run{}}
@@ -164,7 +165,10 @@ func (s *Server) listRuns(ctx context.Context, agent string, in runsInput) (Runs
 				if err != nil {
 					runs.Incomplete = true
 				}
-				if !mine {
+				listed := func(f *workflowpb.WorkflowExecutionInfo) bool {
+					return f.GetExecution().GetWorkflowId() == e.GetExecution().GetWorkflowId()
+				}
+				if !mine || slices.ContainsFunc(found, listed) {
 					continue
 				}
 			}

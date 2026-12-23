@@ -15,7 +15,11 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -45,7 +49,8 @@ func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts [
 	if err != nil {
 		return nil, fmt.Errorf("GitHub API URL: %w", err)
 	}
-	gh, err := github.NewClient(github.WithURLs(&repo.API, nil), github.WithTransport(otelhttp.NewTransport(tokenFile{path: repo.TokenFile, host: api.Host}, otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()))))
+	auth := tokenFile{path: repo.TokenFile, host: api.Host}
+	gh, err := github.NewClient(github.WithURLs(&repo.API, nil), github.WithTransport(lookupTransport{plain: auth, traced: otelhttp.NewTransport(auth, otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()))}))
 	if err != nil {
 		return nil, err
 	}
@@ -59,6 +64,41 @@ func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts [
 		landTool:   &mcp.Tool{Name: "proposeTool", Description: "Open a pull request that adds a RemoteMCPServer under your name. It exists once a person merges it."},
 		logger:     logger,
 	}, nil
+}
+
+// lookupKey marks a context whose request looks for a file that may not exist.
+type lookupKey struct{}
+
+// lookup marks ctx so that lookupTransport doesn't call a 404 an error.
+func lookup(ctx context.Context) context.Context { return context.WithValue(ctx, lookupKey{}, true) }
+
+// lookupTransport traces each request as a client span. otelhttp marks every 404 an error,
+// but a lookup that finds nothing succeeds for the tool, so a request from lookup gets a span
+// that has error status for a failed round trip and for a 4xx other than 404 or a 5xx. The
+// span ends when the response headers arrive, so a body that is cut off shows only on the
+// tool's span. It names the host and path and never the full URL, which can hold a token
+// after a redirect.
+type lookupTransport struct{ plain, traced http.RoundTripper }
+
+func (t lookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Context().Value(lookupKey{}) == nil {
+		return t.traced.RoundTrip(r)
+	}
+	ctx, span := otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/authoring").Start(r.Context(), r.Method, oteltrace.WithSpanKind(oteltrace.SpanKindClient),
+		oteltrace.WithAttributes(attribute.String("http.request.method", r.Method),
+			attribute.String("server.address", r.URL.Hostname()), attribute.String("url.path", r.URL.Path)))
+	defer span.End()
+	res, err := t.plain.RoundTrip(r.WithContext(ctx))
+	switch {
+	case err != nil:
+		span.SetStatus(codes.Error, err.Error())
+	default:
+		span.SetAttributes(attribute.Int("http.response.status_code", res.StatusCode))
+		if res.StatusCode >= 400 && res.StatusCode != http.StatusNotFound {
+			span.SetStatus(codes.Error, res.Status)
+		}
+	}
+	return res, err
 }
 
 // tokenFile authenticates each request to host with the token in path, read afresh.
@@ -289,7 +329,7 @@ func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, e
 // agent has an open pull request for.
 func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*github.PullRequest) ([]Receipt, error) {
 	items := map[string]*Receipt{}
-	_, entries, resp, err := g.gh.Repositories.GetContents(ctx, g.repo.Owner, g.repo.Repo, s.dir, &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
+	_, entries, resp, err := g.gh.Repositories.GetContents(lookup(ctx), g.repo.Owner, g.repo.Repo, s.dir, &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
 	if err != nil && !notFound(resp) {
 		return nil, err
 	}
@@ -385,7 +425,7 @@ type file struct {
 // read returns the file for name on the shelf on the target branch, or nil when there is
 // none.
 func (g *gitOps) read(ctx context.Context, s shelf, name string) (*file, error) {
-	rc, _, resp, err := g.gh.Repositories.GetContents(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
+	rc, _, resp, err := g.gh.Repositories.GetContents(lookup(ctx), g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
 	if notFound(resp) {
 		return nil, nil
 	}

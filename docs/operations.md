@@ -1847,7 +1847,10 @@ kagent      the agent's spans
   `RunWorkflow:WorkflowRun_v1`.
 - The authoring server's calls to GitHub are client spans under the tool's span. They carry no
   `traceparent` or `baggage` header, so GitHub learns nothing from the caller's trace.
-  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this.
+  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this. A lookup of a file that
+  doesn't exist yet, as `proposeWorkflow`, `deleteWorkflow` and the list tool make, gets a
+  span without error status for its 404, because the tool succeeds. Any other 4xx or 5xx
+  still has error status. `TestGitOpsLookupsOfMissingFilesAreNotErrorSpans` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
   `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
@@ -1884,14 +1887,17 @@ gateway doesn't read a `traceparent` header from the message.
 
 The webhook's server span and the consumer span carry `kworkflow.namespace`,
 `kworkflow.event_source` and `kworkflow.event.outcome`, which is the `outcome` label of
-`kw_events_total`. Tests: `TestAnEventIsASpanNamedByRouteThatParentsTheStart` and
-`TestAKafkaMessageIsASpanThatParentsTheStart` in `internal/gateway`.
+`kw_events_total`. An `unavailable` outcome gives the span error status, as it gives the
+webhook's server span a 5xx, so a search for `status = error` finds an outage. Tests:
+`TestAnEventIsASpanNamedByRouteThatParentsTheStart`,
+`TestAKafkaMessageIsASpanThatParentsTheStart` and
+`TestAKafkaMessageTheServerCantStartEndsItsSpanAsAnError` in `internal/gateway`.
 
 The controller starts a trace for each reconcile, named `Reconcile Workflow` or
 `Reconcile WorkflowTrigger`, with the object's `kworkflow.namespace` and `kworkflow.name`. A
-reconcile that returns an error has error status. A schedule it creates is a
-`CreateSchedule:<schedule ID>` span under it. Test: `TestEachReconcileIsASpanNamedByKind`
-in `internal/controller`.
+reconcile that returns an error or panics has error status. A schedule it creates is a
+`CreateSchedule:<schedule ID>` span under it. Tests: `TestEachReconcileIsASpanNamedByKind`
+and `TestAPanickingReconcileEndsItsSpanAsAnError` in `internal/controller`.
 
 Each request to the authoring server is a server span, `POST /mcp`. Each tool call is a span
 under it, named `tools/call <tool>`, such as `tools/call applyWorkflow`, with

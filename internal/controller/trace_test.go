@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
@@ -63,5 +64,29 @@ func TestEachReconcileIsASpanNamedByKind(t *testing.T) {
 		if got != want[i] {
 			t.Errorf("span %d = %+v, want %+v", i, got, want[i])
 		}
+	}
+}
+
+func TestAPanickingReconcileEndsItsSpanAsAnError(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+	c := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithInterceptorFuncs(interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		panic("boom")
+	}}).Build()
+
+	func() {
+		defer func() {
+			if got := recover(); got != "boom" {
+				t.Errorf("the panic must reach the caller, recovered %v", got)
+			}
+		}()
+		_, _ = (&WorkflowTriggerReconciler{Client: c}).Reconcile(t.Context(), ctrl.Request{Namespace: "ns", Name: "x"})
+	}()
+
+	ended := rec.Ended()
+	if len(ended) != 1 || ended[0].Status().Code != codes.Error || !strings.Contains(ended[0].Status().Description, "boom") {
+		t.Fatalf("spans = %v", ended)
 	}
 }

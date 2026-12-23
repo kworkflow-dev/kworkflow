@@ -97,6 +97,16 @@ func TestServe(t *testing.T) {
 		t.Fatalf("serving: %v %v", resp, err)
 	}
 	resp.Body.Close()
+	big, err := http.NewRequest(http.MethodGet, "http://"+listening.Address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big.Header.Set("Authorization", strings.Repeat("a", MaxHeaderBytes+8<<10))
+	resp, err = http.DefaultClient.Do(big)
+	if err != nil || resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("headers over MaxHeaderBytes: %v %v", resp, err)
+	}
+	resp.Body.Close()
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("a shutdown returned %v", err)

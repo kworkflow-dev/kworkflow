@@ -163,7 +163,8 @@ const (
 )
 
 // RunInput starts a workflow run. It carries the whole definition, so history is the
-// revision pin: editing the CR can't change a run in progress.
+// revision pin. The compiler's copy shares no storage with the CR
+// (TestCompiledDefinitionSharesNoStorageWithTheCR).
 type RunInput struct {
 	Definition ir.Definition
 	Input      map[string]any
@@ -299,8 +300,8 @@ type Decision struct {
 }
 
 // DispatchInput fans one accepted event out to its matched targets and its correlation
-// keys' mailboxes. Both are a snapshot from accept time, so a sender's retry can't change
-// what this event started. The event, its initiator and each Definition are here once,
+// keys' mailboxes. Both are a snapshot from accept time, and each run starts with the input
+// recorded here (TestEventDispatchStartsEveryRunWithItsWholeInput). The event, its initiator and each Definition are here once,
 // and each target refers to them, so a target adds only its own Input and names. Event
 // also goes to each of Mailboxes with the source's Retention.
 type DispatchInput struct {

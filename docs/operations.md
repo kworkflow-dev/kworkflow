@@ -1365,7 +1365,30 @@ kubectl -n "$ns" annotate workflows -l kworkflow.dev/authored-by kworkflow.dev/a
 Don't run it in a namespace that GitOps mode lands in. Flux applies merged files without the
 mark, and a marked Workflow refuses the version Flux changes it to until a trigger is pinned
 to it. To take an agent's Workflow over, remove its mark. The agent's next apply marks it
-again, so relabel or delete the objects to keep the name.
+again. To keep the name, remove the `kworkflow.dev/authored-by` label from both the Workflow
+and its trigger, or delete both.
+
+A release after 0.27 also checks that label. A live trigger that carries it runs only a
+Workflow with the same value, so a trigger stops at the upgrade if a person took over its
+Workflow and left the label on the trigger. Its `Compiled` condition says so. This command
+lists the live authored triggers whose Workflow has another author, or none:
+
+```sh
+ns=<namespace>
+kubectl -n "$ns" get workflowtriggers -l kworkflow.dev/authored-by -o json |
+  jq -r '.items[] | select(.spec.suspend != true) | [.metadata.name, .spec.workflowRef.name, .metadata.labels["kworkflow.dev/authored-by"]] | @tsv' |
+  while IFS="$(printf '\t')" read -r trigger workflow agent; do
+    author=$(kubectl -n "$ns" get workflow "$workflow" -o jsonpath='{.metadata.labels.kworkflow\.dev/authored-by}') || continue
+    [ "$author" = "$agent" ] || echo "$trigger"
+  done
+```
+
+To keep such a trigger, check that its Workflow is the one you want it to run, then remove
+the trigger's label:
+
+```sh
+kubectl -n "$ns" label workflowtrigger <trigger> kworkflow.dev/authored-by-
+```
 
 The server applies the mark twice, once under the field manager it uses for everything it
 writes and once under a manager of its own. A server-side apply removes a field only when
@@ -1494,7 +1517,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `kw_events_total` | counter | `namespace`, `source`, `outcome` | Events by outcome. `outcome` is `accepted`, `duplicate`, `noMatch` (no trigger matched and no correlation key had a value), `rejected` (the sender got a 4xx) or `unavailable` (the sender got a 503). For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. It counts as `unavailable` when the gateway naks it or leaves it uncommitted for a retry, and as `rejected` when the gateway dead-letters or drops it. |
+| `kw_events_total` | counter | `namespace`, `source`, `outcome` | Events by outcome. `outcome` is `accepted`, `duplicate`, `noMatch` (no trigger matched and no correlation key had a value), `rejected` (the sender got a 4xx, or a 503 for a Kubernetes token whose key ID isn't loaded) or `unavailable` (the sender got any other 503). For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. It counts as `unavailable` when the gateway naks it or leaves it uncommitted for a retry, and as `rejected` when the gateway dead-letters or drops it. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
@@ -1508,6 +1531,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
+| `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
@@ -1847,7 +1871,10 @@ kagent      the agent's spans
   `RunWorkflow:WorkflowRun_v1`.
 - The authoring server's calls to GitHub are client spans under the tool's span. They carry no
   `traceparent` or `baggage` header, so GitHub learns nothing from the caller's trace.
-  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this.
+  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this. A lookup of a file that
+  doesn't exist yet, as `proposeWorkflow`, `deleteWorkflow` and the list tool make, gets a
+  span without error status for its 404, because the tool succeeds. Any other 4xx or 5xx
+  still has error status. `TestGitOpsLookupsOfMissingFilesAreNotErrorSpans` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
   `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
@@ -1884,14 +1911,17 @@ gateway doesn't read a `traceparent` header from the message.
 
 The webhook's server span and the consumer span carry `kworkflow.namespace`,
 `kworkflow.event_source` and `kworkflow.event.outcome`, which is the `outcome` label of
-`kw_events_total`. Tests: `TestAnEventIsASpanNamedByRouteThatParentsTheStart` and
-`TestAKafkaMessageIsASpanThatParentsTheStart` in `internal/gateway`.
+`kw_events_total`. An `unavailable` outcome gives the span error status, as it gives the
+webhook's server span a 5xx, so a search for `status = error` finds an outage. Tests:
+`TestAnEventIsASpanNamedByRouteThatParentsTheStart`,
+`TestAKafkaMessageIsASpanThatParentsTheStart` and
+`TestAKafkaMessageTheServerCantStartEndsItsSpanAsAnError` in `internal/gateway`.
 
 The controller starts a trace for each reconcile, named `Reconcile Workflow` or
 `Reconcile WorkflowTrigger`, with the object's `kworkflow.namespace` and `kworkflow.name`. A
-reconcile that returns an error has error status. A schedule it creates is a
-`CreateSchedule:<schedule ID>` span under it. Test: `TestEachReconcileIsASpanNamedByKind`
-in `internal/controller`.
+reconcile that returns an error or panics has error status. A schedule it creates is a
+`CreateSchedule:<schedule ID>` span under it. Tests: `TestEachReconcileIsASpanNamedByKind`
+and `TestAPanickingReconcileEndsItsSpanAsAnError` in `internal/controller`.
 
 Each request to the authoring server is a server span, `POST /mcp`. Each tool call is a span
 under it, named `tools/call <tool>`, such as `tools/call applyWorkflow`, with

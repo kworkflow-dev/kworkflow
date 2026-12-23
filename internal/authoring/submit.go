@@ -444,7 +444,18 @@ func (d *directApply) List(ctx context.Context, agent string) (Mine, error) {
 			d.logger.WarnContext(ctx, "the worker fails the approval's workflow task; if this lasts past a worker rollout, check that the worker runs with --namespace",
 				"namespace", t.Namespace, "workflow", t.Name, "attempt", n)
 		}
-		r.State, r.Detail = stateOf(&t, byName[t.Name], latest, closed)
+		wf := byName[t.Name]
+		if wf == nil && !t.Spec.Suspend {
+			var others v1alpha1.Workflow
+			err := d.kube.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &others)
+			if client.IgnoreNotFound(err) != nil {
+				return Mine{}, err
+			}
+			if err == nil {
+				wf = &others
+			}
+		}
+		r.State, r.Detail = stateOf(&t, wf, latest, closed)
 		if c := meta.FindStatusCondition(t.Status.Conditions, "Compiled"); c != nil {
 			r.Compiled = string(c.Status) + ": " + c.Message
 		}
@@ -792,7 +803,11 @@ func settling(run *temporalclient.WorkflowExecutionDescription) *workflowpb.Pend
 func stateOf(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, latest *temporalclient.WorkflowExecutionDescription, closed *historypb.HistoryEvent) (State, string) {
 	if !t.Spec.Suspend {
 		if wf != nil {
-			if err := compiler.CheckApproved(t, wf); err != nil {
+			err := compiler.CheckApproved(t, wf)
+			if err != nil && wf.Labels[AuthoredBy] != t.Labels[AuthoredBy] {
+				return StateSuperseded, "live, but it runs nothing: " + err.Error()
+			}
+			if err != nil {
 				return StateSuperseded, "live, but it runs nothing until the open approval is decided, or apply it again if none is open: " + err.Error()
 			}
 		}

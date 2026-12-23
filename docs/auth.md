@@ -200,7 +200,7 @@ namespace.
 | Webhook, `genericHMAC` | Standard Webhooks: a signature over the ID, the timestamp and the body, within five minutes (`profiles.go:standardWebhook`). Test: `TestGenericHMACRejections` | The signed `webhook-id` |
 | Webhook, `alertmanager` | A shared bearer token, or a Kubernetes token through the same reviews as a direct source (`profiles.go:bearer`, `callers.go:Callers.authorize`). Test: `TestAlertmanagerAuth` | A hash of the group key, the status and the alerts in that status (`profiles.go:alertmanagerEvent`) |
 | Direct, shared token | The bearer token equals the value under one of the keys that `secretRef.keys` names, compared in constant time (`profiles.go:bearer`, `gateway.go:Gateway.secrets`) | The CloudEvent's `source` and `id` |
-| Direct, Kubernetes token | A TokenReview that must name the audience in the chart's `server.eventTokenAudience`, `kworkflow` by default, then a SubjectAccessReview for `create` on `eventsources/events` for this source by name (`callers.go:Callers.authorize`). Tests: `TestCallersRefuseAReviewWithoutOurAudience`, `TestCallersAskTheAPIServer` (envtest) | The CloudEvent's `source` and `id` |
+| Direct, Kubernetes token | A ServiceAccount token for the audience in the chart's `server.eventTokenAudience`, `kworkflow` by default. The cluster's ServiceAccount issuer must have signed it, and it must not have expired. The gateway checks both against the issuer's keys (`keys.go:ServiceAccountKeys`). Then a TokenReview that must name that audience, then a SubjectAccessReview for `create` on `eventsources/events` for this source by name (`callers.go:Callers.authorize`). Tests: `TestCallersRefuseAReviewWithoutOurAudience`, `TestCallersAskTheAPIServer` (envtest) | The CloudEvent's `source` and `id` |
 | NATS JetStream, Kafka | Nothing per message. The server logs in to the broker with the source's `credentialsRef` (`jetstream.go:Gateway.newNATSConsumer`, `kafka.go:Gateway.newKafkaConsumer`) | The CloudEvent's `source` and `id` |
 
 The gateway reads the source and its Secret before it knows who sent a request. A sender
@@ -221,12 +221,29 @@ who can't authenticate can make it call the API server only within a fixed budge
   calls after its first request, and requests that arrive during the review wait for it.
   Tests: `TestRefusedSendersDontSpendAPICalls`, `TestAKeptAnswerExpires`,
   `TestAKeptAllowCountsFromTheReview`, `TestConcurrentRequestsWithOneTokenShareAReview`.
-- Tokens without a kept answer share one budget of 50 reviews a second, with bursts of 100.
-  A review is a TokenReview, then a SubjectAccessReview if the token is valid, so a flood
-  of new tokens costs the API server a burst of up to 200 calls, then up to 100 a second.
-  When the budget is spent, the gateway answers 503 with `Retry-After` and keeps no
-  answer. A sender that sends a new random token with each request spends the budget, not
-  the API server's. Test: `TestNewTokensShareOneReviewBudget`.
+- It checks a token without a kept answer against the ServiceAccount signing keys before
+  any API call. It refuses with 401, at no API cost, a token over 8 KiB, a token that
+  another key signed, a token for another audience, an expired token and a token that isn't
+  a JWT. A ServiceAccount token is about 3 KiB at most. An unexpired token for the
+  audience that names a key ID the gateway hasn't loaded gets 503 with `Retry-After`, also
+  at no API cost, so a sender such as Alertmanager, which retries only a 5xx, sends again
+  after the next read. The gateway doesn't check the issuer, because the API server may
+  trust more than one, and the TokenReview decides.
+  It reads the keys from the API server's `/openid/v1/jwks` when it starts and every 5
+  minutes after, or every 10 seconds while reads fail. A token that names an unknown key ID
+  doesn't make it read them again. It skips a key it can't decode, and a read with no key
+  it can decode counts as a failed read. Until the first read succeeds, every Kubernetes
+  token gets 503. The chart binds the server's ServiceAccount to
+  `system:service-account-issuer-discovery` for these reads (`internal/gateway/keys.go`).
+  Tests: `TestBadTokensCostNoReviews`, `TestServiceAccountKeysRefresh`,
+  `TestAnUnknownKeyIDGetsA503WithoutAnAlert`,
+  `TestAPersonsRefusedIDTokenGets401WithTokenReviewOn`.
+- Tokens that pass that check and have no kept answer share one budget of 50 reviews a
+  second, with bursts of 100. A review is a TokenReview, then a SubjectAccessReview if the
+  token is valid, so new tokens cost the API server a burst of up to 200 calls, then up to
+  100 a second. When the budget is spent, the gateway answers 503 with `Retry-After` and
+  keeps no answer. Only a token the issuer signed for the audience spends the budget. Test:
+  `TestNewTokensShareOneReviewBudget`.
 
 The gateway doesn't keep a review that the API server fails or throttles. The sender gets
 503 with `Retry-After`. Test: `TestAFailedReviewIsNotKept`.
@@ -241,12 +258,42 @@ more for a Secret whose read is slow to return:
   works on a source it was allowed on.
 - A RoleBinding added for a token that was just refused doesn't work yet.
 
-The review budget has a cost too. Each server process has one budget for every source in
-every namespace. While a sender floods any source with new tokens, a real Kubernetes token
-without a kept answer can get 503 on any source until the flood stops. That
-includes a token whose kept allow expired during the flood. Shared secrets and tokens with
-a kept allow still work. `kw_events_total` counts each 503 as `unavailable`. [#18](https://github.com/kworkflow-dev/kworkflow/issues/18) tracks
-checking service account tokens without the API server.
+Checking the keys has costs too:
+
+- The gateway takes only ServiceAccount tokens. A token from an authentication webhook, or
+  a person's token from an OIDC issuer the API server trusts, gets 401, even when a
+  TokenReview would pass it.
+- A key the API server publishes after the last read isn't trusted until the next read, up
+  to 5 minutes later. A token signed with it gets 503 until then. The API server publishes a
+  key when it starts, so this happens after a restart that adds a signing key.
+- A key the API server removes still passes the check until the next read that succeeds.
+  The TokenReview still refuses its tokens, so they cost reviews but get no access.
+- If the API server doesn't serve `/openid/v1/jwks`, as when its issuer isn't an `https`
+  URL, kworkflow can't read the keys, and every Kubernetes token gets 503. `/readyz`
+  doesn't wait for the keys, so watch `kw_kubernetes_tokens_total{outcome="noKeys"}`.
+- A token must spell each part in canonical base64. Another spelling of a real token gets
+  401, so a sender can't turn one token into many cache misses. Test:
+  `TestOneTokenHasOneSpelling`.
+
+The budget has a cost as well. Each server process has one budget for every source in every
+namespace. Only a sender that holds valid ServiceAccount tokens for the audience can spend
+it. While such a sender sends many new tokens, another valid token without a kept answer can
+get 503 on any source until it stops.
+
+`kw_kubernetes_tokens_total` counts the checks the gateway and the inbox make, by
+`audience` and `outcome`. Requests that wait on another request's review of the same token
+count nothing. A rise in `invalid` means someone sends tokens the cluster didn't sign, at no API cost.
+`unknownKey` counts the 503s for a key ID the last read didn't have. A rise in it means
+either forged tokens or a new signing key the next read will load. `throttled` counts the 503s
+of a spent budget, and `noKeys` the 503s before the first read of the keys.
+
+The server refuses a request whose headers pass 64 KiB with 431, before any handler runs
+(`internal/httpx/httpx.go:MaxHeaderBytes`, test `TestServe`). That fits a 16 KiB OIDC token
+and 32 `Impersonate-Group` names of 1 KiB each.
+
+`kw_events_total` counts each 503 at a source as `unavailable`, except one for an unknown
+key ID. Anyone can cause that one, so it counts as `rejected` and doesn't fire
+`KworkflowGatewayUnavailable`.
 
 Every ID the gateway and engine build starts with the source's namespace, which comes from
 the object, not the request. The IDs are `evt/{ns}/{source}/…` (`Gateway.dispatch`), `run/{ns}/{trigger}/…`
@@ -282,7 +329,8 @@ Each takes it from `Inbox.actingFor`. Test:
    Test: `TestTokensFileChangesTakeEffectWithoutARestart`. The file can name any user and any
    groups. It gets no prefix and no `system:` check.
 2. **An OIDC ID token.** The inbox verifies the signature, the issuer, the expiry and the
-   audience (`internal/inbox/oidc.go:NewVerifier`). With the `email` claim it refuses a token
+   audience (`internal/inbox/oidc.go:NewVerifier`). It refuses a token over 16 KiB before
+   it parses it. An Entra ID token at its 200-group limit fits. With the `email` claim it refuses a token
    whose `email_verified` is present and not `true`. A token without `email_verified` passes,
    as it does at the API server. For any other claim it prefixes the username with `issuer#` by
    default, as the API server does. It prefixes groups with `oidc:` by default, and refuses a
@@ -290,18 +338,19 @@ Each takes it from `Inbox.actingFor`. Test:
    `TestOIDCIdentifiesFromTheConfiguredClaims`, `TestOIDCPrefixesUsernamesAsTheAPIServerDoes`,
    `TestOIDCRefusesSystemIdentities`.
 3. **A Kubernetes ServiceAccount token**, when `server.inboxTokenReview.enabled` is set. The
-   inbox sends a TokenReview for the audience in `server.inboxTokenReview.audience`,
-   `kworkflow-inbox` by default, and accepts the token only when the review names that
-   audience. So a token minted for another service, or for event ingress, doesn't sign in.
+   inbox checks the token against the ServiceAccount signing keys as
+   [event ingress](#event-ingress) does, for the audience in
+   `server.inboxTokenReview.audience`, `kworkflow-inbox` by default. A token that fails gets
+   401 at no API cost. Then the inbox sends a TokenReview for that audience, and accepts the
+   token only when the review names it. So a token minted for another service, or for event ingress, doesn't sign in.
    The identity is the ServiceAccount's username, `system:serviceaccount:<namespace>:<name>`,
-   with its groups. The inbox refuses any other username a review returns, such as a person's
-   from the API server's own OIDC issuer. It keeps each answer for 10 seconds. New tokens
-   draw on the inbox's own budget of 50 reviews a second, with bursts of 100, separate from
-   [event ingress](#event-ingress)'s (`internal/gateway/callers.go:Callers.Review`). A
-   flood of unknown tokens can spend it, and a bridge whose kept answer expires during the
-   flood then gets 503 until it stops. A token that isn't shaped as a JWT costs no review
-   (`inbox.go:Inbox.identify`, test `TestOnlyAJWTCostsATokenReview`), but JWT-shaped
-   garbage does. The server needs `create` on
+   with its groups. The inbox refuses any other username a review returns. It keeps each
+   answer for 10 seconds. New tokens that pass the key check draw on the inbox's own budget
+   of 50 reviews a second, with bursts of 100, separate from
+   [event ingress](#event-ingress)'s (`internal/gateway/callers.go:Callers.Review`). A token
+   the cluster didn't sign for the audience can't spend it, so a flood of junk tokens or of
+   people's expired OIDC tokens can't lock a bridge out. Test: `TestBadTokensCostNoReviews`.
+   The server needs `create` on
    `tokenreviews`, which its `system:auth-delegator` binding grants. Test:
    `TestServiceAccountTokensActOnlyForAPerson` (envtest).
 
@@ -685,7 +734,10 @@ approval, `Settle` sets the trigger live only if the trigger, its spec and the W
 and generation are those the approval was opened for, and the trigger's
 `kworkflow.dev/authored-by` label still names the agent. It then pins that Workflow version
 (`approval.go:Activities.Settle`). A live trigger runs a marked Workflow only at its pinned
-version, whoever owns the trigger (`internal/compiler/compiler.go:CheckApproved`). Tests:
+version, whoever owns the trigger (`internal/compiler/compiler.go:CheckApproved`). A live
+trigger with a `kworkflow.dev/authored-by` label runs only a Workflow with the same label
+value. So an agent's trigger runs no other agent's Workflow, and no person's Workflow, whose
+`humanPolicies` the admission policy never checked. Tests:
 `TestSettleSetsLiveOnlyTheApprovedWorkflow`, `TestATriggerOfAnotherAuthorRunsNoAgentWorkflowWithoutAPin`
 (`internal/authoring`), `TestCheckApproved` (`internal/compiler`). The task shows the approver
 the Workflow spec and the trigger spec that the approval pins, as the apply wrote them, with
@@ -904,7 +956,7 @@ so the worker can't mint a token for a run in any other namespace
 | ServiceAccount | Grants |
 |---|---|
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
-| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, and `get` any Secret (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
+| `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, and `get` any Secret (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
@@ -932,6 +984,7 @@ nothing in Temporal and no Role for kagent.
 | `run.initiator` recorded neither its source nor whether it was verified |
 | The authoring admission policy didn't check `humanPolicies` or cover DELETE, so an auto-approved Workflow sent approvals to whoever the agent named |
 | A trigger approval showed only `Set <name> live?` |
+| A labelled trigger could run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked |
 | Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in |
 | A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it |
 | A task accepted any `Responder` that reached it through Temporal, so any client Temporal accepts could forge an approval or answer. The server now signs each response, and a task refuses one without the signature |
@@ -944,7 +997,6 @@ nothing in Temporal and no Role for kagent.
 | Failure messages stay plain text with encryption on, and authoring `listRuns` and `runStatus` return them, including an earlier Workflow's under a reused name in GitOps mode | Read | [#7](https://github.com/kworkflow-dev/kworkflow/issues/7), p2 |
 | Another sender can take a direct event's ID first, and a GitHub delivery can be replayed after Temporal's retention | Read | [#1](https://github.com/kworkflow-dev/kworkflow/issues/1), p1 |
 | `--auto-approve` runs without the admission policy outside the chart | Read | [#8](https://github.com/kworkflow-dev/kworkflow/issues/8), p2 |
-| A labelled trigger can run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked | Read | [#9](https://github.com/kworkflow-dev/kworkflow/issues/9), p2 |
 
 ### Decisions needed
 

@@ -2,10 +2,12 @@ package authoring_test
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -13,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -88,4 +92,67 @@ func TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders(t *testing.T) {
 		}
 	}
 	require.NotZero(t, clients, "GitHub client spans under the tool span")
+}
+
+// A lookup that finds nothing, such as the file a first proposal is about to create, is not
+// an error for the tool, so its client span isn't one either.
+func TestGitOpsLookupsOfMissingFilesAreNotErrorSpans(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	repo := fakegithub.New("example", "gitops", "main", "token-1")
+	var missing int
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &statusRecorder{ResponseWriter: w}
+		repo.ServeHTTP(rw, r)
+		if rw.status == http.StatusNotFound && strings.Contains(r.URL.Path, "/contents/") {
+			missing++
+		}
+	}))
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token-1\n"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, noRuns{}, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	t.Cleanup(web.Close)
+	cs := connect(t, web.URL, "assistant-token")
+
+	_, msg := call(t, cs, "proposeWorkflow", map[string]any{"yaml": watch})
+	require.NotContains(t, msg, "error")
+	list(t, cs)
+
+	require.NotZero(t, missing, "the proposal and the list look up files that don't exist")
+	var clients, lookups int
+	for _, s := range rec.Ended() {
+		if s.SpanKind() == oteltrace.SpanKindClient {
+			clients++
+			require.NotEqual(t, codes.Error, s.Status().Code, "client span %q", s.Name())
+			attrs := map[attribute.Key]attribute.Value{}
+			for _, kv := range s.Attributes() {
+				attrs[kv.Key] = kv.Value
+			}
+			if _, ok := attrs["url.path"]; !ok {
+				continue
+			}
+			lookups++
+			require.Equal(t, gh.Listener.Addr().(*net.TCPAddr).IP.String(), attrs["server.address"].AsString(), "client span %q", s.Name())
+			require.Contains(t, attrs["url.path"].AsString(), "/repos/example/gitops/contents/")
+			require.NotContains(t, attrs, attribute.Key("url.full"))
+		}
+	}
+	require.NotZero(t, clients)
+	require.NotZero(t, lookups, "lookup spans")
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
 }

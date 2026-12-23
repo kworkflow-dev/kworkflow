@@ -23,7 +23,7 @@ import (
 )
 
 // AuthoredBy labels every object the server writes with the name of the agent that wrote it.
-const AuthoredBy = "kworkflow.dev/authored-by"
+const AuthoredBy = v1alpha1.AuthoredByLabel
 
 // ApprovalAnnotation on a trigger is the ID of the last apply's approval.
 const ApprovalAnnotation = "kworkflow.dev/approval"
@@ -151,7 +151,8 @@ func decode(yaml string) (*v1alpha1.Workflow, *v1alpha1.WorkflowTrigger, error) 
 }
 
 // checkName refuses a name that can't be a Kubernetes object's. GitOps mode builds a path
-// and a branch from it, so this is also what keeps a name inside the directory.
+// and a branch from it, so this is also what keeps a name inside the directory
+// (TestGitOpsMode and TestParseToolRefuses).
 func checkName(name string) error {
 	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
 		return fmt.Errorf("name %q: %s", name, strings.Join(errs, "; "))

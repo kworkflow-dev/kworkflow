@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,12 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 const issuer = "https://idp.example"
@@ -65,14 +72,15 @@ func TestOIDCIdentifiesFromTheConfiguredClaims(t *testing.T) {
 	require.Equal(t, Identity{User: "alice@example.com", Groups: []string{"oidc:team-a", "oidc:reviewers"}}, id)
 
 	for name, token := range map[string]string{
-		"unverified email":     sign(standard(map[string]any{"email_verified": false})),
-		"email_verified text":  sign(standard(map[string]any{"email_verified": "true"})),
-		"another audience":     sign(standard(map[string]any{"aud": "someone-else"})),
-		"another issuer":       sign(standard(map[string]any{"iss": "https://evil.example"})),
-		"expired":              sign(standard(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()})),
-		"no user claim":        sign(standard(map[string]any{"email": nil})),
-		"not a token":          "secret",
-		"signed by a stranger": func() string { _, s := testIssuer(t); return s(standard(nil)) }(),
+		"unverified email":      sign(standard(map[string]any{"email_verified": false})),
+		"email_verified text":   sign(standard(map[string]any{"email_verified": "true"})),
+		"another audience":      sign(standard(map[string]any{"aud": "someone-else"})),
+		"another issuer":        sign(standard(map[string]any{"iss": "https://evil.example"})),
+		"expired":               sign(standard(map[string]any{"exp": time.Now().Add(-time.Minute).Unix()})),
+		"no user claim":         sign(standard(map[string]any{"email": nil})),
+		"not a token":           "secret",
+		"signed by a stranger":  func() string { _, s := testIssuer(t); return s(standard(nil)) }(),
+		"over the length limit": sign(standard(map[string]any{"pad": strings.Repeat("a", maxOIDCToken)})),
 	} {
 		_, ok := o.identify(bearer(token))
 		require.False(t, ok, name)
@@ -180,4 +188,58 @@ func TestNewVerifierTrustsTheGivenCA(t *testing.T) {
 	require.NoError(t, err)
 	_, err = NewVerifier(t.Context(), idp.URL, "inbox", "")
 	require.Error(t, err, "the system roots trusted a private CA")
+}
+
+// TestAPersonsRefusedIDTokenGets401WithTokenReviewOn sends ID tokens the inbox or the
+// gateway refuses, with ServiceAccount tokens accepted too. Their key ID isn't one of the
+// cluster's, and a 503 would tell the person to retry a token that never works.
+func TestAPersonsRefusedIDTokenGets401WithTokenReviewOn(t *testing.T) {
+	cluster, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: cluster.Public(), KeyID: "cluster"}}})
+	}))
+	t.Cleanup(api.Close)
+	keys, err := gateway.NewServiceAccountKeys(&rest.Config{Host: api.URL}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	go keys.Run(t.Context())
+
+	person, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: person, KeyID: "idp"}}, nil)
+	require.NoError(t, err)
+	sign := func(overrides map[string]any) string {
+		token, err := jwt.Signed(signer).Claims(standard(overrides)).Serialize()
+		require.NoError(t, err)
+		return token
+	}
+	src := &v1alpha1.EventSource{Namespace: "kw", Name: "api", Spec: v1alpha1.EventSourceSpec{Direct: &v1alpha1.DirectSource{}}}
+	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(src).Build()
+	mux := http.NewServeMux()
+	(&Inbox{Temporal: &fakeTemporal{}, Logger: slog.New(slog.DiscardHandler),
+		OIDC: &OIDC{UserClaim: "email", GroupsClaim: "groups",
+			Verifier: oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{person.Public()}}, &oidc.Config{ClientID: "inbox"})},
+		TokenReview: &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox", Keys: keys}}).Routes(mux)
+	(&gateway.Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler),
+		Callers: &gateway.Callers{Kube: kube, Audience: "kworkflow", Keys: keys}}).Routes(mux)
+	send := func(method, path, token string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+	live := sign(nil)
+	require.Eventually(t, func() bool { return send(http.MethodPost, "/v1/events/kw/api", live) == http.StatusUnauthorized },
+		testutil.Scale(10*time.Second), 10*time.Millisecond, "a person's ID token at the gateway")
+	require.Equal(t, http.StatusOK, send(http.MethodGet, "/v1/tasks", live))
+	for name, overrides := range map[string]map[string]any{
+		"expired":          {"exp": time.Now().Add(-time.Minute).Unix()},
+		"another client":   {"aud": "someone-else"},
+		"unverified email": {"email_verified": false},
+	} {
+		require.Equal(t, http.StatusUnauthorized, send(http.MethodGet, "/v1/tasks", sign(overrides)), name)
+	}
+	require.Equal(t, http.StatusServiceUnavailable, send(http.MethodGet, "/v1/tasks", sign(map[string]any{"aud": "kworkflow-inbox"})),
+		"a token for the inbox's ServiceAccount audience, whose key may load later")
 }

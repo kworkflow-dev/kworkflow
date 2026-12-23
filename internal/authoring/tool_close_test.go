@@ -126,7 +126,10 @@ func TestADeleteToolThatFailsAfterTheWithdrawalLeavesNoApproval(t *testing.T) {
 	r.kube.fail.Store(false)
 
 	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED, r.status(t, jiraApproval, run))
-	require.NotEqual(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, r.status(t, jiraApproval+"/"+run, ""), "the person's task stays in the inbox")
+	// Temporal terminates the task after the approval closes.
+	require.Eventually(t, func() bool {
+		return r.status(t, jiraApproval+"/"+run, "") != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the person's task stays in the inbox")
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Empty(c, list(t, r.agent).Tools)
 	}, testutil.Scale(30*time.Second), 200*time.Millisecond)

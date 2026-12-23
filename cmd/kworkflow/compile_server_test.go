@@ -127,6 +127,9 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	kubectl := func(args ...string) (string, error) {
+		// Run appends to Opts, so calls that run at once need their own.
+		kc := *kc
+		kc.Opts = slices.Clone(kc.Opts)
 		stdout, stderr, err := kc.Run(args...)
 		out, _ := io.ReadAll(stdout)
 		msg, _ := io.ReadAll(stderr)
@@ -152,24 +155,33 @@ func TestCompileAgreesWithTheAPIServer(t *testing.T) {
 		if strings.HasPrefix(filepath.Base(path), "no-n-") {
 			namespace = "default"
 		}
-		t.Run("kubectl "+filepath.Base(path), func(t *testing.T) { kubectlAgrees(t, kubectl, namespace, files...) })
+		t.Run("kubectl "+filepath.Base(path), func(t *testing.T) {
+			if namespace != "default" {
+				t.Parallel()
+			}
+			kubectlAgrees(t, kubectl, namespace, files...)
+		})
 	}
-	for _, file := range requestSizeCases(t, "kubectl-size") {
-		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) { kubectlAgrees(t, kubectl, "kubectl-size", file) })
+	for _, file := range requestSizeCases(t) {
+		t.Run("kubectl "+filepath.Base(file), func(t *testing.T) {
+			t.Parallel()
+			kubectlAgrees(t, kubectl, strings.TrimSuffix(filepath.Base(file), ".yaml"), file)
+		})
 	}
 }
 
 // requestSizeCases writes Workflows that are exactly the API server's limit of 3 MiB as JSON
 // with the namespace kubectl -n fills in, and one byte over it, each followed by a Workflow
-// with the same name. The padding is in a field the API server drops: status in YAML with
-// a character that JSON escapes, and managedFields in JSON. Or it is in a resourceVersion,
-// which kubectl clears before it sends the object.
-func requestSizeCases(t *testing.T, namespace string) []string {
+// with the same name. Each file's namespace is its name without the extension. The padding
+// is in a field the API server drops: status in YAML with a character that JSON escapes, and
+// managedFields in JSON. Or it is in a resourceVersion, which kubectl clears before it sends
+// the object.
+func requestSizeCases(t *testing.T) []string {
 	var files []string
 	for _, over := range []int{0, 1} {
 		for _, field := range []string{"status", "managedFields", "resourceVersion"} {
 			name := fmt.Sprintf("%s-%d", strings.ToLower(field), over)
-			meta := map[string]any{"name": name, "namespace": namespace}
+			meta := map[string]any{"name": name, "namespace": name}
 			o := map[string]any{
 				"apiVersion": "kworkflow.dev/v1alpha1", "kind": "Workflow", "metadata": meta,
 				"spec": map[string]any{"steps": []any{map[string]any{"name": "greet", "agent": map[string]any{"agentRef": map[string]any{"name": "greeter"}, "message": "hi"}}}},

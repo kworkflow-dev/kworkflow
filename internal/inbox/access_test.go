@@ -276,9 +276,10 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
 		Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}},
 	}))
-	i := &Impersonators{Kube: kube}
+	// Impersonators keeps a refusal from before the authorizer sees the binding, so each check
+	// asks through a new one.
 	may := func(c *assert.CollectT, caller, user string, groups ...string) bool {
-		ok, err := i.mayImpersonate(ctx, Identity{User: caller}, user, groups)
+		ok, err := (&Impersonators{Kube: kube}).mayImpersonate(ctx, Identity{User: caller}, user, groups)
 		assert.NoError(c, err)
 		return ok
 	}

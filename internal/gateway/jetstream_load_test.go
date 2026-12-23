@@ -17,9 +17,9 @@ import (
 // takes 6 seconds and succeeds. A redelivery means a message waited out its ack deadline
 // while the gateway held it. It runs for about two minutes, longer than the deadline.
 func TestJetStreamBusyReconnectsDoNotRedeliver(t *testing.T) {
-	unavailable := counted(t, "bus", "unavailable")
+	unavailable := counted(t, busName(t), "unavailable")
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	const kicks, n = 15, 32
 	for range n {
 		b.publish("events.created", `{}`)
@@ -72,7 +72,7 @@ func TestJetStreamLongStallDoesNotLoseAMessage(t *testing.T) {
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -94,7 +94,7 @@ func TestJetStreamLongStallsDoNotPullAhead(t *testing.T) {
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -124,7 +124,7 @@ func TestJetStreamReconnectDuringADrainLosesNothing(t *testing.T) {
 	for i := range 8 {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			starter := &fakeStarter{hold: make(chan struct{})}
-			b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+			b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 			b.publish("events.created", `{}`)
 			require.Eventually(t, func() bool { return b.unacked() == 1 }, wait, tick, "one message in hand")
 			b.kick()
@@ -144,7 +144,7 @@ func TestJetStreamReconnectDuringADrainLosesNothing(t *testing.T) {
 // The rate at which one source settles a backlog when every start succeeds at once.
 func TestJetStreamThroughput(t *testing.T) {
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	const n = 1000
 	for range n {
 		b.publish("events.created", `{}`)
@@ -169,7 +169,7 @@ func TestJetStreamRefusedOutageDoesNotPullAhead(t *testing.T) {
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	defer close(starter.hold)
 	b.publish("events.created", `{}`)
 	require.Eventually(t, func() bool { return b.unacked() == 1 }, wait, tick, "one message in hand")

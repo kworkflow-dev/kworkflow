@@ -23,9 +23,7 @@ the pods' `app.kubernetes.io/name`, so the alerts and dashboards select
   install. See [Response signing](#response-signing).
 - **CRDs.** Helm installs the CRDs in `crds/` but never upgrades them. With Flux, set
   `install.crds: CreateReplace` and `upgrade.crds: CreateReplace` on the HelmRelease.
-  After a CRD upgrade that adds `stages`, roll out the controller and the worker before you
-  apply a Workflow with stages. An older controller compiles it to a run with no steps. A
-  worker without stage support refuses the run's definition version 2.
+  Without Flux, apply them yourself, as [Upgrading](#upgrading) shows.
 - **Session budget.** Keep `kagent.sessionIdleBudget` under kagent's `sessions.idleTtl`.
   kagent deletes a session that waits longer than `idleTtl`, and then an answer to its
   question can't be delivered. The budget caps every human wait in an agent step, and the
@@ -98,9 +96,8 @@ run in it, the demo Workflow and both Secrets.
 
 ## Temporal TLS
 
-Every process connects to Temporal in plaintext unless you set one of the values below. An
-upgrade that leaves them unset connects as before. Anything that reaches a plaintext frontend
-can read every tenant's runs and decide any task. See
+Every process connects to Temporal in plaintext unless you set one of the values below.
+Anything that reaches a plaintext frontend can read every tenant's runs and decide any task. See
 [Temporal and the payload codec](auth.md#temporal-and-the-payload-codec) and
 [Who can decide tasks through Temporal](#who-can-decide-tasks-through-temporal).
 
@@ -1108,123 +1105,30 @@ The first release after 0.28.0 is such a release. Runs that 0.28.0 started survi
 upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
 or older, runs that the newer release started can get stuck too.
 
-**The oldest version to upgrade from.** Releases after 0.27.0 support an upgrade only from
-0.22.0 or later. An older install first upgrades to 0.27.0, as
-[that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.27.0/docs/operations.md#upgrading)
-describe, and runs it for at least a day after the last old server pod stops. An install that
-moved from an older version to 0.22.0 or later within the last day waits out that day too.
+**From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
+as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
+describe.
 
-Some of those older releases started each event's dispatch as `EventDispatch_v1`, which the
-worker no longer has. If a dispatch of that type is still open, the worker fails each of its
-workflow tasks, and its remaining runs never start. The worker in 0.27.0 still finishes
-them, and each start or delivery stops retrying after 24 hours. Before you upgrade further,
-check that this lists nothing in each Temporal namespace the old release used:
+**CRDs.** Helm never upgrades the CRDs, so apply the new release's CRDs before you upgrade
+the chart. With Flux, the settings under [Deploying](#deploying) do this. Otherwise run:
 
 ```shell
-temporal workflow list --namespace <namespace> \
-  --query "WorkflowType = 'EventDispatch_v1' AND ExecutionStatus = 'Running'"
+helm show crds oci://ghcr.io/kworkflow-dev/charts/kworkflow --version <version> |
+  kubectl apply --server-side --force-conflicts -f -
 ```
 
-**Activities may change freely.** Replay reads an activity's result from history and never
-runs it, so what an activity does can change while runs are open.
+`--force-conflicts` takes over the fields that Helm set when it installed the CRDs.
 
-**Messages and rollback.** A worker older than run messages has no handler for the
-`message` update, so it can't replay a run that accepted one. A rollback to such a worker
-fails each workflow task of those runs as nondeterministic. They wait that way until a
-current worker returns.
-
-**Answers through a bridge.** The inbox signs a response that a bridge sends for a person
-with the bridge as `via`. A worker from before `via` drops the field and refuses the
-response, because the signature no longer verifies. Upgrade the workers before a bridge
-answers. `TestRespond` shows that the signature doesn't verify once `via` is cleared, as an
-older worker reads it.
+When a release adds a field, wait until every kworkflow pod runs that release before you
+apply an object that uses the field. An older pod ignores the field or fails the run.
 
 **The controller's Lease.** A release's controllers elect a leader through the Lease
-`<release>-controller`, and only the leader reconciles. In an upgrade between releases that
-both elect, the new controller waits until the old one stops and releases the Lease
-(`TestOneControllerReconcilesAtATime`). The first upgrade to a release that elects has no such
-wait, because the old controller takes no Lease. Both controllers reconcile until the old pod
-exits, as old and new controllers did in every rollout before. While they overlap, they can
-leave a deleted trigger's schedule in Temporal, delete or pause a live one, or roll a schedule
-back to an older definition when the old controller's update lands after the new one's. If
-the new controller can't read a Workflow while the old one can, the two rewrite the
-trigger's `Compiled` condition at most once a minute
-(`TestAControllerThatCantReadTheWorkflowDoesntFightOneThatCan`). The chart's
-`maxSurge: 0` creates the new pod only once the old one is terminating. No test shows that this
-order removes the overlap. To remove it, scale `<release>-controller` to 0 replicas
-and wait for its pod to exit before you upgrade. Schedules keep firing while no controller
-runs.
+`<release>-controller`, and only the leader reconciles. In an upgrade or a rollback, the new
+controller waits until the old one stops and releases the Lease
+(`TestOneControllerReconcilesAtATime`). Schedules keep firing while no controller runs.
 
-**Upgrading from kagent-workflows 0.21 to kworkflow 0.22.** The product is now named
-kworkflow, and the chart is `oci://ghcr.io/kworkflow-dev/charts/kworkflow`. For an existing
-install:
-
-- The `--temporal-namespace` and `--event-token-audience` defaults are now `kworkflow`. To
-  keep the runs and schedules in Temporal namespace `kagent-workflows` and accept sender
-  tokens minted for audience `kagent-workflows`, set `temporal.namespace` and
-  `server.eventTokenAudience` to `kagent-workflows`. The dashboards' Temporal panels and
-  the `KworkflowTaskQueueBacklog` alert select the namespace `temporal.namespace` sets.
-- The pods' `app.kubernetes.io/name` label is now `kworkflow`, and a Deployment's selector
-  can't change, so `helm upgrade` from the old chart fails. Delete the release's
-  Deployments first, or `helm uninstall` the old release and then install a new one. Don't
-  run both releases at once, because their workers and servers would share the same Temporal
-  task queues. Uninstalling keeps the CRDs, the Workflows and triggers under them, and the
-  runs and schedules in Temporal. The versioning step below belongs to the uninstall path
-  only. When you delete the Deployments and upgrade the release instead, the
-  WorkerDeployment stays, and no one has tried that path on a cluster. With
-  `worker.versioning.enabled` and the uninstall path, first run `helm upgrade` on the old
-  release with the 0.21.0 chart and `--reuse-values`, and set
-  `worker.versioning.enabled=false`. The new chart can't upgrade the old release. Wait for its
-  WorkerDeployment to go, as **Turning it off** below describes, then uninstall the release.
-  Uninstalling first also removes the Temporal proxy that the WorkerDeployment's finalizer
-  needs, so with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
-  NetworkPolicies that select the old label, and queries on `job="kagent-workflows"`.
-- The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
-  each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
-  `kagent-workflows-authoring` in `actorJwt.audiences`.
-- Alerts are named `Kworkflow*` in place of `KagentWorkflows*`. Update routes and silences
-  that match on `alertname`.
-
-**Upgrading to the `kworkflow.dev` API group.** This release moves the API group from
-`kworkflows.dev` to `kworkflow.dev`, so reapply every object under
-`apiVersion: kworkflow.dev/v1alpha1`, and rename each `kworkflows.dev/` label and annotation
-to `kworkflow.dev/`. Deleting the old CRDs deletes the objects left under them, and an old
-WorkflowTrigger with a schedule waits on its `kworkflows.dev/schedules` finalizer until you
-remove it.
-
-**Stage and transition caps.** A Workflow may have at most 200 stages, and a stage at most
-50 transitions in `next`. The API server refuses a Workflow over either cap. The compiler
-refuses one already stored, with `next has N transitions, and a stage may have at most 50`,
-so no new run of it starts. Before you upgrade, join the `when`s of adjacent transitions that
-go to the same stage with `||` until each stage has 50 or fewer. `next` takes the first match,
-so joining transitions that aren't adjacent can change which stage a run goes to. The stage cap breaks nothing that
-compiled before, because 201 stages already went over the history budget.
-
-**Bounds on correlation keys and trigger sources.** An EventSource's `correlation.keys` may
-hold at most 64 keys, and a WorkflowTrigger at most 50 `sources`. The API server refuses a
-new object over either bound. An object stored over a bound keeps working. An update that
-leaves the list alone succeeds. An update that changes the list fails with `Too many`
-until the list is at or under the bound, even if it only renames one entry.
-
-**Retries in the stage history budget.** The compiler now counts 40 history events for
-each attempt that a stage's agent step may make under `retry.maxAttempts`, where it counted
-40 for each visit. A graph that compiled before may now fail with `the stages may add about
-N events to a run's history`. A `forEach` stage whose agent step sets `retry.maxAttempts`
-of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events
-each, 16,000 events in all. Lower `retry.maxAttempts` or `maxVisits` until the graph compiles.
-
-**Upgrading to response signing.** Create the key and list its public half before the
-upgrade, as [Create the key](#create-the-key) shows. Tasks opened before the upgrade need
-nothing more, because the upgraded inbox signs answers to them as it does to new ones. While
-the server and the worker roll, an answer is never lost and never accepted unsigned:
-
-- **A new worker and the old server.** The worker refuses the old server's unsigned answer,
-  and the old inbox answers 503 `temporarily unavailable`. The task stays open, and the
-  person answers again once the new server is up.
-- **A new server and the old worker.** The old worker ignores the signature and accepts the
-  answer as before.
-
-The chart rolls both in one upgrade, so the 503s last at most as long as the rollout.
+**Rollback.** Before you roll back, do what **Open runs** says. Then remove from your objects
+each field that the older release lacks. `helm rollback` leaves the newer CRDs in place.
 
 **Unversioned, the default.** The worker is a Deployment. A rolling update replaces the
 pod, and each open run continues on the new code at its next workflow task. For a moment
@@ -1304,112 +1208,6 @@ options.
   days. AutoUpgrade moves runs forward instead.
 - **Without the controller.** Anything that sets both variables gets a versioned worker and
   must make each version current itself.
-
-### Approval marks and pins
-
-Direct-mode authoring writes `kworkflow.dev/approval-gated` on every Workflow it applies,
-and a live trigger runs a marked Workflow only when its `kworkflow.dev/approved-workflow`
-annotation names the Workflow's version. See
-[The gate in direct mode](agent-authored-workflows.md#the-gate-in-direct-mode). Workflows
-that agents applied through releases up to 0.14 have no mark, so they keep running as they
-did, and a `kubectl` edit of one runs under its live trigger as before. The first apply an
-agent makes to such a watch, changed or not, marks the Workflow and asks for approval. To
-gate the Workflows in a namespace at once, pin each live authored trigger to the version it
-runs, then mark each Workflow. Check that the versions in place are the approved ones
-first.
-
-```sh
-ns=<namespace>
-kubectl -n "$ns" get workflowtriggers -l kworkflow.dev/authored-by -o json |
-  jq -r '.items[] | select(.spec.suspend != true and (.metadata.annotations["kworkflow.dev/approved-workflow"] // null) == null) | .metadata.name' |
-  while read -r name; do
-    version=$(kubectl -n "$ns" get workflow "$name" -o jsonpath='{.metadata.uid}/{.metadata.generation}') || continue
-    kubectl -n "$ns" annotate workflowtrigger "$name" "kworkflow.dev/approved-workflow=$version"
-  done
-kubectl -n "$ns" annotate workflows -l kworkflow.dev/authored-by kworkflow.dev/approval-gated=true
-```
-
-Don't run it in a namespace that GitOps mode lands in. Flux applies merged files without the
-mark, and a marked Workflow refuses the version Flux changes it to until a trigger is pinned
-to it. To take an agent's Workflow over, remove its mark. The agent's next apply marks it
-again. To keep the name, remove the `kworkflow.dev/authored-by` label from both the Workflow
-and its trigger, or delete both.
-
-A release after 0.27 also checks that label. A live trigger that carries it runs only a
-Workflow with the same value, so a trigger stops at the upgrade if a person took over its
-Workflow and left the label on the trigger. Its `Compiled` condition says so. This command
-lists the live authored triggers whose Workflow has another author, or none:
-
-```sh
-ns=<namespace>
-kubectl -n "$ns" get workflowtriggers -l kworkflow.dev/authored-by -o json |
-  jq -r '.items[] | select(.spec.suspend != true) | [.metadata.name, .spec.workflowRef.name, .metadata.labels["kworkflow.dev/authored-by"]] | @tsv' |
-  while IFS="$(printf '\t')" read -r trigger workflow agent; do
-    author=$(kubectl -n "$ns" get workflow "$workflow" -o jsonpath='{.metadata.labels.kworkflow\.dev/authored-by}') || continue
-    [ "$author" = "$agent" ] || echo "$trigger"
-  done
-```
-
-To keep such a trigger, check that its Workflow is the one you want it to run, then remove
-the trigger's label:
-
-```sh
-kubectl -n "$ns" label workflowtrigger <trigger> kworkflow.dev/authored-by-
-```
-
-### Approvals on the worker
-
-**Breaking.** Since this release, the worker runs the direct-mode approvals,
-`TriggerApproval_v1` and `ToolApproval_v1`, and carries out each decision. The authoring
-server runs no Temporal worker. With `authoring.enabled`, the chart passes the worker
-`AUTHORING_NAMESPACE` and binds it a Role in `authoring.namespace`. The Role lets it read
-Workflows, patch WorkflowTriggers and their status, and create and patch
-`RemoteMCPServer`s.
-
-**Set `authoring.policy.enabled`.** The chart refuses `authoring.enabled` without it. The
-admission policy limits the authoring server and the worker to objects an agent authored.
-Without it, the worker's Role would let it set a person's trigger live or create any
-`RemoteMCPServer` in the namespace. The policy needs Kubernetes 1.30 or later. The chart
-also refuses `authoring.enabled` without `worker.enabled`.
-
-Outside the chart, start the worker with `--namespace` set to the authoring namespace. A
-worker without it fails every approval's workflow task, so nothing reaches the inbox. So
-does a worker of an earlier release, while a rollout or worker versioning still sends it the
-approvals. Once an approval's workflow task has failed twice, the authoring server logs `the
-worker fails the approval's workflow task`, and `listMine` tells the agent that a rollout
-may be the cause and that the operator should otherwise check `--namespace`. A healthy
-worker restart can fail a task too, so the count is a hint, not a diagnosis. The worker
-runs an approval only in the namespace `--namespace` names. A worker whose `--namespace`
-names another namespace fails each approval at once, before it opens a task in
-the inbox, so no attempt count climbs. `listMine` then reports the watch or tool `rejected`,
-with a message that names both namespaces.
-
-The worker writes only what the admission policy allows. When the policy refuses a
-decision, as when it stopped allowing an event source after the agent applied the watch,
-the approval fails at once instead of retrying. The trigger stays suspended with
-`Approved` set to `False` and reason `Refused`, and `listMine` reports it `rejected`, with
-the decision and the policy's message. The worker retries any other error for up to a day.
-In that time `listMine` reports the watch `pendingApproval`. Its detail says the worker is
-recording the decision and, after a failed attempt, gives the attempt and its error. A new
-tool the policy refuses is not created, and `listMine` reports it `rejected` with the
-message. A refused change to a live tool leaves the tool live, and
-`listMine` gives the message as the tool's detail. The detail stays until the agent asks
-for another change, or Temporal's retention removes the failed approval. The worker drops a
-decision on a trigger that a person took over or gave to another agent, and only its log
-says so.
-
-With `worker.versioning.enabled`, the authoring server can start an approval before the new
-worker version is current. Only the old version polls the queue until then, and it fails
-the approval's workflow task, so the approval waits until the new version is current. A
-rollback to an earlier release strands every approval open at the time. The old
-worker can't run them, and the old authoring server doesn't poll the worker's queue. Terminate
-them, and have each agent apply again:
-
-```sh
-temporal workflow terminate --namespace <temporal.namespace> \
-  --query "WorkflowType IN ('TriggerApproval_v1','ToolApproval_v1') AND ExecutionStatus = 'Running'" \
-  --reason "rolled back"
-```
 
 ## Metrics
 
@@ -1582,26 +1380,21 @@ overfill a concurrency lane` at ERROR with the lane's `group`, `key` and `bytes`
 `kw_events_total` counts the event as `unavailable`. With a 1 MiB event, one trigger on a
 group and key fits and two don't.
 
-The 2 MiB bound applies to one event. A lane continues as new once its history
-reaches 4 MiB, but only in a workflow task with no new signals, and Temporal terminates a
-workflow whose history passes 50 MB. Many events near the bound that reach one key together
-can pass that limit first. How many varies with timing and with the event's shape. On a
-dev server, a run held one key's lane, and events that each sent that key about 1.9 MB went
-out at once, with a fresh server for each try. Events of one 950 KB string field for two
-triggers terminated the lane in 0 of 3 tries at 30 events, 3 of 7 at 32, 13 of 15 at 36 and
-3 of 3 at 40. When each run carried its own copy of the event, they terminated it in 0 of 3,
-3 of 7, 10 of 15 and 3 of 3. The fewest events that terminated it were 32 in both designs.
-The dispatch no longer writes the 950 KB event into each run's start, so the signals reach one lane faster,
-about 7 ms apart against 12 to 24 ms before. They fill 50 MB before the lane gets a workflow
-task with no signal waiting. Without the one-run-at-a-time limit, the string events
-terminated the lane in 8 of 8 tries at 36. Events of many
-small fields, 56 KB for 34 triggers, didn't terminate the lane in 3 tries each at 28 to 40
-events, because it continued as new at about 5 MB. When each run carried its own copy of the
-event, the small-field events terminated it in every try at 32 and above. Temporal terminates the
-lane as `temporal workflow terminate` would. The lane loses the run it had queued, and the key's
-next event opens a new lane whose run can overlap the old one.
-[#12](https://github.com/kworkflow-dev/kworkflow/issues/12) tracks the fix, smaller lane
-signals that carry a reference instead of the whole run.
+The 2 MiB bound applies to one event. A lane continues as new once its history reaches 4
+MiB, but only in a workflow task with no new signals, and Temporal terminates a workflow
+whose history passes 50 MB. Many events near the bound that reach one key together can pass
+that limit first. How many varies with timing and with the event's shape. On a dev server, a
+run held one key's lane, and events that each sent that key about 1.9 MB went out at once,
+with a fresh server for each try. Events of one 950 KB string field for two triggers
+terminated the lane in 0 of 3 tries at 30 events, 3 of 7 at 32, 13 of 15 at 36 and 3 of 3 at
+40. The signals reach the lane about 7 ms apart, so they fill 50 MB before the lane gets a
+workflow task with no signal waiting. Without the one-run-at-a-time limit, the string events
+terminated the lane in 8 of 8 tries at 36. Events of many small fields, 56 KB for 34
+triggers, didn't terminate the lane in 3 tries each at 28 to 40 events, because it continued
+as new at about 5 MB. Temporal terminates the lane as `temporal workflow terminate` would.
+The lane loses the run it had queued, and the key's next event opens a new lane whose run
+can overlap the old one. [#12](https://github.com/kworkflow-dev/kworkflow/issues/12) tracks
+the fix, smaller lane signals that carry a reference instead of the whole run.
 
 The lane decodes every waiting signal in one workflow task. The worker's data converter
 pauses the SDK's deadlock detector while it decodes, so a long decode doesn't fail the task
@@ -1972,10 +1765,7 @@ nothing to refuse.
 
 kagent keys an opening's session by its sender, so a retry as another identity would open
 a second task. Before the first attempt, the step picks once the identity the opening goes
-as, and every attempt sends as it, also after a rollout turns `--tenancy` on or off. A step
-that started before this release picks on each attempt. A worker from before this release
-ignores the pick and doesn't send a refused body again, so both hold only once every worker
-runs this release. Turn `--tenancy` on or off in a later rollout than the upgrade. The
+as, and every attempt sends as it, also after a rollout turns `--tenancy` on or off. The
 engine doesn't retry a refused send, and `retry.maxAttempts` retries the step with a new
 message ID.
 

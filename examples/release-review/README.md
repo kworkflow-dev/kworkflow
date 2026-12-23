@@ -51,5 +51,4 @@ the pull request. When the run ends, `output.notReady` lists the numbers of the 
 requests whose review, approval or CI did not succeed.
 
 The run's history keeps every agent reply, so the prompt asks for at most three sentences.
-A release of more than 200 pull requests fails with `TooManyItems`. Upgrade the worker
-before you apply this example, because an older worker fails a `forEach` step.
+A release of more than 200 pull requests fails with `TooManyItems`.

@@ -286,10 +286,6 @@ A real deployment must replace these:
   whose runs would fail with a `SeparationOfDutiesUnenforced` condition. Only the issuer
   may set the account claims. A person who can set their own `github` claim can name
   another login and approve their own run.
-- A run started before the server recorded initiator systems has an initiator with no
-  system. A task it opened before the upgrade stays open and refuses a responder whose
-  username or any account matches the initiator, in any case. Each task it would open
-  after the upgrade fails with `InitiatorUnmapped`.
 - Audit is a log line, not an append-only store.
 - The server can read every Secret in the namespaces it serves. Tenancy separates kagent
   identities and inbox views per namespace, but kagent itself enforces nothing per caller.

@@ -63,17 +63,18 @@ the trigger, and starts `TriggerApproval_v1` on the worker's task queue with the
 approval and carries out the decision. So direct mode needs the worker, started with
 `--namespace` set to the authoring namespace, and the admission policy, which limits the
 worker and the authoring server to agent-authored objects. The chart sets the flag and
-refuses `authoring.enabled` without `authoring.policy.enabled`. If the worker fails to start
-an approval, `listMine` says so. The worker fails an approval for another namespace before it
-opens a task in the inbox, and `listMine` then reports the watch `rejected` with that cause.
-The worker carries out a decision only on a trigger the requesting agent authored. It drops a
-decision on a trigger that a person took over or gave to another agent, and only the worker's
-log says so. When the admission policy refuses a decision, the approval fails at once, and the
-trigger's `Approved` condition records reason `Refused` with the policy's message. `listMine`
-reports the watch `rejected`, with the decision and the policy's message. While the worker
-can't record a decision, as through an API server outage, `listMine` reports the watch
-`pendingApproval`, with a detail that says the worker is recording the decision and, after
-a failed attempt, gives the attempt and its error.
+refuses `authoring.enabled` without `authoring.policy.enabled`. The policy needs Kubernetes
+1.30 or later. If the worker fails to start an approval, `listMine` says so. The worker
+fails an approval for another namespace before it opens a task in the inbox, and `listMine`
+then reports the watch `rejected` with that cause. The worker carries out a decision only on
+a trigger the requesting agent authored. It drops a decision on a trigger that a person took
+over or gave to another agent, and only the worker's log says so. When the admission policy
+refuses a decision, the approval fails at once, and the trigger's `Approved` condition
+records reason `Refused` with the policy's message. `listMine` reports the watch `rejected`,
+with the decision and the policy's message. The worker retries any other error for up to a
+day. While it can't record a decision, as through an API server outage, `listMine` reports
+the watch `pendingApproval`, with a detail that says the worker is recording the decision
+and, after a failed attempt, gives the attempt and its error.
 
 The mark says an agent applied the Workflow's content, so a trigger may run it only at a
 version a person approved for that trigger. Its presence is the mark, whatever its value. A

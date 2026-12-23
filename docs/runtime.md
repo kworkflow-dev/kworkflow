@@ -74,10 +74,6 @@ the whole second before it. Temporal fires it once, and no later time matches it
   then `Fired` is `False` with reason `Waiting`.
 - A fire counts only on the schedule for that `at`, so reordering or deleting other
   sources doesn't change it.
-- Up to v0.15, schedule IDs followed each source's position. The first reconcile after
-  an upgrade deletes those schedules and creates keyed ones. An `at` still ahead fires
-  once, from its new schedule. An `at` that had already fired reads `Missed`, because its
-  new schedule has no fire.
 
 ## How the gateway reads triggers
 
@@ -117,10 +113,6 @@ to pinned triggers still wait for the cache:
   events can get `noMatch`.
 - A source added to a pinned trigger starts no run until the cache has the change, unless
   another pinned trigger already listens on that source.
-- A watch an agent applied through a release up to 0.14 has an unpinned trigger and a
-  Workflow without the `kworkflow.dev/approval-gated` annotation. When an agent applies it
-  again, the apply pins and suspends the trigger, but until the cache sees that, the trigger
-  still runs the old spec.
 
 The gateway reads a pinned trigger's Workflow from the cache when the cached one is the
 version the pin names, and from the API server otherwise. A run starts only from the version
@@ -342,31 +334,29 @@ Each key value has a lane, a `RunLane_v1` workflow with ID
 `lane/<namespace>/<group>/<hash of the key>`. `EventDispatch` starts plain and keyed targets
 alike with `StartRuns` activities, and `StartRuns` hands a keyed target to its lane by
 Signal-With-Start instead of starting the run. The lane sees every event for the key in one
-order, and a dispatch in flight replays on either side of a worker upgrade, because the
-routing is in the activity, not in the history. The lane starts a run with `StartLaneRun`,
-under the same workflow ID a plain target gets, `run/<namespace>/<trigger>/<hash>`, so
-delivery dedupe and log queries don't change. The activity starts the run and then
-describes the latest execution under that ID, and the lane holds the key on what the
-description showed, never on whether the start went through. A start whose reply was lost
-did start the run, so the activity's retry finds it running and the lane holds the key. A
-run that already existed and had closed, because a source replayed an old event, frees the
-key at once. The lane's start retries for five minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
-run exists, so it holds the key for that run, counts the event `unconfirmed` and checks
-the run 30 seconds later. A run Temporal shows running keeps the key until it closes. One
-it shows closed frees the key. The lane reads an absent run as no attempt landing, which
-assumes that a request lands within 30 seconds of its attempt's end, if at all. The lane
-starts the event again, unless a newer event waits for the key, which supersedes it the way
-it would a waiting event. When a superseded event's request lands later, its run overlaps
-the newer event's. The lane tries for as long as the dispatch would have, `StartRuns`'s
-`ScheduleToClose` of 24 hours, in rounds of five minutes of attempts and a 30-second
-check. The day runs from the lane's first start of the event, so an event that waited days
-behind a run gets the whole day. The event counts as `unconfirmed` once, however many
-rounds follow. After the day the lane abandons the event, logs it at ERROR and counts it
-`abandoned`, so a start that can never succeed does not hold the key forever. The
-dispatch's retries still deliver the events that were on their way to the lane. The lane
-repeats a check that fails every 15 minutes. A start Temporal refuses therefore holds the
-key in rounds of five minutes and 30 seconds for a day, and an outage holds it until 15
-minutes after Temporal answers again.
+order. The lane starts a run with `StartLaneRun`, under the same workflow ID a plain target
+gets, `run/<namespace>/<trigger>/<hash>`, so delivery dedupe and log queries don't change.
+The activity starts the run and then describes the latest execution under that ID, and the
+lane holds the key on what the description showed, never on whether the start went through.
+A start whose reply was lost did start the run, so the activity's retry finds it running and
+the lane holds the key. A run that already existed and had closed, because a source replayed
+an old event, frees the key at once. The lane's start retries for five minutes, not the
+dispatch's day. When every attempt fails, the lane can't tell whether the run exists, so it
+holds the key for that run, counts the event `unconfirmed` and checks the run 30 seconds
+later. A run Temporal shows running keeps the key until it closes. One it shows closed frees
+the key. The lane reads an absent run as no attempt landing, which assumes that a request
+lands within 30 seconds of its attempt's end, if at all. The lane starts the event again,
+unless a newer event waits for the key, which supersedes it the way it would a waiting
+event. When a superseded event's request lands later, its run overlaps the newer event's.
+The lane tries for as long as the dispatch would have, `StartRuns`'s `ScheduleToClose` of 24
+hours, in rounds of five minutes of attempts and a 30-second check. The day runs from the
+lane's first start of the event, so an event that waited days behind a run gets the whole
+day. The event counts as `unconfirmed` once, however many rounds follow. After the day the
+lane abandons the event, logs it at ERROR and counts it `abandoned`, so a start that can
+never succeed does not hold the key forever. The dispatch's retries still deliver the events
+that were on their way to the lane. The lane repeats a check that fails every 15 minutes. A
+start Temporal refuses therefore holds the key in rounds of five minutes and 30 seconds for
+a day, and an outage holds it until 15 minutes after Temporal answers again.
 
 The run's input names its lane, and the run signals the lane when it closes, however it
 closed. The lane holds no activity slot while it waits, even for a run that waits days on a
@@ -543,9 +533,6 @@ activities it runs at once, and so the calls to kagent in flight. Unset, it keep
 Temporal SDK's default of 1000. It does not cap open kagent sessions, because an agent task
 holds no slot between polls. A cap on sessions is on the [roadmap](../ROADMAP.md).
 
-Upgrade the worker before using either step. An older worker fails it with `unknown step
-kind`.
-
 ## Stages
 
 A Workflow can set `start` and `stages` instead of `steps`, so a run can go back to an
@@ -578,11 +565,6 @@ visit of the same wait took. Different waits, in other stages or in another bran
 same `parallel`, can each take one event, as in a run of `steps`. A forward meant for an
 earlier visit reaches no wait. An event that arrives between visits stays in the mailbox
 for the source's retention, and the next visit receives it.
-
-Roll out the controller and the worker before you apply a Workflow with stages. A controller
-from before stages compiles it to a run with no steps, which a worker fails with `has no
-steps`. A worker that can't run stages fails the run at once, with `definition version 2 is
-not supported` or a message that says to upgrade the worker.
 
 `stages` maps each stage's name to a step without `name`, up to 200 stages, plus:
 
@@ -701,8 +683,6 @@ hold secrets. The person the agent reminds opens the inbox link to see them.
 - No reminder starts after the task is decided or at or after its deadline. A task starts
   at most 200 reminders.
 - `every` is at least `1m`, and shorter than the policy's `deadline` when it sets one.
-
-Upgrade the worker before setting `remind`. An older worker ignores it.
 
 ## The inbox list
 
@@ -827,10 +807,6 @@ The response never holds a run's output, a step's input or output, or a failure 
 because any of them can carry step data. Only the users in `server.codecAccess` read
 payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
 
-During a rollout, a worker from an earlier release can't answer the `kw-status` query. The
-call returns 503 for each run that worker holds, until a new worker replays the run. A new
-worker replays a run the first time it handles it, and a query counts.
-
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
 who would see it in that list, and 404 to anyone else and once the task closes.
 
@@ -882,11 +858,6 @@ the step's input, a message adds at most about 9 KB. One agent step's input carr
 run's 200 messages add about 1 MB and 1,000 events to its history
 (`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
 Messages that no agent step takes stay out of the run's result.
-
-A run that started before this release takes messages too. A worker from an earlier release
-refuses them, so during a rollout the send can fail until a new worker holds the run. A
-rollback to such a worker stalls each run that accepted a message, as
-[Upgrading](operations.md#upgrading) describes.
 
 ## Conversations with an agent
 

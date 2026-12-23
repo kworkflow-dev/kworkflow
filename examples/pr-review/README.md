@@ -59,5 +59,4 @@ With `ci.yaml`, the webhook also needs the "Check suites" event. The `ci` step w
 two hours for a successful GitHub Actions suite on the head commit. If the suite passes
 while the review is still running, the run keeps it, and the step ends as soon as it
 starts. Without a webhook, `test/e2e/send-github-check-suite.sh <owner/repo> <sha>
-<server-url>` replays the commit's latest GitHub Actions suite. Upgrade the worker before
-you apply `ci.yaml`, because an older worker fails a `waitEvent` step.
+<server-url>` replays the commit's latest GitHub Actions suite.

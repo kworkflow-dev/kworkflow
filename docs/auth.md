@@ -402,9 +402,7 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   sets `excludeInitiator` refuses every answer through a bridge, and a bridge can't list it
   for anyone, unless a person started the run through the inbox. Then the inbox user name is
   enough to tell the initiator apart. Item 2 of [#93](https://github.com/kworkflow-dev/kworkflow/issues/93) tracks
-  carrying accounts. A worker from before `via` refuses a response that carries it, so
-  [upgrade the workers](operations.md#upgrading) before a bridge answers. Test:
-  `TestRespondForAPerson`.
+  carrying accounts. Test: `TestRespondForAPerson`.
 - **Namespace.** Neither listing nor answering checks the task's namespace or the caller's
   RBAC there. Assignment alone decides. Reading only.
 
@@ -412,9 +410,7 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
 initiator's system (`internal/engine/humantask.go:InitiatorRefusal`). A GitHub login matches
 in any case, and a Kubernetes username must match exactly. In the `inbox` system, the
 responder's inbox user name is their account, and must match exactly. It refuses a responder with no
-account in that system, because the inbox can't tell they didn't cause the run. A task that
-opened before the gateway recorded systems has an initiator with no system. It refuses a
-responder whose username or any account matches the initiator, in any case. Tests:
+account in that system, because the inbox can't tell they didn't cause the run. Tests:
 `TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem`,
 `TestListTasksMatchesTheInitiatorByTheirAccountInItsSystem` and, end to end,
 `TestExcludeInitiatorMatchesTheInitiatorsAccountInTheirSystem`.

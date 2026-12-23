@@ -293,11 +293,6 @@ event has no target and no key. An event with only keys is `accepted`, and `Resu
 `TestReplayRecordedHistories` replays the recorded `wait_event_v1` and `event_mailbox_v1`
 histories.
 
-The rollout risk is not replay. A new definition on an old worker fails at the `waitEvent`
-step with `unknown step kind`, and an old worker decodes a new `DispatchInput` without its
-deliveries. Neither can happen until someone writes `correlation` or `waitEvent`, which the
-new CRDs gate. Decision 5 below covers the upgrade order.
-
 ## Off-the-shelf check
 
 | Considered | Verdict |
@@ -360,7 +355,3 @@ These were decided on 2026-11-10.
 4. **The demo keys on the commit**, which works for pull requests from forks. Its trigger
    also starts on `pull_request.synchronize`, so each push gets a fresh review. A run for an
    older commit ends at its timeout.
-5. **Upgrade the worker before using the new fields.** [Waiting for
-   events](runtime.md#waiting-for-events) says so. Worker Versioning, added in 0.7.0, stops
-   old and new code from taking turns on one run. It does not close the window, because the
-   old worker still runs new definitions until the new version is current.

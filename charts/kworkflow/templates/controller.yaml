@@ -85,7 +85,7 @@ spec:
   # reconciles every namespace, so two releases' controllers still overwrite each other's
   # schedules and status. maxSurge 0 creates
   # the new pod only once the old one is terminating. Recreate would wait for it to exit, but
-  # a server-side apply can't switch a Deployment that 0.10.0 or earlier created to Recreate.
+  # a server-side apply can't switch an existing Deployment to Recreate.
   replicas: 1
   strategy:
     rollingUpdate:

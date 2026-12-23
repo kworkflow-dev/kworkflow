@@ -195,10 +195,22 @@ The `scope` job in `ci.yaml` reads the files a pull request changes and picks wh
 | Anything else | The smoke set and the proxy test | Only if it changes `api/`, `cmd/`, `internal/`, `charts/`, `deploy/`, `test/crds/`, `examples/agent-authoring/`, `go.mod`, `go.sum`, the `Dockerfile` or `.dockerignore` | When `chart-install` runs, or it changes `README.md` |
 | `.github/workflows/ci.yaml`, `.github/actions/` or a Go file under `test/` | All | Runs | Runs |
 
-A push to `main`, the release-please pull request, a manual run and the nightly run at 06:00
-UTC run everything. So does a pull request whose changed files `scope` can't list. When
-any job in the nightly run fails, it opens an issue titled `Nightly e2e failed <date>`, or comments on
-the one still open. The next nightly run that passes closes it. To run everything on a
+The merge queue, a push to `main`, the release-please pull request, a manual run and the
+nightly run at 06:00 UTC run everything. So does a pull request whose changed files `scope`
+can't list. The exception is a push to `main` of a commit that already passed CI in
+[the merge queue](#merge-queue). It runs only `scope` and `ci-passed`, unless it is a release
+commit.
+
+On a pull request from a fork, `scope` skips `chart-install` and says so in the run's summary.
+That job pushes an image to ghcr.io, and a fork's token is read-only. The queue runs the job with
+a token that can push. While the queue is off, the push to `main` runs it.
+
+The `ci-passed` job fails unless each job that `scope` asked for succeeded and every other job
+was skipped. `hack/ci_passed.py` checks this. When you add a job to `ci.yaml`, add it to the
+`needs` of `ci-passed`. `hack/test_ci_passed.py` fails until you do.
+
+When any job in the nightly run fails, it opens an issue titled `Nightly e2e failed <date>`, or
+comments on the one still open. The next nightly run that passes closes it. To run everything on a
 branch, start CI by hand: `gh workflow run ci.yaml --ref <branch>`. CI on the release-please
 pull request waits, as `action_required`, until a maintainer approves the run.
 
@@ -222,10 +234,11 @@ the GitHub Actions cache. Jobs that compile with the same flags share an entry:
 | `docs` | `generated-docs` | The documentation generators |
 | `image` | `chart-install` and `quickstart` | The binary, built with the Dockerfile's flags, and its modules |
 
-Each key ends in a hash of `go.mod` and `go.sum`. The first run on `main` after either file
-changes finds no entry, so it compiles everything and saves new entries. A pull request only
-restores entries. When it changes `go.mod`, it starts from the newest entry of another
-`go.mod`.
+Each key ends in a hash of `go.mod` and `go.sum`. The first full run on `main` after either
+file changes finds no entry, so it compiles everything and saves new entries. With the merge
+queue on, that is the nightly run or a release commit's, or one you start with
+`gh workflow run ci.yaml --ref main`. Pull requests and the merge queue only restore entries.
+Until `main` has an entry for their `go.mod`, they start from the newest entry of another.
 
 A set of entries takes about 4.7 GB. GitHub deletes the entries used least recently when a
 repository passes 10 GB. A run started by hand on a branch that changes `go.mod` saves a set of
@@ -237,6 +250,61 @@ The Dockerfile mounts the build context `gocache` as its Go build cache. The act
 `.github/actions/image-cache` fills that directory, and `chart-install` and `quickstart` pass
 it to their builds. `release.yaml` passes none, so it compiles the published image from an
 empty cache.
+
+### Merge queue
+
+The workflows support a GitHub
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+for `main`. Until a ruleset turns it on, each push to `main` runs all of CI.
+
+The queue merges a pull request into the newest `main`, together with the pull requests ahead of
+it, on a temporary branch. All of CI runs on that commit. When it passes, `main` moves to the
+same commit, so CI doesn't repeat on the push. If the push has a commit that the queue didn't
+pass, such as one an admin merged past the queue, all of CI runs on it.
+
+An admin turns the queue on with a branch ruleset for `main`:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Required checks, all from GitHub Actions | `ci-passed`, `links`, `docs changed with code`, `checklist` | These four report on every pull request and in the queue. Don't require `build` from `skills.yaml`. It runs only when a skill changes, so other pull requests would wait for it forever. |
+| Merge method | Merge commit | `hack/release-version.sh` looks for the merge commit of the release pull request. |
+| Build concurrency | 2 | One full run has 11 jobs. We have seen at most 20 jobs run at once. |
+| Minimum and maximum group size | 1 | Each pull request lands in a push of its own. A release needs this. |
+| Require all queue entries to pass required checks | On | A failed pull request can't land behind one that passed. |
+| Status check timeout | 90 minutes | A full run takes up to 23 minutes, and jobs have waited 19 minutes for a runner. |
+| Bypass | Repository admins, for pull requests only | An admin can still merge when the queue or Actions is broken. |
+
+**Releases.** The Release image run builds only the last commit of a push. If the release pull
+request landed below another in one push, nothing would publish it. The group size of 1
+prevents that. If someone raises it and a release does land that way, the `pending` job fails
+and names the commit. Then revert the release and remove its label, as
+[Releases](#releases) says for a broken release commit. Queue the release pull request alone,
+once the Release image run of the last merge has finished. A pull request that lands ahead of it
+can change the changelog. release-please then pushes to the release branch, and the queue has
+tested an old version of it.
+
+The release pull request can enter the queue only when its own checks pass. Without the
+`RELEASE_PLEASE_TOKEN` secret, its runs wait for approval after each push that release-please
+makes to it. Approve them on the pull request page, or add the secret.
+
+**Breaking changes.** The queue writes the merge commit's message itself, from the repository's
+default: `Merge pull request #N from <branch>`, then the title. You can't edit it. release-please
+also reads the commits of the branch, so put the footer in one of those. If they are already
+pushed, add an empty commit before you queue the pull request:
+
+```shell
+git commit --allow-empty -m "fix(gateway)!: refuse long tokens" -m "BREAKING CHANGE: the gateway takes tokens of at most 8 KiB."
+```
+
+Don't use release-please's override block in the pull request body. release-please puts the block in
+place of the message of the merge commit and of every commit on the branch, so the changelog
+lists its entry once for each of them.
+
+**Untrusted code.** A run in the queue has the secrets and the write permissions that the
+workflows ask for, even when the pull request comes from a fork. It also uses the pull request's
+copy of the workflows. A pull request's own run from a fork has a read-only token and no other
+secrets. So queueing a pull request trusts its code as much as merging it does. Review it first,
+the changes under `.github/` and `hack/` above all.
 
 ### The quickstart gate
 
@@ -275,8 +343,8 @@ changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
 A new push to a pull request cancels the CI run of its previous push, if that run hasn't
 finished. `chart-install` still deletes its image and cluster when it is cancelled. Rerunning
 an older run of a pull request cancels its newer run the same way, so rerun only the latest.
-Runs on `main`, on the release-please pull request, on the schedule and started by hand each
-have a concurrency group of their own, so a later run doesn't cancel them.
+Runs on `main`, in the merge queue, on the release-please pull request, on the schedule and
+started by hand each have a concurrency group of their own, so a later run doesn't cancel them.
 
 ### Releases
 
@@ -349,9 +417,7 @@ Two things are left for a repository admin:
    blocks no release. A GitHub App works too, but its tokens expire within an hour, so it
    needs a step that makes one with `actions/create-github-app-token` before release-please
    runs.
-2. `main` has no protection. Add a ruleset for `main` that requires the status checks
-   `scope` and `quickstart` from GitHub Actions. Requiring `scope` matters because a
-   failed `scope` skips `quickstart`, and GitHub counts a skipped required check as passed.
+2. `main` has no protection. Add the ruleset that [Merge queue](#merge-queue) describes.
 
 ## Sign-off
 

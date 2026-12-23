@@ -32,9 +32,9 @@ runs:
         else
           arch=amd64 kubectl=65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8 kind=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
         fi
-        curl -sSfLO "https://dl.k8s.io/release/v1.37.1/bin/linux/$arch/kubectl"
+        curl -sSfLO --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 "https://dl.k8s.io/release/v1.37.1/bin/linux/$arch/kubectl"
         echo "$kubectl  kubectl" | sha256sum -c
-        curl -sSfL -o kind "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$arch"
+        curl -sSfL -o kind --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$arch"
         echo "$kind  kind" | sha256sum -c
         sudo install kubectl kind /usr/local/bin/
     - name: Create a kind cluster

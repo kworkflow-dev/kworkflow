@@ -215,7 +215,11 @@ func (g *gitOps) submit(ctx context.Context, s shelf, agent, name, digest, conte
 	if err := checkFileName(name); err != nil {
 		return Receipt{}, err
 	}
-	f, err := g.read(ctx, s, name)
+	base, err := g.head(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
+	f, err := g.read(ctx, s, name, base)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -233,15 +237,11 @@ func (g *gitOps) submit(ctx context.Context, s shelf, agent, name, digest, conte
 		}
 		return r, nil
 	}
-	verb, opts := "Add", &github.RepositoryContentFileOptions{Content: []byte(content)}
+	verb := "Add"
 	if f != nil {
-		verb, opts.SHA = "Update", &f.sha
+		verb = "Update"
 	}
-	prURL, err := g.propose(ctx, s, agent, name, verb, func(branch, message string) error {
-		opts.Branch, opts.Message = &branch, &message
-		_, _, err := g.gh.Repositories.CreateFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), opts)
-		return err
-	})
+	prURL, err := g.propose(ctx, s, agent, name, verb, base, &content)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -259,7 +259,11 @@ func (g *gitOps) DeleteTool(ctx context.Context, agent, name string) (Receipt, e
 // remove proposes removing the agent's file. With nothing merged, it withdraws the agent's
 // open proposal instead.
 func (g *gitOps) remove(ctx context.Context, s shelf, agent, name string) (Receipt, error) {
-	f, err := g.read(ctx, s, name)
+	base, err := g.head(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
+	f, err := g.read(ctx, s, name, base)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -276,10 +280,7 @@ func (g *gitOps) remove(ctx context.Context, s shelf, agent, name string) (Recei
 	if f.author != agent {
 		return Receipt{}, notYours(name)
 	}
-	prURL, err := g.propose(ctx, s, agent, name, "Delete", func(branch, message string) error {
-		_, _, err := g.gh.Repositories.DeleteFile(ctx, g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentFileOptions{Message: &message, SHA: &f.sha, Branch: &branch})
-		return err
-	})
+	prURL, err := g.propose(ctx, s, agent, name, "Delete", base, nil)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -315,7 +316,7 @@ func (g *gitOps) List(ctx context.Context, agent string) (Mine, error) {
 // Authored refuses a name whose file on the target branch is missing or not the agent's, with
 // one refusal for both, as TestGitOpsMode shows.
 func (g *gitOps) Authored(ctx context.Context, agent, name string) (time.Time, error) {
-	f, err := g.read(ctx, g.watches, name)
+	f, err := g.read(ctx, g.watches, name, g.repo.Branch)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -338,7 +339,7 @@ func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*githu
 		if e.GetType() != "file" || !ok {
 			continue
 		}
-		f, err := g.read(ctx, s, name)
+		f, err := g.read(ctx, s, name, g.repo.Branch)
 		if err != nil {
 			return nil, err
 		}
@@ -357,27 +358,42 @@ func (g *gitOps) list(ctx context.Context, s shelf, agent string, pulls []*githu
 	return sorted(items), nil
 }
 
-// propose points the agent's branch for name at the target branch's head, lets commit add
-// one commit to it, and opens the branch's pull request or retitles the open one. Running
-// it twice leaves one branch and one pull request, as TestGitOpsMode shows.
-func (g *gitOps) propose(ctx context.Context, s shelf, agent, name, verb string, commit func(branch, message string) error) (string, error) {
+// head returns the target branch's commit.
+func (g *gitOps) head(ctx context.Context) (string, error) {
+	ref, _, err := g.gh.Git.GetRef(ctx, g.repo.Owner, g.repo.Repo, "heads/"+g.repo.Branch)
+	return ref.GetObject().GetSHA(), err
+}
+
+// propose commits name's file with content, or without the file when content is nil, on top
+// of base. Then it points the agent's branch for name at that commit, and opens the branch's
+// pull request or retitles the open one. Moving the branch after the commit keeps an open pull
+// request from going empty (TestAFailedGitHubCallKeepsTheOpenPullRequest). base must be the
+// commit the caller read the file at, so that merging can't replace a file that landed since
+// (TestAProposalNeverReplacesAFileMergedMeanwhile). Running it twice leaves one branch and
+// one pull request, as TestGitOpsMode shows.
+func (g *gitOps) propose(ctx context.Context, s shelf, agent, name, verb, base string, content *string) (string, error) {
 	owner, repo, branch := g.repo.Owner, g.repo.Repo, s.branch(agent, name)
 	title := fmt.Sprintf("%s %s %s for agent %s", verb, s.noun, name, agent)
-	base, _, err := g.gh.Git.GetRef(ctx, owner, repo, "heads/"+g.repo.Branch)
+	parent, _, err := g.gh.Git.GetCommit(ctx, owner, repo, base)
 	if err != nil {
 		return "", err
 	}
-	sha := base.GetObject().GetSHA()
-	if _, _, err := g.gh.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: "heads/" + branch, SHA: sha}); err != nil {
+	tree, _, err := g.gh.Git.CreateTree(ctx, owner, repo, parent.GetTree().GetSHA(), []*github.TreeEntry{
+		{Path: new(s.path(name)), Mode: new("100644"), Type: new("blob"), Content: content}})
+	if err != nil {
+		return "", err
+	}
+	commit, _, err := g.gh.Git.CreateCommit(ctx, owner, repo, github.Commit{Message: &title, Tree: tree, Parents: []*github.Commit{parent}}, nil)
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := g.gh.Git.CreateRef(ctx, owner, repo, github.CreateRef{Ref: "heads/" + branch, SHA: commit.GetSHA()}); err != nil {
 		if e, ok := errors.AsType[*github.ErrorResponse](err); !ok || e.Message != "Reference already exists" {
 			return "", err
 		}
-		if _, _, err := g.gh.Git.UpdateRef(ctx, owner, repo, "heads/"+branch, github.UpdateRef{SHA: sha, Force: new(true)}); err != nil {
+		if _, _, err := g.gh.Git.UpdateRef(ctx, owner, repo, "heads/"+branch, github.UpdateRef{SHA: commit.GetSHA(), Force: new(true)}); err != nil {
 			return "", err
 		}
-	}
-	if err := commit(branch, title); err != nil {
-		return "", err
 	}
 	pr, err := g.openPull(ctx, branch)
 	if err != nil {
@@ -417,15 +433,15 @@ func (g *gitOps) openPull(ctx context.Context, branch string) (*github.PullReque
 	return pulls[0], nil
 }
 
-// file is a declaration's file on the target branch. author is the agent its objects name.
+// file is a declaration's file in the repository. author is the agent its objects name.
 type file struct {
-	content, sha, author, digest string
+	content, author, digest string
 }
 
-// read returns the file for name on the shelf on the target branch, or nil when there is
-// none.
-func (g *gitOps) read(ctx context.Context, s shelf, name string) (*file, error) {
-	rc, _, resp, err := g.gh.Repositories.GetContents(lookup(ctx), g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentGetOptions{Ref: g.repo.Branch})
+// read returns the file for name on the shelf at ref, a branch or a commit, or nil when
+// there is none.
+func (g *gitOps) read(ctx context.Context, s shelf, name, ref string) (*file, error) {
+	rc, _, resp, err := g.gh.Repositories.GetContents(lookup(ctx), g.repo.Owner, g.repo.Repo, s.path(name), &github.RepositoryContentGetOptions{Ref: ref})
 	if notFound(resp) {
 		return nil, nil
 	}
@@ -439,7 +455,7 @@ func (g *gitOps) read(ctx context.Context, s shelf, name string) (*file, error) 
 	if err != nil {
 		return nil, err
 	}
-	f := &file{content: content, sha: rc.GetSHA()}
+	f := &file{content: content}
 	f.author, f.digest = s.read(content)
 	return f, nil
 }

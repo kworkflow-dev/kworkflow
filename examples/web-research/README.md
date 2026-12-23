@@ -256,7 +256,7 @@ temporal workflow result --address localhost:7233 --namespace kworkflow \
 ```
 
 The result's `output` has two keys: `summary`, and `citations`, a list of objects with
-`url`, `title` and `quote`. If the agent didn't reply with only a JSON object, `summary`
-holds its reply text and `citations` is empty. With payload encryption on, the CLI needs the
-server's codec endpoint, as [Payload
+`url`, `title` and `quote`. If the engine can't read a JSON object
+from the agent's reply, `summary` holds the reply text and `citations` is empty. With
+payload encryption on, the CLI needs the server's codec endpoint, as [Payload
 encryption](../../docs/operations.md#payload-encryption) shows.

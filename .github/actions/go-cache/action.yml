@@ -28,3 +28,11 @@ runs:
           ~/.cache/golangci-lint
           ~/go/pkg/mod
         key: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+    # A restored cache looks unused since it was saved. When its trim.txt is a day old, Go and
+    # golangci-lint delete the files unused for 5 days, which can be most of them.
+    - shell: bash
+      run: |
+        for dir in ~/.cache/go-build ~/.cache/golangci-lint; do
+          mkdir -p "$dir"
+          date +%s > "$dir/trim.txt"
+        done

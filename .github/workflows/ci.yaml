@@ -231,7 +231,7 @@ jobs:
         if: needs.scope.outputs.e2e == 'full'
         run: |
           timeout 60 bash -c 'until curl -sf localhost:9000/minio/health/live; do sleep 1; done'
-          go test -tags e2e ./test/e2e -run TestLargePayloadsStayOutOfHistory -count=1
+          go test -tags e2e ./test/e2e -race -run TestLargePayloadsStayOutOfHistory -count=1
 
   chart:
     runs-on: ubuntu-latest

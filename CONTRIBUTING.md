@@ -225,10 +225,13 @@ the GitHub Actions cache. Jobs that compile with the same flags share an entry:
 Each key ends in a hash of `go.mod` and `go.sum`. The first run on `main` after either file
 changes finds no entry, so it compiles everything and saves new entries. A pull request only
 restores entries. When it changes `go.mod`, it starts from the newest entry of another
-`go.mod`. A run started by hand on another branch saves entries that only that branch can use.
+`go.mod`.
 
 A set of entries takes about 4.7 GB. GitHub deletes the entries used least recently when a
-repository passes 10 GB.
+repository passes 10 GB. A run started by hand on a branch that changes `go.mod` saves a set of
+its own, which only that branch can use. Two such sets can push out the entries of `main`, so
+delete them when you're done: `gh cache list --ref refs/heads/<branch>`, then
+`gh cache delete <id>`.
 
 The Dockerfile mounts the build context `gocache` as its Go build cache. The action in
 `.github/actions/image-cache` fills that directory, and `chart-install` and `quickstart` pass

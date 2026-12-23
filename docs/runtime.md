@@ -846,9 +846,12 @@ pkg/foo", with `POST /v1/runs/{namespace}/{id}/messages` and the body
 `{"text": "...", "id": "..."}`. A chat bridge or a terminal client sends the same request.
 The [Slack bridge](slack.md) sends each reply in a run's thread this way, as the person who
 wrote it.
-`id` is optional and makes a retry safe. The answer is 202 once the run has queued the
-message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message) covers the
-other answers and who may send.
+`id` is optional and makes a retry safe. When a client sends a message with an `id` that
+was already used on the same run, the inbox returns 202 with the same response as the first
+message, even if the text differs, and the run does not receive the new text. Use a new `id`
+for each new message, and the same `id` only to retry one. The answer is 202 once the run
+has queued the message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
+covers the other answers and who may send.
 
 The run holds the messages until an agent step starts, in a stage or in a list of steps.
 That step receives them in its `data`, and the run's queue empties:

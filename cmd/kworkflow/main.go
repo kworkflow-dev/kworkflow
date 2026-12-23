@@ -852,17 +852,6 @@ func (f *authoringFlags) run(ctx context.Context, logger *slog.Logger) error {
 	g.Go(func() error {
 		return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, authoringHandler(srv, verify))
 	})
-	g.Go(func() error {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		defer cancel()
-		n, err := authoring.CloseRetiredApprovals(ctx, tc, 5*time.Second, time.Minute, logger)
-		if err != nil {
-			logger.WarnContext(ctx, "approvals from before the upgrade may stay open; close them as docs/operations.md describes under Upgrading", "closed", n, "error", err)
-		} else {
-			logger.InfoContext(ctx, "closed the approvals left from before the upgrade", "closed", n)
-		}
-		return nil
-	})
 	return g.Wait()
 }
 

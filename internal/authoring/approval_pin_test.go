@@ -2,9 +2,7 @@ package authoring_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,7 +40,8 @@ func (c *triggerWriteFails) Apply(ctx context.Context, obj runtime.ApplyConfigur
 	return c.Client.Apply(ctx, obj, opts...)
 }
 
-func liveBeforePins(t *testing.T, admin client.Client, agent *mcp.ClientSession, name, yaml string) client.ObjectKey {
+// liveUnpinned leaves the watch live with no mark and no pin, as GitOps mode lands one.
+func liveUnpinned(t *testing.T, admin client.Client, agent *mcp.ClientSession, name, yaml string) client.ObjectKey {
 	t.Helper()
 	applyPending(t, agent, yaml)
 	key := client.ObjectKey{Namespace: testNS, Name: name}
@@ -57,15 +56,15 @@ func liveBeforePins(t *testing.T, admin client.Client, agent *mcp.ClientSession,
 	origWf := wf.DeepCopy()
 	wf.Annotations = nil
 	require.NoError(t, admin.Patch(t.Context(), &wf, client.MergeFrom(origWf)))
-	require.Equal(t, digest(t, yaml), runningDigest(t, admin, key), "alice approved it before the upgrade")
+	require.Equal(t, digest(t, yaml), runningDigest(t, admin, key), "an unmarked Workflow runs without a pin")
 	return key
 }
 
-func TestALegacyLiveTriggerRunsNothingNewBetweenTheWrites(t *testing.T) {
+func TestAnUnpinnedLiveTriggerRunsNothingNewBetweenTheWrites(t *testing.T) {
 	admin, gate, _, agent := gatedDirect(t)
 	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "window")
 	destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
-	key := liveBeforePins(t, admin, agent, "window", report)
+	key := liveUnpinned(t, admin, agent, "window", report)
 
 	between := "unset"
 	gate.afterNextWrite(func() { between = runningDigest(t, admin, key) })
@@ -74,13 +73,13 @@ func TestALegacyLiveTriggerRunsNothingNewBetweenTheWrites(t *testing.T) {
 	require.Equal(t, authoring.StatePending, list(t, agent).Items[0].State)
 }
 
-func TestALegacyLiveTriggerRunsNothingNewWhenTheTriggerWriteFails(t *testing.T) {
+func TestAnUnpinnedLiveTriggerRunsNothingNewWhenTheTriggerWriteFails(t *testing.T) {
 	admin, kube := cluster(t)
 	failing := &triggerWriteFails{Client: kube}
 	agent := serve(t, failing, &starts{}, nil)
-	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "legacy")
+	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "unpinned")
 	destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
-	key := liveBeforePins(t, admin, agent, "legacy", report)
+	key := liveUnpinned(t, admin, agent, "unpinned", report)
 
 	failing.on.Store(true)
 	_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": destroy})
@@ -183,33 +182,6 @@ func TestTheDecisionOnTheApprovalTheInboxOffersLastStands(t *testing.T) {
 	require.Equal(t, "rejected by alice: no", item.Detail)
 }
 
-func TestADecisionOnAnApprovalFromBeforeTheUpgradeTellsTheAgentToApplyAgain(t *testing.T) {
-	admin, gate, approvals, agent := gatedDirect(t)
-	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "old-approval")
-	key := client.ObjectKey{Namespace: testNS, Name: "old-approval"}
-	applyPending(t, agent, report)
-	var trig v1alpha1.WorkflowTrigger
-	require.NoError(t, admin.Get(t.Context(), key, &trig))
-	orig := trig.DeepCopy()
-	trig.Annotations = nil
-	require.NoError(t, admin.Patch(t.Context(), &trig, client.MergeFrom(orig)))
-	approvals.runs["approve/"+testNS+"/old-approval"] = ""
-	old := fmt.Sprintf(`{"Namespace":%q,"Name":%q,"TriggerGeneration":%d,"WorkflowGeneration":1,"Agent":"assistant","Policy":{"Users":["alice"]}}`,
-		testNS, "old-approval", trig.Generation)
-	var req authoring.ApprovalRequest
-	require.NoError(t, json.Unmarshal([]byte(old), &req))
-
-	require.NoError(t, settle(t.Context(), gate.Client, approvals, req, yes))
-	require.NoError(t, admin.Get(t.Context(), key, &trig))
-	require.True(t, trig.Spec.Suspend)
-	item := list(t, agent).Items[0]
-	require.Equal(t, authoring.StateSuperseded, item.State)
-	require.Contains(t, item.Detail, "apply it again to ask for approval")
-
-	applyPending(t, agent, report)
-	require.Equal(t, authoring.StatePending, list(t, agent).Items[0].State)
-}
-
 func TestATriggerTheServerNeverWroteRunsWithoutAPin(t *testing.T) {
 	admin, _ := cluster(t)
 	b, err := authoring.Parse(strings.ReplaceAll(watch, "jira-dashboard-watch", "merged"), "gitops-author", testNS, 0)
@@ -309,11 +281,11 @@ func TestListMineSaysThatATriggerOnAPersonsWorkflowRunsNothing(t *testing.T) {
 	require.Contains(t, got.Detail, "live, but it runs nothing: the trigger was authored by agent")
 }
 
-func TestAnIdenticalApplyToALegacyWatchMarksIt(t *testing.T) {
+func TestAnIdenticalApplyToAnUnmarkedWatchMarksIt(t *testing.T) {
 	admin, kube := cluster(t)
 	agent := serve(t, kube, &starts{}, nil)
-	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "legacy-same")
-	key := liveBeforePins(t, admin, agent, "legacy-same", report)
+	report := strings.ReplaceAll(watch, "jira-dashboard-watch", "unmarked-same")
+	key := liveUnpinned(t, admin, agent, "unmarked-same", report)
 
 	applyPending(t, agent, report)
 	var wf v1alpha1.Workflow

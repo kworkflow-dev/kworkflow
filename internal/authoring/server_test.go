@@ -2,7 +2,6 @@ package authoring_test
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -112,22 +111,24 @@ func (s *starts) TerminateWorkflow(_ context.Context, id, run, _ string, _ ...an
 	return nil
 }
 
-// UpdateWorkflow completes an update to an open run at once.
+// UpdateWorkflow completes an update to an open run at once and closes the run, as a
+// withdrawn tool approval does.
 func (s *starts) UpdateWorkflow(_ context.Context, opts temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error) {
 	if !s.open[opts.WorkflowID] {
 		return nil, serviceerror.NewNotFound("workflow not found")
 	}
-	return completedUpdate{run: cmp.Or(s.runs[opts.WorkflowID], "run-of-"+opts.WorkflowID)}, s.updateErr
+	if s.updateErr != nil {
+		return nil, s.updateErr
+	}
+	delete(s.open, opts.WorkflowID)
+	return completedUpdate{}, nil
 }
 
 type completedUpdate struct {
 	temporalclient.WorkflowUpdateHandle
-	run string
 }
 
 func (completedUpdate) Get(context.Context, any) error { return nil }
-
-func (u completedUpdate) RunID() string { return u.run }
 
 // ListWorkflow lists the open runs for a query for running ones, and nothing for any other.
 func (s *starts) ListWorkflow(_ context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -808,7 +809,7 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 	t.Run("the author deletes the tool and its open approval", func(t *testing.T) {
 		r, _ := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
 		require.Equal(t, authoring.StateDeleted, r.State)
-		require.Contains(t, approvals.terminated, "approve-tool/kagent/assistant/jira")
+		require.False(t, approvals.open["approve-tool/kagent/assistant/jira"])
 		require.True(t, apierrors.IsNotFound(admin.Get(ctx, jira, remoteMCPServer(t, "jira", ""))))
 		require.Empty(t, list(t, assistant).Tools)
 		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})

@@ -463,11 +463,6 @@ func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunRes
 	if f, ok := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit); ok {
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
 	}
-	// The cancel can come in the workflow task that ends the last step
-	// (TestACancelInTheSameTaskAsAStepsTimeoutWins).
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return result, nil
 }
 

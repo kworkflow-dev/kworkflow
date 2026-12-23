@@ -92,9 +92,6 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		o := sendOpeningOptions
 		left := deadline.Sub(workflow.Now(ctx))
 		if left <= 0 {
-			if err := ctx.Err(); err != nil {
-				return o, err
-			}
 			return o, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 		}
 		o.ScheduleToCloseTimeout = min(o.ScheduleToCloseTimeout, left)
@@ -114,12 +111,6 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	defer func() {
 		if err == nil {
 			return
-		}
-		// The opening ignores a cancellation, and a timeout can reach the step in the same
-		// workflow task as one (TestCancellingARunDuringAnOpeningIsNotATimeout,
-		// TestACancelInTheSameTaskAsAStepsTimeoutWins).
-		if cerr := ctx.Err(); cerr != nil {
-			err = cerr
 		}
 		dctx, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
@@ -202,6 +193,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			LastKey:   lastKey,
 		}).Get(ctx, &snap)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, temporal.NewCanceledError()
+			}
 			if temporal.IsTimeoutError(err) || ErrorType(err) == errNoChange {
 				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 			}

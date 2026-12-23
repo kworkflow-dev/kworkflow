@@ -1,33 +1,55 @@
 package engine_test
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-func (c liveTemporal) startWorkflowsOnly(queue string) worker.Worker {
+// withoutRuns leaves out the run workflow, so a run's steps can end while the run waits for
+// a worker.
+type withoutRuns struct{ worker.Worker }
+
+func (w withoutRuns) RegisterWorkflowWithOptions(f any, o workflow.RegisterOptions) {
+	if o.Name != engine.RunWorkflowName {
+		w.Worker.RegisterWorkflowWithOptions(f, o)
+	}
+}
+
+func (c liveTemporal) startWorkflowsOnly(queue string, runs bool) (stop func()) {
 	c.t.Helper()
 	w := worker.New(c.Client, queue, worker.Options{LocalActivityWorkerOnly: true})
-	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	var reg engine.Registry = w
+	if !runs {
+		reg = withoutRuns{w}
+	}
+	engine.Register(reg, &engine.Activities{}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		c.t.Fatal(err)
 	}
-	return w
+	stop = sync.OnceFunc(w.Stop)
+	c.t.Cleanup(stop)
+	return stop
 }
 
 func (c liveTemporal) startActivitiesOnly(queue string, fake *fakea2a.Server) {
@@ -42,7 +64,7 @@ func (c liveTemporal) startActivitiesOnly(queue string, fake *fakea2a.Server) {
 
 func (c liveTemporal) awaitEvent(id string, types ...enumspb.EventType) {
 	c.t.Helper()
-	eventually(c.t, types[0].String(), func() bool {
+	eventually(c.t, id+" to record "+types[0].String(), func() bool {
 		for _, e := range c.history(id).Events {
 			if slices.Contains(types, e.EventType) {
 				return true
@@ -52,140 +74,193 @@ func (c liveTemporal) awaitEvent(id string, types ...enumspb.EventType) {
 	})
 }
 
-func (c liveTemporal) wantCanceled(run client.WorkflowRun) {
-	c.t.Helper()
-	err := run.Get(c.t.Context(), nil)
-	d, derr := c.DescribeWorkflow(c.t.Context(), run.GetID(), run.GetRunID())
-	if derr != nil {
-		c.t.Fatal(derr)
-	}
-	if !temporal.IsCanceledError(err) || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED {
-		c.t.Errorf("%s ended %s with %v, want canceled", run.GetID(), d.Status, err)
-	}
-}
+// When a case cancels its run. In the first three, the step ends while no worker runs the
+// run's workflow, so the run sees the cancel and the step's end in one workflow task.
+const (
+	never     = "never"
+	beforeEnd = "before the step ends"
+	afterEnd  = "after the step ends"
+	inOpening = "while the opening retries"
+	inCleanup = "while the step cancels its task"
+	stepOnly  = "never, but its agent step is while the opening retries"
+)
 
-// kagent creates a task, loses the reply, and answers 502 until the step's timeout ends the
-// opening. The run is cancelled in between.
-func TestCancellingARunDuringAnOpeningIsNotATimeout(t *testing.T) {
-	t.Parallel()
-	c := dialTemporal(t)
-	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
-	t.Cleanup(fake.Close)
-	gateway := fake.Config.Handler
-	var up atomic.Bool
-	onSend(fake, func(n int32, w http.ResponseWriter, r *http.Request) bool {
-		if up.Load() {
-			return false
-		}
-		if n == 1 {
-			gateway.ServeHTTP(httptest.NewRecorder(), r)
-		}
-		w.WriteHeader(http.StatusBadGateway)
-		return true
-	})
-	queue := testutil.Queue(t)
-	c.startAgentWorker(queue, fake)
-	step := agentStep("review", "go")
-	step.Timeout = testutil.Scale(6 * time.Second)
-	run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "run/" + queue, TaskQueue: queue}, engine.RunWorkflowName,
-		engine.RunInput{Definition: definition(step)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the first send", func() bool { return len(fake.Opens()) == 1 })
-	if err := c.CancelWorkflow(t.Context(), run.GetID(), run.GetRunID()); err != nil {
-		t.Fatal(err)
-	}
-	c.awaitEvent(run.GetID()+"/s/review/a1", enumspb.EVENT_TYPE_ACTIVITY_TASK_FAILED, enumspb.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT)
-	up.Store(true)
-	c.wantCanceled(run)
-	if opens, cancels := len(fake.Opens()), fake.Cancels(); opens != 1 || !slices.Equal(cancels, []string{"task-0"}) {
-		t.Errorf("kagent created %d tasks and cancelled %v, want 1 and task-0", opens, cancels)
-	}
-}
-
-// The step's timeout and the cancel both land while no worker runs the workflow, so it sees
-// them in one workflow task. opened counts the agent tasks the step created and must cancel.
-func TestACancelInTheSameTaskAsAStepsTimeoutWins(t *testing.T) {
+func TestACancelledRunEndsCanceled(t *testing.T) {
 	t.Parallel()
 	timeout := testutil.Scale(8 * time.Second)
+	agent := agentStep("a", "go")
+	agent.Timeout = timeout
+	twice := agent
+	twice.MaxAttempts = 2
+	approval := approvalStep(false)
+	approval.Timeout = timeout
+	approval.Approval.Policy.FailOnDeadline = true
 	wait := waitStep("${{ input.sha }}", "")
 	wait.Timeout = timeout
-	waitContinue := waitStep("${{ input.sha }}", "")
-	waitContinue.Timeout = timeout
-	waitContinue.WaitEvent.ContinueOnTimeout = true
-	step := engine.AgentStepInput{Namespace: "ns", Workflow: "wf", Step: "a", Agent: "agent", Message: "go", Timeout: timeout}
+	waitOn := waitStep("${{ input.sha }}", "")
+	waitOn.Timeout = timeout
+	waitOn.WaitEvent.ContinueOnTimeout = true
+	checks := parallelStep(false, []ir.Step{agentStep("a", "go")})
+	checks.Timeout = timeout
+	works := fakea2a.Stage{State: working}
+	fails := fakea2a.Stage{State: failed}
+	succeeds := fakea2a.Stage{State: completed, Text: "ok"}
 	for _, tt := range []struct {
-		name, workflow string
-		input          any
-		// during is what the step waits for when its worker stops.
-		during string
-		opened int
+		name   string
+		steps  []ir.Step
+		reply  fakea2a.Stage
+		cancel string
+		// status is the first step's in kw_steps_total, run the run's in kw_runs_total, and
+		// kind the run's failure type.
+		status, run, kind string
+		// record names the history that TestReplayRecordedHistories replays.
+		record string
 	}{
-		{"wait", engine.RunWorkflowName, engine.RunInput{Definition: definition(wait)}, "timer", 0},
-		{"wait with onTimeout continue", engine.RunWorkflowName, engine.RunInput{Definition: definition(waitContinue)}, "timer", 0},
-		{"agent step before its opening", engine.AgentStepWorkflowName, step, "PinOpening", 0},
-		{"agent step after its opening", engine.AgentStepWorkflowName, step, "SendOpening", 1},
+		{"agent timeout", []ir.Step{agent}, works, beforeEnd, "timed_out", "canceled", "", ""},
+		{"agent timeout", []ir.Step{agent}, works, afterEnd, "timed_out", "canceled", "", ""},
+		{"agent timeout with an attempt left", []ir.Step{twice}, works, afterEnd, "canceled", "canceled", "", ""},
+		{"agent timeout", []ir.Step{agent}, works, inOpening, "timed_out", "canceled", "", ""},
+		{"agent timeout with an attempt left", []ir.Step{twice}, works, inOpening, "canceled", "canceled", "", ""},
+		{"agent timeout", []ir.Step{agent}, works, inCleanup, "timed_out", "canceled", "", ""},
+		{"parallel timeout", []ir.Step{checks}, works, inCleanup, "timed_out", "canceled", "", ""},
+		{"agent timeout", []ir.Step{agent}, works, stepOnly, "timed_out", "failed", engine.ErrTimedOut, ""},
+		{"agent timeout", []ir.Step{agent}, works, never, "timed_out", "failed", engine.ErrTimedOut, ""},
+		{"agent failure", []ir.Step{agent}, fails, afterEnd, "failed", "canceled", "", ""},
+		{"agent failure", []ir.Step{agent}, fails, never, "failed", "failed", engine.ErrAgentFailed, ""},
+		{"agent success", []ir.Step{agent}, succeeds, afterEnd, "succeeded", "canceled", "", ""},
+		{"approval deadline", []ir.Step{approval}, works, afterEnd, "timed_out", "canceled", "", ""},
+		{"approval deadline", []ir.Step{approval}, works, never, "timed_out", "failed", engine.ErrHumanDeadline, ""},
+		{"wait timeout", []ir.Step{wait}, works, afterEnd, "timed_out", "canceled", "", ""},
+		{"wait timeout", []ir.Step{wait}, works, never, "timed_out", "failed", engine.ErrTimedOut, ""},
+		{"wait with onTimeout continue", []ir.Step{waitOn}, works, afterEnd, "timed_out", "canceled", "", ""},
+		{"wait with onTimeout continue", []ir.Step{waitOn}, works, never, "timed_out", "completed", "", ""},
+		{"wait with onTimeout continue, then an agent step", []ir.Step{waitOn, agent}, works, afterEnd, "timed_out", "canceled", "", "workflow_run_cancelled_as_wait_timed_out_v1"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.name+", cancelled "+tt.cancel, func(t *testing.T) {
 			t.Parallel()
-			c := dialTemporal(t)
+			c := liveTemporal{t, testutil.Temporal(t, client.Options{
+				DataConverter: engine.DataConverter(),
+				MetricsHandler: opentelemetry.NewMetricsHandler(opentelemetry.MetricsHandlerOptions{
+					Meter:                metrics.Provider().Meter("go.temporal.io/sdk"),
+					UseMonotonicCounters: true,
+				}),
+			})}
 			if err := engine.RegisterSearchAttributes(t.Context(), c.OperatorService(), liveNamespace()); err != nil {
 				t.Fatal(err)
 			}
-			fake := fakea2a.New(always(fakea2a.Stage{State: working}))
+			fake := fakea2a.New(always(tt.reply))
 			t.Cleanup(fake.Close)
-			sent, down := make(chan struct{}), make(chan struct{})
-			onSend(fake, func(n int32, _ http.ResponseWriter, _ *http.Request) bool {
-				if n == 1 {
-					close(sent)
+			opening := tt.cancel == inOpening || tt.cancel == stepOnly
+			hold := "SendMessage"
+			if tt.cancel == inCleanup {
+				hold = "CancelTask"
+			}
+			reached, held := make(chan struct{}), make(chan struct{})
+			reach := sync.OnceFunc(func() { close(reached) })
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
+			gateway := fake.Config.Handler
+			fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				if bytes.Contains(body, []byte(`"`+hold+`"`)) {
+					select {
+					case <-held:
+					default:
+						if opening {
+							// kagent creates the task, and the reply is lost.
+							gateway.ServeHTTP(httptest.NewRecorder(), r)
+							reach()
+							w.WriteHeader(http.StatusBadGateway)
+							return
+						}
+						reach()
+						<-held
+					}
 				}
-				<-down
-				return false
+				gateway.ServeHTTP(w, r)
 			})
+
 			queue := testutil.Queue(t)
-			if in, ok := tt.input.(engine.RunInput); ok {
-				in.Input = map[string]any{"sha": queue}
-				tt.input = in
+			def := definition(tt.steps...)
+			def.Name = queue
+			runs := map[string]func() float64{}
+			for _, status := range []string{"completed", "failed", "canceled"} {
+				runs[status] = growth(t, "kw_runs_total", map[string]string{"workflow": queue, "status": status})
 			}
-			workflows := c.startWorkflowsOnly(queue)
-			if tt.during != "PinOpening" {
-				c.startActivitiesOnly(queue, fake)
-			}
-			start := time.Now()
-			run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "cancel/" + queue, TaskQueue: queue}, tt.workflow, tt.input)
+			steps := growth(t, "kw_steps_total", map[string]string{"workflow": queue, "step": tt.steps[0].Name, "status": tt.status})
+			c.startActivitiesOnly(queue, fake)
+			stop := c.startWorkflowsOnly(queue, true)
+			run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "run/" + queue, TaskQueue: queue}, engine.RunWorkflowName,
+				engine.RunInput{Definition: def, Input: map[string]any{"sha": queue, "v": "1"}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch tt.during {
-			case "timer":
+			cancel := func(id string) {
+				if err := c.CancelWorkflow(t.Context(), id, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tt.steps[0].Kind {
+			case ir.KindAgent, ir.KindParallel:
+				<-reached
+			case ir.KindApproval:
+				c.awaitEvent(run.GetID(), enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED)
+			case ir.KindWaitEvent:
 				c.awaitTimer(run.GetID(), timeout)
-			case "PinOpening":
-				c.awaitEvent(run.GetID(), enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED)
-			case "SendOpening":
-				<-sent
 			}
-			workflows.Stop()
-			close(down)
-			if tt.during == "PinOpening" {
-				c.startActivitiesOnly(queue, fake)
+			switch step := run.GetID() + "/s/a/a1"; tt.cancel {
+			case inOpening, stepOnly:
+				if tt.cancel == stepOnly {
+					cancel(step)
+				} else {
+					cancel(run.GetID())
+				}
+				c.awaitEvent(step, enumspb.EVENT_TYPE_ACTIVITY_TASK_FAILED, enumspb.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT)
+				release()
+			case inCleanup:
+				cancel(run.GetID())
+				release()
+			default:
+				stop()
+				if tt.cancel == beforeEnd {
+					cancel(run.GetID())
+				}
+				release()
+				stopSteps := c.startWorkflowsOnly(queue, false)
+				c.awaitEvent(run.GetID(), enumspb.EVENT_TYPE_TIMER_FIRED, enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_FAILED, enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED)
+				if tt.cancel == afterEnd {
+					cancel(run.GetID())
+				}
+				stopSteps()
+				c.startWorkflowsOnly(queue, true)
 			}
-			if tt.during == "timer" {
-				c.awaitEvent(run.GetID(), enumspb.EVENT_TYPE_TIMER_FIRED)
-			} else {
-				eventually(t, tt.during+" to end", func() bool {
-					d, err := c.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
-					return err == nil && len(d.RawResponse.GetPendingActivities()) == 0
-				})
+
+			err = run.Get(t.Context(), nil)
+			if canceled := temporal.IsCanceledError(err); canceled != (tt.run == "canceled") || !canceled && engine.ErrorType(err) != tt.kind {
+				t.Errorf("the run ended with %v, want %s %s", err, tt.run, tt.kind)
 			}
-			if err := c.CancelWorkflow(t.Context(), run.GetID(), run.GetRunID()); err != nil {
-				t.Fatal(err)
+			for status, n := range runs {
+				want := 0.0
+				if status == tt.run {
+					want = 1
+				}
+				if n() != want {
+					t.Errorf("kw_runs_total for %s = %v, want %v", status, n(), want)
+				}
 			}
-			time.Sleep(time.Until(start.Add(timeout + time.Second)))
-			t.Cleanup(c.startWorkflowsOnly(queue).Stop)
-			c.wantCanceled(run)
-			if opens, cancels := len(fake.Opens()), len(fake.Cancels()); opens != tt.opened || cancels != tt.opened {
-				t.Errorf("kagent created %d tasks and cancelled %d, want %d of each", opens, cancels, tt.opened)
+			if steps() != 1 {
+				t.Errorf("the step didn't end as %s", tt.status)
+			}
+			opens := 1
+			if kind := tt.steps[0].Kind; kind == ir.KindApproval || kind == ir.KindWaitEvent {
+				opens = 0
+			}
+			if got := len(fake.Opens()); got != opens || opens == 1 && fake.TaskState("task-0") == working {
+				t.Errorf("kagent has %d tasks, want %d and none working", got, opens)
+			}
+			if tt.record != "" {
+				c.record(run.GetID(), tt.record)
 			}
 		})
 	}

@@ -297,6 +297,23 @@ func TestListMineReportsALiveTriggerThatRunsNothingAsSuperseded(t *testing.T) {
 	require.Contains(t, item.Detail, "apply it again")
 }
 
+func TestListMineSaysThatATriggerOnAPersonsWorkflowRunsNothing(t *testing.T) {
+	admin, kube := cluster(t)
+	approvals := &starts{}
+	agent := serve(t, kube, approvals, nil)
+	key := approvedLive(t, admin, kube, approvals, agent, "relabelled", strings.ReplaceAll(watch, "jira-dashboard-watch", "relabelled"))
+	require.Equal(t, authoring.StateLive, list(t, agent).Items[0].State)
+
+	var wf v1alpha1.Workflow
+	require.NoError(t, admin.Get(t.Context(), key, &wf))
+	orig := wf.DeepCopy()
+	delete(wf.Labels, authoring.AuthoredBy)
+	require.NoError(t, admin.Patch(t.Context(), &wf, client.MergeFrom(orig)))
+	got := list(t, agent).Items[0]
+	require.Equal(t, authoring.StateSuperseded, got.State)
+	require.Contains(t, got.Detail, "live, but it runs nothing: the trigger was authored by agent")
+}
+
 func TestAnIdenticalApplyToALegacyWatchMarksIt(t *testing.T) {
 	admin, kube := cluster(t)
 	agent := serve(t, kube, &starts{}, nil)

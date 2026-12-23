@@ -23,7 +23,7 @@ import (
 )
 
 // AuthoredBy labels every object the server writes with the name of the agent that wrote it.
-const AuthoredBy = "kworkflow.dev/authored-by"
+const AuthoredBy = v1alpha1.AuthoredByLabel
 
 // ApprovalAnnotation on a trigger is the ID of the last apply's approval.
 const ApprovalAnnotation = "kworkflow.dev/approval"

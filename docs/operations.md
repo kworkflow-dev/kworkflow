@@ -1365,7 +1365,30 @@ kubectl -n "$ns" annotate workflows -l kworkflow.dev/authored-by kworkflow.dev/a
 Don't run it in a namespace that GitOps mode lands in. Flux applies merged files without the
 mark, and a marked Workflow refuses the version Flux changes it to until a trigger is pinned
 to it. To take an agent's Workflow over, remove its mark. The agent's next apply marks it
-again, so relabel or delete the objects to keep the name.
+again. To keep the name, remove the `kworkflow.dev/authored-by` label from both the Workflow
+and its trigger, or delete both.
+
+A release after 0.27 also checks that label. A live trigger that carries it runs only a
+Workflow with the same value, so a trigger stops at the upgrade if a person took over its
+Workflow and left the label on the trigger. Its `Compiled` condition says so. This command
+lists the live authored triggers whose Workflow has another author, or none:
+
+```sh
+ns=<namespace>
+kubectl -n "$ns" get workflowtriggers -l kworkflow.dev/authored-by -o json |
+  jq -r '.items[] | select(.spec.suspend != true) | [.metadata.name, .spec.workflowRef.name, .metadata.labels["kworkflow.dev/authored-by"]] | @tsv' |
+  while IFS="$(printf '\t')" read -r trigger workflow agent; do
+    author=$(kubectl -n "$ns" get workflow "$workflow" -o jsonpath='{.metadata.labels.kworkflow\.dev/authored-by}') || continue
+    [ "$author" = "$agent" ] || echo "$trigger"
+  done
+```
+
+To keep such a trigger, check that its Workflow is the one you want it to run, then remove
+the trigger's label:
+
+```sh
+kubectl -n "$ns" label workflowtrigger <trigger> kworkflow.dev/authored-by-
+```
 
 The server applies the mark twice, once under the field manager it uses for everything it
 writes and once under a manager of its own. A server-side apply removes a field only when

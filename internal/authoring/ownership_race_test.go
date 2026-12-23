@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // racer runs gets[n] after its n-th Get of kind, writes[n] after its n-th non-dry-run Create
@@ -619,6 +621,11 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 		require.False(t, exists(t, "temporal-down"))
 	})
 
+	t.Run("when the hand-over after the create fails", func(t *testing.T) {
+		require.Contains(t, apply(t, "handover-fails", patchFails{Client: kube, kind: "Workflow"}, &starts{}), "worker lost")
+		require.False(t, exists(t, "handover-fails"))
+	})
+
 	t.Run("when its trigger was deleted meanwhile", func(t *testing.T) {
 		const name = "trigger-gone"
 		require.Empty(t, apply(t, name, kube, &starts{}))
@@ -652,11 +659,96 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 		require.True(t, exists(t, name))
 	})
 
-	t.Run("but not from the agent's other apply", func(t *testing.T) {
+	t.Run("and says how to tell when the delete's answer is lost", func(t *testing.T) {
+		const name = "answer-lost"
+		hook := &workflowDeleteHook{Client: kube, before: func() error {
+			wf, _ := authored(t, name, nil)
+			return errors.Join(admin.Delete(context.Background(), wf), errors.New("timeout"))
+		}}
+		msg := apply(t, name, hook, &terminateFails{starts: &starts{}, fail: true})
+		require.Contains(t, msg, `nothing named "answer-lost" is yours, there is nothing left to do`)
+		_, msg = call(t, serveAs(t, kube, &starts{}, nil, "agent-b"), "deleteWorkflow", map[string]any{"name": name})
+		require.Equal(t, `nothing named "answer-lost" is yours`, msg)
+	})
+
+	t.Run("but not from the agent's other apply on another replica", func(t *testing.T) {
 		const name = "two-applies"
 		require.Contains(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
 			assert.Empty(t, apply(t, name, kube, &starts{}))
 		}}}, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
 		require.True(t, exists(t, name), "the accepted apply lost its Workflow")
+	})
+}
+
+// slowTerminate runs terminates[n] in place of the n-th TerminateWorkflow.
+type slowTerminate struct {
+	*starts
+	calls      atomic.Int32
+	terminates map[int32]func(context.Context) error
+}
+
+func (s *slowTerminate) TerminateWorkflow(ctx context.Context, id, run, reason string, details ...any) error {
+	if f := s.terminates[s.calls.Add(1)]; f != nil {
+		return f(ctx)
+	}
+	return s.starts.TerminateWorkflow(ctx, id, run, reason, details...)
+}
+
+// Temporal is slow, so the agent sends the apply again while the first call waits there. Then
+// the first call fails.
+func TestARetryWhileTemporalIsSlowKeepsItsWorkflow(t *testing.T) {
+	admin, kube := cluster(t)
+	// retried returns the retry's error, and runs second in the retry's TerminateWorkflow.
+	retried := func(t *testing.T, yaml, retry string, second func()) string {
+		firstDone, secondIn, answer := make(chan struct{}), make(chan struct{}), make(chan string, 1)
+		approvals := &slowTerminate{starts: &starts{}}
+		agent := serveAs(t, kube, approvals, nil, "agent-b")
+		approvals.terminates = map[int32]func(context.Context) error{
+			1: func(ctx context.Context) error {
+				deadline, ok := ctx.Deadline()
+				assert.True(t, ok && time.Until(deadline) <= 30*time.Second, "the apply holds the lock with no bound")
+				go func() {
+					res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow", Arguments: map[string]any{"yaml": retry}})
+					if !assert.NoError(t, err) || !res.IsError {
+						answer <- ""
+						return
+					}
+					answer <- res.Content[0].(*mcp.TextContent).Text
+				}()
+				// Without the lock the retry gets as far as this call does.
+				select {
+				case <-secondIn:
+				case <-time.After(testutil.Scale(2 * time.Second)):
+				}
+				return errors.New("deadline exceeded")
+			},
+			2: func(context.Context) error {
+				close(secondIn)
+				<-firstDone
+				second()
+				return nil
+			},
+		}
+		_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": yaml})
+		require.Contains(t, msg, "deadline exceeded")
+		close(firstDone)
+		return <-answer
+	}
+
+	t.Run("the same apply", func(t *testing.T) {
+		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "retry-same")
+		require.Empty(t, retried(t, yaml, yaml, func() {}))
+		require.Equal(t, "agent-b", labelOf(t, admin, "retry-same", &v1alpha1.Workflow{}))
+		require.Equal(t, "agent-b", labelOf(t, admin, "retry-same", &v1alpha1.WorkflowTrigger{}))
+	})
+	t.Run("another spec, and another agent's trigger lands first", func(t *testing.T) {
+		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "retry-other")
+		msg := retried(t, yaml, strings.Replace(yaml, "report the changes.", "report the changes to #platform.", 1), func() {
+			_, trig := authored(t, "retry-other", nil)
+			trig.Labels[authoring.AuthoredBy] = "agent-a"
+			assert.NoError(t, admin.Create(context.Background(), trig))
+		})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.Empty(t, labelOf(t, admin, "retry-other", &v1alpha1.Workflow{}))
 	})
 }

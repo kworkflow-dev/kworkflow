@@ -782,10 +782,18 @@ agent away from another agent's objects, with the policy or without it:
   name, it deletes that Workflow. Otherwise another agent's trigger could name it, and
   neither agent could delete the name. The apply keeps the Workflow when its spec, labels or
   annotations changed after the apply wrote them, so it doesn't delete what a person took
-  over. A server that stops between the two writes, or whose delete fails, can still leave
-  that split. After a failed delete, the error tells the agent to ask a person. Tests:
-  `TestAWatchSplitBetweenTwoAgentsCannotHappen`, `TestAFailedApplyTakesBackItsWorkflow` and
-  `TestAFailedApplyKeepsAWorkflowAPersonTookOver`.
+  over. The server runs one apply per agent at a time, so an agent's retry doesn't lose its
+  Workflow to the cleanup of the apply before it. Tests:
+  `TestAWatchSplitBetweenTwoAgentsCannotHappen`, `TestAFailedApplyTakesBackItsWorkflow`,
+  `TestAFailedApplyKeepsAWorkflowAPersonTookOver` and
+  `TestARetryWhileTemporalIsSlowKeepsItsWorkflow`. Four cases can still leave that split:
+  - The server stops between the two writes.
+  - The delete fails. The error tells the agent to call `deleteWorkflow`, and when to ask a
+    person.
+  - The API server creates the Workflow but the server gets an error instead of the answer.
+  - Two authoring servers run applies of one agent at once, such as an old pod that drains
+    during a rollout. An accepted apply can then lose its Workflow too, and applying again
+    fixes that.
 - When the API server refuses a write or a delete because another agent took the name
   meanwhile, the server returns the same `ErrNotYours` error that `owned()` returns. An
   approved tool whose name another agent took that way isn't created, and its approval ends.

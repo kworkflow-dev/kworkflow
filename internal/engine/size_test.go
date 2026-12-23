@@ -150,6 +150,27 @@ func TestAResultFailsAsSoonAsItPassesTheLimit(t *testing.T) {
 	})
 }
 
+// The item that never started holds 1.4 MiB, so the first reply after the forEach passes the
+// limit, and no later step runs.
+func TestAnItemThatNeverStartedCountsTowardTheLimit(t *testing.T) {
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if text == "review" {
+			return []fakea2a.Stage{{State: working}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 200<<10)}}
+	}
+	each := forEachStep(1, true, agentStep("review", "review"))
+	each.Timeout = 30 * time.Second
+	_, err := run(t, newEnv(t, fake), definition(each, agentStep("a", "a"), agentStep("b", "b")), map[string]any{"prs": []any{0, strings.Repeat("x", 1400<<10)}})
+	if engine.ErrorType(err) != engine.ErrResultTooLarge {
+		t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
+	}
+	if n := len(fake.Opens()); n != 2 {
+		t.Errorf("%d agent tasks opened, want 2: item 0's and a's", n)
+	}
+}
+
 // A stage that runs again replaces its last visit's result, so the visits don't add up.
 func TestARevisitedStageCountsOnce(t *testing.T) {
 	a := agentStep("a", "go")

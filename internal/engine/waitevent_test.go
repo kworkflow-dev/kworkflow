@@ -714,14 +714,30 @@ func TestAForEachsTimeoutEndsAnEarlyWaitThatJoinedAnotherSubscribe(t *testing.T)
 
 // A one-hour forEach whose own early Subscribe takes 20h times out at 1h.
 func TestAForEachsTimeoutEndsItsEarlySubscribe(t *testing.T) {
-	env := newEnv(t, nil)
-	var a *engine.Activities
-	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(nil)
-	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
-	start := env.Now()
-	_, err := run(t, env, definition(earlyShaForEach()), map[string]any{"sha": "abc", "prs": []any{1}})
-	if took := env.Now().Sub(start); engine.ErrorType(err) != engine.ErrTimedOut || took > 2*time.Hour {
-		t.Errorf("the run ended after %s with %v, want the one-hour forEach's timeout at about 1h", took, err)
+	for _, keepGoing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("continue %v", keepGoing), func(t *testing.T) {
+			env := newEnv(t, nil)
+			var a *engine.Activities
+			env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(nil)
+			env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+			each := earlyShaForEach()
+			each.ForEach.ContinueOnFailure = keepGoing
+			start := env.Now()
+			res, err := run(t, env, definition(each), map[string]any{"sha": "abc", "prs": []any{1, 2}})
+			if took := env.Now().Sub(start); took > 2*time.Hour {
+				t.Errorf("the run ended after %s, want the one-hour forEach's timeout at about 1h", took)
+			}
+			if !keepGoing {
+				if engine.ErrorType(err) != engine.ErrTimedOut {
+					t.Errorf("error = %v, want %s", err, engine.ErrTimedOut)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantItems(t, res, []string{"b"}, "skipped: skipped", "skipped: skipped")
+		})
 	}
 }
 

@@ -184,7 +184,7 @@ A `forEach` output is a list in item order, whatever order the items finished in
 items:
   - item: {number: 41, ...}             # the element of forEach.items
     index: 0
-    status: succeeded                   # succeeded or failed
+    status: succeeded                   # succeeded, failed, timed_out or skipped
     steps:
       analyze: {status: succeeded, output: {text: ..., data: {...}}}
       approve: {status: skipped, output: {}}
@@ -195,6 +195,9 @@ A `parallel` step's output is `{}`, and its inner steps hold the results. When i
 skips a `parallel`, each inner step records `skipped`, so a later read of `steps.security`
 does not fail on a missing key.
 
+An item reads `timed_out` or `skipped` only after the `forEach` itself
+[times out](#when-a-fan-out-times-out).
+
 `StepStatus` gains `failed` and `canceled`. With `onFailure: continue`, a later step can see
 a failed step.
 
@@ -203,7 +206,7 @@ a failed step.
 | `onFailure` | When a branch or item fails |
 |---|---|
 | `fail` (default) | The fan-out cancels every running branch or item, starts no queued item, waits for the cancellations to finish, and fails with the first failure. The run then fails. |
-| `continue` | The others run to their end and the fan-out step succeeds. Each item records `failed` or `succeeded`, and each inner step of a branch records its own status. |
+| `continue` | The others run to their end and the fan-out step succeeds, unless it [times out](#when-a-fan-out-times-out). Each item records `failed` or `succeeded`, and each inner step of a branch records its own status. |
 
 A failure is anything that fails a top-level step: an agent error after its last attempt, a
 rejection without `onReject: continue`, a missed human deadline with `onDeadline: fail`, or
@@ -216,8 +219,39 @@ cancellation of the child workflows it started. `AgentStep` children set
 `WaitForCancellation`, so the fan-out does not return while kagent is still cancelling an
 agent task. A cancelled `waitEvent` unsubscribes in a disconnected context. A step
 cancelled this way records `canceled`. A queued item checks for cancellation once it has a
-slot, because the SDK's `Acquire` takes a free slot before it checks. The fan-out's own
-`timeout` cancels everything inside it and fails with `StepTimedOut`.
+slot, because the SDK's `Acquire` takes a free slot before it checks.
+
+### When a fan-out times out
+
+A fan-out's own `timeout` cancels everything inside it, starts nothing more, and waits for
+the agent steps to cancel their kagent tasks. With `onFailure: fail`, the step then fails with
+`StepTimedOut`, and so does the run. With `onFailure: continue`, the step's status is
+`timed_out`, it keeps every result, and the run goes on:
+
+| When the timeout came | The item | Its steps |
+|---|---|---|
+| The item had ended | `succeeded` or `failed`, as it was | As they were |
+| The item was running | `timed_out` | The finished ones keep their results, the running one reads `timed_out`, and the later ones `skipped` |
+| The item had not started | `skipped` | `skipped` |
+
+The steps in a `parallel`'s branches follow the same table. A branch has no status of its own.
+
+An item can still end by itself while the fan-out stops, such as when its agent's opening
+fails. It then keeps the result it ended with. A result over the [size limit](#limits) still fails the
+run with `ResultTooLarge`.
+
+A later step can't assume that every item was tried. Test for `succeeded`, because a test for
+`failed` misses the items that timed out or never started. In a stage, `next` can branch on
+the timeout:
+
+```yaml
+next:
+  - when: steps.reviews.status == 'timed_out'
+    to: triage
+  - to: publish
+```
+
+### When the run is cancelled
 
 Cancelling the run also cancels everything inside a fan-out. The fan-out step and the run
 then end as `canceled`, and the run doesn't count as failed. If the timeout and the cancel
@@ -372,7 +406,7 @@ index, and there is no new metric.
 
 | Signal | Change |
 |---|---|
-| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a sibling of a failure or for a cancelled run. |
+| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a step cancelled by a sibling's failure, by the fan-out's timeout or with its run. A fan-out that times out counts as `timed_out`, whatever its `onFailure`. |
 | `kw_human_tasks_total` | No change. Items share the inner step's label. |
 | Logs | Not built. No log line carries `item` or the index. Each item's child workflow IDs hold its index, as `<run>/s/<forEach>/<index>/s/<step>`, so one `WorkflowID` regex finds one item's agent and human work. |
 | Traces | Each item's children are spans under the run's span. |
@@ -383,9 +417,9 @@ index, and there is no new metric.
 |---|---|
 | Compiler | Unique names across bodies. Rejects `item` outside a body, a branch reading a sibling branch's step, a step after a `forEach` reading a body step, and `retry` on a fan-out. Sets `Early` for a body wait whose key reads `item` and no body step. Keeps the example digest. |
 | CRD, on envtest | The API server refuses a `forEach` inside a `parallel` and `concurrency: 51`. |
-| Run, time-skipping suite with the fake gateway | 50 items at `concurrency: 5` never exceed 5 open sessions, and the output stays in item order when items finish in reverse. With `onFailure: fail`, item 7 fails, running siblings get `CancelTask`, queued items never start, and the run fails with item 7's error. With `onFailure: continue`, item 7 reads `failed` and the others finish. 201 items fail with `TooManyItems`. A skipped `parallel` marks its inner steps `skipped`. A fan-out timeout cancels everything inside. |
+| Run, time-skipping suite with the fake gateway | 50 items at `concurrency: 5` never exceed 5 open sessions, and the output stays in item order when items finish in reverse. With `onFailure: fail`, item 7 fails, running siblings get `CancelTask`, queued items never start, and the run fails with item 7's error. With `onFailure: continue`, item 7 reads `failed` and the others finish. 201 items fail with `TooManyItems`. A skipped `parallel` marks its inner steps `skipped`. A fan-out timeout cancels everything inside, and with `onFailure: continue` it keeps the results of finished, running and unstarted items. |
 | Waits | A CI event before the `forEach` starts reaches a queued item. Two items that wait on one commit both receive it. 50 items on one commit subscribe once and receive the buffer once. A cancelled item unsubscribes its path. |
-| Replay | The existing histories, `for_each_v1` and `for_each_review_v1`. |
+| Replay | The histories `for_each_v1`, `for_each_review_v1` and `workflow_run_for_each_timed_out_v1`, a run that goes on after its `forEach` times out. |
 | Real Temporal, e2e | `TestFanOutRespectsLimits` runs 50 items at `concurrency: 10` against the fake gateway, asserts at most 10 concurrent sessions, and reads the history length from `DescribeWorkflow`. This is the phase 4 criterion. |
 
 ## Decisions

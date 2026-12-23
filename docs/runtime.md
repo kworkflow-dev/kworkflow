@@ -548,6 +548,11 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
 
 - With `onFailure: fail`, the default, the first failure cancels the rest and fails the step.
   With `continue`, the rest finish, and the failed ones read `failed`.
+- When the step reaches its own `timeout`, it cancels what is running and starts nothing more.
+  With `fail`, it fails with `StepTimedOut`. With `continue`, it reads `timed_out` and the run
+  goes on. Finished items keep their results, the running ones read `timed_out`, and those
+  that never started read `skipped`.
+  [When a fan-out times out](parallel-and-foreach.md#when-a-fan-out-times-out) has the details.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.
 - The run's result holds every item's outputs. Without external storage, the run fails
@@ -576,8 +581,9 @@ the first transition in the stage's `next` whose `when` is true, until a transit
 to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
 of step. Its `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
 as they do in `steps`. A stage whose `if` is false reads as `skipped`, and the run still
-takes its `next`. One local activity picks each transition, so the run's history records
-every choice. A visit adds one history event to what its step costs.
+takes its `next`. So does a `parallel` or `forEach` stage with `onFailure: continue` that
+times out, which reads as `timed_out`. One local activity picks each transition, so the
+run's history records every choice. A visit adds one history event to what its step costs.
 
 The run keeps only each stage's latest result, so a stage reads `steps.<stage>.status` and
 `output` from the stage's last visit. A stage that hasn't run reads as `pending` with an

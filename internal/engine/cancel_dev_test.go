@@ -102,6 +102,10 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 	waitOn.WaitEvent.ContinueOnTimeout = true
 	checks := parallelStep(false, []ir.Step{agentStep("a", "go")})
 	checks.Timeout = timeout
+	checksOn := parallelStep(true, []ir.Step{agentStep("a", "go")})
+	checksOn.Timeout = timeout
+	eachOn := forEachStep(1, true, agentStep("a", "PR ${{ item.number }}"))
+	eachOn.Timeout = timeout
 	works := fakea2a.Stage{State: working}
 	fails := fakea2a.Stage{State: failed}
 	succeeds := fakea2a.Stage{State: completed, Text: "ok"}
@@ -123,6 +127,11 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 		{"agent timeout with an attempt left", []ir.Step{twice}, works, inOpening, "canceled", "canceled", "", ""},
 		{"agent timeout", []ir.Step{agent}, works, inCleanup, "timed_out", "canceled", "", ""},
 		{"parallel timeout", []ir.Step{checks}, works, inCleanup, "timed_out", "canceled", "", ""},
+		{"parallel timeout with onFailure continue", []ir.Step{checksOn}, works, inCleanup, "timed_out", "canceled", "", ""},
+		{"forEach timeout with onFailure continue", []ir.Step{eachOn}, works, inCleanup, "timed_out", "canceled", "", ""},
+		{"forEach timeout with onFailure continue", []ir.Step{eachOn}, works, beforeEnd, "canceled", "canceled", "", ""},
+		{"forEach timeout with onFailure continue", []ir.Step{eachOn}, works, afterEnd, "canceled", "canceled", "", ""},
+		{"forEach timeout with onFailure continue, then a wait", []ir.Step{eachOn, waitOn}, works, never, "timed_out", "completed", "", "workflow_run_for_each_timed_out_v1"},
 		{"agent timeout", []ir.Step{agent}, works, stepOnly, "timed_out", "failed", engine.ErrTimedOut, ""},
 		{"agent timeout", []ir.Step{agent}, works, never, "timed_out", "failed", engine.ErrTimedOut, ""},
 		{"agent failure", []ir.Step{agent}, fails, afterEnd, "failed", "canceled", "", ""},
@@ -192,7 +201,7 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 			c.startActivitiesOnly(queue, fake)
 			stop := c.startWorkflowsOnly(queue, true)
 			run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "run/" + queue, TaskQueue: queue}, engine.RunWorkflowName,
-				engine.RunInput{Definition: def, Input: map[string]any{"sha": queue, "v": "1"}})
+				engine.RunInput{Definition: def, Input: map[string]any{"sha": queue, "v": "1", "prs": prs(2)["prs"]}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +211,7 @@ func TestACancelledRunEndsCanceled(t *testing.T) {
 				}
 			}
 			switch tt.steps[0].Kind {
-			case ir.KindAgent, ir.KindParallel:
+			case ir.KindAgent, ir.KindParallel, ir.KindForEach:
 				<-reached
 			case ir.KindApproval:
 				c.awaitEvent(run.GetID(), enumspb.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED)

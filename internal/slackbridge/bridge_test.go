@@ -102,7 +102,7 @@ spec:
 	ib := &inbox.Inbox{
 		Temporal:      onQueue{tc, queue},
 		Tokens:        inbox.Tokens{"bridge-token": {User: bridgeUser}},
-		Impersonation: inbox.Impersonators{Kube: grant([]string{"alice", "bob", "watcher"}, []string{"reviewers"})},
+		Impersonation: &inbox.Impersonators{Kube: grant([]string{"alice", "bob", "watcher"}, []string{"reviewers"})},
 		Workflows:     fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(),
 		SigningKey:    inboxkey.Key,
 		Logger:        slog.New(slog.DiscardHandler),
@@ -348,7 +348,7 @@ func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client
 
 	name := strings.ToLower(queue)
 	ib := &inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}},
-		Impersonation: inbox.Impersonators{Kube: grant([]string{"alice", "watcher"}, nil)},
+		Impersonation: &inbox.Impersonators{Kube: grant([]string{"alice", "watcher"}, nil)},
 		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
 	mux := http.NewServeMux()
 	ib.Routes(mux)

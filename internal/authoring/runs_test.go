@@ -67,6 +67,7 @@ const secret = "s3cret-token"
 // Temporal client is real. It skips without a server at TEMPORAL_ADDRESS.
 func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.ClientSession) {
 	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
 	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
@@ -169,7 +170,7 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 		t.Cleanup(slow.Close)
 		began := time.Now()
 		_, _, msg := statusOf(t, connect(t, slow.URL, "assistant-token"), id)
-		require.Contains(t, msg, "deadline exceeded")
+		require.Contains(t, msg, "list tasks: context deadline exceeded")
 		require.Less(t, time.Since(began), engine.ReadTimeout+testutil.Scale(5*time.Second))
 	})
 
@@ -237,7 +238,7 @@ func (s slowTasks) ListWorkflow(ctx context.Context, r *workflowservice.ListWork
 	if strings.Contains(r.Query, engine.HumanTaskWorkflowName) {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("list tasks: %w", ctx.Err())
 		case <-time.After(time.Minute):
 		}
 	}

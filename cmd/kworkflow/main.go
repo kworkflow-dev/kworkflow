@@ -482,6 +482,24 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		worker.SetStickyWorkflowCacheSize(f.stickyCache)
 	}
 
+	var kube ctrlclient.Client
+	if f.tokenFile != "" || f.invoker != "" || f.authoringNamespace != "" {
+		option := "--namespace"
+		switch {
+		case f.tokenFile != "":
+			option = "--kagent-token-file"
+		case f.invoker != "":
+			option = "--invoker-service-account"
+		}
+		cfg, err := ctrl.GetConfig()
+		if err != nil {
+			return fmt.Errorf("with %s the worker uses the Kubernetes API, and has no Kubernetes config: %w", option, err)
+		}
+		if kube, err = ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme}); err != nil {
+			return fmt.Errorf("kubernetes client: %w", err)
+		}
+	}
+
 	opts, err := f.temporal(ctx, logger)
 	if err != nil {
 		return err
@@ -505,23 +523,6 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		NotifyURL:       f.notifyURL,
 		InboxURL:        f.inboxURL,
 		ExternalStorage: f.bucket != "",
-	}
-	var kube ctrlclient.Client
-	if f.tokenFile != "" || f.invoker != "" || f.authoringNamespace != "" {
-		option := "--namespace"
-		switch {
-		case f.tokenFile != "":
-			option = "--kagent-token-file"
-		case f.invoker != "":
-			option = "--invoker-service-account"
-		}
-		cfg, err := ctrl.GetConfig()
-		if err != nil {
-			return fmt.Errorf("with %s the worker uses the Kubernetes API, and has no Kubernetes config: %w", option, err)
-		}
-		if kube, err = ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme}); err != nil {
-			return fmt.Errorf("kubernetes client: %w", err)
-		}
 	}
 	if f.tokenFile != "" {
 		activities.Kagent.Tokens, activities.Kagent.Kube = kagent.TokenFile(f.tokenFile), kube
@@ -665,7 +666,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience}}
 	gw.Routes(mux)
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
-	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: inbox.Impersonators{Kube: kube},
+	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: &inbox.Impersonators{Kube: kube},
 		Workflows: kube, SessionIdleBudget: f.idleBudget}
 	if f.tokensFile != "" {
 		if ib.Tokens, err = inbox.WatchTokens(ctx, f.tokensFile, logger); err != nil {

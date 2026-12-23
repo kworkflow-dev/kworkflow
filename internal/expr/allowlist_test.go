@@ -48,11 +48,19 @@ func TestChargeClassesNameRealCharges(t *testing.T) {
 			t.Errorf("guard %q does not replace cel-go's charge for %s", name, id)
 		}
 	}
-	for _, g := range guards {
-		for _, id := range g.ids {
-			if allowed[id].class != preCharged {
-				t.Errorf("%s has a guard but the allowlist does not call it pre-charged", id)
-			}
+	inTable := map[string]int{}
+	for _, id := range constantTime {
+		inTable[id]++
+	}
+	for id := range linearIn {
+		inTable[id]++
+	}
+	for id := range preChargedBy {
+		inTable[id]++
+	}
+	for id, n := range inTable {
+		if n > 1 {
+			t.Errorf("%s is in more than one of constantTime, linearIn and preChargedBy, so a guard may replace the charge of a function it doesn't wrap", id)
 		}
 	}
 }
@@ -64,7 +72,7 @@ func TestDisallowedFunctionsFailAtCheck(t *testing.T) {
 		{"timestamp(event.data.t).getSeconds('UTC') > 0", "getSeconds(string) is not an allowed function"},
 		{"optional.unwrap(event.data.xs).size() > 0", "optional.unwrap(list(optional_type(<V>))) is not an allowed function, it copies the list"},
 		{"event.data.xs.unwrapOpt().size() > 0", "unwrapOpt() is not an allowed function"},
-		{"base64.encodeUrl(b'x') == 'eA'", "base64.encodeUrl(bytes) is not an allowed function, it not measured"},
+		{"base64.encodeUrl(b'x') == 'eA'", "base64.encodeUrl(bytes) is not an allowed function, it is not measured"},
 		{"json.parse(event.data.s, map).hasValue()", "json.parse(string, type(<T>)) is not an allowed function"},
 		{"yaml.parse(event.data.s, list).hasValue()", "yaml.parse(string, type(<T>)) is not an allowed function"},
 	} {

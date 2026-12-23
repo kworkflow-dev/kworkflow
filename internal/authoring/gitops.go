@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -43,7 +45,7 @@ func NewGitOps(repo GitHub, runs engine.RunClient, namespace string, toolHosts [
 	if err != nil {
 		return nil, fmt.Errorf("GitHub API URL: %w", err)
 	}
-	gh, err := github.NewClient(github.WithURLs(&repo.API, nil), github.WithTransport(tokenFile{path: repo.TokenFile, host: api.Host}))
+	gh, err := github.NewClient(github.WithURLs(&repo.API, nil), github.WithTransport(otelhttp.NewTransport(tokenFile{path: repo.TokenFile, host: api.Host}, otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()))))
 	if err != nil {
 		return nil, err
 	}

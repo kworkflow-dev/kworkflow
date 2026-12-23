@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -1205,5 +1206,19 @@ func TestAnEventIsASpanNamedByRouteThatParentsTheStart(t *testing.T) {
 	}
 	if starter.starts[0].span.TraceID() != spans[0].SpanContext().TraceID() {
 		t.Error("the dispatch start is not in the request's trace")
+	}
+	wantEventAttributes(t, spans[0], "github", OutcomeAccepted)
+}
+
+func wantEventAttributes(t *testing.T, span sdktrace.ReadOnlySpan, source string, outcome Outcome) {
+	t.Helper()
+	got := map[attribute.Key]string{}
+	for _, a := range span.Attributes() {
+		got[a.Key] = a.Value.String()
+	}
+	for k, v := range map[attribute.Key]string{"kworkflow.namespace": ns, "kworkflow.event_source": source, "kworkflow.event.outcome": string(outcome)} {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
 	}
 }

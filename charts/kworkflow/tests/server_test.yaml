@@ -57,6 +57,39 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: EVENT_TOKEN_AUDIENCE, value: kagent-workflows}
 
+  - it: reads the number 0 as the audience 0
+    set:
+      server.eventTokenAudience: 0
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_TOKEN_AUDIENCE, value: "0"}
+
+  - it: reads false as the audience false
+    set:
+      server.eventTokenAudience: false
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_TOKEN_AUDIENCE, value: "false"}
+
+  - it: trims the spaces around an audience
+    set:
+      server.eventTokenAudience: " kagent-workflows "
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EVENT_TOKEN_AUDIENCE, value: kagent-workflows}
+
   - it: refuses an empty audience
     set:
       server.eventTokenAudience: ""

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,16 +61,10 @@ func TestGenericHMACWebhookSignsTheEventsIdentity(t *testing.T) {
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokensFile := noInbox(t)
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "generic-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "generic-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	_, server := startPair(t, bin, "generic",
+		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile}})
 	hook := "http://" + server.addr("http") + "/hooks/" + testNS + "/" + name
 
 	sender, err := standardwebhooks.NewWebhook(secret)

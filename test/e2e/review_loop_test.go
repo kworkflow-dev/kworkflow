@@ -117,16 +117,10 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	if err := os.WriteFile(tokensFile, []byte(`{"`+aliceToken+`": {"user": "alice"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "review-loop-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "review-loop-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile, "--inbox-token-audience", "kworkflow-inbox"}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	worker, server := startPair(t, bin, "review-loop",
+		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile, "--inbox-token-audience", "kworkflow-inbox"}})
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")
 	alice := inboxClient{t, serverURL, aliceToken}

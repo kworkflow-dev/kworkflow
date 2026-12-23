@@ -105,6 +105,9 @@ func settle(ctx context.Context, kube client.Client, approvals *starts, req auth
 	if d.DecidedAt.IsZero() {
 		d.DecidedAt = time.Now()
 	}
+	if worker, ok := workers.Load(kube); ok {
+		kube = worker.(client.Client)
+	}
 	err := (&authoring.Activities{Kube: kube, Temporal: approvals, Namespace: testNS}).Settle(ctx, req, d, req.ID)
 	if id := "approve/" + req.Namespace + "/" + req.Name; err == nil && approvals.runs[id] == req.ID {
 		delete(approvals.open, id)
@@ -607,7 +610,7 @@ func TestADecisionReadBeforeAnApplyClosedItsApprovalRunsOnlyTheApprovedSpec(t *t
 		{"trigger changed", "*/10 * * * *", "*/30 * * * *"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			admin, kube := cluster(t)
+			admin, kube, worker := clusterWithWorker(t)
 			approvals := &starts{}
 			hook := &terminateHook{starts: approvals}
 			agent := serve(t, kube, hook, nil)
@@ -617,7 +620,7 @@ func TestADecisionReadBeforeAnApplyClosedItsApprovalRunsOnlyTheApprovedSpec(t *t
 			applyPending(t, agent, report)
 			first := approvals.started[len(approvals.started)-1]
 
-			hold := &patchHold{Client: kube, reached: make(chan struct{}), release: make(chan struct{})}
+			hold := &patchHold{Client: worker, reached: make(chan struct{}), release: make(chan struct{})}
 			settled := make(chan error, 1)
 			go func() {
 				settled <- (&authoring.Activities{Kube: hold, Temporal: approvals, Namespace: testNS}).Settle(context.Background(), first, yes, first.ID)

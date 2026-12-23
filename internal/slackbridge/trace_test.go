@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -96,5 +97,42 @@ func TestCommandSpansHideTheResponseURL(t *testing.T) {
 	for _, span := range spans {
 		attrs := fmt.Sprint(span.Attributes())
 		require.NotContains(t, attrs, "hook-secret", "span %s", span.Name())
+	}
+}
+
+// TestARestartShowsInTheTrace restarts the bridge while a run waits on a task. The new
+// bridge's first poll has a scan span that found the thread, and a span that reused it.
+func TestARestartShowsInTheTrace(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+
+	s, old, fs, _ := newStub(t)
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = running("review", approval("task/1", "One?"))
+	})
+	old.pollOnce(t.Context())
+	thread := bridgeThreads(fs)[0].ts
+	restart(old).pollOnce(t.Context())
+
+	spans := map[string]sdktrace.ReadOnlySpan{}
+	var poll trace.SpanID
+	for _, span := range rec.Ended() {
+		spans[span.Name()] = span
+		if span.Name() == "slack poll" {
+			poll = span.SpanContext().SpanID()
+		}
+	}
+	for name, want := range map[string][]attribute.KeyValue{
+		"slack scan": {attribute.String("slack.channel", "C1"), attribute.Int("slack.threads_found", 1)},
+		"slack reuse thread": {attribute.String("kworkflow.run", stubRun), attribute.String("slack.channel", "C1"),
+			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 3)},
+	} {
+		span, ok := spans[name]
+		require.True(t, ok, "no %s span", name)
+		require.Equal(t, poll, span.Parent().SpanID(), "%s is under the last poll", name)
+		require.Subset(t, span.Attributes(), want, name)
 	}
 }

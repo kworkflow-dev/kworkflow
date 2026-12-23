@@ -36,7 +36,6 @@ func Register(w Registry, a *Activities, keys ResponseKeys) {
 		return humanTask(ctx, in, keys)
 	}, workflow.RegisterOptions{Name: HumanTaskWorkflowName})
 	w.RegisterWorkflowWithOptions(EventDispatch, workflow.RegisterOptions{Name: DispatchWorkflowName})
-	w.RegisterWorkflowWithOptions(eventDispatchV1, workflow.RegisterOptions{Name: DispatchV1WorkflowName})
 	w.RegisterWorkflowWithOptions(EventMailbox, workflow.RegisterOptions{Name: MailboxWorkflowName})
 	w.RegisterWorkflowWithOptions(RunLane, workflow.RegisterOptions{Name: LaneWorkflowName})
 	w.RegisterWorkflowWithOptions(Conversation, workflow.RegisterOptions{Name: ConversationWorkflowName})

@@ -9,8 +9,11 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Run polls the inbox and takes Slack's events over Socket Mode until ctx ends.
+// Run polls the inbox and takes Slack's events over Socket Mode until ctx ends. It polls
+// once before it connects, so after a restart a reply in a run's thread finds the thread,
+// as TestBridgeRestart shows.
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
+	b.pollOnce(ctx)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return b.poll(ctx) })
 	g.Go(func() error { return sm.RunContext(ctx) })

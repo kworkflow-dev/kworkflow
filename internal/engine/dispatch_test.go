@@ -213,34 +213,14 @@ func TestLaneBytesSumsTheSignalsOfEachLane(t *testing.T) {
 	}
 }
 
-// EventDispatch_v1 stays registered for the dispatches started before EventDispatch_v2.
-func TestEventDispatchV1StillStartsEachTarget(t *testing.T) {
-	already := engine.DispatchTarget{Trigger: "t-already", WorkflowID: "run/already"}
-	broken := engine.DispatchTarget{Trigger: "t-broken", WorkflowID: "run/broken"}
-	env := newEnv(t, nil)
-	var a *engine.Activities
-	env.OnActivity(a.StartRun, mock.Anything, already).Return(nil)
-	env.OnActivity(a.StartRun, mock.Anything, broken).Return(temporal.NewNonRetryableApplicationError("namespace is gone", "Gone", nil))
-	env.ExecuteWorkflow(engine.DispatchV1WorkflowName, struct {
-		EventID string
-		Targets []engine.DispatchTarget
-	}{"evt", []engine.DispatchTarget{broken, already}})
-	var res engine.DispatchResult
-	if err := env.GetWorkflowResult(&res); err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Started) != 1 || res.Started[0] != "run/already" || res.Failed["t-broken"] == "" {
-		t.Errorf("result = %+v", res)
-	}
-}
-
-func TestStartRunHandsAKeyedTargetToItsLane(t *testing.T) {
+func TestStartRunsHandsAKeyedTargetToItsLane(t *testing.T) {
 	key := engine.LaneKey{Namespace: "ns", Group: "pr", Key: "o/r#7"}
-	keyed := engine.DispatchTarget{Trigger: "pr-review", WorkflowID: "run/keyed", Lane: &engine.Lane{LaneKey: key, Policy: ir.Queue}}
+	var in engine.DispatchInput
+	in.Add(engine.Target{Trigger: "pr-review", WorkflowID: "run/keyed", Lane: &engine.Lane{LaneKey: key, Policy: ir.Queue}}, ir.Definition{})
 	temporalClient := &mocks.Client{}
-	temporalClient.On("SignalWithStartWorkflow", mock.Anything, key.ID(), engine.StartSignal, keyed, mock.Anything, engine.LaneWorkflowName, mock.Anything).Return(nil, nil)
+	temporalClient.On("SignalWithStartWorkflow", mock.Anything, key.ID(), engine.StartSignal, in.Target(0), mock.Anything, engine.LaneWorkflowName, mock.Anything).Return(nil, nil)
 	a := &engine.Activities{Temporal: temporalClient}
-	if _, err := activityEnv(a).ExecuteActivity(a.StartRun, keyed); err != nil {
+	if _, err := activityEnv(a).ExecuteActivity(a.StartRuns, in); err != nil {
 		t.Fatal(err)
 	}
 	call := temporalClient.Calls[0]
@@ -463,7 +443,7 @@ func TestEventDispatchFailsOnlyWhenNoTargetStarted(t *testing.T) {
 	}
 }
 
-func TestStartRunTreatsAnExistingRunAsStarted(t *testing.T) {
+func TestStartRunsTreatsAnExistingRunAsStarted(t *testing.T) {
 	temporalClient := &mocks.Client{}
 	temporalClient.On("ExecuteWorkflow", mock.Anything, mock.Anything, engine.RunWorkflowName, mock.Anything).
 		Return(nil, &serviceerror.WorkflowExecutionAlreadyStarted{Message: "already started"}).Once()
@@ -471,11 +451,12 @@ func TestStartRunTreatsAnExistingRunAsStarted(t *testing.T) {
 		Return(nil, errors.New("namespace not found")).Once()
 	a := &engine.Activities{Temporal: temporalClient}
 	env := activityEnv(a)
-	target := engine.DispatchTarget{Trigger: "t", WorkflowID: "run/x"}
-	if _, err := env.ExecuteActivity(a.StartRun, target); err != nil {
+	var in engine.DispatchInput
+	in.Add(engine.Target{Trigger: "t", WorkflowID: "run/x"}, ir.Definition{})
+	if _, err := env.ExecuteActivity(a.StartRuns, in); err != nil {
 		t.Fatalf("an existing run must count as started: %v", err)
 	}
-	if _, err := env.ExecuteActivity(a.StartRun, target); err == nil {
+	if _, err := env.ExecuteActivity(a.StartRuns, in); err == nil {
 		t.Fatal("other start failures must surface")
 	}
 	var opts client.StartWorkflowOptions
@@ -531,7 +512,7 @@ func TestMailboxActivitiesSignalWithStart(t *testing.T) {
 	env := activityEnv(a)
 	key := engine.MailboxKey{Namespace: "ns", Source: "github", Key: "commit", Value: "o/r@abc"}
 	event := map[string]any{"id": "e1"}
-	if _, err := env.ExecuteActivity(a.Deliver, engine.Delivery{MailboxKey: key, Retention: time.Hour, Event: event}); err != nil {
+	if _, err := env.ExecuteActivity(a.DeliverAll, engine.DispatchInput{Mailboxes: []engine.MailboxKey{key}, Retention: time.Hour, Event: event}); err != nil {
 		t.Fatal(err)
 	}
 	sub := engine.Subscriber{Run: "run/x", Step: "ci"}

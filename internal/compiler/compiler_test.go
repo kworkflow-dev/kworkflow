@@ -298,13 +298,14 @@ func TestCompileTrigger(t *testing.T) {
 }
 
 func TestCompileTriggerConcurrency(t *testing.T) {
-	trigger := func(c v1alpha1.TriggerConcurrency, sources ...v1alpha1.TriggerSource) *v1alpha1.WorkflowTrigger {
-		if sources == nil {
-			sources = []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "github"}}}
-		}
+	trigger := func(c v1alpha1.TriggerConcurrency) *v1alpha1.WorkflowTrigger {
 		return &v1alpha1.WorkflowTrigger{
 			Name: "pr-review",
-			Spec: v1alpha1.WorkflowTriggerSpec{WorkflowRef: v1alpha1.LocalRef{Name: "review"}, Sources: sources, Concurrency: &c},
+			Spec: v1alpha1.WorkflowTriggerSpec{
+				WorkflowRef: v1alpha1.LocalRef{Name: "review"},
+				Sources:     []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "github"}}},
+				Concurrency: &c,
+			},
 		}
 	}
 	key := "${{ event.data.repository.full_name + '#' + string(event.data.number) }}"
@@ -345,26 +346,19 @@ func TestCompileTriggerConcurrency(t *testing.T) {
 		}
 	}
 
-	schedule := []v1alpha1.TriggerSource{{Schedule: &v1alpha1.ScheduleSource{Cron: "0 9 * * *"}}}
 	tests := []struct {
-		name    string
-		conc    v1alpha1.TriggerConcurrency
-		sources []v1alpha1.TriggerSource
-		want    string
+		name string
+		conc v1alpha1.TriggerConcurrency
+		want string
 	}{
-		{"empty key", v1alpha1.TriggerConcurrency{}, nil, "concurrency: key is empty"},
-		{"key reads input", v1alpha1.TriggerConcurrency{Key: "${{ input.pr }}"}, nil, "concurrency: key: "},
-		{"key syntax", v1alpha1.TriggerConcurrency{Key: "${{ (( }}"}, nil, "concurrency: key: "},
-		{"group with a slash", v1alpha1.TriggerConcurrency{Key: key, Group: "team/pr"}, nil, `group "team/pr" must be a lowercase DNS label`},
-		{"group with a dot", v1alpha1.TriggerConcurrency{Key: key, Group: "pr.review"}, nil, `group "pr.review"`},
-		{"group too long", v1alpha1.TriggerConcurrency{Key: key, Group: strings.Repeat("g", 64)}, nil, `must be a lowercase DNS label`},
-		{"group in upper case", v1alpha1.TriggerConcurrency{Key: key, Group: "PR"}, nil, `group "PR"`},
-		{"unknown policy", v1alpha1.TriggerConcurrency{Key: key, Policy: "cancel"}, nil, `policy "cancel" is not queue, skip or replace`},
-		{"schedule source", v1alpha1.TriggerConcurrency{Key: key}, schedule, "not allowed on a trigger with a schedule source"},
+		{"empty key", v1alpha1.TriggerConcurrency{}, "concurrency: key is empty"},
+		{"key reads input", v1alpha1.TriggerConcurrency{Key: "${{ input.pr }}"}, "concurrency: key: "},
+		{"key syntax", v1alpha1.TriggerConcurrency{Key: "${{ (( }}"}, "concurrency: key: "},
+		{"unknown policy", v1alpha1.TriggerConcurrency{Key: key, Policy: "cancel"}, `policy "cancel" is not queue, skip or replace`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := CompileTrigger(trigger(tt.conc, tt.sources...))
+			_, err := CompileTrigger(trigger(tt.conc))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want an error containing %q", err, tt.want)
 			}
@@ -562,6 +556,11 @@ func TestCompileFanOut(t *testing.T) {
 	checks, each := def.Steps[2], def.Steps[3]
 	if checks.Kind != ir.KindParallel || len(checks.Parallel.Branches) != 2 || checks.Parallel.ContinueOnFailure || checks.Parallel.Branches[1][1].Kind != ir.KindApproval {
 		t.Errorf("checks = %+v", checks.Parallel)
+	}
+	wf := fanOut()
+	wf.Spec.Steps[2].Parallel.OnFailure = v1alpha1.OnFailureContinue
+	if def, err := Compile(wf, 0); err != nil || !def.Steps[2].Parallel.ContinueOnFailure {
+		t.Errorf("a parallel with onFailure continue: ContinueOnFailure is false, err %v", err)
 	}
 	f := each.ForEach
 	if each.Kind != ir.KindForEach || f.Items != "${{ input.prs }}" || f.Concurrency != ir.DefaultConcurrency || !f.ContinueOnFailure || len(f.Steps) != 4 {

@@ -216,7 +216,7 @@ GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.
 With `autoApprove`, the chart leaves out the policy rule that makes the direct-mode
-ServiceAccount create triggers suspended.
+ServiceAccount write triggers suspended.
 
 Two limits bound how much a runaway agent can start. `compileWorkflow` and `applyWorkflow`
 both refuse a change past either limit, and the message says what to change.
@@ -270,10 +270,11 @@ pushes to the agent's branch.
 Flux, or another GitOps tool, applies the merged file under its own identity, which the
 admission policy checks, so the agent, event source and assignee allowlists hold for merged
 files too.
-Three rules apply only to the writes of the direct-mode ServiceAccount and the worker's
-ServiceAccount. The first policy holds two of them. Both write only labelled objects, and
-the direct-mode ServiceAccount creates triggers suspended. The second policy holds the
-third, on what they may change or delete. A refused file fails the whole Flux Kustomization
+Four rules apply only to the writes of the direct-mode ServiceAccount and the worker's
+ServiceAccount. The first policy holds three of them. Both write only labelled objects, the
+direct-mode ServiceAccount writes triggers suspended, and it keeps the
+`kworkflow.dev/approval-gated` annotation on every Workflow. The second policy holds the
+fourth, on what they may change or delete. A refused file fails the whole Flux Kustomization
 that applies it, so give the directory a Kustomization of its own.
 
 GitOps mode cannot dry-run or read Agents, so `compileWorkflow` runs the compiler and the

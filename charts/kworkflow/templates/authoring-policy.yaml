@@ -117,11 +117,16 @@ spec:
     # GitOps tool applies the trigger live. With autoApprove, the rules above are the gate.
     {{- if not .Values.authoring.autoApprove }}
     - expression: >-
-        request.kind.kind != 'WorkflowTrigger' || request.operation != 'CREATE' ||
+        request.kind.kind != 'WorkflowTrigger' ||
         request.userInfo.username != {{ $sa | quote }} ||
         (has(object.spec.suspend) && object.spec.suspend)
-      message: the authoring server must create a WorkflowTrigger with suspend true
+      message: the authoring server must write a WorkflowTrigger with suspend true
     {{- end }}
+    - expression: >-
+        request.kind.kind != 'Workflow' ||
+        request.userInfo.username != {{ $sa | quote }} ||
+        (has(object.metadata.annotations) && 'kworkflow.dev/approval-gated' in object.metadata.annotations)
+      message: the authoring server must keep a Workflow's kworkflow.dev/approval-gated annotation
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

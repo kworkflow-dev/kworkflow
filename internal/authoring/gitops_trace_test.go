@@ -1,0 +1,91 @@
+package authoring_test
+
+import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
+
+	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/fakegithub"
+)
+
+type traceHeaders struct{ token string }
+
+func (b traceHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	r.Header.Set("Traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+	r.Header.Set("Baggage", "marker=CALLERMARKER")
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// A call to GitHub is a client span under the tool's span, and carries neither the caller's
+// baggage nor a traceparent.
+func TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	prevTP, prevProp := otel.GetTracerProvider(), otel.GetTextMapPropagator()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	t.Cleanup(func() { otel.SetTracerProvider(prevTP); otel.SetTextMapPropagator(prevProp) })
+
+	repo := fakegithub.New("example", "gitops", "main", "token-1")
+	var mu sync.Mutex
+	var calls int
+	var leaked []http.Header
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		if r.Header.Get("Traceparent") != "" || r.Header.Get("Baggage") != "" {
+			leaked = append(leaked, r.Header.Clone())
+		}
+		mu.Unlock()
+		repo.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token-1\n"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, noRuns{}, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(otelhttp.NewHandler(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify), "authoring"))
+	t.Cleanup(web.Close)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{
+		Endpoint: web.URL, HTTPClient: &http.Client{Transport: traceHeaders{"assistant-token"}},
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	_, msg := call(t, cs, "proposeWorkflow", map[string]any{"yaml": watch})
+	require.NotContains(t, msg, "error")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotZero(t, calls)
+	require.Empty(t, leaked)
+	var tool oteltrace.SpanID
+	for _, s := range rec.Ended() {
+		if s.Name() == "tools/call proposeWorkflow" {
+			tool = s.SpanContext().SpanID()
+		}
+	}
+	require.True(t, tool.IsValid(), "tool span")
+	var clients int
+	for _, s := range rec.Ended() {
+		if s.SpanKind() == oteltrace.SpanKindClient && s.Parent().SpanID() == tool {
+			clients++
+		}
+	}
+	require.NotZero(t, clients, "GitHub client spans under the tool span")
+}

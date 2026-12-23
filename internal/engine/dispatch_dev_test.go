@@ -380,6 +380,7 @@ func TestStartRunsResumesWhereAnAttemptStopped(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	t.Parallel()
 	c := devClient(t)
 	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
 	in := fanOut(ns, 64, false)

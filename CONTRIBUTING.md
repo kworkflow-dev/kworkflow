@@ -209,6 +209,32 @@ cost-limit tests under `-race`, so `test` runs that package a second time withou
 nightly run also runs the lane tests against a second dev server that suggests
 continue-as-new after 24 history events.
 
+### Build caches
+
+The action in `.github/actions/go-cache` keeps the Go modules and build cache of the CI jobs in
+the GitHub Actions cache. Jobs that compile with the same flags share an entry:
+
+| Entry | Jobs | Holds |
+| --- | --- | --- |
+| `static` | `static` | What vet, the modernizers, the linter and the other tools compile |
+| `test` | `test` | The tests, built with `-race` and coverage |
+| `e2e` | `e2e-temporal` and `chart-install` | The end-to-end tests, built with `-race` |
+| `docs` | `generated-docs` | The documentation generators |
+| `image` | `chart-install` and `quickstart` | The binary, built with the Dockerfile's flags, and its modules |
+
+Each key ends in a hash of `go.mod` and `go.sum`. The first run on `main` after either file
+changes finds no entry, so it compiles everything and saves new entries. A pull request only
+restores entries. When it changes `go.mod`, it starts from the newest entry of another
+`go.mod`. A run started by hand on another branch saves entries that only that branch can use.
+
+A set of entries takes about 4.7 GB. GitHub deletes the entries used least recently when a
+repository passes 10 GB.
+
+The Dockerfile mounts the build context `gocache` as its Go build cache. The action in
+`.github/actions/image-cache` fills that directory, and `chart-install` and `quickstart` pass
+it to their builds. `release.yaml` passes none, so it compiles the published image from an
+empty cache.
+
 ### The quickstart gate
 
 The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind

@@ -368,9 +368,9 @@ func (g *gitOps) head(ctx context.Context) (string, error) {
 // of base. Then it points the agent's branch for name at that commit, and opens the branch's
 // pull request or retitles the open one. Moving the branch after the commit keeps an open pull
 // request from going empty (TestAFailedGitHubCallKeepsTheOpenPullRequest). base must be the
-// commit the caller read the file at, so that merging can't replace a file that landed since
-// (TestAProposalNeverReplacesAFileMergedMeanwhile). Running it twice leaves one branch and
-// one pull request, as TestGitOpsMode shows.
+// commit the caller read the file at. Then a file of that name that someone else adds later
+// conflicts with the pull request (TestAProposalNeverReplacesAFileMergedMeanwhile). Running it
+// twice leaves one branch and one pull request, as TestGitOpsMode shows.
 func (g *gitOps) propose(ctx context.Context, s shelf, agent, name, verb, base string, content *string) (string, error) {
 	owner, repo, branch := g.repo.Owner, g.repo.Repo, s.branch(agent, name)
 	title := fmt.Sprintf("%s %s %s for agent %s", verb, s.noun, name, agent)

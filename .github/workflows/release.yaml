@@ -44,7 +44,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # Only the pushed commit gets an image, so a release that lands under another commit of
+      # the same push can't ship.
+      - name: Check the push holds no release below its last commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          for sha in $(git rev-list --first-parent "$BEFORE..$GITHUB_SHA^"); do
+            version=$(hack/release-version.sh "$GITHUB_REPOSITORY" "$sha")
+            if [ -n "$version" ]; then
+              echo "::error::Release commit $sha landed in one push with later commits, so nothing publishes it. See CONTRIBUTING.md#merge-queue."
+              exit 1
+            fi
+          done
       - id: pending
         env:
           GH_TOKEN: ${{ github.token }}

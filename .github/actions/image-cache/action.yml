@@ -13,7 +13,7 @@ runs:
           ${{ runner.temp }}/gocache
           ${{ runner.temp }}/gomod
         key: go-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
-        restore-keys: ${{ github.event_name == 'pull_request' && format('go-image-{0}-{1}-', runner.os, runner.arch) || '' }}
+        restore-keys: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('go-image-{0}-{1}-', runner.os, runner.arch) || '' }}
     - shell: bash
       env:
         GOCACHE: ${{ runner.temp }}/gocache
@@ -24,7 +24,7 @@ runs:
       run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/kworkflow
     # Not the go-cache action, because an action nested two deep loses its inputs before its post
     # step, so it saved nothing (run 51231707905).
-    - if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+    - if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

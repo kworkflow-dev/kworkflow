@@ -9,12 +9,15 @@ name: PR checklist
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
+  # The job skips, which GitHub counts as passed. The pull request passed it before it was queued.
+  merge_group:
 
 permissions: {}
 
 jobs:
   checklist:
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.pull_request.user.type != 'Bot' &&
       !(github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.head.ref == 'release-please--branches--main')

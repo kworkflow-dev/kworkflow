@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   schedule:
@@ -15,13 +16,17 @@ jobs:
   # CONTRIBUTING.md#how-much-of-the-end-to-end-suite-runs describes the outputs.
   scope:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
+      checks: ${{ steps.scope.outputs.checks }}
       e2e: ${{ steps.scope.outputs.e2e }}
       chart: ${{ steps.scope.outputs.chart }}
       short: ${{ steps.scope.outputs.short }}
       quickstart: ${{ steps.scope.outputs.quickstart }}
     steps:
-      # A pull request checks out its merge commit, whose first parent is the base.
+      # The first parent is a pull request's base, or the commit a push to main merged into.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -30,8 +35,19 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          e2e=full chart=true short=false quickstart=true
+          # Whether the merge queue ran everything on this commit and it passed.
+          queue_passed() {
+            local runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" ids id
+            ids=$(gh api "$runs?event=merge_group&head_sha=$GITHUB_SHA" --jq '.workflow_runs[].id') || return 1
+            for id in $ids; do
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" \
+                --jq '.jobs[] | select(.name == "ci-passed") | .conclusion')" = success ] && return 0
+            done
+            return 1
+          }
+          checks=true e2e=full chart=true short=false quickstart=true
           if [ "$EVENT" = pull_request ] && [ "$HEAD_REF" != release-please--branches--main ] &&
             files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] &&
             ! grep -qE '^(\.github/(workflows/ci\.yaml|actions/)|test/.*\.go$)' <<<"$files"; then
@@ -40,10 +56,17 @@ jobs:
             if grep -qE '^(api|cmd|internal|charts|deploy|test/crds|examples/agent-authoring)/|^(go\.mod|go\.sum|Dockerfile|\.dockerignore)$' <<<"$files"; then chart=true quickstart=true; fi
             if grep -qE '^internal/engine/|^go\.(mod|sum)$' <<<"$files"; then short=false; fi
             if grep -qE '^(README\.md|hack/(readme_shell\.py|quickstart-mockllm\.json))$' <<<"$files"; then quickstart=true; fi
+          # hack/release_gate.py needs this run's quickstart on a release commit, which is the
+          # one that changes the manifest.
+          elif [ "$EVENT" = push ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) &&
+            ! grep -qxF .release-please-manifest.json <<<"$files" && queue_passed; then
+            checks=false e2e=none chart=false quickstart=false
           fi
-          printf 'e2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
+          printf 'checks=%s\ne2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$checks" "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
 
   static:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +115,7 @@ jobs:
 
   test:
     needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -229,6 +253,8 @@ jobs:
           go test -tags e2e ./test/e2e -run TestLargePayloadsStayOutOfHistory -count=1
 
   chart:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -280,6 +306,8 @@ jobs:
           bash hack/validate-examples.sh
 
   helm-unit-tests:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,6 +322,8 @@ jobs:
         run: helm unittest charts/kworkflow
 
   docs:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -452,6 +482,8 @@ jobs:
   # Regenerates the chart values, CRD and flag references from their sources, and fails when
   # a change didn't commit the result.
   generated-docs:
+    needs: scope
+    if: needs.scope.outputs.checks == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -468,6 +500,21 @@ jobs:
           go run github.com/elastic/crd-ref-docs@v0.3.0 --source-path api/v1alpha1 --config hack/crd-ref-docs.yaml --renderer markdown --output-path docs/api-reference.md
           go test ./cmd/kworkflow -run 'TestFlag|TestEnvironmentVariablesDocumented' -update
           git diff --exit-code
+
+  # The check that the rule for main requires. GitHub counts a skipped check as passed, so this
+  # job runs even when others fail, and fails unless each did what scope asked for.
+  ci-passed:
+    if: always()
+    needs: [scope, static, test, e2e-temporal, chart, helm-unit-tests, docs, chart-install, quickstart, generated-docs]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check every job's result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -B hack/ci_passed.py
 
   nightly-issue:
     if: always() && github.event_name == 'schedule'

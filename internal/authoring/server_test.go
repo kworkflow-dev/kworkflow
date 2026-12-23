@@ -162,6 +162,10 @@ func cluster(t *testing.T, values ...string) (admin, kube client.Client) {
 	return admin, kube
 }
 
+// workers maps each authoring client that clusterWithWorker returns to its worker client, so
+// settle runs as the worker's ServiceAccount, as in the chart.
+var workers sync.Map
+
 // clusterWithWorker is cluster, and also returns a client acting as the worker's
 // ServiceAccount, which settles approvals.
 func clusterWithWorker(t *testing.T, values ...string) (admin, kube, worker client.Client) {
@@ -179,6 +183,8 @@ func clusterWithWorker(t *testing.T, values ...string) (admin, kube, worker clie
 	chart(t, t.Context(), admin, values...)
 
 	kube, worker = impersonate(t, cfg, authoringSA), impersonate(t, cfg, workerSA)
+	workers.Store(kube, worker)
+	t.Cleanup(func() { workers.Delete(kube) })
 	if !slices.Contains(values, "authoring.policy.enabled=false") {
 		// A policy becomes active a moment after it is created.
 		unowned, trig := authored(t, "waits-for-the-policy", nil)
@@ -914,6 +920,11 @@ spec: {provider: OpenAI, model: gpt-4o, tokenPassthrough: true}
 			require.ErrorContains(t, kube.Delete(ctx, obj), "may not change or delete an object that no agent authored")
 			labelled := obj.DeepCopyObject().(client.Object)
 			labelled.SetLabels(map[string]string{authoring.AuthoredBy: "assistant"})
+			// Only the ownership policy may refuse it, so the write meets the other policy.
+			labelled.SetAnnotations(map[string]string{v1alpha1.ApprovalGatedAnnotation: "true"})
+			if t, ok := labelled.(*v1alpha1.WorkflowTrigger); ok {
+				t.Spec.Suspend = true
+			}
 			require.ErrorContains(t, kube.Patch(ctx, labelled, client.MergeFrom(obj)), "may not change or delete an object that no agent authored")
 		}
 		approved := trig.DeepCopy()

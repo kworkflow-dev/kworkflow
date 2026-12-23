@@ -54,7 +54,7 @@ itself is slow.
 
 For up to 100 accepted events per step, spread evenly over the step, the test reads the
 run's start time from Temporal (`DescribeWorkflow`) and subtracts the time it sent
-the event. The start time is when the dispatch workflow's `StartRun` activity created the
+the event. The start time is when the dispatch workflow's `StartRuns` activity created the
 run in Temporal, not when the worker began the run's first step. A backlog of the runs' own
 workflow tasks shows in the drain time and `runsPerSecond` instead. With 100 samples, p99 is
 the second-highest. The difference includes any skew between this machine's clock and Temporal's. The gateway

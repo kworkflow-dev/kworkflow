@@ -50,7 +50,9 @@ type WorkflowTriggerReconciler struct {
 }
 
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
-func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	ctx, end := startReconcile(ctx, "WorkflowTrigger", req)
+	defer end(&err)
 	var t v1alpha1.WorkflowTrigger
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		r.readFailures.Delete(req.NamespacedName)
@@ -112,14 +114,12 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			compiled.Message = old.Message
 		case current && old.Status != metav1.ConditionUnknown && ok && time.Since(last.(time.Time)) < time.Minute:
 			compiled = *old
-		default:
-			r.readFailures.Store(req.NamespacedName, time.Now())
 		}
 		if s := meta.FindStatusCondition(t.Status.Conditions, "Scheduled"); s != nil && s.ObservedGeneration != t.Generation {
 			meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{Type: "Scheduled", Status: metav1.ConditionUnknown, ObservedGeneration: t.Generation, Reason: "NotApplied", Message: "the controller can't read the Workflow, so the schedules may not match this generation"})
 		}
 	}
-	meta.SetStatusCondition(&t.Status.Conditions, compiled)
+	changed := meta.SetStatusCondition(&t.Status.Conditions, compiled)
 	if readErr != nil {
 		// A failed read says nothing about the Workflow. The schedules stay as they are
 		// unless the trigger is suspended, and the error comes back for a retry
@@ -127,6 +127,11 @@ func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		// A stale read conflicts at the status write, before the pause
 		// (TestAStaleSuspendedReadWithAFailedWorkflowReadNeverPauses).
 		err := r.Status().Update(ctx, &t)
+		if err == nil && changed {
+			// A lost write must not start the hold above
+			// (TestAFailedReadIsReportedAfterItsStatusWriteIsLost).
+			r.readFailures.Store(req.NamespacedName, time.Now())
+		}
 		if err == nil && t.Spec.Suspend {
 			err = forEachExisting(ctx, t.Status.Schedules, r.Schedules.Pause)
 		}
@@ -410,15 +415,16 @@ func (r *WorkflowTriggerReconciler) triggersWhere(ctx context.Context, namespace
 	return reqs
 }
 
-// markToggled passes an added or removed mark, which moves no generation, as
-// TestRemovingTheMarkResumesTheSchedule shows.
-var markToggled = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+// gateChanged passes an added or removed mark and a changed author label, which move no
+// generation and decide what CheckApproved lets run, as TestRemovingTheMarkResumesTheSchedule
+// and TestTheScheduleFollowsTheWorkflowsAuthorLabel show.
+var gateChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 	_, was := e.ObjectOld.GetAnnotations()[v1alpha1.ApprovalGatedAnnotation]
 	_, is := e.ObjectNew.GetAnnotations()[v1alpha1.ApprovalGatedAnnotation]
-	return was != is
+	return was != is || e.ObjectOld.GetLabels()[v1alpha1.AuthoredByLabel] != e.ObjectNew.GetLabels()[v1alpha1.AuthoredByLabel]
 }}
 
-var workflowChanged = predicate.Or(predicate.GenerationChangedPredicate{}, markToggled)
+var workflowChanged = predicate.Or(predicate.GenerationChangedPredicate{}, gateChanged)
 
 // SetupWithManager registers the reconciler. The trigger's own watch takes no
 // predicate: the finalizer path returns after a metadata Update and relies on that

@@ -11,8 +11,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -116,10 +119,14 @@ func tool[In, Out any](s *Server, name string, f func(context.Context, string, I
 			return nil, zero, errNoAgent
 		}
 		agent := req.Extra.TokenInfo.UserID
+		ctx, span := otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/authoring").Start(ctx, "tools/call "+name, trace.WithAttributes(
+			attribute.String("gen_ai.tool.name", name), attribute.String("kworkflow.agent.namespace", s.namespace), attribute.String("kworkflow.agent.name", agent)))
+		defer span.End()
 		out, err := f(ctx, agent, in)
 		outcome := "ok"
 		if err != nil {
 			outcome = "error"
+			span.SetStatus(codes.Error, err.Error())
 			s.logger.WarnContext(ctx, "tool call failed", "tool", name, "agent", agent, "error", err)
 		}
 		calls.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", name), attribute.String("outcome", outcome)))

@@ -94,10 +94,11 @@ func (in TaskInput) initiatorUnmapped() bool {
 	return in.InitiatorUnmapped || (in.InitiatorSystem == "" && in.Initiator != "")
 }
 
-// checkAnswers is stricter than kagent. kagent v1.0.0-rc3 passed an answer outside the
-// choices straight to the model.
 func checkAnswers(in TaskInput, r Response) error {
 	if in.Kind != KindQuestion {
+		if len(r.Answers) > 0 {
+			return rejection(ErrInvalidResponse, "an approval takes no answers")
+		}
 		return nil
 	}
 	if len(r.Answers) != len(in.Questions) {
@@ -220,7 +221,8 @@ func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, 
 }
 
 // humanTask holds one question or approval until it is decided or its deadline passes.
-// Temporal holds the decision, so concurrent responders resolve to exactly one. Only the
+// Temporal holds the decision, so a second responder gets the first's
+// (TestSecondResponderGetsTheFirstDecision). Only the
 // validator reads keys, and Temporal doesn't run validators on replay, so a change of keys
 // can't change a replay (TestReplayRecordedHistories).
 func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision, error) {

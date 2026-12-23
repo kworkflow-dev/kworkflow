@@ -2,22 +2,32 @@ package inbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"golang.org/x/sync/singleflight"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/util/cache"
+	"k8s.io/utils/clock"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // impersonation says whether a caller may act as a user and groups.
@@ -28,25 +38,85 @@ type impersonation interface {
 // Impersonators asks the API server whether the caller may impersonate people and
 // peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
 // core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
-// cluster (TestServiceAccountTokensActOnlyForAPerson).
+// cluster (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
+// for impersonationTTL from when the review began, under the caller's user and groups. It
+// keeps no failed review and no answer with an evaluation error
+// (TestImpersonationChecksAreBounded, TestAKeptImpersonationAnswerExpires,
+// TestImpersonationAnswersAreKeptPerCaller).
 type Impersonators struct {
 	Kube ctrlclient.Client
+
+	once    sync.Once
+	clock   cache.Clock
+	answers *cache.LRUExpireCache
+	// inflight merges concurrent checks of one key into one review
+	// (TestImpersonationChecksAreBounded).
+	inflight singleflight.Group
 }
 
 // impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
 // match it (TestImpersonatorsAskTheAuthorizerByName).
 const impersonationGroup = "inbox.kworkflow.dev"
 
-func (i Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+const (
+	impersonationTTL        = 10 * time.Second
+	impersonationTimeout    = 10 * time.Second
+	maxImpersonationAnswers = 4096
+	maxImpersonatedGroups   = 32
+	// maxImpersonatedName is about three times the longest ServiceAccount username, which is
+	// 339 bytes. It is a quarter of a message's 4 KiB, which counts the sender.
+	maxImpersonatedName = 1024
+)
+
+var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_impersonation_reviews_total",
+	metric.WithDescription("SubjectAccessReviews the inbox sent to check impersonation, by outcome."))
+
+func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
+	i.once.Do(func() {
+		if i.clock == nil {
+			i.clock = clock.RealClock{}
+		}
+		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
+	})
 	check := func(resource, name string) (bool, error) {
-		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User: caller.User, Groups: caller.Groups,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
-		}}
-		if err := i.Kube.Create(ctx, review); err != nil {
+		// The key is a hash, so a kept answer holds no copy of the names (TestImpersonatedNamesAreBounded).
+		sum := sha256.Sum256(fmt.Appendf(nil, "%q", append([]string{resource, name, caller.User}, caller.Groups...)))
+		key := string(sum[:])
+		if v, ok := i.answers.Get(key); ok {
+			return v.(bool), nil
+		}
+		// A caller that hung up starts no more reviews (TestImpersonationStopsWhenTheCallerHangsUp).
+		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		return review.Status.Allowed, nil
+		v, err, _ := i.inflight.Do(key, func() (any, error) {
+			if v, ok := i.answers.Get(key); ok {
+				return v, nil
+			}
+			start := i.clock.Now()
+			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+				User: caller.User, Groups: caller.Groups,
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
+			}}
+			// The review outlives a caller that hangs up, because other callers wait on it.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), impersonationTimeout)
+			defer cancel()
+			if err := i.Kube.Create(ctx, review); err != nil {
+				impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
+				return false, err
+			}
+			allowed, outcome := review.Status.Allowed, "denied"
+			if allowed {
+				outcome = "allowed"
+			}
+			impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+			// A deny with an evaluation error may be a webhook authorizer's timeout.
+			if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
+				i.answers.Add(key, allowed, ttl)
+			}
+			return allowed, nil
+		})
+		return v.(bool), err
 	}
 	if ok, err := check("people", user); !ok || err != nil {
 		return false, err
@@ -83,7 +153,14 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 		return caller, "", nil
 	}
 	user := users[0]
+	groups = slices.Compact(slices.Sorted(slices.Values(groups)))
+	if len(groups) > maxImpersonatedGroups {
+		return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("at most %d distinct Impersonate-Group headers", maxImpersonatedGroups))
+	}
 	for _, name := range append([]string{user}, groups...) {
+		if len(name) > maxImpersonatedName {
+			return Identity{}, "", httpx.Error(http.StatusBadRequest, fmt.Sprintf("an Impersonate-User or Impersonate-Group name is over %d bytes", maxImpersonatedName))
+		}
 		if name == "" || strings.HasPrefix(name, "system:") {
 			return Identity{}, "", httpx.Error(http.StatusForbidden, "can't act for an empty or system: name")
 		}

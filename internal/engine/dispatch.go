@@ -142,40 +142,6 @@ func failedCalls(n int, err error) map[int]string {
 	return failed
 }
 
-// eventDispatchV1 is EventDispatch_v1, which started each target with its own StartRun
-// activity. It stays registered for the dispatches started before EventDispatch_v2, and
-// replays what the releases before it recorded (TestEventDispatchV1ReplaysWhatOlderWorkersRecorded).
-func eventDispatchV1(ctx workflow.Context, in dispatchInputV1) (*DispatchResult, error) {
-	var a *Activities
-	actx := workflow.WithActivityOptions(ctx, startRunOptions)
-	starts := make([]workflow.Future, len(in.Targets))
-	for i, t := range in.Targets {
-		starts[i] = workflow.ExecuteActivity(actx, a.StartRun, t)
-	}
-	deliveries := make([]workflow.Future, len(in.Mailboxes))
-	for i, k := range in.Mailboxes {
-		deliveries[i] = workflow.ExecuteActivity(actx, a.Deliver, Delivery{MailboxKey: k, Retention: in.Retention, Event: in.Event})
-	}
-	res := &DispatchResult{Failed: map[string]string{}}
-	for i, f := range starts {
-		if err := f.Get(ctx, nil); err != nil {
-			res.Failed[in.Targets[i].Trigger] = err.Error()
-			dropped(ctx, in.EventID, "start", in.Targets[i].Run.Definition.Namespace, in.Targets[i].Trigger, err.Error())
-			continue
-		}
-		res.Started = append(res.Started, in.Targets[i].WorkflowID)
-	}
-	for i, f := range deliveries {
-		if err := f.Get(ctx, nil); err != nil {
-			res.Failed[in.Mailboxes[i].ID()] = err.Error()
-			dropped(ctx, in.EventID, "delivery", in.Mailboxes[i].Namespace, in.Mailboxes[i].ID(), err.Error())
-			continue
-		}
-		res.Delivered = append(res.Delivered, in.Mailboxes[i].ID())
-	}
-	return res.settle(len(in.Targets) + len(in.Mailboxes))
-}
-
 var droppedTotal, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_dispatch_dropped_total",
 	metric.WithDescription("Starts and deliveries a dispatch dropped after a day of retries, by kind."))
 

@@ -198,7 +198,7 @@ source_var = {
 }
 
 S = 'source=~"$source"'
-DISPATCH = f'{TEMPORAL}, workflow_type=~"EventDispatch_v[12]"'
+DISPATCH = f'{TEMPORAL}, workflow_type="EventDispatch_v2"'
 START = f'operation="StartWorkflowExecution", {DISPATCH}'
 RUN_START = f'{TEMPORAL}, operation="StartWorkflowExecution", workflow_type="WorkflowRun_v1"'
 SERVER_LOGS = '{namespace="$namespace", container="server"} | json'

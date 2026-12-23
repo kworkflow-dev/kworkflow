@@ -367,6 +367,36 @@ func TestRemovingTheMarkResumesTheSchedule(t *testing.T) {
 	}
 }
 
+func TestTheScheduleFollowsTheWorkflowsAuthorLabel(t *testing.T) {
+	wf := workflow("p")
+	wf.Labels = map[string]string{v1alpha1.AuthoredByLabel: "assistant"}
+	trig := scheduledTrigger("*/10 * * * *")
+	trig.Labels = map[string]string{v1alpha1.AuthoredByLabel: "assistant"}
+	h := newTriggerHarness(t, wf, trig)
+	wantCondition(t, h.reconcile(t), "Compiled", metav1.ConditionTrue, "compiled")
+
+	relabel := func(edit func()) *v1alpha1.WorkflowTrigger {
+		t.Helper()
+		before := wf.DeepCopy()
+		h.edit(t, wf, edit)
+		wf.Generation = before.Generation
+		if !workflowChanged.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: wf}) {
+			t.Error("a changed author label must enqueue the Workflow's triggers")
+		}
+		return h.reconcile(t)
+	}
+	got := relabel(func() { delete(wf.Labels, v1alpha1.AuthoredByLabel) })
+	wantCondition(t, got, "Compiled", metav1.ConditionFalse, `authored by agent "assistant"`)
+	if o, _ := h.stored(t, tenMinutesID); !o.Paused {
+		t.Error("an agent's trigger on a Workflow without its label must pause the schedule")
+	}
+	got = relabel(func() { wf.Labels = map[string]string{v1alpha1.AuthoredByLabel: "assistant"} })
+	wantCondition(t, got, "Compiled", metav1.ConditionTrue, "compiled")
+	if o, _ := h.stored(t, tenMinutesID); o.Paused {
+		t.Error("putting the label back must resume the schedule")
+	}
+}
+
 func TestPauseFailureKeepsTheCompileError(t *testing.T) {
 	wf := workflow("p")
 	h := newTriggerHarness(t, wf, scheduledTrigger("*/10 * * * *"))

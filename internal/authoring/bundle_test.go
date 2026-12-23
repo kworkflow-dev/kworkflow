@@ -81,6 +81,9 @@ func TestParseRejectsWhatTheAgentCannotDecide(t *testing.T) {
 		// dry-run against, and a PR that Flux cannot apply blocks the whole directory.
 		{"a step name the CRD's pattern refuses", strings.Replace(watch, "name: diff", "name: check-diff", 1), `spec.steps[0].name`},
 		{"a source the CRD's rule refuses", strings.Replace(watch, `- schedule: {cron: "*/10 * * * *"}`, `- {schedule: {cron: "*/10 * * * *"}, eventSourceRef: {name: hook}}`, 1), "exactly one of eventSourceRef or schedule"},
+		{"concurrency beside a schedule", watch + "  concurrency: {key: k}\n", "concurrency is not allowed on a trigger with a schedule source"},
+		{"a concurrency group that is not a DNS label", strings.Replace(watch, `schedule: {cron: "*/10 * * * *"}`, "eventSourceRef: {name: hook}", 1) + "  concurrency: {key: k, group: team/pr}\n", `spec.concurrency.group: Invalid value: "team/pr"`},
+		{"a last transition with a when", strings.NewReplacer("  steps:\n    - name: diff\n", "  start: diff\n  stages:\n    diff:\n", "report the changes.\n", "report the changes.\n      next: [{when: \"true\", to: end}]\n").Replace(watch), "spec.stages[diff].next: Invalid value: the last transition must leave out when"},
 		{"a value outside the CRD's enum", strings.Replace(watch, `{cron: "*/10 * * * *"}`, `{cron: "*/10 * * * *", overlap: sometimes}`, 1), `spec.sources[0].schedule.overlap`},
 		{"a duplicate in a set", strings.Replace(watch, "spec:\n  steps:", "spec:\n  allowedStarters: {users: [a, a]}\n  steps:", 1), `spec.allowedStarters.users[1]: Duplicate value`},
 		{"a label the API server refuses", strings.Replace(watch, "team: platform", "'a b': platform", 1), `metadata.labels: Invalid value: "a b"`},

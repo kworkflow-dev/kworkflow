@@ -178,16 +178,18 @@ func (c *kafkaConsumer) run(ctx context.Context) {
 // is dead-lettered and committed. See deadLetterDue.
 func (c *kafkaConsumer) receive(r *kgo.Record) bool {
 	start := time.Now()
+	ctx, span := startMessage(c.ctx, "kafka")
+	defer span.End()
 	logger := c.logger.With("partition", r.Partition, "offset", r.Offset)
 	ev, err := kafkaEvent(r)
 	var result *Result
 	if err == nil {
-		ctx, cancel := context.WithTimeout(c.ctx, acceptTimeout)
-		result, err = c.gateway.dispatch(ctx, c.src, ev)
+		dctx, cancel := context.WithTimeout(ctx, acceptTimeout)
+		result, err = c.gateway.dispatch(dctx, c.src, ev)
 		cancel()
 	}
 	outcome, settled := c.settle(r, result, err, logger)
-	record(c.ctx, c.src.Namespace, c.src.Name, outcome, start)
+	record(ctx, c.src.Namespace, c.src.Name, outcome, start)
 	return settled
 }
 

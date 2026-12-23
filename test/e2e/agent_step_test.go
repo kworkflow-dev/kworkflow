@@ -99,16 +99,10 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 	if err := os.WriteFile(tokensFile, []byte(`{"`+aliceToken+`": {"user": "alice"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "agent-step-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "agent-step-server.log"), env: []string{temporal, "KUBECONFIG=" + noCluster(t)},
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	worker, server := startPair(t, bin, "agent-step",
+		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + noCluster(t)}, []string{"--inbox-tokens", tokensFile}})
 	workerMetrics, serverURL := worker.addr("metrics"), "http://"+server.addr("http")
 
 	start := func(t *testing.T, name string, maxAttempts int) client.WorkflowRun {

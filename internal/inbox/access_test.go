@@ -276,7 +276,7 @@ func TestImpersonatorsAskTheAuthorizerByName(t *testing.T) {
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "slack-bridge-impersonator"},
 		Subjects: []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: bridge}},
 	}))
-	i := Impersonators{Kube: kube}
+	i := &Impersonators{Kube: kube}
 	may := func(c *assert.CollectT, caller, user string, groups ...string) bool {
 		ok, err := i.mayImpersonate(ctx, Identity{User: caller}, user, groups)
 		assert.NoError(c, err)
@@ -332,7 +332,7 @@ func TestServiceAccountTokensActOnlyForAPerson(t *testing.T) {
 	}
 	// inbox is a fresh inbox, so no answer is kept from an earlier review.
 	inbox := func(review bool) http.Handler {
-		b := &Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{}, Impersonation: Impersonators{Kube: kube}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
+		b := &Inbox{Temporal: &fakeTemporal{}, Tokens: Tokens{}, Impersonation: &Impersonators{Kube: kube}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
 		if review {
 			b.TokenReview = &gateway.Callers{Kube: kube, Audience: "kworkflow-inbox"}
 		}

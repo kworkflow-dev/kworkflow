@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -73,16 +72,10 @@ func TestAlertmanagerNotificationStartsARunThroughTheBinaries(t *testing.T) {
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokensFile := noInbox(t)
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "alertmanager-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "alertmanager-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile, "--event-token-audience", eventAudience}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	_, server := startPair(t, bin, "alertmanager",
+		procSpec{[]string{temporal}, []string{"--kagent-url", fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile, "--event-token-audience", eventAudience}})
 	serverURL := "http://" + server.addr("http")
 
 	const group = `{}/{severity="critical"}:{alertname="KubePodCrashLooping"}`

@@ -288,6 +288,8 @@ func (c *natsConsumer) stop() {
 // delay, and a malformed message is dead-lettered. See deadLetterDue.
 func (c *natsConsumer) receive(msg jetstream.Msg) {
 	start := time.Now()
+	ctx, span := startMessage(c.ctx, "nats")
+	defer span.End()
 	meta, err := msg.Metadata()
 	if err != nil {
 		c.logger.Error("message without JetStream metadata", "subject", msg.Subject(), "error", err)
@@ -298,15 +300,15 @@ func (c *natsConsumer) receive(msg jetstream.Msg) {
 	ev, err := natsEvent(meta, msg.Subject(), msg.Data())
 	var result *Result
 	if err == nil {
-		ctx, cancel := context.WithTimeout(c.ctx, acceptTimeout)
-		result, err = c.gateway.dispatch(ctx, c.src, ev)
+		dctx, cancel := context.WithTimeout(ctx, acceptTimeout)
+		result, err = c.gateway.dispatch(dctx, c.src, ev)
 		cancel()
 	}
 	outcome, settleErr := c.settle(msg, meta, result, err, logger)
 	if settleErr != nil {
 		logger.Error("settle message", "error", settleErr)
 	}
-	record(c.ctx, c.src.Namespace, c.src.Name, outcome, start)
+	record(ctx, c.src.Namespace, c.src.Name, outcome, start)
 }
 
 func (c *natsConsumer) settle(msg jetstream.Msg, meta *jetstream.MsgMetadata, result *Result, err error, logger *slog.Logger) (Outcome, error) {

@@ -30,6 +30,8 @@ func SetLaneStartTimeout(d time.Duration) func() {
 	return func() { laneStartOptions.ScheduleToCloseTimeout = prev }
 }
 
+var StartRun = (*Activities).startRun
+
 const MaxBatches = maxBatches
 
 var SendOpeningOptions = sendOpeningOptions

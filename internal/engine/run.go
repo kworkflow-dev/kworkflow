@@ -279,8 +279,8 @@ func renderOutput(ctx context.Context, templates map[string]string, vars map[str
 // jsonData is the agent's reply as a JSON object, or {} when it isn't one, so a condition
 // can test has(steps.x.output.data.key) (TestConditionCanTestDataWhenTheAgentRepliesWithoutAnObject).
 // Models often wrap JSON in a Markdown code fence, so one is stripped first. Prose may come
-// before the fence only when the reply holds no other block, because a reply can quote
-// untrusted text that has a JSON block of its own (TestFencedJSONReplyIsStillData).
+// before the fence only when that prose has no other block and no brace, because the reply can
+// quote untrusted JSON next to its own answer (TestFencedJSONReplyIsStillData).
 func jsonData(text string) map[string]any {
 	s := strings.TrimSpace(text)
 	if strings.HasPrefix(s, "```") {
@@ -288,7 +288,7 @@ func jsonData(text string) map[string]any {
 		if _, body, ok := strings.Cut(s, "\n"); ok {
 			s = body
 		}
-	} else if prose, block, ok := strings.Cut(s, "\n```"); ok && !strings.Contains(prose, "```") && !strings.Contains(prose, "~~~") {
+	} else if prose, block, ok := strings.Cut(s, "\n```"); ok && !strings.Contains(prose, "```") && !strings.Contains(prose, "~~~") && !strings.Contains(prose, "{") {
 		info, body, _ := strings.Cut(block, "\n")
 		if body, closed := strings.CutSuffix(body, "\n```"); closed && !strings.Contains(info, "`") {
 			s = body

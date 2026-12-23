@@ -308,9 +308,10 @@ Each rule prevents a failure that the schema alone does not catch.
    the whole workflow, steps inside a `parallel` or `forEach` included.
 2. **Ask the agent for a JSON object when later steps need structured values.** The
    engine parses a reply that is only a JSON object, or only one fenced code block
-   holding one, into `output.data`. It also accepts prose before the block when the reply
-   has no other fenced block and ends with that one. Any other prose leaves `data` empty,
-   so ask for the JSON object alone. Read `data` fields behind `has()` and fall back to
+   holding one, into `output.data`. It also accepts prose before the block when that prose
+   has no other fenced block and no `{`, and the reply ends with the block. Any other prose
+   leaves `data` empty, so ask for the JSON object alone. The block can be untrusted text
+   the agent quoted, so keep an approval before a step that merges, deploys or deletes. Read `data` fields behind `has()` and fall back to
    `output.text`. `text` leaves out reasoning only when kagent marks it as reasoning.
    An agent with an output schema replies with JSON that matches the schema. `text`
    holds that JSON, and `data` holds it when it is an object.

@@ -168,6 +168,33 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
 	})
 
+	t.Run("a caller can't choose its initiator", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+			`{"input": {"Initiator": "factory", "InitiatorSystem": "agent", "run": {"Initiator": "factory", "InitiatorSystem": "agent"}}}`))
+		for name, value := range map[string]string{"Authorization": "Bearer alice-token", "Initiator": "factory", "Initiator-System": "agent", "Memo": "run=factory",
+			"X-Forwarded-User": "factory", "X-Remote-User": "factory"} {
+			r.Header.Set(name, value)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, http.StatusCreated, w.Code, w.Body)
+		var out struct{ ID string }
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), out.ID, "", "test over") })
+		in := started(out.ID)
+		require.Equal(t, [2]string{"alice", engine.SystemInbox}, [2]string{in.Initiator, in.InitiatorSystem})
+		desc, err := tc.DescribeWorkflow(t.Context(), out.ID, "")
+		require.NoError(t, err)
+		var memo engine.RunMemo
+		require.NoError(t, desc.GetMemoValue(engine.RunMemoField, &memo))
+		require.Equal(t, engine.RunMemo{Initiator: "alice", InitiatorSystem: engine.SystemInbox}, memo)
+
+		code, body := start(path, "alice-token", `{"input": {}, "initiator": "factory"}`, "")
+		require.Equal(t, http.StatusBadRequest, code, body)
+		code, body = start(path, "alice-token", `{"input": {}}`, "eve")
+		require.Equal(t, http.StatusForbidden, code, body)
+	})
+
 	t.Run("an agent never matches a person of its name", func(t *testing.T) {
 		// As the authoring server builds it, with no namespace check, which reads people.
 		ib := *ib

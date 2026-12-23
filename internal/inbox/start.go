@@ -142,6 +142,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
+		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system()}},
 	}, engine.RunWorkflowName, engine.RunInput{
 		Definition:      *def,
 		Input:           input,

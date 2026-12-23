@@ -43,6 +43,15 @@ type TaskMemo struct {
 	ExcludeInitiator bool   `json:"excludeInitiator,omitempty"`
 }
 
+// RunMemoField is the memo field that holds the RunMemo of a run a caller started.
+const RunMemoField = "run"
+
+// RunMemo names who started a run, as RunInput does.
+type RunMemo struct {
+	Initiator       string `json:"initiator"`
+	InitiatorSystem string `json:"initiatorSystem"`
+}
+
 // TaskSummary is what a responder sees of a task, in the inbox's wire order.
 type TaskSummary struct {
 	Kind       string            `json:"kind"`

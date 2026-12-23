@@ -224,18 +224,20 @@ who can't authenticate can make it call the API server only within a fixed budge
 - It checks a token without a kept answer against the ServiceAccount signing keys before
   any API call. It refuses with 401, at no API cost, a token over 8 KiB, a token that
   another key signed, a token for another audience, an expired token and a token that isn't
-  a JWT. A ServiceAccount token is about 2 KiB at most. A token that names a key ID the
-  gateway hasn't loaded gets 503 with `Retry-After`, also at no API cost, so a sender
-  such as Alertmanager, which retries only a 5xx, sends again after the next read. The
-  gateway doesn't check the issuer, because the API server may trust more than one, and
-  the TokenReview decides.
+  a JWT. A ServiceAccount token is about 3 KiB at most. An unexpired token for the
+  audience that names a key ID the gateway hasn't loaded gets 503 with `Retry-After`, also
+  at no API cost, so a sender such as Alertmanager, which retries only a 5xx, sends again
+  after the next read. The gateway doesn't check the issuer, because the API server may
+  trust more than one, and the TokenReview decides.
   It reads the keys from the API server's `/openid/v1/jwks` when it starts and every 5
   minutes after, or every 10 seconds while reads fail. A token that names an unknown key ID
   doesn't make it read them again. It skips a key it can't decode, and a read with no key
   it can decode counts as a failed read. Until the first read succeeds, every Kubernetes
   token gets 503. The chart binds the server's ServiceAccount to
   `system:service-account-issuer-discovery` for these reads (`internal/gateway/keys.go`).
-  Tests: `TestBadTokensCostNoReviews`, `TestServiceAccountKeysRefresh`.
+  Tests: `TestBadTokensCostNoReviews`, `TestServiceAccountKeysRefresh`,
+  `TestAnUnknownKeyIDGetsA503WithoutAnAlert`,
+  `TestAPersonsRefusedIDTokenGets401WithTokenReviewOn`.
 - Tokens that pass that check and have no kept answer share one budget of 50 reviews a
   second, with bursts of 100. A review is a TokenReview, then a SubjectAccessReview if the
   token is valid, so new tokens cost the API server a burst of up to 200 calls, then up to
@@ -282,13 +284,16 @@ get 503 on any source until it stops.
 `audience` and `outcome`. Requests that wait on another request's review of the same token
 count nothing. A rise in `invalid` means someone sends tokens the cluster didn't sign, at no API cost.
 `unknownKey` counts the 503s for a key ID the last read didn't have. A rise in it means
-either junk tokens or a new signing key the next read will load. `throttled` counts the 503s
+either forged tokens or a new signing key the next read will load. `throttled` counts the 503s
 of a spent budget, and `noKeys` the 503s before the first read of the keys.
 
 The server refuses a request whose headers pass 64 KiB with 431, before any handler runs
 (`internal/httpx/httpx.go:MaxHeaderBytes`, test `TestServe`). That fits a 16 KiB OIDC token
 and 32 `Impersonate-Group` names of 1 KiB each.
-`kw_events_total` counts each 503 at a source as `unavailable`.
+
+`kw_events_total` counts each 503 at a source as `unavailable`, except one for an unknown
+key ID. Anyone can cause that one, so it counts as `rejected` and doesn't fire
+`KworkflowGatewayUnavailable`.
 
 Every ID the gateway and engine build starts with the source's namespace, which comes from
 the object, not the request. The IDs are `evt/{ns}/{source}/…` (`Gateway.dispatch`), `run/{ns}/{trigger}/…`

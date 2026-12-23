@@ -183,8 +183,8 @@ A caller posts a structured CloudEvent to `POST /v1/events/<namespace>/<source>`
   `server.eventTokenAudience`, `kworkflow` by default), from an identity allowed to `create`
   `eventsources/events` on the source by name. One of the cluster's ServiceAccount signing keys must
   have signed it, and it must be at most 8 KiB. A token from an authentication webhook or an
-  OIDC issuer gets 401. A token signed with a key the server hasn't loaded yet gets 503, and
-  the server loads new keys within 5 minutes. A workload gets one from a projected ServiceAccount token volume with
+  OIDC issuer gets 401. A token for the audience signed with a key the server
+  hasn't loaded yet gets 503, and the server loads new keys within 5 minutes. A workload gets one from a projected ServiceAccount token volume with
   that audience. Grant access with a Role in the source's namespace whose rule has
   `apiGroups: [kworkflow.dev]`, `resources: [eventsources/events]`,
   `resourceNames: [<source>]` and `verbs: [create]`.

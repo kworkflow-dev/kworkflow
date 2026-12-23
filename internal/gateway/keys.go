@@ -45,9 +45,9 @@ const (
 	keysRetry   = 10 * time.Second
 )
 
-// maxServiceAccountToken is about four times the largest ServiceAccount token, one for a
-// pod and node with 253-character names, which is about 2 KiB. Longer tokens get 401 before
-// any parse (TestBadTokensCostNoReviews).
+// maxServiceAccountToken is more than twice the largest ServiceAccount token, one with a
+// 4096-bit RSA signature and names of the maximum length, which is about 3 KiB. Longer
+// tokens get 401 before any parse (TestBadTokensCostNoReviews).
 const maxServiceAccountToken = 8 << 10
 
 // signingAlgs are the algorithms the API server signs ServiceAccount tokens with.
@@ -56,7 +56,8 @@ var signingAlgs = []string{oidc.RS256, oidc.ES256, oidc.ES384, oidc.ES512}
 var (
 	errNoKeys = httpx.Error(http.StatusServiceUnavailable, "the ServiceAccount signing keys aren't loaded yet")
 	// errUnknownKey is a 503, so a sender such as Alertmanager, which retries only a 5xx,
-	// sends again after the next read picks up a new key (TestServiceAccountKeysRefresh).
+	// sends again after the next read picks up a new key
+	// (TestAnUnknownKeyIDGetsA503WithoutAnAlert).
 	errUnknownKey = httpx.Error(http.StatusServiceUnavailable, "the token's signing key isn't loaded")
 )
 
@@ -129,9 +130,10 @@ func (k *ServiceAccountKeys) get(ctx context.Context, path string, out any) erro
 }
 
 // verify returns nil when a loaded key signed token for audience and it hasn't expired. It
-// returns errNoKeys before the first read, errUnknownKey when the token names a key ID that
-// isn't loaded, and errBadToken otherwise. It doesn't check the issuer, because the API
-// server may trust more than one, and the TokenReview that follows decides.
+// returns errNoKeys before the first read, errUnknownKey when an unexpired token for
+// audience names a key ID that isn't loaded, and errBadToken otherwise. It doesn't check
+// the issuer, because the API server may trust more than one, and the TokenReview that
+// follows decides.
 func (k *ServiceAccountKeys) verify(ctx context.Context, token, audience string) error {
 	keys := k.keys.Load()
 	if keys == nil {
@@ -151,12 +153,15 @@ func (k *ServiceAccountKeys) verify(ctx context.Context, token, audience string)
 	if err != nil {
 		return errBadToken
 	}
-	if kid := jws.Signatures[0].Header.KeyID; kid != "" && !keys.ids[kid] {
-		return errUnknownKey
-	}
-	verifier := oidc.NewVerifier("", keys.set, &oidc.Config{ClientID: audience, SupportedSigningAlgs: signingAlgs, SkipIssuerCheck: true})
+	kid := jws.Signatures[0].Header.KeyID
+	unknown := kid != "" && !keys.ids[kid]
+	// With no key to check the signature, the claims only choose between a 503 and a 401.
+	verifier := oidc.NewVerifier("", keys.set, &oidc.Config{ClientID: audience, SupportedSigningAlgs: signingAlgs, SkipIssuerCheck: true, InsecureSkipSignatureCheck: unknown})
 	if _, err := verifier.Verify(ctx, token); err != nil {
 		return errBadToken
+	}
+	if unknown {
+		return errUnknownKey
 	}
 	return nil
 }

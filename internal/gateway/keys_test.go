@@ -6,7 +6,6 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // testIssuer is an API server's ServiceAccount issuer: it serves the discovery document
@@ -91,7 +91,7 @@ func (i *testIssuer) config() *rest.Config { return &rest.Config{Host: i.server.
 
 // mint signs a token for audience with key, from issuer, that expires after ttl. Its
 // TokenReview refuses it.
-func (i *testIssuer) mint(t *testing.T, key *rsa.PrivateKey, issuer, audience string, ttl time.Duration) string {
+func (i *testIssuer) mint(t *testing.T, key any, issuer, audience string, ttl time.Duration) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithType("JWT"))
 	require.NoError(t, err)
@@ -173,12 +173,11 @@ func TestBadTokensCostNoReviews(t *testing.T) {
 	for n := range 3 * reviewBurst {
 		bad = append(bad, junk(n))
 	}
-	refused := func(err error) bool { return errors.Is(err, errBadToken) || errors.Is(err, errUnknownKey) }
 	for n, token := range bad {
 		_, err := c.Review(t.Context(), token)
-		require.True(t, refused(err), "token %d of %d, after %d API calls: %v", n+1, len(bad), issuer.reviews.Load(), err)
+		require.ErrorIs(t, err, errBadToken, "token %d of %d, after %d API calls", n+1, len(bad), issuer.reviews.Load())
 		_, err = c.authorize(t.Context(), token, src)
-		require.True(t, refused(err), "token %d of %d, after %d API calls: %v", n+1, len(bad), issuer.reviews.Load(), err)
+		require.ErrorIs(t, err, errBadToken, "token %d of %d, after %d API calls", n+1, len(bad), issuer.reviews.Load())
 	}
 	require.Zero(t, issuer.reviews.Load(), "API calls for %d bad tokens", 2*len(bad))
 
@@ -246,8 +245,6 @@ func TestServiceAccountKeysRefresh(t *testing.T) {
 	require.NoError(t, keys.refresh(t.Context()), "unreadable keys beside a good one")
 	require.NoError(t, signed(next))
 
-	require.ErrorIs(t, keys.verify(t.Context(), junk(0), "kworkflow-inbox"), errUnknownKey,
-		"a key ID the last read didn't have gets 503, so a sender retries after the next read")
 	require.NoError(t, keys.verify(t.Context(), issuer.mint(t, next, "https://older-issuer.example", "kworkflow-inbox", time.Hour), "kworkflow-inbox"),
 		"an issuer other than the current one is left to the TokenReview")
 }
@@ -267,4 +264,42 @@ func TestOneTokenHasOneSpelling(t *testing.T) {
 	respelled := token[:len(token)-1] + string(alphabet[last^1])
 	require.NotEqual(t, token, respelled)
 	require.ErrorIs(t, keys.verify(t.Context(), respelled, "kworkflow-inbox"), errBadToken)
+}
+
+// TestAnUnknownKeyIDGetsA503WithoutAnAlert posts tokens whose key ID isn't loaded. Only one
+// for our audience that hasn't expired gets 503, and none counts as unavailable, which
+// fires KworkflowGatewayUnavailable.
+func TestAnUnknownKeyIDGetsA503WithoutAnAlert(t *testing.T) {
+	issuer := newTestIssuer(t)
+	keys, err := NewServiceAccountKeys(issuer.config(), slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	require.NoError(t, keys.refresh(t.Context()))
+	src := &v1alpha1.EventSource{Namespace: ns, Name: "unknown-kid", Spec: v1alpha1.EventSourceSpec{Direct: &v1alpha1.DirectSource{}}}
+	mux := http.NewServeMux()
+	(&Gateway{Kube: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(src).Build(), Logger: slog.New(slog.DiscardHandler),
+		Callers: &Callers{Kube: issuer.kube(), Audience: "kworkflow", Keys: keys}}).Routes(mux)
+	count := func(outcome Outcome) float64 {
+		return metricstest.Value(t, "kw_events_total", map[string]string{"source": src.Name, "outcome": string(outcome)})
+	}
+	next := jose.JSONWebKey{Key: issuer.newKey(t), KeyID: "next"}
+	for name, c := range map[string]struct {
+		token  string
+		status int
+	}{
+		"our audience":     {issuer.mint(t, next, issuer.server.URL, "kworkflow", time.Hour), http.StatusServiceUnavailable},
+		"another audience": {issuer.mint(t, next, issuer.server.URL, "someone-else", time.Hour), http.StatusUnauthorized},
+		"expired":          {issuer.mint(t, next, issuer.server.URL, "kworkflow", -time.Minute), http.StatusUnauthorized},
+		"junk":             {junk(0), http.StatusUnauthorized},
+	} {
+		unavailable, rejected := count(OutcomeUnavailable), count(OutcomeRejected)
+		r := httptest.NewRequest(http.MethodPost, "/v1/events/"+ns+"/"+src.Name, strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+c.token)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, c.status, w.Code, name)
+		require.Equal(t, c.status == http.StatusServiceUnavailable, w.Header().Get("Retry-After") != "", name)
+		require.Equal(t, unavailable, count(OutcomeUnavailable), name)
+		require.Equal(t, rejected+1, count(OutcomeRejected), name)
+	}
+	require.Zero(t, issuer.reviews.Load())
 }

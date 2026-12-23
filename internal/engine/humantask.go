@@ -197,11 +197,8 @@ func remind(ctx workflow.Context, in TaskInput, decided func() bool) {
 
 // ExecuteHumanTask starts a HumanTask child with its memo and search attributes and waits
 // for its decision. A policy that excludes an initiator the inbox can't map fails instead.
-// The check is versioned per task, because GetVersion answers once per change ID for the
-// whole run: a run that opened one such task before the check replays it, and its later
-// tasks still fail.
 func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
-	if in.Policy.ExcludeInitiator && in.initiatorUnmapped() && workflow.GetVersion(ctx, "initiator-unmapped/"+opts.WorkflowID, workflow.DefaultVersion, 1) == 1 {
+	if in.Policy.ExcludeInitiator && in.initiatorUnmapped() {
 		switch {
 		case in.InitiatorSystem != "":
 			return Decision{}, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, %s user %q, but the inbox maps no one's %s account", in.InitiatorSystem, in.Initiator, in.InitiatorSystem)
@@ -319,7 +316,7 @@ const auditAfterCancel = 5 * time.Minute
 // auditAfterCancel for the line.
 func audit(ctx workflow.Context, in TaskInput, d Decision) error {
 	var a *Activities
-	if d.TimedOut || workflow.GetVersion(ctx, "audit-after-cancel", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+	if d.TimedOut {
 		return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, auditOptions), a.Audit, in, d).Get(ctx, nil)
 	}
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)

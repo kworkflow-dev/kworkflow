@@ -287,12 +287,10 @@ orders the completions they wait on. The design adds no other source of order.
 - `NewSemaphore`, `WithCancel` and `NewWaitGroup` issue no commands of their own. Each
   coroutine records its own outcome and cancels its siblings, so no `Selector` is needed.
 
-Histories recorded before this design replay unchanged in `TestReplayRecordedHistories`,
-because the new code issues commands only for a `parallel` or `forEach` step. `for_each_v1` and
-`for_each_review_v1` in `internal/engine/testdata` cover fan-outs. The second replays a
-`parallel` and a `forEach` with an approval and a CI wait in every item. A new definition on
-an old worker fails with `unknown step kind`, so upgrade the worker before using the new
-fields.
+`TestReplayRecordedHistories` replays `for_each_v1` and `for_each_review_v1` from
+`internal/engine/testdata`. The second replays a `parallel` and a `forEach` with an approval
+and a CI wait in every item. A new definition on an old worker fails with
+`unknown step kind`, so upgrade the worker before using the new fields.
 
 ## Humans in branches and items
 
@@ -418,10 +416,3 @@ times, so a real run sits nearer the third row. The test holds both rows 10% und
 
 In the last row the run received the mailbox's 3 events once. Before waits on one key
 shared a subscription, the same run received 150 forwards and wrote 1,242 events.
-
-## Upgrading from 0.2.0
-
-Waits that share a correlation key now share one subscription. A run started on 0.2.0 with
-two waits on one key, both subscribed at once, issues different commands on 0.3.0 and fails
-replay. Let such runs finish before upgrading. When 0.3.0 was cut, the only known 0.2.0
-deployment had no workflow with two waits on one key, so no version gate was added.

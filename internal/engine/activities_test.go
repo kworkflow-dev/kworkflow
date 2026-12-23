@@ -294,8 +294,7 @@ type tokenOf func(namespace string) string
 func (f tokenOf) Token(_ context.Context, namespace string) (string, error) { return f(namespace), nil }
 
 // A session opened as the namespace's invoker is polled, answered and cancelled as that
-// invoker. A session from before tenancy, including a cancel scheduled with no tenant
-// argument, stays with the worker identity that opened it.
+// invoker. A session from before tenancy stays with the worker identity that opened it.
 func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}, fakea2a.Stage{State: completed}))
 	t.Cleanup(fake.Close)
@@ -343,9 +342,7 @@ func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 	require.False(t, old.Tenant)
 	_, err = activityEnv(a).ExecuteActivity(a.AwaitTask, engine.AwaitTaskInput{Namespace: "team-a", Agent: "a", TaskID: old.TaskID})
 	require.NoError(t, err)
-	// An older build scheduled CancelTask with three arguments. Scheduling by name skips
-	// the caller-side argument check, as the worker does for a recorded activity.
-	_, err = activityEnv(a).ExecuteActivity("CancelTask", "team-a", "a", old.TaskID)
+	_, err = activityEnv(a).ExecuteActivity(a.CancelTask, "team-a", "a", old.TaskID, old.Tenant)
 	require.NoError(t, err)
 	for _, caller := range seen() {
 		require.Equal(t, "Bearer worker", caller)

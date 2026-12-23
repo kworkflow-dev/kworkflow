@@ -17,12 +17,10 @@ import (
 )
 
 // TaskQueue is the Temporal task queue for all workflows and activities. It keeps the name
-// earlier releases used, or their open runs would wait on a queue no worker polls
-// (TestUpgradeWithInFlightRuns in test/e2e).
+// the product had before 0.22.0.
 const TaskQueue = "kagent-workflows"
 
-// Workflow type names. Breaking changes get a new suffix, and old types stay registered
-// until no open run uses them.
+// Workflow type names.
 const (
 	RunWorkflowName       = "WorkflowRun_v1"
 	AgentStepWorkflowName = "AgentStep_v1"
@@ -173,13 +171,13 @@ type RunInput struct {
 	// InitiatorSystem is the system Initiator is a name in, such as github or kubernetes,
 	// when the gateway verified the name. It is empty when the sender chose the name.
 	// InitiatorUnmapped says someone sent the event but the inbox can't tell a responder
-	// is not them. Both are zero on a run nobody caused, and on runs from before they existed.
+	// is not them. Both are zero on a run nobody caused.
 	InitiatorSystem   string `json:",omitempty"`
 	InitiatorUnmapped bool   `json:",omitempty"`
 	// Via is the caller that started the run for Initiator through the inbox, or "".
 	Via string `json:",omitempty"`
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
-	// closes. It is empty on a run no lane started, and on every run from before lanes.
+	// closes. It is empty on a run no lane started.
 	Lane string `json:",omitempty"`
 }
 
@@ -215,7 +213,7 @@ type AgentStepInput struct {
 	Timeout           time.Duration
 	// Item is the index of the forEach item the step runs for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
-	// SessionIdleBudget is the definition's. It is zero in histories from before it existed.
+	// SessionIdleBudget is the definition's.
 	SessionIdleBudget time.Duration `json:",omitempty"`
 	// ContextID is the session a continueFrom continues, opened as the namespace's invoker
 	// when Tenant is set. FailOnMissing fails the step when the session is gone, where

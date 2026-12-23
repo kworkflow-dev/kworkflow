@@ -15,7 +15,6 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
-	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -151,55 +150,6 @@ func TestAResultFailsAsSoonAsItPassesTheLimit(t *testing.T) {
 	})
 }
 
-// A run open across the upgrade whose results already passed the limit replays without the
-// early check, which would not match its history, and fails at its end instead. A worker
-// with external storage on stands in for the release before the check: neither records a
-// version marker.
-func TestARunOpenAcrossTheUpgradeFailsAtItsEnd(t *testing.T) {
-	c := dialTemporal(t)
-	queue := "oversize-upgrade-" + uuid.NewString()
-	var release atomic.Bool
-	fake := fakea2a.New(func(i int) []fakea2a.Stage {
-		if i < 8 {
-			return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 200<<10)}}
-		}
-		return []fakea2a.Stage{{State: working, Until: release.Load}, {State: completed, Text: "done"}}
-	})
-	t.Cleanup(fake.Close)
-	start := func(external bool) worker.Worker {
-		w := worker.New(c.Client, queue, worker.Options{})
-		engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}, ExternalStorage: external}, inboxkey.Keys)
-		if err := w.Start(); err != nil {
-			t.Fatal(err)
-		}
-		return w
-	}
-	before := start(true)
-	id := "run/" + queue
-	def := definition(forEachStep(1, false, agentStep("review", "PR ${{ item.number }}")), agentStep("last", "go"))
-	run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue, WorkflowRunTimeout: 2 * time.Minute},
-		engine.RunWorkflowName, engine.RunInput{Definition: def, Input: prs(8)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(30 * time.Second); len(fake.Opens()) < 9; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d agent tasks opened, want the last step's", len(fake.Opens()))
-		}
-	}
-	before.Stop()
-	defer start(false).Stop()
-	release.Store(true)
-	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrResultTooLarge {
-		t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
-	}
-	for _, e := range c.history(id).Events {
-		if e.GetEventType() == enumspb.EVENT_TYPE_WORKFLOW_TASK_FAILED {
-			t.Errorf("a workflow task failed: %v", e.GetWorkflowTaskFailedEventAttributes().GetFailure())
-		}
-	}
-}
-
 // A stage that runs again replaces its last visit's result, so the visits don't add up.
 func TestARevisitedStageCountsOnce(t *testing.T) {
 	a := agentStep("a", "go")
@@ -242,24 +192,17 @@ func TestAJSONReplyIsStoredOnce(t *testing.T) {
 // A stage revisit counts only this visit's results against the limit. Visit 1 of P keeps a
 // at 10 KiB and b1..b6 at 220 KiB each. In visit 2, a ends first at 250 KiB and the bs end
 // later with "ok", so the result is about 250 KiB. Counting the bs' sizes from visit 1 as
-// well would pass the 1.5 MiB limit when a ends. A run recorded before the fix replays
-// with that count and fails.
+// well would pass the 1.5 MiB limit when a ends.
 func TestARevisitCountsOnlyThisVisitsResults(t *testing.T) {
-	for name, tc := range map[string]struct {
-		bigFirstVisit, recordedBefore bool
-	}{
-		"small first visit":                  {},
-		"large first visit":                  {bigFirstVisit: true},
-		"large first visit, recorded before": {bigFirstVisit: true, recordedBefore: true},
-	} {
+	for name, bigFirstVisit := range map[string]bool{"small first visit": false, "large first visit": true} {
 		t.Run(name, func(t *testing.T) {
 			var polls atomic.Int32
 			fake := fakea2a.New(nil)
 			fake.PlanText = func(text string) []fakea2a.Stage {
 				switch {
-				case strings.HasPrefix(text, "v1 b") && tc.bigFirstVisit:
+				case strings.HasPrefix(text, "v1 b") && bigFirstVisit:
 					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 220<<10)}}
-				case text == "v1 a" && tc.bigFirstVisit:
+				case text == "v1 a" && bigFirstVisit:
 					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 10<<10)}}
 				case text == "v2 a":
 					return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 250<<10)}}
@@ -274,17 +217,7 @@ func TestARevisitCountsOnlyThisVisitsResults(t *testing.T) {
 				branches = append(branches, []ir.Step{agentStep(b, "v${{ steps.P.visits }} "+b)})
 			}
 			def := graph("P", stage(named("P", parallelStep(false, branches...)), 3, when("steps.P.visits < 2", "P"), to(ir.End)))
-			env := newEnv(t, fake)
-			if tc.recordedBefore {
-				env.OnGetVersion("forget-revisited-sizes", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
-			}
-			res, err := run(t, env, def, nil)
-			if tc.recordedBefore {
-				if engine.ErrorType(err) != engine.ErrResultTooLarge {
-					t.Fatalf("error = %v, want %s", err, engine.ErrResultTooLarge)
-				}
-				return
-			}
+			res, err := run(t, newEnv(t, fake), def, nil)
 			if err != nil {
 				t.Fatalf("the revisit failed: %v", err)
 			}

@@ -17,6 +17,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
@@ -188,5 +189,47 @@ func TestRealTemporalSemantics(t *testing.T) {
 			t.Errorf("decision = %+v", d)
 		}
 		recordHistory(t, ctx, tc, id, "human_task_reminded_v1")
+	})
+
+	t.Run("a run waits for an answer, an approval and an event", func(t *testing.T) {
+		withFake(t, tc, func(int) []fakea2a.Stage {
+			return []fakea2a.Stage{
+				{State: string(kagent.StateInputRequired), Request: fakea2a.AskUser("r1", "Which database?", "PostgreSQL", "MySQL")},
+				{State: string(kagent.StateCompleted), Text: "PostgreSQL"},
+			}
+		})
+		alice := ir.Policy{Users: []string{"alice"}}
+		commit := engine.MailboxKey{Namespace: "ns", Source: "ci", Key: "commit", Value: suffix}
+		in := agentRun(time.Minute)
+		in.Definition.Steps[0].Agent.Policy = &alice
+		in.Definition.Steps = append(in.Definition.Steps,
+			ir.Step{Name: "approve", Kind: ir.KindApproval, If: "steps.a.output.text == 'PostgreSQL'", MaxAttempts: 1, Timeout: time.Minute,
+				Approval: &ir.ApprovalStep{Policy: alice, Title: "Ship ${{ steps.a.output.text }}?"}},
+			ir.Step{Name: "ci", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: time.Minute,
+				WaitEvent: &ir.WaitEventStep{Source: commit.Source, Key: commit.Key, Value: commit.Value, Filter: "event.data.conclusion == 'success'", Early: true}},
+		)
+		in.Definition.Output = map[string]string{"approvedBy": "${{ steps.approve.output.responder }}", "ci": "${{ steps.ci.output.event.id }}"}
+		id := "semantics-people-" + suffix
+		run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		question, approval := id+"/s/a/a1/h/"+ids.Short("r1")[:16], id+"/s/approve/h"
+		respondTask(t, ctx, tc, question, engine.Response{Responder: "alice", Answers: [][]string{{"PostgreSQL"}}})
+		respondTask(t, ctx, tc, approval, approved)
+		if err := tc.SignalWorkflow(ctx, commit.ID(), "", engine.EventSignal, engine.MailboxEvent{Event: ciEvent("e1", "success"), Retention: time.Minute}); err != nil {
+			t.Fatal(err)
+		}
+		var res engine.RunResult
+		if err := run.Get(ctx, &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Output["approvedBy"] != "alice" || res.Output["ci"] != "e1" {
+			t.Errorf("output = %v, want alice's approval and e1", res.Output)
+		}
+		recordHistory(t, ctx, tc, id, "workflow_run_v1")
+		recordHistory(t, ctx, tc, id+"/s/a/a1", "agent_step_v1")
+		recordHistory(t, ctx, tc, question, "human_task_question_v1")
+		recordHistory(t, ctx, tc, approval, "human_task_approval_v1")
 	})
 }

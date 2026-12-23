@@ -21,7 +21,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -68,7 +67,7 @@ func TestEventDispatchStartsEveryRunOnTheDevServer(t *testing.T) {
 			w := worker.New(c, ns, worker.Options{
 				// The worker in cmd/kworkflow uses this timeout. The SDK's 1 s default tripped
 				// while a mailbox encoded a 700 KB event under the race detector in CI.
-				DeadlockDetectionTimeout: 5 * expr.EvalTimeout,
+				DeadlockDetectionTimeout: 5 * time.Second,
 			})
 			w.RegisterWorkflowWithOptions(func(workflow.Context, engine.RunInput) error { return nil }, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 			w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})

@@ -18,11 +18,10 @@ import (
 )
 
 // TestReplayRecordedHistories replays histories recorded from a real run through the
-// current workflow code. A change that would break open runs fails here, not in
-// production. Refresh testdata with hack/record-histories.sh, and keep old files for as
-// long as runs that started on that version can be open. The replayer trusts no response
-// key, so the recorded human tasks prove that a replay never checks a signature, and a
-// key rotation can't change one.
+// current workflow code. A failure means a changed workflow can't continue the runs that
+// are open now. After a change that means to do that, re-record testdata with
+// hack/record-histories.sh. The replayer trusts no response key, so the recorded human tasks
+// prove that a replay never checks a signature, and a key rotation can't change one.
 func TestReplayRecordedHistories(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.json")
 	if err != nil {
@@ -58,27 +57,18 @@ func TestReplayRecordedHistories(t *testing.T) {
 	}
 }
 
-// TestReplayRetryBehindTimerAtShortLinger replays the two lane histories with the linger
-// they were recorded with, so the timer that fired with e2's retry buffered ends e2's window.
-// v1 holds the version marker and must keep e2 and start e3. v0 is frozen: it was recorded
-// from the lane before the fix, has no marker, and must replay to that lane's decision, in
-// which e2's retry supersedes e3. TestReplayRecordedHistories can't see either decision,
-// because with the production linger nothing leaves the window.
+// TestReplayRetryBehindTimerAtShortLinger replays the lane history with the linger it was
+// recorded with, so the timer that fired with e2's retry buffered ends e2's window. The lane
+// must keep e2 and start e3. TestReplayRecordedHistories can't see that decision, because
+// with the production linger nothing leaves the window.
 func TestReplayRetryBehindTimerAtShortLinger(t *testing.T) {
 	t.Cleanup(engine.SetLaneLinger(30 * time.Second))
 	t.Cleanup(engine.SetRunCheckInterval(5 * time.Second))
-	for name, want := range map[string][]string{
-		"run_lane_retry_behind_timer_v0": {"queued run superseded run=/t/e3 by=/t/e2", "run started run=/t/e2"},
-		"run_lane_retry_behind_timer_v1": {"event duplicate run=/t/e2", "run started run=/t/e3"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := replayLogged(t, filepath.Join("testdata", name))
-			for _, w := range want {
-				if !slices.Contains(got, w) {
-					t.Errorf("replay logged %q, want %q", got, w)
-				}
-			}
-		})
+	got := replayLogged(t, filepath.Join("testdata", "run_lane_retry_behind_timer_v1"))
+	for _, want := range []string{"event duplicate run=/t/e2", "run started run=/t/e3"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("replay logged %q, want %q", got, want)
+		}
 	}
 }
 

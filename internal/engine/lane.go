@@ -135,8 +135,7 @@ func RunLane(ctx workflow.Context, st LaneState) error {
 			// A timer that fired before a retry landed runs first in their shared task, so
 			// forgetting then would drop the retry's event
 			// (TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer).
-			if workflow.GetSignalChannel(ctx, StartSignal).Len() == 0 ||
-				workflow.GetVersion(ctx, "forget-with-no-start-buffered", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+			if workflow.GetSignalChannel(ctx, StartSignal).Len() == 0 {
 				st.forget(ctx)
 			}
 			if st.Running == "" {

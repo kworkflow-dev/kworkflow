@@ -61,9 +61,6 @@ const answerMargin = 5 * time.Minute
 // pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
 // earlier attempt created.
 func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
-	if workflow.GetVersion(ctx, "pin-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-		return nil
-	}
 	var a *Activities
 	in := SendOpeningInput{Namespace: opening.Namespace, Agent: opening.Agent, ContextID: opening.ContextID, Tenant: opening.Tenant}
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, sendOpeningOptions), a.PinOpening, in).Get(ctx, &opening.Tenant); err != nil {
@@ -91,12 +88,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
-	capped := workflow.GetVersion(ctx, "opening-within-timeout", workflow.DefaultVersion, 1) == 1
 	sendOptions := func() (workflow.ActivityOptions, error) {
 		o := sendOpeningOptions
-		if !capped {
-			return o, nil
-		}
 		left := deadline.Sub(workflow.Now(ctx))
 		if left <= 0 {
 			return o, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
@@ -136,9 +129,6 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if refusedBusy {
 				return
 			}
-			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-				return
-			}
 			rctx := workflow.WithActivityOptions(dctx, resendOpeningOptions)
 			if oerr := workflow.ExecuteActivity(rctx, a.SendOpening, opening).Get(rctx, &opened); oerr != nil {
 				workflow.GetLogger(ctx).Warn("could not find the agent task to cancel", "message", opening.MessageID, "error", oerr)
@@ -172,7 +162,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		// another. When it cuts an attempt off, it times the activity out instead, and gives the
 		// attempt before it as the cause. kagent may have taken the message then
 		// (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
-		refusedBusy = ErrorType(err) == ErrSessionBusy && (!capped || !temporal.IsTimeoutError(err))
+		refusedBusy = ErrorType(err) == ErrSessionBusy && !temporal.IsTimeoutError(err)
 		act, ok := errors.AsType[*temporal.ActivityError](err)
 		if ok && act.RetryState() == enumspb.RETRY_STATE_TIMEOUT && openOptions.ScheduleToCloseTimeout < sendOpeningOptions.ScheduleToCloseTimeout {
 			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
@@ -248,8 +238,8 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 	stepLeft := stepDeadline.Sub(workflow.Now(ctx))
 	// A question can arrive after the deadline when the workflow task that reads it runs
 	// late. Without this, minPositive would drop the spent step time and the task would wait
-	// for the policy deadline or the session budget instead. Older runs keep their path.
-	if stepLeft <= 0 && workflow.GetVersion(ctx, "question-after-step-deadline", workflow.DefaultVersion, 1) == 1 {
+	// for the policy deadline or the session budget instead.
+	if stepLeft <= 0 {
 		return kagent.Answer{}, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 	}
 	stepLeft -= min(stepLeft/10, answerMargin)

@@ -49,7 +49,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -547,10 +546,9 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	w := worker.New(tc, engine.TaskQueue, worker.Options{
 		MaxConcurrentActivityExecutionSize: f.maxActivities,
 		DeploymentOptions:                  versioning,
-		// Runs started before expressions moved to local activities still evaluate them
-		// in the workflow goroutine, up to expr.EvalTimeout each, and the SDK's default
-		// of one second would end their workflow tasks. Remove with that code path.
-		DeadlockDetectionTimeout: 5 * expr.EvalTimeout,
+		// A mailbox encodes every event that waits for it in one workflow task. On a slow CPU,
+		// a backlog of 45 events of 870 KB took longer than the SDK's default of one second.
+		DeadlockDetectionTimeout: 5 * time.Second,
 	})
 	engine.Register(w, activities, keys)
 	if f.authoringNamespace != "" {

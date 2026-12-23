@@ -1,7 +1,6 @@
 package engine_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -88,29 +87,6 @@ func TestAnAgentsQuestionThatExcludesAnUnmappedInitiatorFailsTheStep(t *testing.
 	}
 	if opens := len(fake.Opens()); opens != 1 {
 		t.Errorf("%d agent sessions, want 1: the failure must not be retried", opens)
-	}
-}
-
-// A run that opened an excluding task before the check replays that task, and must still
-// fail the next one. Only the first task's check reports the version from before it.
-func TestARunThatOpenedATaskBeforeTheCheckFailsItsNextTask(t *testing.T) {
-	first, second := excludingApproval(), excludingApproval()
-	first.Name, second.Name = "first", "second"
-	env := newEnv(t, nil)
-	env.OnGetVersion("initiator-unmapped/default-test-workflow-id/s/first/h", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
-	var opened []string
-	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(
-		func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
-			opened = append(opened, in.Step)
-			return &engine.Decision{Responder: "alice", Approved: true}, nil
-		})
-	env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: definition(first, second), Initiator: "octocat", Input: map[string]any{"v": "1"}, Event: map[string]any{"id": "start"}})
-	err := env.GetWorkflowError()
-	if engine.ErrorType(err) != engine.ErrInitiatorUnmapped || !strings.Contains(err.Error(), "step second") {
-		t.Errorf("error = %v, want %s naming step second", err, engine.ErrInitiatorUnmapped)
-	}
-	if !slices.Equal(opened, []string{"first"}) {
-		t.Errorf("tasks opened for %v, want only first", opened)
 	}
 }
 

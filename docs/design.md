@@ -232,8 +232,8 @@ Outputs over a threshold go to S3 through Temporal's External Storage. Payloads 
 encrypted with AES-256-GCM and a rotating key ring. Temporal's UI decodes them through the
 server's codec endpoint, open only to an allow-list of users and groups.
 
-The worker supports Temporal Worker Versioning with AutoUpgrade, and replay of recorded
-histories is a required CI gate.
+The worker supports Temporal Worker Versioning with AutoUpgrade, and CI replays recorded
+histories of each workflow type.
 
 ## Evidence
 
@@ -252,8 +252,8 @@ a real Kubernetes API server.
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |
 | A machine sends events as its own identity, limited by RBAC | `TestCallersAskTheAPIServer` |
 | Two tenants stay isolated end to end | `TestTwoTenantsAreIsolated` |
-| Runs in flight survive a worker upgrade from the last release | `TestUpgradeWithInFlightRuns` |
-| Workflow code changes stay replay-safe | `TestReplayRecordedHistories` |
+| A run survives a worker restart | `TestAContinuedStageLoopSurvivesAWorkerRestart` |
+| The current code replays a recorded history of each workflow type | `TestReplayRecordedHistories`, `TestReplayRecordedApprovals` |
 | An agent authors a workflow, and it lands through review | `TestAgentAuthorsAWorkflowUnderApproval`, `TestAgentProposesAWorkflowByPullRequest` |
 
 `TestEventToAgentToHuman` needs a real kagent, so it runs outside CI. In it, a run survives

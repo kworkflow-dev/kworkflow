@@ -107,7 +107,7 @@ type SendOpeningInput struct {
 	ContextID string `json:",omitempty"`
 	Tenant    bool   `json:",omitempty"`
 	// Pinned is set by PinOpening, and then Tenant is the identity every attempt sends as.
-	// An input from before PinOpening has it unset, and each attempt decides again.
+	// A reminder leaves it unset, and each attempt decides again.
 	Pinned bool `json:",omitempty"`
 }
 
@@ -420,7 +420,7 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 }
 
 // CancelTask cancels an agent task. A task that is already gone is fine. tenant is the
-// TaskRef's: histories from before tenancy pass no fourth argument, which decodes as false.
+// TaskRef's.
 func (a *Activities) CancelTask(ctx context.Context, namespace, agent, taskID string, tenant bool) error {
 	err := counted(ctx, "CancelTask", a.kagent(tenant).CancelTask(ctx, namespace, agent, taskID))
 	switch kagent.ReasonOf(err) {

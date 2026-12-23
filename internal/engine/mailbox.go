@@ -122,14 +122,6 @@ func (m *MailboxState) signals(ctx workflow.Context) workflow.Selector {
 // waiting run from getting it (TestMailboxBufferIsBounded).
 func (m *MailboxState) event(ctx workflow.Context, e MailboxEvent) {
 	m.expire(workflow.Now(ctx))
-	// Before each event kept its own retention, the newest event's applied to all of them.
-	// Replaying those histories must still do that, as event_mailbox_mixed_retention_v1 does.
-	if workflow.GetVersion(ctx, "per-event-retention", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-		if e.Retention > 0 {
-			m.Retention = e.Retention
-		}
-		e.Retention = 0
-	}
 	id, _ := e.Event["id"].(string)
 	outcome := "duplicate"
 	if !slices.ContainsFunc(m.Events, func(b BufferedEvent) bool { return b.ID == id }) {
@@ -159,11 +151,7 @@ func (m *MailboxState) buffer(ctx workflow.Context, b BufferedEvent) {
 		size += e.Size
 	}
 	for len(m.Events) > maxBufferedEvents || size > maxBufferedBytes {
-		// Histories from before this evicted the oldest, as event_mailbox_full_mixed_retention_v1 does.
-		i := 0
-		if workflow.GetVersion(ctx, "evict-soonest-expiring", workflow.DefaultVersion, 1) == 1 {
-			i = m.soonestExpiring()
-		}
+		i := m.soonestExpiring()
 		size -= m.Events[i].Size
 		m.drop(ctx, m.Events[i])
 		m.Events = slices.Delete(m.Events, i, i+1)

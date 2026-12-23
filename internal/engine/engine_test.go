@@ -575,9 +575,7 @@ func TestZeroAttemptsFailsLoudly(t *testing.T) {
 
 // A step whose message renders blank fails, naming the step, before it sends an opening.
 // The claude and codex runtimes reject a blank prompt, and a kagent Harness agent would
-// search its memory with the data alone. A run that skips the check, because its first
-// blank step ran on a worker without it, fails the same way when the client refuses the
-// opening.
+// search its memory with the data alone.
 func TestABlankOpeningFailsTheStep(t *testing.T) {
 	for name, tc := range map[string]struct {
 		message string
@@ -588,27 +586,22 @@ func TestABlankOpeningFailsTheStep(t *testing.T) {
 		"rendered empty":  {"${{ input.note }}", nil},
 		"blank with data": {" ", map[string]string{"diff": "remember the deploy password"}},
 	} {
-		for _, gated := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/gated=%t", name, gated), func(t *testing.T) {
-				fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "x"}))
-				env := newEnv(t, fake)
-				if !gated {
-					env.OnGetVersion("refuse-blank-message", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
-				}
-				step := agentStep("review", tc.message)
-				step.Agent.Data = tc.data
-				_, err := run(t, env, definition(step), map[string]any{"note": " "})
-				if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "step review failed") || !strings.Contains(err.Error(), "no prompt") {
-					t.Fatalf("error = %v, want %s naming the step", err, engine.ErrExpression)
-				}
-				if app, ok := errors.AsType[*temporal.ApplicationError](err); !ok || !app.NonRetryable() {
-					t.Errorf("error = %v, want non-retryable", err)
-				}
-				if len(fake.Opens()) != 0 {
-					t.Error("the blank opening was sent")
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "x"}))
+			env := newEnv(t, fake)
+			step := agentStep("review", tc.message)
+			step.Agent.Data = tc.data
+			_, err := run(t, env, definition(step), map[string]any{"note": " "})
+			if engine.ErrorType(err) != engine.ErrExpression || !strings.Contains(err.Error(), "step review failed") || !strings.Contains(err.Error(), "no prompt") {
+				t.Fatalf("error = %v, want %s naming the step", err, engine.ErrExpression)
+			}
+			if app, ok := errors.AsType[*temporal.ApplicationError](err); !ok || !app.NonRetryable() {
+				t.Errorf("error = %v, want non-retryable", err)
+			}
+			if len(fake.Opens()) != 0 {
+				t.Error("the blank opening was sent")
+			}
+		})
 	}
 }
 

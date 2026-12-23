@@ -69,19 +69,13 @@ Likely fix: weight each comparison by the shorter key's length, as `==` already 
 
 The last round's replay review was stopped before it reported. These were not checked:
 
-- Runs started on main while in a `forEach`, a `parallel` or an approval, continued on the
-  new worker and replayed. Runs started on main in a `waitEvent` were checked, and so were
-  new-path runs that hit the deadline, retried, or lost their worker mid-retry.
-- Whether local activity results go through the payload codec and external storage like
-  SideEffect results did, so that encrypted deployments keep expression results encrypted
-  in history.
+- Whether local activity results go through the payload codec and external storage, so that
+  encrypted deployments keep expression results encrypted in history.
 - Local activity behavior when a worker restarts mid-evaluation or the evaluation outlives
   the workflow task timeout.
 
 ### Smaller items
 
-- The worker raises `DeadlockDetectionTimeout` to 5 s for runs still on the SideEffect
-  path. That covers up to five 1-second evaluations in one workflow task.
 - `expr.Stall`, a package variable that only tests set, sits on the production evaluation
   path.
 - `yaml.parse` returns integers where `json.parse` returns doubles.

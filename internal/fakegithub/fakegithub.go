@@ -1,6 +1,6 @@
 // Package fakegithub is an in-memory GitHub REST API for one repository, with only the
-// calls the authoring server's GitOps mode makes: branch refs, file contents and pull
-// requests. It stands in for GitHub in tests.
+// calls the authoring server's GitOps mode and its tests make: branch refs, trees, commits,
+// file contents and pull requests. It stands in for GitHub in tests.
 package fakegithub
 
 import (
@@ -27,7 +27,7 @@ type Pull struct {
 }
 
 // Repo is one repository. Each commit is a whole tree of paths to contents, with one
-// parent, and a branch names a commit.
+// parent, and a branch names a commit. objects holds the trees by their own SHA.
 type Repo struct {
 	owner, name, base string
 
@@ -35,13 +35,14 @@ type Repo struct {
 	token   string
 	trees   map[string]map[string]string
 	parents map[string]string
+	objects map[string]map[string]string
 	refs    map[string]string
 	pulls   []*Pull
 }
 
 // New returns an empty repository with branch base, which accepts only token.
 func New(owner, name, base, token string) *Repo {
-	r := &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, refs: map[string]string{}}
+	r := &Repo{owner: owner, name: name, base: base, token: token, trees: map[string]map[string]string{}, parents: map[string]string{}, objects: map[string]map[string]string{}, refs: map[string]string{}}
 	r.refs[base] = r.commit("", map[string]string{})
 	return r
 }
@@ -87,7 +88,7 @@ func (r *Repo) Pulls() []Pull {
 }
 
 // Merge applies the changes pull request number made since its branch left the base onto
-// the base, and closes it.
+// the base, and closes it. It refuses a file both sides changed.
 func (r *Repo) Merge(number int) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -105,14 +106,15 @@ func (r *Repo) Merge(number int) error {
 	}
 	from, to := r.trees[fork], r.trees[r.refs[p.Head]]
 	tree := maps.Clone(r.trees[r.refs[p.Base]])
-	for file := range from {
-		if _, kept := to[file]; !kept {
+	for _, file := range slices.Concat(slices.Collect(maps.Keys(from)), slices.Collect(maps.Keys(to))) {
+		switch {
+		case from[file] == to[file]:
+		case tree[file] != from[file] && tree[file] != to[file]:
+			return fmt.Errorf("pull request %d has a conflict in %s", number, file)
+		case to[file] == "":
 			delete(tree, file)
-		}
-	}
-	for file, content := range to {
-		if from[file] != content {
-			tree[file] = content
+		default:
+			tree[file] = to[file]
 		}
 	}
 	r.refs[p.Base] = r.commit(r.refs[p.Base], tree)
@@ -123,6 +125,15 @@ func (r *Repo) Merge(number int) error {
 func (r *Repo) commit(parent string, tree map[string]string) string {
 	sha := fmt.Sprintf("%040x", len(r.trees)+1)
 	r.trees[sha], r.parents[sha] = tree, parent
+	r.store(tree)
+	return sha
+}
+
+// store keeps tree under its own SHA, which it returns.
+func (r *Repo) store(tree map[string]string) string {
+	data, _ := json.Marshal(tree)
+	sha := blobSHA(string(data))
+	r.objects[sha] = tree
 	return sha
 }
 
@@ -152,9 +163,11 @@ func (r *Repo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	mux.HandleFunc("POST "+prefix+"git/refs", r.createRef)
 	mux.HandleFunc("PATCH "+prefix+"git/refs/heads/{branch...}", r.updateRef)
 	mux.HandleFunc("DELETE "+prefix+"git/refs/heads/{branch...}", r.deleteRef)
+	mux.HandleFunc("GET "+prefix+"git/commits/{sha}", r.getCommit)
+	mux.HandleFunc("POST "+prefix+"git/commits", r.createCommit)
+	mux.HandleFunc("POST "+prefix+"git/trees", r.createTree)
 	mux.HandleFunc("GET "+prefix+"contents/{path...}", r.getContents)
 	mux.HandleFunc("PUT "+prefix+"contents/{path...}", r.putContents)
-	mux.HandleFunc("DELETE "+prefix+"contents/{path...}", r.deleteContents)
 	mux.HandleFunc("GET "+prefix+"pulls", r.listPulls)
 	mux.HandleFunc("POST "+prefix+"pulls", r.createPull)
 	mux.HandleFunc("PATCH "+prefix+"pulls/{number}", r.editPull)
@@ -236,13 +249,24 @@ func (r *Repo) createRef(w http.ResponseWriter, req *http.Request) {
 
 func (r *Repo) updateRef(w http.ResponseWriter, req *http.Request) {
 	branch := req.PathValue("branch")
-	var body struct{ SHA string }
+	var body struct {
+		SHA   string
+		Force bool
+	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		invalid(w, err.Error())
 		return
 	}
 	if r.refs[branch] == "" || r.trees[body.SHA] == nil {
 		invalid(w, "Reference does not exist")
+		return
+	}
+	ancestor := body.SHA
+	for ancestor != "" && ancestor != r.refs[branch] {
+		ancestor = r.parents[ancestor]
+	}
+	if ancestor == "" && !body.Force {
+		invalid(w, "Update is not a fast forward")
 		return
 	}
 	r.refs[branch] = body.SHA
@@ -259,6 +283,71 @@ func (r *Repo) deleteRef(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (r *Repo) commitJSON(sha string) map[string]any {
+	return map[string]any{"sha": sha, "tree": map[string]any{"sha": r.store(r.trees[sha])}}
+}
+
+func (r *Repo) getCommit(w http.ResponseWriter, req *http.Request) {
+	sha := req.PathValue("sha")
+	if r.trees[sha] == nil {
+		notFound(w)
+		return
+	}
+	reply(w, http.StatusOK, r.commitJSON(sha))
+}
+
+func (r *Repo) createCommit(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Tree    string
+		Parents []string
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	if r.objects[body.Tree] == nil || len(body.Parents) != 1 || r.trees[body.Parents[0]] == nil {
+		invalid(w, "Tree SHA or parent does not exist")
+		return
+	}
+	reply(w, http.StatusCreated, r.commitJSON(r.commit(body.Parents[0], r.objects[body.Tree])))
+}
+
+// createTree writes entries over base_tree. An entry without content removes its file.
+func (r *Repo) createTree(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Base string `json:"base_tree"`
+		Tree []struct {
+			Path    string
+			Content *string
+		}
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		invalid(w, err.Error())
+		return
+	}
+	if r.objects[body.Base] == nil {
+		invalid(w, "base_tree is not a valid tree oid")
+		return
+	}
+	tree := maps.Clone(r.objects[body.Base])
+	for _, e := range body.Tree {
+		_, exists := tree[e.Path]
+		switch {
+		case !validPath(e.Path):
+			invalid(w, "tree.path contains a malformed path component")
+			return
+		case e.Content != nil:
+			tree[e.Path] = *e.Content
+		case !exists:
+			invalid(w, "GitRPC::BadObjectState")
+			return
+		default:
+			delete(tree, e.Path)
+		}
+	}
+	reply(w, http.StatusCreated, map[string]any{"sha": r.store(tree)})
+}
+
 // branch is the request's ref, or the base branch, as GitHub defaults to.
 func (r *Repo) branch(req *http.Request) string {
 	if ref := req.URL.Query().Get("ref"); ref != "" {
@@ -272,8 +361,11 @@ func fileJSON(file, content string) map[string]any {
 }
 
 func (r *Repo) getContents(w http.ResponseWriter, req *http.Request) {
-	sha, ok := r.refs[r.branch(req)]
-	if !ok {
+	sha := r.branch(req)
+	if head, ok := r.refs[sha]; ok {
+		sha = head
+	}
+	if r.trees[sha] == nil {
 		notFound(w)
 		return
 	}
@@ -306,9 +398,9 @@ type change struct {
 	Branch  string
 }
 
-// edit commits one change to a file on the change's branch. A change to an existing file
+// putContents commits one file to the change's branch. A change to an existing file
 // must name its current blob, as GitHub requires.
-func (r *Repo) edit(w http.ResponseWriter, req *http.Request, remove bool) {
+func (r *Repo) putContents(w http.ResponseWriter, req *http.Request) {
 	file := req.PathValue("path")
 	if !validPath(file) {
 		invalid(w, "path contains a malformed path component")
@@ -326,26 +418,14 @@ func (r *Repo) edit(w http.ResponseWriter, req *http.Request, remove bool) {
 	}
 	tree := maps.Clone(r.trees[head])
 	current, exists := tree[file]
-	switch {
-	case remove && !exists:
-		notFound(w)
-		return
-	case exists && c.SHA != blobSHA(current), !exists && c.SHA != "":
+	if exists && c.SHA != blobSHA(current) || !exists && c.SHA != "" {
 		reply(w, http.StatusConflict, map[string]any{"message": "sha does not match"})
 		return
 	}
-	if remove {
-		delete(tree, file)
-	} else {
-		tree[file] = string(c.Content)
-	}
+	tree[file] = string(c.Content)
 	r.refs[c.Branch] = r.commit(head, tree)
 	reply(w, http.StatusOK, map[string]any{"commit": map[string]any{"sha": r.refs[c.Branch], "message": c.Message}})
 }
-
-func (r *Repo) putContents(w http.ResponseWriter, req *http.Request) { r.edit(w, req, false) }
-
-func (r *Repo) deleteContents(w http.ResponseWriter, req *http.Request) { r.edit(w, req, true) }
 
 func (r *Repo) pullJSON(p *Pull) map[string]any {
 	state := "closed"

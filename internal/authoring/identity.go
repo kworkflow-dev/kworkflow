@@ -127,6 +127,9 @@ func (a *ActorJWT) Verify(ctx context.Context, token string, _ *http.Request) (*
 	if agent.GetName() == "" || agent.GetNamespace() != a.namespace {
 		return nil, fmt.Errorf("%w: agent %s/%s is outside %s", auth.ErrInvalidToken, agent.GetNamespace(), agent.GetName(), a.namespace)
 	}
+	if errs := validation.IsValidLabelValue(agent.GetName()); len(errs) > 0 {
+		return nil, fmt.Errorf("%w: agent name %q: %s", auth.ErrInvalidToken, agent.GetName(), strings.Join(errs, "; "))
+	}
 	return &auth.TokenInfo{UserID: agent.GetName(), Expiration: id.Expiry}, nil
 }
 

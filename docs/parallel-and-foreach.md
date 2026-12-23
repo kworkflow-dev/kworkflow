@@ -217,8 +217,14 @@ cancellation of the child workflows it started. `AgentStep` children set
 agent task. A cancelled `waitEvent` unsubscribes in a disconnected context. A step
 cancelled this way records `canceled`. A queued item checks for cancellation once it has a
 slot, because the SDK's `Acquire` takes a free slot before it checks. The fan-out's own
-`timeout` cancels everything inside it and fails with `StepTimedOut`. A cancelled run
-cancels its fan-outs the same way.
+`timeout` cancels everything inside it and fails with `StepTimedOut`.
+
+Cancelling the run also cancels everything inside a fan-out. The fan-out step and the run
+then end as `canceled`, and the run doesn't count as failed. If the timeout and the cancel
+reach the worker in the same workflow task, the cancel wins. A cancel that arrives after the
+fan-out has started to time out changes nothing, and the step fails with `StepTimedOut`.
+`TestCancellingARunDuringAFanOutIsNotATimeout` checks the first two cases on a Temporal
+server.
 
 Nothing retries a failed item as a whole. Step Functions' `Retry` on an inline `Map` retries
 every iteration, so an agent review that already passed would run again.
@@ -363,7 +369,7 @@ index, and there is no new metric.
 
 | Signal | Change |
 |---|---|
-| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a sibling of a failure. |
+| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a sibling of a failure or for a cancelled run. |
 | `kw_human_tasks_total` | No change. Items share the inner step's label. |
 | Logs | Not built. No log line carries `item` or the index. Each item's child workflow IDs hold its index, as `<run>/s/<forEach>/<index>/s/<step>`, so one `WorkflowID` regex finds one item's agent and human work. |
 | Traces | Each item's children are spans under the run's span. |

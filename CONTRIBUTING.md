@@ -220,19 +220,20 @@ the GitHub Actions cache. Jobs that compile with the same flags share an entry:
 | `test` | `test` | The tests, built with `-race` and coverage |
 | `e2e` | `e2e-temporal` and `chart-install` | The end-to-end tests, built with `-race` |
 | `docs` | `generated-docs` | The documentation generators |
-| `image` | `chart-install` and `quickstart` | The binary, built with the Dockerfile's flags |
+| `image` | `chart-install` and `quickstart` | The binary, built with the Dockerfile's flags, and its modules |
 
 Each key ends in a hash of `go.mod` and `go.sum`. The first run on `main` after either file
 changes finds no entry, so it compiles everything and saves new entries. A pull request only
 restores entries. When it changes `go.mod`, it starts from the newest entry of another
 `go.mod`. A run started by hand on another branch saves entries that only that branch can use.
 
-A set of entries takes about 4 GB. GitHub deletes the entries used least recently when a
+A set of entries takes about 4.7 GB. GitHub deletes the entries used least recently when a
 repository passes 10 GB.
 
 The Dockerfile mounts the build context `gocache` as its Go build cache. The action in
 `.github/actions/image-cache` fills that directory, and `chart-install` and `quickstart` pass
-it to their builds. `release.yaml` passes none, so it compiles the published image from an empty cache.
+it to their builds. `release.yaml` passes none, so it compiles the published image from an
+empty cache.
 
 ### The quickstart gate
 

@@ -163,16 +163,12 @@ func (g *gate) afterNextWrite(hook func()) {
 }
 
 func (g *gate) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	// Apply reads the server's answer, spec included, back into obj.
-	u, ok := obj.(interface{ UnstructuredContent() map[string]any })
-	metadataOnly := ok && u.UnstructuredContent()["spec"] == nil
 	err := g.Client.Apply(ctx, obj, opts...)
 	o := &client.ApplyOptions{}
 	o.ApplyOptions(opts)
-	if len(o.DryRun) > 0 || metadataOnly {
-		return err
+	if len(o.DryRun) == 0 {
+		g.fire()
 	}
-	g.fire()
 	return err
 }
 
@@ -446,7 +442,7 @@ func TestAnApplyIntoATriggerBeingDeletedIsRefused(t *testing.T) {
 	require.False(t, approvals.open["approve/"+testNS+"/again"], "an approval is open in the inbox for a watch that does not exist")
 }
 
-func TestADeleteBetweenTheWorkflowWriteAndTheMarkWriteLeavesNothing(t *testing.T) {
+func TestADeleteBetweenTheTwoWritesOfALaterApplyLeavesNothing(t *testing.T) {
 	admin, kube := cluster(t, "authoring.policy.enabled=false")
 	approvals := &starts{}
 	g := &gate{Client: kube}
@@ -467,6 +463,26 @@ func TestADeleteBetweenTheWorkflowWriteAndTheMarkWriteLeavesNothing(t *testing.T
 	require.True(t, apierrors.IsNotFound(err), "a Workflow holds the name: labels=%v annotations=%v steps=%d", wf.Labels, wf.Annotations, len(wf.Spec.Steps))
 	require.True(t, apierrors.IsNotFound(admin.Get(t.Context(), key, &v1alpha1.WorkflowTrigger{})))
 	require.False(t, approvals.open["approve/"+testNS+"/between"])
+}
+
+// On a first apply the trigger is new, so nothing refuses it when its Workflow is gone. An
+// approval of it sets nothing live.
+func TestADeleteBetweenTheTwoWritesOfAFirstApplyNeverGoesLive(t *testing.T) {
+	admin, kube := cluster(t)
+	approvals := &starts{}
+	key := client.ObjectKey{Namespace: testNS, Name: "between-first"}
+	agent := serve(t, &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
+		assert.NoError(t, admin.Delete(t.Context(), &v1alpha1.Workflow{Namespace: key.Namespace, Name: key.Name}))
+	}}}, approvals, nil)
+	applyPending(t, agent, strings.ReplaceAll(watch, "jira-dashboard-watch", key.Name))
+
+	require.NoError(t, settle(t.Context(), kube, approvals, approvals.started[0], yes))
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, admin.Get(t.Context(), key, &trig))
+	require.True(t, trig.Spec.Suspend)
+	item := list(t, agent).Items[0]
+	require.Equal(t, authoring.StateSuperseded, item.State)
+	require.Contains(t, item.Detail, "apply it again to ask for approval")
 }
 
 func TestListMineLabelsAWorkflowWithNoTrigger(t *testing.T) {

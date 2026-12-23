@@ -16,7 +16,6 @@ import (
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
-	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/activity"
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -422,78 +421,6 @@ func Register(w worker.Registry, a *Activities) {
 	w.RegisterActivityWithOptions(a.Settle, activity.RegisterOptions{Name: settleActivity})
 	w.RegisterActivity(a.CheckNamespace)
 	w.RegisterActivity(a.CreateTool)
-}
-
-// retiredQueue is the task queue the authoring server polled for its approvals before the
-// worker took them over.
-const retiredQueue = "kagent-workflows-authoring"
-
-// retiredReason terminates an approval left on retiredQueue. listMine looks for it to tell
-// the agent to apply a tool again.
-const retiredReason = "approvals moved to the worker"
-
-const retiredDetail = "the approval closed when approvals moved to the worker; apply it again to ask for approval"
-
-// CloseRetiredApprovals terminates the approvals still open on retiredQueue, which nothing
-// polls. listMine reads the terminate reason and asks the agent to apply again. Visibility
-// lists a run a moment after it starts, and an old authoring pod still draining can start
-// one, so it repeats a pass every interval until at least atLeast has passed and two passes
-// in a row closed nothing. It logs a failed pass and tries again until ctx is done. It
-// returns how many it closed. TestApprovalsLeftOnTheRetiredQueueAreClosed and
-// TestClosingRetiredApprovalsOutlastsVisibilityLag show this.
-func CloseRetiredApprovals(ctx context.Context, temporal Approvals, every, atLeast time.Duration, logger *slog.Logger) (int, error) {
-	start := time.Now()
-	closed, empty := 0, 0
-	for {
-		n, err := closeRetiredPass(ctx, temporal, logger)
-		closed += n
-		switch {
-		case err != nil:
-			logger.WarnContext(ctx, "closing approvals left on the retired task queue failed; trying again", "error", err)
-			empty = 0
-		case n == 0:
-			empty++
-		default:
-			empty = 0
-		}
-		if empty >= 2 && time.Since(start) >= atLeast {
-			return closed, nil
-		}
-		select {
-		case <-ctx.Done():
-			return closed, errors.Join(ctx.Err(), err)
-		case <-time.After(every):
-		}
-	}
-}
-
-// closeRetiredPass terminates each run it lists by its run ID, so a later run of the same ID
-// stays open, as TestTheCloseLeavesTheApprovalThatReplacedARetiredOne shows. A run already
-// gone counts as closed.
-func closeRetiredPass(ctx context.Context, temporal Approvals, logger *slog.Logger) (int, error) {
-	req := &workflowservice.ListWorkflowExecutionsRequest{Query: "TaskQueue = '" + retiredQueue + "' AND ExecutionStatus = 'Running'" +
-		" AND WorkflowType IN ('" + ApprovalWorkflowName + "','" + ToolApprovalWorkflowName + "')"}
-	closed := 0
-	var errs []error
-	for {
-		resp, err := temporal.ListWorkflow(ctx, req)
-		if err != nil {
-			return closed, errors.Join(append(errs, err)...)
-		}
-		for _, e := range resp.GetExecutions() {
-			id, run := e.GetExecution().GetWorkflowId(), e.GetExecution().GetRunId()
-			err := temporal.TerminateWorkflow(ctx, id, run, retiredReason)
-			if _, gone := errors.AsType[*serviceerror.NotFound](err); err != nil && !gone {
-				errs = append(errs, fmt.Errorf("%s: %w", id, err))
-				continue
-			}
-			closed++
-			logger.InfoContext(ctx, "closed an approval left on the retired task queue", "approval", id)
-		}
-		if req.NextPageToken = resp.GetNextPageToken(); len(req.NextPageToken) == 0 {
-			return closed, errors.Join(errs...)
-		}
-	}
 }
 
 // ParseApprovers reads a policy from "users=alice,bob,groups=sre". An item with "=" names the

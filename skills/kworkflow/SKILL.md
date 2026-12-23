@@ -672,8 +672,7 @@ Temporal answers again. A check that finds no run starts the event again, for up
 after the lane first tried to start it. After that the lane abandons the event and logs it
 at ERROR.
 `concurrency` is not allowed on a trigger with a `schedule` source, which has `overlap`
-instead. Upgrade the worker before setting `concurrency`. An older worker starts a keyed
-run directly, with no lane, so runs of one key can overlap until every worker is current.
+instead.
 
 ## Waiting for an event
 
@@ -1420,11 +1419,10 @@ another namespace, nobody can approve it until the operator fixes the worker's
 that is `rejected` with a `detail` that says the cluster refused the change was approved, but
 the admission policy refused to set it live. Change what the `detail` names, and apply it
 again. A workflow that is `superseded` runs nothing, and its `detail` says what to do. If no
-approval is open for it, because its approval was decided after the watch changed, closed
-at an upgrade of the server or without a decision, or an apply of it stopped partway, call
-`applyWorkflow` again to ask for approval. Do it soon after an upgrade closed the approval.
-Once Temporal drops the closed approval, `listMine` shows the workflow's earlier state
-instead, such as an old rejection. If its trigger is live but was
+approval is open for it, because its approval was decided after the watch changed or closed
+without a decision, or an apply of it stopped partway, call `applyWorkflow` again to ask for
+approval. Once Temporal drops the closed approval, `listMine` shows the workflow's earlier
+state instead, such as an old rejection. If its trigger is live but was
 approved for another version of the Workflow, or for none, someone changed the Workflow or
 the trigger outside these tools, or an apply of it failed partway. Wait if a person has an
 approval of it open, and otherwise call `applyWorkflow` again. If its trigger is gone,
@@ -1495,9 +1493,7 @@ A new tool always waits for a person, in both modes. Direct mode creates the
 `RemoteMCPServer` only once a person approves it in the inbox. A changed spec waits for a
 new approval while the old one stays. Even then no agent can call the tool until a person
 adds it to an `Agent`'s tools, so tell the person both steps. Never claim a workflow can
-use a tool that `listMine` doesn't show as `live` or `merged`. A tool that is `superseded`
-lost its approval in an upgrade of the server, so call `applyTool` again soon, before
-`listMine` stops listing it. A tool that is
+use a tool that `listMine` doesn't show as `live` or `merged`. A tool that is
 `rejected` was not created, and its `detail` says why. A `live` tool whose `detail` says the
 requested spec was not applied keeps its old spec, so change what the `detail` names
 and call `applyTool` again.

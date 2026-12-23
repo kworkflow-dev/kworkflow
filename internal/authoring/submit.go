@@ -42,14 +42,8 @@ import (
 
 // fieldOwner is the server-side apply manager of every field an agent authors. It keeps the
 // name earlier releases used, or an edit couldn't remove the fields they applied
-// (TestAnEditRemovesWhatTheLastReleaseApplied).
+// (TestAWriteAfterACreateThatStoppedShortRemovesAField).
 const fieldOwner = "kagent-workflows-authoring"
-
-// markOwner is a second manager of the Workflow's mark. A server-side apply removes a field
-// only when no manager that applied it applies it any more, so an apply as fieldOwner that
-// omits the mark, such as a release up to 0.14 makes, leaves it in place, as
-// TestAnOldServerCannotStripTheMark shows.
-const markOwner = "kagent-workflows-authoring-mark"
 
 // State is where a watch stands.
 type State string
@@ -159,8 +153,8 @@ type directApply struct {
 // Submit refuses a watch that is being deleted, as
 // TestAnApplyIntoATriggerBeingDeletedIsRefused shows, so it never writes into a trigger the
 // controller's finalizer is about to release. It returns unchanged only for a live watch on
-// a marked Workflow, so an identical apply to a watch from a release up to 0.14 marks it,
-// as TestAnIdenticalApplyToALegacyWatchMarksIt shows.
+// a marked Workflow, so an identical apply marks one that GitOps mode landed or a person
+// unmarked, as TestAnIdenticalApplyToAnUnmarkedWatchMarksIt shows.
 func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
 	l, _ := d.agents.LoadOrStore(agent, make(chan struct{}, 1))
 	lock := l.(chan struct{})
@@ -210,9 +204,6 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	b.Workflow.UID = "" // The dry run sets one.
 	if err := write(ctx, d.kube, &b.Workflow, &wf); err != nil {
 		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
-	}
-	if err := coOwnMark(ctx, d.kube, &b.Workflow); err != nil {
-		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, lost(ctx, d.kube, agent, err, &b.Workflow))
 	}
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
@@ -572,15 +563,14 @@ func (d *directApply) listTools(ctx context.Context, agent string, opts []client
 	if err != nil {
 		return nil, err
 	}
-	closed := "(ExecutionStatus = 'Failed' OR (ExecutionStatus = 'Terminated' AND TaskQueue = '" + retiredQueue + "'))"
-	err = d.eachToolApproval(ctx, agent, closed, func(name string, run *commonpb.WorkflowExecution) error {
-		state, detail, err := closedToolApproval(ctx, d.temporal, run)
-		if state != "" {
+	err = d.eachToolApproval(ctx, agent, "ExecutionStatus = 'Failed'", func(name string, run *commonpb.WorkflowExecution) error {
+		msg, err := toolFailure(ctx, d.temporal, run)
+		if msg != "" {
 			r := item(tools, name)
 			if r.State != StateLive {
-				r.State = state
+				r.State = StateRejected
 			}
-			r.Detail = detail
+			r.Detail = "the requested spec was not applied: " + msg
 		}
 		return err
 	})
@@ -612,27 +602,16 @@ func (d *directApply) eachToolApproval(ctx context.Context, agent, query string,
 	}
 }
 
-// closedToolApproval reports a tool approval that closed without a decision: the upgrade
-// that retired its task queue terminated it, or it failed, as when the cluster refused the
-// approved tool. It reports nothing for a run that a later one of its ID replaced.
-// TestAToolApprovalClosedAtTheUpgradeAsksTheAgentToApplyAgain and
-// TestAToolTheClusterRefusesIsReportedNotApplied show this.
-func closedToolApproval(ctx context.Context, temporal Approvals, run *commonpb.WorkflowExecution) (State, string, error) {
+// toolFailure is why a tool approval failed, as when the cluster refused the approved tool,
+// or "" for a run that a later one of its ID replaced, as
+// TestAToolTheClusterRefusesIsReportedNotApplied shows.
+func toolFailure(ctx context.Context, temporal Approvals, run *commonpb.WorkflowExecution) (string, error) {
 	latest, err := latestRun(ctx, temporal, run.GetWorkflowId())
 	if err != nil || latest == nil || latest.WorkflowExecution.RunID != run.GetRunId() {
-		return "", "", err
+		return "", err
 	}
 	e, err := closeEvent(ctx, temporal, latest)
-	if err != nil {
-		return "", "", err
-	}
-	if retiredClose(e) {
-		return StateSuperseded, retiredDetail, nil
-	}
-	if msg := failureOf(e); msg != "" {
-		return StateRejected, "the requested spec was not applied: " + msg, nil
-	}
-	return "", "", nil
+	return failureOf(e), err
 }
 
 // closeEvent reads the close event of run, or returns nil while run is open.
@@ -645,12 +624,6 @@ func closeEvent(ctx context.Context, temporal Approvals, run *temporalclient.Wor
 		return nil, nil
 	}
 	return events.Next()
-}
-
-// retiredClose reports whether the upgrade that retired the approvals' task queue closed the
-// run.
-func retiredClose(e *historypb.HistoryEvent) bool {
-	return e.GetWorkflowExecutionTerminatedEventAttributes().GetReason() == retiredReason
 }
 
 // failureOf is the message of the innermost cause of a failed run's close event, or "".
@@ -690,8 +663,7 @@ func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Rec
 		return Receipt{}, lost(ctx, d.kube, agent, err, obj)
 	}
 	id := toolApprovalID(d.namespace, agent, t.Name)
-	run, err := d.withdrawTool(ctx, id)
-	if err != nil {
+	if _, err := d.withdrawTool(ctx, id); err != nil {
 		return Receipt{}, err
 	}
 	again := &unstructured.Unstructured{}
@@ -704,13 +676,7 @@ func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Rec
 	}
 	if exists && equality.Semantic.DeepEqual(have.Object["spec"], obj.Object["spec"]) {
 		// Asking for the live spec withdraws a change still waiting, as TestDirectMode shows.
-		if err := d.closeTool(ctx, id, run, "the live spec was asked for again"); err != nil {
-			return Receipt{}, err
-		}
 		return Receipt{Name: t.Name, State: StateLive, Detail: "unchanged"}, nil
-	}
-	if err := d.closeTool(ctx, id, run, "a new request replaced it"); err != nil {
-		return Receipt{}, err
 	}
 	_, err = d.temporal.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{
 		ID:                       id,
@@ -727,12 +693,11 @@ func (d *directApply) SubmitTool(ctx context.Context, agent string, t Tool) (Rec
 	return Receipt{Name: t.Name, State: StatePending, Detail: "created once " + approversOf(d.policy) + " approve it in the inbox"}, nil
 }
 
-// DeleteTool withdraws and closes the agent's open approval for the tool, then deletes the
+// DeleteTool withdraws the agent's open approval for the tool, then deletes the
 // tool if the agent authored it, including one the approval created before the withdrawal,
 // as TestDeleteToolDuringAnApprovedWriteLeavesNoTool shows.
 func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Receipt, error) {
-	id := toolApprovalID(d.namespace, agent, name)
-	run, err := d.withdrawTool(ctx, id)
+	withdrawn, err := d.withdrawTool(ctx, toolApprovalID(d.namespace, agent, name))
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -747,10 +712,7 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 	if err != nil && !meta.IsNoMatchError(err) {
 		return Receipt{}, err
 	}
-	if err := d.closeTool(ctx, id, run, "tool deleted"); err != nil {
-		return Receipt{}, err
-	}
-	if !exists && run == "" {
+	if !exists && !withdrawn {
 		return Receipt{}, notYours(name)
 	}
 	if exists {
@@ -762,19 +724,14 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 	return Receipt{Name: name, State: StateDeleted}, nil
 }
 
-// withdrawTool sends withdrawToolUpdate to the tool approval id and returns the run it
-// reached, or "" when none is open. It fails after a minute, when no worker runs the
-// approval or its CreateTool runs or retries that long, as
-// TestADeleteToolNoWorkerAnswersSaysTryAgain and
-// TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
-// rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows. When
-// it can't describe such a run for that minute, the error says so, as
-// TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo shows.
-func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
+// withdrawTool sends withdrawToolUpdate to the tool approval id, which closes it, and reports
+// whether one was open. It fails after a minute, when no worker runs the approval or its
+// CreateTool runs or retries that long, as TestADeleteToolNoWorkerAnswersSaysTryAgain and
+// TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show.
+func (d *directApply) withdrawTool(ctx context.Context, id string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	creating := false
-	var undescribed error
 	for {
 		h, err := d.temporal.UpdateWorkflow(ctx, temporalclient.UpdateWorkflowOptions{
 			WorkflowID: id, UpdateName: withdrawToolUpdate, WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
@@ -785,71 +742,22 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		_, none := errors.AsType[*serviceerror.NotFound](err)
 		switch {
 		case err == nil:
-			return h.RunID(), nil
+			return true, nil
 		case none:
-			return "", nil
+			return false, nil
 		case rejected != nil && rejected.Type() == toolBeingCreated:
-			creating, undescribed = true, nil
-		// The SDK rejects an update the workflow has no handler for with a plain error that
-		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
-		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
-			// A terminate doesn't stop a CreateTool the old worker started, so wait for it to
-			// end, and wait too when the describe fails, as
-			// TestDeleteToolDuringAnOldWorkersWriteLeavesNoTool and
-			// TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool show.
-			run, err := d.temporal.DescribeWorkflow(ctx, id, h.RunID())
-			if err == nil && !writingTool(run) {
-				return h.RunID(), nil
-			}
-			// A describe cut off by the minute after one showed the write says nothing new.
-			if err == nil || ctx.Err() == nil || !creating {
-				undescribed = err
-			}
 			creating = true
 		case ctx.Err() == nil:
-			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
+			return false, fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
 		case !creating:
-			return "", errors.New("no worker answered within a minute; try again")
+			return false, errors.New("no worker answered within a minute; try again")
 		}
 		select {
 		case <-ctx.Done():
-			if undescribed != nil {
-				d.logger.WarnContext(ctx, "could not describe an old worker's tool approval", "approval", id, "error", undescribed)
-				return "", errors.New("couldn't check whether the approved tool is being written; try again")
-			}
-			return "", errors.New("the approved tool is still being created; try again")
+			return false, errors.New("the approved tool is still being created; try again")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-}
-
-// writingTool reports whether an attempt of the approval's CreateTool may be running on a
-// worker. That includes one an operator paused, as
-// TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool shows.
-func writingTool(run *temporalclient.WorkflowExecutionDescription) bool {
-	for _, a := range run.RawResponse.GetPendingActivities() {
-		if a.GetActivityType().GetName() != "CreateTool" {
-			continue
-		}
-		switch a.GetState() {
-		case enumspb.PENDING_ACTIVITY_STATE_STARTED, enumspb.PENDING_ACTIVITY_STATE_PAUSE_REQUESTED, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
-			return true
-		}
-	}
-	return false
-}
-
-// closeTool terminates run, a tool approval withdrawTool withdrew. An approval another call
-// opened after the withdrawal stays open.
-func (d *directApply) closeTool(ctx context.Context, id, run, reason string) error {
-	if run == "" {
-		return nil
-	}
-	err := d.temporal.TerminateWorkflow(ctx, id, run, reason)
-	if _, closed := errors.AsType[*serviceerror.NotFound](err); closed {
-		return nil
-	}
-	return err
 }
 
 // attempts is the attempt of the approval's pending workflow task, which climbs while the
@@ -907,9 +815,6 @@ func stateOf(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, latest *tempora
 	}
 	c := meta.FindStatusCondition(t.Status.Conditions, ApprovedCondition)
 	if closed != nil && (c == nil || closed.GetEventTime().AsTime().After(c.LastTransitionTime.Time)) {
-		if retiredClose(closed) {
-			return StateSuperseded, retiredDetail
-		}
 		if failed := failureOf(closed); failed != "" {
 			return StateRejected, "suspended, because its approval failed: " + failed + "; apply it again once that is fixed"
 		}
@@ -1090,22 +995,6 @@ func answer(obj client.Object, u *unstructured.Unstructured, err error) error {
 		return fmt.Errorf("%s %q: %w", u.GetKind(), u.GetName(), err)
 	}
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj)
-}
-
-// The apply carries the Workflow's UID, which the API server refuses when no object with it
-// exists, so a delete between the two writes leaves nothing behind, as
-// TestADeleteBetweenTheWorkflowWriteAndTheMarkWriteLeavesNothing shows.
-func coOwnMark(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow) error {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Workflow"))
-	u.SetNamespace(wf.Namespace)
-	u.SetName(wf.Name)
-	u.SetUID(wf.UID)
-	u.SetAnnotations(map[string]string{v1alpha1.ApprovalGatedAnnotation: wf.Annotations[v1alpha1.ApprovalGatedAnnotation]})
-	if err := kube.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(markOwner), client.ForceOwnership); err != nil {
-		return fmt.Errorf("%s %q: %w", u.GetKind(), wf.Name, err)
-	}
-	return nil
 }
 
 // authored is obj with its kind and only the fields an author writes. A dry run leaves the

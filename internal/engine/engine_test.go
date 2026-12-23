@@ -1491,17 +1491,25 @@ func TestRunTellsItsLaneWhenItCloses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stages []fakea2a.Stage
 		cancel bool
+		// late cancels the run as it tells the lane.
+		late   bool
 		status string
 	}{
-		"completed": {stages: []fakea2a.Stage{{State: completed, Text: "done"}}, status: "completed"},
-		"failed":    {stages: []fakea2a.Stage{{State: failed}}, status: "failed"},
-		"cancelled": {stages: []fakea2a.Stage{{State: working}}, cancel: true, status: "canceled"},
+		"completed":                  {stages: []fakea2a.Stage{{State: completed, Text: "done"}}, status: "completed"},
+		"failed":                     {stages: []fakea2a.Stage{{State: failed}}, status: "failed"},
+		"cancelled":                  {stages: []fakea2a.Stage{{State: working}}, cancel: true, status: "canceled"},
+		"cancelled as it tells lane": {stages: []fakea2a.Stage{{State: failed}}, late: true, status: "canceled"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(always(tc.stages...))
 			env := newEnv(t, fake)
 			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "run/ns/pr-review/e1"})
-			env.OnSignalExternalWorkflow(mock.Anything, laneID, "", engine.RunClosedSignal, "run/ns/pr-review/e1").Return(nil)
+			env.OnSignalExternalWorkflow(mock.Anything, laneID, "", engine.RunClosedSignal, "run/ns/pr-review/e1").Return(func(_, _, _, _ string, _ any) error {
+				if tc.late {
+					env.CancelWorkflow()
+				}
+				return nil
+			})
 			if tc.cancel {
 				env.RegisterDelayedCallback(env.CancelWorkflow, 20*time.Second)
 			}

@@ -165,12 +165,11 @@ func TestCancellingARunAsItsForEachEnds(t *testing.T) {
 		step     ir.Step
 		first    fakea2a.Stage
 		stopping bool
-		canceled bool
 	}{
 		// The second item opens only once the first has ended.
-		{"an item finished", forEachStep(1, false, review), fakea2a.Stage{State: completed, Text: "ok"}, false, true},
-		{"an item failed", forEachStep(2, false, review), fakea2a.Stage{State: failed}, true, true},
-		{"the forEach timed out", short, fakea2a.Stage{State: working}, true, false},
+		{"an item finished", forEachStep(1, false, review), fakea2a.Stage{State: completed, Text: "ok"}, false},
+		{"an item failed", forEachStep(2, false, review), fakea2a.Stage{State: failed}, true},
+		{"the forEach timed out", short, fakea2a.Stage{State: working}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -227,12 +226,6 @@ func TestCancellingARunAsItsForEachEnds(t *testing.T) {
 			d, derr := c.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
 			if derr != nil {
 				t.Fatal(derr)
-			}
-			if !tt.canceled {
-				if engine.ErrorType(err) != engine.ErrTimedOut || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
-					t.Errorf("the run ended %s with %v, want %s", d.Status, err, engine.ErrTimedOut)
-				}
-				return
 			}
 			if !temporal.IsCanceledError(err) || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED {
 				t.Errorf("the run ended %s with %v, want canceled", d.Status, err)

@@ -1256,7 +1256,9 @@ The metric names and labels are a contract. No label carries a run, task, event 
 The worker emits its series through Temporal's metrics handler, which adds the labels
 `workflow_type`, `task_queue`, `activity_type`, `worker_type` and `client_name`. On
 `kw_kagent_calls_total`, `namespace` is Temporal's namespace, not the Kubernetes one.
-Workflow series are replay-safe, so a replayed history counts nothing.
+A replayed history counts nothing. Temporal can refuse a workflow task when a signal or a
+cancel arrives while the worker runs it. The worker then runs the task again, and what the task
+counted or logged appears twice.
 
 Failed runs in the last hour, and the steps that failed them:
 
@@ -1727,7 +1729,7 @@ In Loki, this query returns the run's `run failed` line and the failed activitie
 {app="kworkflow"} | json | WorkflowID=~"run/team-a/review/<hash>.*" | level=~"WARN|ERROR"
 ```
 
-The worker logs `run failed` once, at ERROR, with the run's own `WorkflowID`. Its `error`
+The worker logs `run failed` at ERROR, with the run's own `WorkflowID`. Its `error`
 names each failed step from the top down and ends with the cause, such as `step each failed
 ...: step analyze failed ...: agent task ended in TASK_STATE_FAILED`. Each `Activity error.`
 line carries the `WorkflowID` of the failed step and the `Error` the call returned.

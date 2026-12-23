@@ -267,6 +267,14 @@ it the same way.
 `scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
 changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
 
+### Outdated runs
+
+A new push to a pull request cancels the CI run of its previous push, if that run hasn't
+finished. `chart-install` still deletes its image and cluster when it is cancelled. Rerunning
+an older run of a pull request cancels its newer run the same way, so rerun only the latest.
+Runs on `main`, on the release-please pull request, on the schedule and started by hand each
+have a concurrency group of their own, so a later run doesn't cancel them.
+
 ### Releases
 
 release-please keeps a release pull request open from the Conventional Commits on `main`.

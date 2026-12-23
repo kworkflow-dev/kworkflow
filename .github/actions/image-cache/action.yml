@@ -1,0 +1,14 @@
+name: Image build cache
+description: >-
+  Compiles the binary with the Dockerfile's flags, using gocache in the runner's temporary
+  directory as the build cache. A docker build that gets that directory as the build context
+  gocache reuses what it holds.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/go-cache
+      with:
+        name: image
+        path: ${{ runner.temp }}/gocache
+    - shell: bash
+      run: GOCACHE="$RUNNER_TEMP/gocache" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/kworkflow

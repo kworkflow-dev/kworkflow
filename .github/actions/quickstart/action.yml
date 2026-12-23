@@ -17,6 +17,9 @@ runs:
     - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: go.mod
+        cache: ${{ inputs.version != '' }}
+    - if: inputs.version == ''
+      uses: ./.github/actions/image-cache
     - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
         version: ${{ inputs.helm }}
@@ -46,7 +49,7 @@ runs:
         kind create cluster --name quickstart --wait 5m \
           --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
         if [ -z "$VERSION" ]; then
-          docker build -t kworkflow:quickstart .
+          docker build --build-context gocache="$RUNNER_TEMP/gocache" -t kworkflow:quickstart .
           kind load docker-image kworkflow:quickstart --name quickstart
         fi
     # kagent's egress allows the model's host by name, so the mock on the runner gets a

@@ -47,7 +47,7 @@ var external = map[string][]string{
 		"UpdateWorkflowExecution", "PollActivityTaskQueue", "PollWorkflowTaskQueue",
 		"RespondWorkflowTaskCompleted", "StartWorkflow", "PayloadsTooLarge", "ActivityType",
 		"ScheduleToClose", "StartToClose", "RespondActivityTaskCompletedById", "WorkflowService", "AdminService",
-		"RootWorkflowId", "HistorySizeBytes",
+		"HistorySizeBytes",
 	},
 	"hack/coverage.sh and the CI workflow": {"COVERAGE_FLOOR"},
 	"hack/check.sh":                        {"--allow-missing"},

@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,6 +23,8 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // racer runs gets[n] after its n-th Get of kind, writes[n] after its n-th non-dry-run Create
@@ -461,4 +468,290 @@ func TestAWatchTheSameAgentCreatesBetweenTheReadAndTheDryRunTakesTheLaterSpec(t 
 	require.NoError(t, err)
 	require.Contains(t, string(spec), "report the changes.")
 	require.NotContains(t, string(spec), "#platform")
+}
+
+func serveAs(t *testing.T, kube client.Client, approvals authoring.Approvals, auto *authoring.AutoApprove, agent string) *mcp.ClientSession {
+	t.Helper()
+	srv := authoring.NewDirect(kube, approvals, testNS, ir.Policy{Users: []string{"alice"}, Deadline: time.Hour}, auto, toolHosts, 0, slog.Default())
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{agent + "-token": agent}.Verify))
+	t.Cleanup(web.Close)
+	return connect(t, web.URL, agent+"-token")
+}
+
+// labelOf returns the authored-by label of obj under name, or "" when there is no such object.
+func labelOf(t *testing.T, admin client.Client, name string, obj client.Object) string {
+	t.Helper()
+	err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, obj)
+	require.NoError(t, client.IgnoreNotFound(err))
+	return obj.GetLabels()[authoring.AuthoredBy]
+}
+
+// Agent A's apply writes its Workflow, A's own delete removes it, and agent B's apply
+// writes B's Workflow before A's apply writes the trigger.
+func TestAWatchSplitBetweenTwoAgentsCannotHappen(t *testing.T) {
+	for _, mode := range []struct {
+		name   string
+		values []string
+		auto   *authoring.AutoApprove
+	}{
+		{"approval with the policy", nil, nil},
+		{"approval without the policy", []string{"authoring.policy.enabled=false"}, nil},
+		{"auto-approve with the policy", []string{"authoring.autoApprove=true"}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			admin, kube := cluster(t, mode.values...)
+			yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "adv-cross")
+			bParked, aTrigDone := make(chan struct{}), make(chan struct{})
+			bResult := make(chan string, 1)
+
+			deleterA := serveAs(t, kube, &starts{}, mode.auto, "assistant")
+			racerB := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				close(bParked)
+				<-aTrigDone
+			}}}
+			sessionB := serveAs(t, racerB, &starts{}, mode.auto, "agent-b")
+
+			innerA := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				_, msg := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+				assert.Empty(t, msg, "A's own delete")
+				go func() {
+					res, err := sessionB.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow", Arguments: map[string]any{"yaml": yaml}})
+					if err != nil {
+						bResult <- "transport: " + err.Error()
+						return
+					}
+					if res.IsError {
+						bResult <- res.Content[0].(*mcp.TextContent).Text
+						return
+					}
+					bResult <- ""
+				}()
+				<-bParked
+			}}}
+			racerA := &racer{Client: innerA, kind: "WorkflowTrigger", writes: map[int]func(){1: func() { close(aTrigDone) }}}
+			sessionA := serveAs(t, racerA, &starts{}, mode.auto, "assistant")
+
+			rA, msgA := call(t, sessionA, "applyWorkflow", map[string]any{"yaml": yaml})
+			t.Logf("A's receipt: %+v, error: %q", rA, msgA)
+			msgB := <-bResult
+			t.Logf("B's error: %q", msgB)
+
+			wfLabel, trigLabel := labelOf(t, admin, "adv-cross", &v1alpha1.Workflow{}), labelOf(t, admin, "adv-cross", &v1alpha1.WorkflowTrigger{})
+			t.Logf("end state: Workflow authored-by=%q, WorkflowTrigger authored-by=%q", wfLabel, trigLabel)
+			if wfLabel != "" && trigLabel != "" {
+				require.Equal(t, wfLabel, trigLabel, "one agent's trigger points at the other agent's Workflow")
+			}
+			_, delA := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+			_, delB := call(t, sessionB, "deleteWorkflow", map[string]any{"name": "adv-cross"})
+			t.Logf("afterwards A's delete: %q; B's delete: %q", delA, delB)
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				for _, obj := range []client.Object{&v1alpha1.Workflow{}, &v1alpha1.WorkflowTrigger{}} {
+					err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "adv-cross"}, obj)
+					assert.True(c, apierrors.IsNotFound(err), "the agents' deletes leave %T behind: %v", obj, err)
+				}
+			}, 10*time.Second, 100*time.Millisecond)
+		})
+	}
+}
+
+// workflowDeleteHook runs before once, before the first delete of a Workflow. An error from
+// before is returned instead of the delete.
+type workflowDeleteHook struct {
+	client.Client
+	before func() error
+}
+
+func (h *workflowDeleteHook) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*v1alpha1.Workflow); ok && h.before != nil {
+		before := h.before
+		h.before = nil
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	return h.Client.Delete(ctx, obj, opts...)
+}
+
+func TestAFailedApplyKeepsAWorkflowAPersonTookOver(t *testing.T) {
+	admin, kube := cluster(t)
+	for name, change := range map[string]func(*v1alpha1.Workflow){
+		"spec":              func(wf *v1alpha1.Workflow) { wf.Spec.Steps[0].Name = "alicesStep" },
+		"label-removed":     func(wf *v1alpha1.Workflow) { delete(wf.Labels, authoring.AuthoredBy) },
+		"label-changed":     func(wf *v1alpha1.Workflow) { wf.Labels[authoring.AuthoredBy] = "agent-c" },
+		"annotation-gitops": func(wf *v1alpha1.Workflow) { wf.Annotations["example.com/managed-by"] = "gitops" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := client.ObjectKey{Namespace: testNS, Name: "taken-" + name}
+			// The second write is the apply's last one to the Workflow.
+			agent := serveAs(t, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+				var wf v1alpha1.Workflow
+				assert.NoError(t, admin.Get(context.Background(), key, &wf))
+				orig := wf.DeepCopy()
+				change(&wf)
+				assert.NoError(t, admin.Patch(context.Background(), &wf, client.MergeFrom(orig)))
+				_, trig := authored(t, key.Name, nil)
+				trig.Labels = nil
+				assert.NoError(t, admin.Create(context.Background(), trig))
+			}}}, &starts{}, nil, "agent-b")
+			_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", key.Name)})
+			require.Contains(t, msg, authoring.ErrNotYours.Error())
+			require.NoError(t, admin.Get(t.Context(), key, &v1alpha1.Workflow{}), "the failed apply deleted the person's Workflow")
+		})
+	}
+}
+
+func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
+	admin, kube := cluster(t)
+	othersTrigger := func(t *testing.T, name string) func() {
+		return func() {
+			_, trig := authored(t, name, nil)
+			trig.Labels[authoring.AuthoredBy] = "agent-a"
+			assert.NoError(t, admin.Create(context.Background(), trig))
+		}
+	}
+	apply := func(t *testing.T, name string, kube client.Client, approvals authoring.Approvals) string {
+		_, msg := call(t, serveAs(t, kube, approvals, nil, "agent-b"), "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", name)})
+		return msg
+	}
+	exists := func(t *testing.T, name string) bool {
+		err := admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: name}, &v1alpha1.Workflow{})
+		require.NoError(t, client.IgnoreNotFound(err))
+		return err == nil
+	}
+
+	t.Run("after a Temporal error", func(t *testing.T) {
+		require.Contains(t, apply(t, "temporal-down", kube, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
+		require.False(t, exists(t, "temporal-down"))
+	})
+
+	t.Run("when the hand-over after the create fails", func(t *testing.T) {
+		require.Contains(t, apply(t, "handover-fails", patchFails{Client: kube, kind: "Workflow"}, &starts{}), "worker lost")
+		require.False(t, exists(t, "handover-fails"))
+	})
+
+	t.Run("when its trigger was deleted meanwhile", func(t *testing.T) {
+		const name = "trigger-gone"
+		require.Empty(t, apply(t, name, kube, &starts{}))
+		wf, trig := authored(t, name, nil)
+		require.NoError(t, admin.Delete(t.Context(), wf))
+		require.NotEmpty(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			assert.NoError(t, admin.Delete(context.Background(), trig))
+		}}}, &starts{}))
+		require.False(t, exists(t, name))
+	})
+
+	t.Run("when a status write lands before the delete", func(t *testing.T) {
+		const name = "status-bump"
+		hook := &workflowDeleteHook{Client: kube, before: func() error {
+			var wf v1alpha1.Workflow
+			assert.NoError(t, admin.Get(context.Background(), client.ObjectKey{Namespace: testNS, Name: name}, &wf))
+			wf.Status.LatestRevision = "sha256:abc"
+			return admin.Status().Update(context.Background(), &wf)
+		}}
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.False(t, exists(t, name))
+	})
+
+	t.Run("and says so when it can't", func(t *testing.T) {
+		const name = "delete-fails"
+		hook := &workflowDeleteHook{Client: kube, before: func() error { return errors.New("the API server went away") }}
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.Contains(t, msg, "ask a person to delete the Workflow")
+		require.True(t, exists(t, name))
+	})
+
+	t.Run("and says how to tell when the delete's answer is lost", func(t *testing.T) {
+		const name = "answer-lost"
+		hook := &workflowDeleteHook{Client: kube, before: func() error {
+			wf, _ := authored(t, name, nil)
+			return errors.Join(admin.Delete(context.Background(), wf), errors.New("timeout"))
+		}}
+		msg := apply(t, name, hook, &terminateFails{starts: &starts{}, fail: true})
+		require.Contains(t, msg, `nothing named "answer-lost" is yours, there is nothing left to do`)
+		_, msg = call(t, serveAs(t, kube, &starts{}, nil, "agent-b"), "deleteWorkflow", map[string]any{"name": name})
+		require.Equal(t, `nothing named "answer-lost" is yours`, msg)
+	})
+
+	t.Run("but not from the agent's other apply on another replica", func(t *testing.T) {
+		const name = "two-applies"
+		require.Contains(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			assert.Empty(t, apply(t, name, kube, &starts{}))
+		}}}, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
+		require.True(t, exists(t, name), "the accepted apply lost its Workflow")
+	})
+}
+
+// slowTerminate runs terminates[n] in place of the n-th TerminateWorkflow.
+type slowTerminate struct {
+	*starts
+	calls      atomic.Int32
+	terminates map[int32]func(context.Context) error
+}
+
+func (s *slowTerminate) TerminateWorkflow(ctx context.Context, id, run, reason string, details ...any) error {
+	if f := s.terminates[s.calls.Add(1)]; f != nil {
+		return f(ctx)
+	}
+	return s.starts.TerminateWorkflow(ctx, id, run, reason, details...)
+}
+
+// Temporal is slow, so the agent sends the apply again while the first call waits there. Then
+// the first call fails.
+func TestARetryWhileTemporalIsSlowKeepsItsWorkflow(t *testing.T) {
+	admin, kube := cluster(t)
+	// retried returns the retry's error, and runs second in the retry's TerminateWorkflow.
+	retried := func(t *testing.T, yaml, retry string, second func()) string {
+		firstDone, secondIn, answer := make(chan struct{}), make(chan struct{}), make(chan string, 1)
+		approvals := &slowTerminate{starts: &starts{}}
+		agent := serveAs(t, kube, approvals, nil, "agent-b")
+		approvals.terminates = map[int32]func(context.Context) error{
+			1: func(ctx context.Context) error {
+				deadline, ok := ctx.Deadline()
+				assert.True(t, ok && time.Until(deadline) <= 30*time.Second, "the apply holds the lock with no bound")
+				go func() {
+					res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "applyWorkflow", Arguments: map[string]any{"yaml": retry}})
+					if !assert.NoError(t, err) || !res.IsError {
+						answer <- ""
+						return
+					}
+					answer <- res.Content[0].(*mcp.TextContent).Text
+				}()
+				// Without the lock the retry gets as far as this call does.
+				select {
+				case <-secondIn:
+				case <-time.After(testutil.Scale(2 * time.Second)):
+				}
+				return errors.New("deadline exceeded")
+			},
+			2: func(context.Context) error {
+				close(secondIn)
+				<-firstDone
+				second()
+				return nil
+			},
+		}
+		_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": yaml})
+		require.Contains(t, msg, "deadline exceeded")
+		close(firstDone)
+		return <-answer
+	}
+
+	t.Run("the same apply", func(t *testing.T) {
+		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "retry-same")
+		require.Empty(t, retried(t, yaml, yaml, func() {}))
+		require.Equal(t, "agent-b", labelOf(t, admin, "retry-same", &v1alpha1.Workflow{}))
+		require.Equal(t, "agent-b", labelOf(t, admin, "retry-same", &v1alpha1.WorkflowTrigger{}))
+	})
+	t.Run("another spec, and another agent's trigger lands first", func(t *testing.T) {
+		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "retry-other")
+		msg := retried(t, yaml, strings.Replace(yaml, "report the changes.", "report the changes to #platform.", 1), func() {
+			_, trig := authored(t, "retry-other", nil)
+			trig.Labels[authoring.AuthoredBy] = "agent-a"
+			assert.NoError(t, admin.Create(context.Background(), trig))
+		})
+		require.Contains(t, msg, authoring.ErrNotYours.Error())
+		require.Empty(t, labelOf(t, admin, "retry-other", &v1alpha1.Workflow{}))
+	})
 }

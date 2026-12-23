@@ -147,10 +147,12 @@ type directApply struct {
 	policy    ir.Policy
 	auto      *AutoApprove
 	logger    *slog.Logger
-	// agents holds a *sync.Mutex per agent, so one agent's applies with auto-approve count
-	// its live triggers one at a time, as TestConcurrentAutoAppliesStayWithinMaxTriggers shows.
+	// agents holds a chan struct{} of size 1 per agent, which Submit fills while it runs. So one
+	// agent's applies count its live triggers one at a time, and one apply's untake doesn't
+	// delete the Workflow another uses, as TestConcurrentAutoAppliesStayWithinMaxTriggers and
+	// TestARetryWhileTemporalIsSlowKeepsItsWorkflow show.
 	// shortcut: in-process only, which holds while the chart runs one authoring replica (an
-	// old pod still draining in a rollout can overlap); with more, keep the count on an object.
+	// old pod still draining in a rollout can overlap); with more, use a lock on an object.
 	agents sync.Map
 }
 
@@ -160,11 +162,19 @@ type directApply struct {
 // a marked Workflow, so an identical apply to a watch from a release up to 0.14 marks it,
 // as TestAnIdenticalApplyToALegacyWatchMarksIt shows.
 func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Receipt, error) {
-	if d.auto != nil {
-		mu, _ := d.agents.LoadOrStore(agent, &sync.Mutex{})
-		mu.(*sync.Mutex).Lock()
-		defer mu.(*sync.Mutex).Unlock()
+	l, _ := d.agents.LoadOrStore(agent, make(chan struct{}, 1))
+	lock := l.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return Receipt{}, ctx.Err()
+	case <-time.After(time.Minute):
+		return Receipt{}, errors.New("another apply of yours is still running; try again")
 	}
+	// The lock's bound. The stateless MCP handler doesn't cancel ctx when the caller hangs up.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var trig v1alpha1.WorkflowTrigger
 	var wf v1alpha1.Workflow
 	haveTrig, err := owned(ctx, d.kube, agent, &b.Trigger, &trig)
@@ -197,11 +207,12 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 			return Receipt{Name: b.Name, Digest: b.Digest, State: StateLive, Detail: "unchanged"}, nil
 		}
 	}
+	b.Workflow.UID = "" // The dry run sets one.
 	if err := write(ctx, d.kube, &b.Workflow, &wf); err != nil {
-		return Receipt{}, err
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
 	}
 	if err := coOwnMark(ctx, d.kube, &b.Workflow); err != nil {
-		return Receipt{}, lost(ctx, d.kube, agent, err, &b.Workflow)
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, lost(ctx, d.kube, agent, err, &b.Workflow))
 	}
 	if d.auto != nil {
 		metav1.SetMetaDataAnnotation(&b.Trigger.ObjectMeta, v1alpha1.ApprovedWorkflowAnnotation, compiler.WorkflowVersion(&b.Workflow))
@@ -212,10 +223,10 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 	// TestARejectionSettledDuringAnAutoApplyLeavesTheWatchLive show.
 	err = d.temporal.TerminateWorkflow(ctx, approvalID(b.Trigger.Namespace, b.Name), "", "replaced by a new apply")
 	if _, none := errors.AsType[*serviceerror.NotFound](err); err != nil && !none {
-		return Receipt{}, err
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
 	}
 	if err := write(ctx, d.kube, &b.Trigger, &trig); err != nil {
-		return Receipt{}, err
+		return Receipt{}, d.untake(ctx, agent, &b.Workflow, &wf, err)
 	}
 	if d.auto != nil {
 		const why = "auto-approve is on, and the admission policy allows every agent it runs, event source it uses, and user and group it names"
@@ -244,6 +255,47 @@ func (d *directApply) Submit(ctx context.Context, agent string, b Bundle) (Recei
 		return Receipt{}, errors.Join(fmt.Errorf("applied suspended, but the approval could not be opened: %w", err), recorded)
 	}
 	return Receipt{Name: b.Name, Digest: b.Digest, State: StatePending, Detail: "suspended until " + approversOf(d.policy) + " approve it in the inbox"}, nil
+}
+
+// untake deletes the Workflow this call created when the call then fails without a trigger of
+// the agent's under the name. Left there, it would block another author's trigger of that name,
+// as TestAWatchSplitBetweenTwoAgentsCannotHappen and TestAFailedApplyTakesBackItsWorkflow
+// show. It keeps a Workflow someone changed since, as
+// TestAFailedApplyKeepsAWorkflowAPersonTookOver shows. A UID in read means that the Workflow
+// existed, and none in wf means that the create failed.
+func (d *directApply) untake(ctx context.Context, agent string, wf, read *v1alpha1.Workflow, err error) error {
+	if read.UID != "" || wf.UID == "" {
+		return err
+	}
+	// ctx may have run out, which can be why the apply failed.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	undoErr := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var now v1alpha1.Workflow
+		if err := d.kube.Get(ctx, client.ObjectKeyFromObject(wf), &now); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if now.UID != wf.UID || now.Generation != wf.Generation ||
+			!equality.Semantic.DeepEqual(now.Labels, wf.Labels) || !equality.Semantic.DeepEqual(now.Annotations, wf.Annotations) {
+			return nil
+		}
+		mine, err := owned(ctx, d.kube, agent, wf, &v1alpha1.WorkflowTrigger{})
+		if mine && err == nil {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrNotYours) {
+			return err
+		}
+		if err := d.kube.Delete(ctx, &now, client.Preconditions{UID: &now.UID, ResourceVersion: &now.ResourceVersion}); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		d.logger.InfoContext(ctx, "deleted the Workflow of a failed apply", "audit", true, "namespace", wf.Namespace, "workflow", wf.Name, "agent", agent)
+		return nil
+	})
+	if undoErr != nil {
+		undoErr = fmt.Errorf("this apply created the Workflow %q and could not confirm that it is gone; call deleteWorkflow. If it answers that nothing named %q is yours, there is nothing left to do. If it refuses for another reason, ask a person to delete the Workflow: %w", wf.Name, wf.Name, undoErr)
+	}
+	return errors.Join(err, undoErr)
 }
 
 func (d *directApply) Check(ctx context.Context, b *Bundle) error {
@@ -919,6 +971,10 @@ func write(ctx context.Context, kube client.Client, obj, read client.Object) err
 		}
 		err = kube.Create(ctx, u, client.FieldOwner(fieldOwner))
 		if err == nil {
+			// Submit's untake needs the UID even when the hand-over fails.
+			if err := answer(obj, u, nil); err != nil {
+				return err
+			}
 			return lost(ctx, kube, agent, answer(obj, u, handOver(ctx, kube, u)), obj)
 		}
 		if !apierrors.IsAlreadyExists(err) {

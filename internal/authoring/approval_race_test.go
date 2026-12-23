@@ -61,6 +61,7 @@ func TestTheApprovalForTheWatchInPlaceTakesEffectAfterConcurrentApplies(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admin, gate, approvals, agent := gatedDirect(t)
+			rollout := serve(t, gate, approvals, nil)
 			report := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced")
 			destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
 			key := client.ObjectKey{Namespace: testNS, Name: "raced"}
@@ -74,7 +75,7 @@ func TestTheApprovalForTheWatchInPlaceTakesEffectAfterConcurrentApplies(t *testi
 					<-resumeReport
 				})
 				go func() {
-					_, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": report})
+					_, msg := call(t, rollout, "applyWorkflow", map[string]any{"yaml": report})
 					reportDone <- msg
 				}()
 				<-reportPaused

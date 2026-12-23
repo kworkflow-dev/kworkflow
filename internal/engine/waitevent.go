@@ -507,6 +507,11 @@ func (r *runner) waitEvent(ctx workflow.Context, sc *scope, step ir.Step, render
 		if step.WaitEvent.ContinueOnTimeout {
 			return StepResult{Status: StatusTimedOut, Output: map[string]any{}}, nil
 		}
+		// The timer can fire in the same workflow task as a cancellation
+		// (TestACancelInTheSameTaskAsAStepsTimeoutWins).
+		if err := ctx.Err(); err != nil {
+			return StepResult{}, err
+		}
 		return StepResult{}, finalError(ErrTimedOut, "no matching event within the %s timeout", step.Timeout)
 	}
 }

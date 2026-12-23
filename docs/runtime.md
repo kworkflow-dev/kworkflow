@@ -470,6 +470,14 @@ lane then waits for the check 30 seconds after the start gave up, because a canc
 before the start's request landed would find no run. When the check finds the run running,
 the lane cancels it.
 
+A cancelled run doesn't count as failed. When a step's timeout and the cancel reach the
+worker in the same workflow task, the cancel wins. A step that failed before the cancel, with
+no attempt left, still fails the run. When the cancel comes during an agent step's opening,
+the step finishes the opening first, because kagent may have created a task and lost the
+reply. The step then finds that task, cancels it and ends as `canceled`. While kagent is down,
+this can take the rest of the opening's time and up to 7 minutes more. An opening has 15
+minutes, or the step's `timeout` when that is shorter.
+
 `group` defaults to the trigger's name when that is a DNS label. A name with a dot or over
 63 bytes gets the name's label characters cut to 54 bytes, a hyphen and the first 8 hex
 digits of the name's SHA-256, such as `pr-review-86a8a738` for `pr.review`. Triggers in one

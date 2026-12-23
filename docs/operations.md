@@ -76,9 +76,13 @@ registry, which Helm supports without an experimental flag from 3.8.0. The chart
 sprig 3.2.0, from Helm 3.5.0, which added Ed25519 to `genPrivateKey` and
 `genSelfSignedCertWithKey`.
 
-When the agent step can't reach kagent, the run fails in that step after 15 to 20 minutes.
-The step retries its first message for up to 15 minutes, whatever its `timeout`, and then
-tries once more to find the task to cancel.
+When the agent step can't reach kagent, the run fails in that step within 5 minutes of the
+step's `timeout`. A step whose `timeout` is longer than 15 minutes fails 15 to 20 minutes
+after it starts. The step retries its first message until its `timeout`, for at most 15
+minutes. It then tries for up to 5 minutes more to find the task to cancel. A step whose
+`timeout` ends the retries fails with `StepTimedOut`, and the failure ends with the last
+error, such as `gateway returned HTTP 502`. The engine stops when the next retry wouldn't
+fit, so a step can fail this way a little before its `timeout`.
 
 For production, install a new release with `quickstart.enabled` off, and:
 
@@ -1081,6 +1085,23 @@ Runs wait days on people, so every upgrade meets open runs. A new worker replays
 run's history before it continues the run, so new workflow code must replay what the old
 code recorded.
 
+**The oldest version to upgrade from.** Releases after 0.27.0 support an upgrade only from
+0.22.0 or later. An older install first upgrades to 0.27.0, as
+[that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.27.0/docs/operations.md#upgrading)
+describe, and runs it for at least a day after the last old server pod stops. An install that
+moved from an older version to 0.22.0 or later within the last day waits out that day too.
+
+Some of those older releases started each event's dispatch as `EventDispatch_v1`, which the
+worker no longer has. If a dispatch of that type is still open, the worker fails each of its
+workflow tasks, and its remaining runs never start. The worker in 0.27.0 still finishes
+them, and each start or delivery stops retrying after 24 hours. Before you upgrade further,
+check that this lists nothing in each Temporal namespace the old release used:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType = 'EventDispatch_v1' AND ExecutionStatus = 'Running'"
+```
+
 **The patch rule.** A change that makes the interpreter issue different commands for a
 history it already recorded goes behind `workflow.GetVersion` or into a new workflow type.
 That covers a new activity, timer or child workflow, or the same ones in another order. Two
@@ -1090,19 +1111,28 @@ finishes them on the current code. A change that fails either test leaves open r
 on a failed workflow task. A rollback is an upgrade too, so the old code must replay what
 the new code recorded.
 
+**Gates and rollback.** A `workflow.GetVersion` gate records a marker when a run first
+reaches it on the new code, and the run takes the new branch. The old code skips that
+marker and the search attribute update after it, so a run that recorded a gate replays on
+the old code until its first command that the old code doesn't issue, such as the new
+branch's timer or activity. There the workflow task fails with
+`[TMPRL1100] nondeterministic workflow`, and the run waits, still open, until a worker that
+knows the gate returns. This follows the Temporal Go SDK's replay check (v1.53.0,
+`matchReplayWithHistory`). A dev server showed it: histories recorded on the `forEach`
+path's gate failed to replay on code without the gate, with `a matching Timer command was
+expected`. A run that never reached the gate replays on either code.
+So does a run whose new branch issues the same commands as the old one. A rollback after a
+release that adds a gate is therefore safe only for the runs that never took the gate's
+new branch. Before you roll back, list the runs that did with the `TemporalChangeVersion`
+search attribute, which holds `<change ID>-<version>` for each gate a run recorded, for
+example `temporal workflow list --query 'TemporalChangeVersion = "foreach-timeout-subscribes-1"'`.
+Either wait for those runs to finish, or reset each one with `temporal workflow reset` to
+a workflow task before the gate. A reset run takes the old branch and loses what it did
+after that point, including a decision a person made. To find the gates a release adds,
+compare the `workflow.GetVersion` calls in `internal/engine` between the two releases.
+
 **Activities may change freely.** Replay reads an activity's result from history and never
 runs it, so what an activity does can change between releases without a version guard.
-`StartRun` routes a keyed target to its lane this way. A worker from before lanes given a
-target with a lane starts the run directly, with no lane, so during a rollout the runs of
-one concurrency key can overlap as they did before, and nothing is lost. A rollback to such
-a worker fails every workflow task of an open `RunLane_v1` workflow, because that worker has
-no workflow of that type. The lane waits that way until a current worker returns. Its
-history keeps the signals that arrive meanwhile, and the runs it started continue, because
-a run has no parent. A run the lane started signals the lane from its last workflow task.
-When a worker from before lanes processes that task, the run closes without the signal, and
-its history has no command for it. A current worker that later replays that closed run, as
-a query makes it do, fails the task as nondeterministic. The run's result is unchanged, and
-the lane finds the close at its next check.
 
 **Messages and rollback.** A worker older than run messages has no handler for the
 `message` update, so it can't replay a run that accepted one. A rollback to such a worker
@@ -1119,7 +1149,10 @@ worker already started, so the server first waits for such a write, as
 paused with `temporal activity pause` until the attempt stops, as
 `TestDeleteToolDuringAPausedOldWorkersWriteLeavesNoTool` shows. When it can't read the
 approval from Temporal, it waits too, as
-`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. Two writes still land
+`TestDeleteToolThatCantReadAnOldWorkersApprovalLeavesNoTool` shows. If it still can't read
+the approval after a minute, it answers that it couldn't check whether the tool is being
+written, and logs the error, as `TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo`
+shows. Check that the authoring server may call `DescribeWorkflow`. Two writes still land
 after `deleteTool` answers `deleted`, as they could on the earlier release. One is a write
 that starts between that check and the terminate. The other is a write whose attempt timed
 out after its request reached the API server, while the next attempt waits to retry. A deleted tool can come back until every worker runs the new release. Each
@@ -1166,11 +1199,15 @@ install:
   Deployments first, or `helm uninstall` the old release and then install a new one. Don't
   run both releases at once, because their workers and servers would share the same Temporal
   task queues. Uninstalling keeps the CRDs, the Workflows and triggers under them, and the
-  runs and schedules in Temporal. With `worker.versioning.enabled`, first run `helm upgrade`
-  on the old release with `worker.versioning.enabled=false`. Wait for its WorkerDeployment
-  to go, as **Turning it off** below describes, then uninstall the release. Uninstalling
-  first also removes the Temporal proxy that the WorkerDeployment's finalizer needs, so
-  with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
+  runs and schedules in Temporal. The versioning step below belongs to the uninstall path
+  only. When you delete the Deployments and upgrade the release instead, the
+  WorkerDeployment stays, and no one has tried that path on a cluster. With
+  `worker.versioning.enabled` and the uninstall path, first run `helm upgrade` on the old
+  release with the 0.21.0 chart and `--reuse-values`, and set
+  `worker.versioning.enabled=false`. The new chart can't upgrade the old release. Wait for its
+  WorkerDeployment to go, as **Turning it off** below describes, then uninstall the release.
+  Uninstalling first also removes the Temporal proxy that the WorkerDeployment's finalizer
+  needs, so with `temporal.proxy.enabled` the WorkerDeployment stays Terminating. Update
   NetworkPolicies that select the old label, and queries on `job="kagent-workflows"`.
 - The authoring server accepts only actor JWTs for the audience `kworkflow-authoring`. Edit
   each kagent RemoteMCPServer that points at it to name `kworkflow-authoring` in place of
@@ -1205,12 +1242,6 @@ each attempt that a stage's agent step may make under `retry.maxAttempts`, where
 N events to a run's history`. A `forEach` stage whose agent step sets `retry.maxAttempts`
 of 2 or more always fails, because one visit counts 200 items of 2 attempts at 40 events
 each, 16,000 events in all. Lower `retry.maxAttempts` or `maxVisits` until the graph compiles.
-
-**Upgrading to `EventDispatch_v2`.** The server starts each event's dispatch as
-`EventDispatch_v2`, which an older worker doesn't have. The chart upgrades the server and
-the worker together, in no set order. An event that a new server accepts while only older
-workers run stays open, and its runs start once a new worker takes it, so no event is lost.
-The worker keeps `EventDispatch_v1` for the dispatches that older servers started.
 
 **Upgrading to response signing.** Create the key and list its public half before the
 upgrade, as [Create the key](#create-the-key) shows. Tasks opened before the upgrade need
@@ -1479,6 +1510,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for a key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
+| `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
 
 The worker emits its series through Temporal's metrics handler, which adds the labels
@@ -1814,6 +1846,9 @@ kagent      the agent's spans
   sends a `traceparent` header, as the Slack bridge does.
 - A run started by a schedule has no parent, so its trace starts at
   `RunWorkflow:WorkflowRun_v1`.
+- The authoring server's calls to GitHub are client spans under the tool's span. They carry no
+  `traceparent` or `baggage` header, so GitHub learns nothing from the caller's trace.
+  `TestGitOpsCallsToGitHubGetSpansButNoTraceHeaders` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
   `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
@@ -1837,9 +1872,52 @@ The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies an
 commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
 `internal/slackbridge`.
 
+A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
+`slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
+restart, the first poll has one for each channel. Each thread it reuses has a
+`slack reuse thread` span, with `kworkflow.run`, `slack.channel`, `slack.thread` and
+`slack.posts`, the number of its own messages it found in the thread. Both have error status
+when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.
+
+A message from a Kafka or NATS JetStream `EventSource` starts a trace of its own, with the
+consumer span `kafka message` or `nats message` in place of the webhook's server span. The
+gateway doesn't read a `traceparent` header from the message.
+
+The webhook's server span and the consumer span carry `kworkflow.namespace`,
+`kworkflow.event_source` and `kworkflow.event.outcome`, which is the `outcome` label of
+`kw_events_total`. Tests: `TestAnEventIsASpanNamedByRouteThatParentsTheStart` and
+`TestAKafkaMessageIsASpanThatParentsTheStart` in `internal/gateway`.
+
+The controller starts a trace for each reconcile, named `Reconcile Workflow` or
+`Reconcile WorkflowTrigger`, with the object's `kworkflow.namespace` and `kworkflow.name`. A
+reconcile that returns an error has error status. A schedule it creates is a
+`CreateSchedule:<schedule ID>` span under it. Test: `TestEachReconcileIsASpanNamedByKind`
+in `internal/controller`.
+
+Each request to the authoring server is a server span, `POST /mcp`. Each tool call is a span
+under it, named `tools/call <tool>`, such as `tools/call applyWorkflow`, with
+`gen_ai.tool.name`, `kworkflow.agent.namespace` and `kworkflow.agent.name`. A call that
+fails has error status. The tool's calls to Temporal, and to GitHub in GitOps mode, are spans
+under it. The call to kagent's gRPC API that resolves the caller's identity is a span under
+the request. Test:
+`TestAToolCallIsASpanUnderItsRequest` in `cmd/kworkflow`.
+
+The worker's `Notify` call to `NOTIFY_WEBHOOK_URL` and the Slack bridge's replies to a
+command's `response_url` make no span. Their URL holds a secret, and an HTTP client span
+records the full URL. `RunActivity:Notify` still times the call.
+
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,
 workflow and activity log lines carry `TraceID` and `SpanID`.
+
+To find a trace in Grafana, open Explore, pick the Tempo data source, and run a TraceQL
+query such as these:
+
+```text
+{ span.kworkflow.event_source = "github" && span.kworkflow.event.outcome = "unavailable" }
+{ name = "Reconcile WorkflowTrigger" && span.kworkflow.name = "review" && status = error }
+{ name =~ "tools/call .*" && span.kworkflow.agent.name = "assistant" && status = error }
+```
 
 To follow an agent step in Grafana, open the step's `RunActivity:SendOpening` span in the
 run's trace and paste its `kworkflow.agent.trace_id` into Tempo. From the agent's trace,
@@ -1927,12 +2005,14 @@ paste its `TraceID` into Tempo.
 A step fails with `OpeningRefused` when kagent refused the last attempt of its first
 message. kagent's gateway answered with HTTP 401 or 403, or with a JSON-RPC parse or
 method error, which it sends before it creates a task. The engine retries a refusal like
-any other error for 15 minutes, so a token rotated in that time lets the step start its
-agent. When the step still fails, kagent keeps refusing the credentials the worker
-presents, such as an expired token. The `Activity error.` line for `SendOpening` names
-the HTTP status. `retry.maxAttempts` retries the step in a new session, so credentials
-that work again by then let a later attempt start. If every attempt fails, fix the
-credentials, then start the run again.
+any other error for 15 minutes, or until the step's `timeout` when that comes first, so a
+token rotated in that time lets the step start its agent. When the step still fails,
+kagent keeps refusing the credentials the worker presents, such as an expired token. A
+step whose `timeout` ended the retries fails with `StepTimedOut` instead, and the failure
+ends with the refusal. The `Activity error.` line for `SendOpening` names the HTTP status.
+`retry.maxAttempts` retries the step in a new session, so credentials that work again by
+then let a later attempt start. If every attempt fails, fix the credentials, then start the
+run again.
 
 kagent v1.1.0 also refuses an opening whose message ID it has seen with a different body,
 with `message ID was already used with a different request`. The body changes between
@@ -1952,8 +2032,9 @@ engine doesn't retry a refused send, and `retry.maxAttempts` retries the step wi
 message ID.
 
 A worker without tenancy fails an opening that goes as the namespace's invoker. Temporal
-retries it for 15 minutes, so a worker with tenancy can take it. When a rollout has turned
-tenancy off on every worker, the step fails.
+retries it for 15 minutes, or until the step's `timeout` when that comes first, so a worker
+with tenancy can take it. When a rollout has turned tenancy off on every worker, the step
+fails.
 
 After a failed opening the engine sends it once more, for up to 5 minutes, and cancels
 the task it gets back, because an earlier attempt may have created one. If kagent refuses
@@ -1991,10 +2072,10 @@ until kagent runs the current spec. It sends only when `status.observedGeneratio
 the Agent's `metadata.generation`, `status.desiredRevision` is set, and
 `status.latestSuccessfulRevision` equals it, and when every object the spec names exists.
 Until then the send fails with an error that names what isn't settled, and the engine
-retries it. An opening retries for 15 minutes and then fails the attempt. An answer to an
-open session waits the same way, though the session runs the revision it opened on, and
-the engine tries to deliver it for 30 minutes of attempts. An agent whose
-rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
+retries it. An opening retries for 15 minutes, or until the step's `timeout` when that
+comes first, and then fails the attempt. An answer to an open session waits
+the same way, though the session runs the revision it opened on, and the engine tries to
+deliver it for 30 minutes of attempts. An agent whose rollout doesn't finish, or whose spec kagent can't compile, keeps failing this way.
 `kubectl get agent` shows its `Ready` condition.
 
 kagent compiles a new revision when an AgentTemplate, Harness, server or model changes,

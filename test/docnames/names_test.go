@@ -30,6 +30,7 @@ var external = map[string][]string{
 	"Home Assistant secret in examples/home-assistant-approvals": {"kw_notify_webhook_id"},
 	"a CRD docs/other-engines.md proposes":                       {"WorkflowEngine"},
 	"an interface docs/identity-and-auth.md proposes":            {"TokenStore"},
+	"kworkflow 0.27.0 and earlier":                               {"EventDispatch_v1"},
 
 	"AWS SDK":                    {"AWS_", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_ENDPOINT_URL_S3"},
 	"OpenTelemetry SDK":          {"OTEL_SERVICE_NAME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
@@ -39,7 +40,7 @@ var external = map[string][]string{
 	"envtest":                    {"KUBEBUILDER_ASSETS", "UseExistingCluster", "USE_EXISTING_CLUSTER"},
 	"Temporal CLI":               {"--address", "--tls-"},
 	"Temporal UI":                {"TEMPORAL_DISABLE_WRITE_ACTIONS"},
-	"Temporal Go SDK":            {"NewWaitGroup", "SpanID"},
+	"Temporal Go SDK":            {"NewWaitGroup", "SpanID", "TemporalChangeVersion"},
 	"Temporal Worker Controller": {"AllAtOnce", "ManagerIdentity", "WorkerDeployment"},
 	"Temporal API": {
 		"WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE", "CreateWorkflowExecution", "GetWorkflowExecution",
@@ -51,7 +52,7 @@ var external = map[string][]string{
 	"hack/check.sh":                        {"--allow-missing"},
 	"test/e2e/send-github-*.sh":            {"GITHUB_WEBHOOK_SECRET"},
 	"GitHub Actions and release.yaml":      {"GITHUB_TOKEN", "RELEASE_PLEASE_TOKEN"},
-	"Helm":                                 {"--set-file"},
+	"Helm":                                 {"--reuse-values", "--set-file"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},
 	"Kubernetes":                           {"ConfigMap", "RoleBinding", "ValidatingAdmissionPolicy", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"},

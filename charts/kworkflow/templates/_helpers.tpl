@@ -137,13 +137,13 @@ certificate's DER by its fixed 12-byte prefix. */}}
 {{- end }}
 
 {{- define "kworkflow.eventTokenAudience" -}}
-{{- $aud := .Values.server.eventTokenAudience | default "" | toString | trim }}
+{{- $aud := ternary "" (toString .Values.server.eventTokenAudience) (kindIs "invalid" .Values.server.eventTokenAudience) | trim }}
 {{- if not $aud }}{{ fail "server.eventTokenAudience is required: a sender token must carry it" }}{{ end }}
 {{- $aud }}
 {{- end }}
 
 {{- define "kworkflow.temporalNamespace" -}}
-{{- $ns := .Values.temporal.namespace | default "" | toString | trim }}
+{{- $ns := ternary "" (toString .Values.temporal.namespace) (kindIs "invalid" .Values.temporal.namespace) | trim }}
 {{- if not $ns }}{{ fail "temporal.namespace is required: it names the Temporal namespace that holds the runs" }}{{ end }}
 {{- $ns }}
 {{- end }}

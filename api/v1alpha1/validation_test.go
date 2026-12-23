@@ -261,14 +261,6 @@ spec:
     - schedule: {cron: "0 0 * * *"}
   concurrency: {key: "${{ event.subject }}"}
 `, "concurrency is not allowed on a trigger with a schedule source"},
-		{"concurrency group is not a DNS label", `
-kind: WorkflowTrigger
-spec:
-  workflowRef: {name: w}
-  sources:
-    - eventSourceRef: {name: s}
-  concurrency: {key: "${{ event.subject }}", group: Team/PR}
-`, "spec.concurrency.group"},
 		{"concurrency key is over 1024 bytes", `
 kind: WorkflowTrigger
 spec:
@@ -389,20 +381,33 @@ spec:
 		require.NoError(t, typed.Create(t.Context(), wf, client.DryRunAll))
 	})
 
-	t.Run("concurrency with an empty group", func(t *testing.T) {
-		var u unstructured.Unstructured
-		require.NoError(t, yaml.Unmarshal([]byte(`
-kind: WorkflowTrigger
-spec:
-  workflowRef: {name: w}
-  sources:
-    - eventSourceRef: {name: s}
-  concurrency: {key: "${{ event.subject }}", group: ""}
-`), &u.Object))
-		u.SetAPIVersion("kworkflow.dev/v1alpha1")
-		u.SetNamespace("default")
-		u.SetName("pr.review")
-		require.NoError(t, c.Create(t.Context(), &u, client.DryRunAll))
+	t.Run("a concurrency group is empty or a DNS label", func(t *testing.T) {
+		for group, want := range map[string]string{
+			"":                      "",
+			strings.Repeat("g", 63): "",
+			strings.Repeat("g", 64): "Too long",
+			"team/pr":               "should match",
+			"pr.review":             "should match",
+			"PR":                    "should match",
+			"${{ event.subject }}":  "should match",
+		} {
+			u := unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+				"workflowRef": map[string]any{"name": "w"},
+				"sources":     []any{map[string]any{"eventSourceRef": map[string]any{"name": "s"}}},
+				"concurrency": map[string]any{"key": "k", "group": group},
+			}}}
+			u.SetAPIVersion("kworkflow.dev/v1alpha1")
+			u.SetKind("WorkflowTrigger")
+			u.SetNamespace("default")
+			u.SetName("pr.review")
+			err := c.Create(t.Context(), &u, client.DryRunAll)
+			if want == "" {
+				require.NoError(t, err, group)
+				continue
+			}
+			require.ErrorContains(t, err, "spec.concurrency.group", group)
+			require.ErrorContains(t, err, want, group)
+		}
 	})
 
 	// A typed client sends an unset metav1.Duration as "0s", which means the default.

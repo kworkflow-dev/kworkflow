@@ -143,6 +143,42 @@ tests:
           path: data["kworkflow-gateway.json"]
           pattern: namespace=\\"kworkflow\\"
 
+  - it: reads the number 0 as the namespace 0
+    set:
+      temporal.namespace: 0
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: "0"}
+
+  - it: reads false as the namespace false
+    set:
+      temporal.namespace: false
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: "false"}
+
+  - it: trims the spaces around a namespace
+    set:
+      temporal.namespace: " kagent-workflows "
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: TEMPORAL_NAMESPACE, value: kagent-workflows}
+
   - it: refuses an empty namespace
     set:
       temporal.namespace: ""

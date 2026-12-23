@@ -1,9 +1,7 @@
 # Fails a pull request whose body doesn't carry the ticked deslop and unslop checklist from
-# .github/pull_request_template.md, as AGENTS.md asks. Bots, such as Renovate, are exempt, and
-# so is release-please's pull request, which a personal access token opens as a user. Only a
-# branch in this repository counts as release-please's, since a fork can name its branch
-# anything. The job reads the body from the event through an environment variable and has no
-# checkout step.
+# .github/pull_request_template.md, as AGENTS.md asks. Bots, such as Renovate and
+# release-please, are exempt. The job reads the body from the event through an environment
+# variable and has no checkout step.
 name: PR checklist
 
 on:
@@ -18,9 +16,7 @@ jobs:
   checklist:
     if: >-
       github.event_name == 'pull_request' &&
-      github.event.pull_request.user.type != 'Bot' &&
-      !(github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.head.ref == 'release-please--branches--main')
+      github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     steps:
       - name: Check the deslop and unslop lines are ticked

@@ -712,9 +712,10 @@ The authoring server accepts an actor JWT that Substrate's egress gateway mints 
 agent's session. It checks the signature, the issuer and the audience
 `kworkflow-authoring`, and refuses a token that also carries `kagent-runtime`. It then
 asks kagent's `AgentIdentityService` which Agent runs the session, and accepts only an Agent in
-the authoring namespace (`internal/authoring/identity.go:ActorJWT.Verify`). It reaches kagent
-over gRPC without TLS (`identity.go:NewActorJWT`). A static token file maps tokens to agent
-names for development (`identity.go:Tokens.Verify`). Tests:
+the authoring namespace whose name is a valid label value, so at most 63 characters
+(`internal/authoring/identity.go:ActorJWT.Verify`). It reaches kagent over gRPC without TLS
+(`identity.go:NewActorJWT`). A static token file maps tokens to agent names for development
+(`identity.go:Tokens.Verify`). Tests:
 `TestActorJWTNamesTheAgentKagentResolves`, `TestTokensFile`.
 
 The server keeps only the name, labels, annotations and spec of what an agent sends, stamps

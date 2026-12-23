@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.29.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.28.0...v0.29.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** runs that 0.28.0 or older started must finish or be cancelled before the upgrade.
+* **authoring:** the authoring server needs workers from 0.27.0 or later, and it no longer closes approvals that a release before 0.21.0 opened.
+
+### Bug Fixes
+
+* **authoring:** keep an open pull request's change when a GitHub call fails ([2dacbfe](https://github.com/kworkflow-dev/kworkflow/commit/2dacbfe75ab3542158d49582c843d0a79bf55971))
+* **authoring:** move a GitOps branch only after its commit exists ([33c2dde](https://github.com/kworkflow-dev/kworkflow/commit/33c2ddec11e95d7d2336aba3887609e5c1eb3a6e))
+* **authoring:** refuse an actor JWT agent name that can't be a label value ([4ed11bb](https://github.com/kworkflow-dev/kworkflow/commit/4ed11bb18a80cb8df597ef56d43c5915d814697b))
+* **authoring:** report a trigger whose Workflow is gone in listMine ([271bcb9](https://github.com/kworkflow-dev/kworkflow/commit/271bcb98e9ce9f6ac809bc939bf55e133db2be1c))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to d440928 ([4bf8bac](https://github.com/kworkflow-dev/kworkflow/commit/4bf8bace69aaf8b128c6b7288dd37c007e9e5198))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to d440928 ([a174d61](https://github.com/kworkflow-dev/kworkflow/commit/a174d61fc1fcf565f766b73ec2db5608d36836b6))
+* **engine:** end a cancelled run as canceled whatever its last step reported ([5b3fa4b](https://github.com/kworkflow-dev/kworkflow/commit/5b3fa4bcb635f7084345dccadb9bd8c26a17ee81))
+* **engine:** end a cancelled run as canceled whatever its last step reported ([6442f61](https://github.com/kworkflow-dev/kworkflow/commit/6442f6110edfd47349d5e3d45fbe2b49b634dd8e))
+* **engine:** end a cancelled run as canceled when a step times out too ([6fcca82](https://github.com/kworkflow-dev/kworkflow/commit/6fcca822a01c9d6afa4d5f215c8ac8d27f39d762))
+* **engine:** end a run cancelled during a fan-out as canceled ([4ecfc05](https://github.com/kworkflow-dev/kworkflow/commit/4ecfc053fa044ac885fa4e90e6e418af9c005014))
+* **engine:** end a run cancelled during a fan-out as canceled ([c6a93ea](https://github.com/kworkflow-dev/kworkflow/commit/c6a93eaf815c8173f7f7787edef036a7775f11ea)), refs [#169](https://github.com/kworkflow-dev/kworkflow/issues/169)
+* **engine:** keep a cancelled mailbox working ([e19ff52](https://github.com/kworkflow-dev/kworkflow/commit/e19ff52b68f89ffa13590e2a9903903561bd66cf))
+* **engine:** keep a cancelled mailbox working ([a172685](https://github.com/kworkflow-dev/kworkflow/commit/a17268567c414a7196e8e2be5fb033af46cac021))
+
+
+### Code Refactoring
+
+* **authoring:** remove code that only older releases need ([96ba970](https://github.com/kworkflow-dev/kworkflow/commit/96ba97012933ac7fed88b6bd167a84240f1dbda9))
+* **engine:** drop the paths for runs from older releases ([0b92b9f](https://github.com/kworkflow-dev/kworkflow/commit/0b92b9fb7f1818482af90d3f3464c40eb0aae09b))
+
 ## [0.28.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.27.0...v0.28.0) (2026-12-23)
 
 

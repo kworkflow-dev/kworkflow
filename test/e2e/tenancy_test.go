@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -84,20 +83,14 @@ func TestTwoTenantsAreIsolated(t *testing.T) {
 	}
 
 	bin := buildBinary(t, t.TempDir())
-	logs := t.ArtifactDir()
 	env := []string{"KUBECONFIG=" + kubeconfig}
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "tenancy-worker.log"), env: env, args: []string{
-		"--kagent-url", gateway.URL, "--invoker-service-account", invoker,
-	}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "tenancy-server.log"), env: env, args: []string{
-		"--event-namespaces", a.ns + "," + b.ns, "--tenancy",
-		"--oidc-issuer", issuer, "--oidc-client-id", "inbox",
-		"--event-token-audience", eventAudience,
-	}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	_, server := startPair(t, bin, "tenancy",
+		procSpec{env, []string{"--kagent-url", gateway.URL, "--invoker-service-account", invoker}},
+		procSpec{env, []string{
+			"--event-namespaces", a.ns + "," + b.ns, "--tenancy",
+			"--oidc-issuer", issuer, "--oidc-client-id", "inbox",
+			"--event-token-audience", eventAudience,
+		}})
 	serverURL := "http://" + server.addr("http")
 	a.inbox, b.inbox = serverURL, serverURL
 

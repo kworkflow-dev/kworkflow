@@ -621,10 +621,15 @@ when the visit continued.
 Calls by hand to kagent v1.1.0 showed how it answers a continuation:
 
 - A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
-  stores nothing. The worker sends it again with backoff, within the 15 minutes an opening
-  has, and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. When the session stays busy for
-  all 15 minutes, the attempt fails with `SessionBusy`, which `retry.maxAttempts` retries
-  in a new session.
+  stores nothing. The worker sends it again with backoff, within the time an opening has,
+  and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. An opening has 15 minutes, or less when
+  the step's `timeout` ends first. When the session stays busy for the 15 minutes, the
+  attempt fails with `SessionBusy`. When the `timeout` ends first, it fails with
+  `StepTimedOut`, and the failure ends with kagent's refusal. `retry.maxAttempts` retries
+  both in a new session. When time ran out before kagent answered the last send, kagent may
+  have started a turn for it. The worker then sends the message again to find that turn, and
+  cancels it. If kagent never got the last send, the message can start a turn once the
+  session is free, and the worker cancels that turn too.
 - A session whose last turn failed or was cancelled takes the next turn.
 - A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.
   So does a session another identity opened. With `onMissing: fresh`, the default, the
@@ -639,8 +644,8 @@ The compiler checks the graph:
 - the workflow sets `steps` or `stages`;
 - every `to` names a stage or `end`, and no stage is named `end`;
 - every stage is reachable from `start`, and `end` is reachable from every stage;
-- only the last transition leaves out `when`. The compiler reads an empty `when` as left
-  out, and the CRD rejects it;
+- every transition before the last has a `when`. The CRD rejects a `when` on the last one,
+  and an empty `when` on any;
 - a stage's expressions, its `next[].when` included, read `steps.<name>` only for the stage
   itself and the stages with a path to it;
 - stage names are unique with every step name inside them;

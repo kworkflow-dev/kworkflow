@@ -498,28 +498,27 @@ func (a *Activities) Audit(ctx context.Context, in TaskInput, d Decision) error 
 	return nil
 }
 
-// StartRun starts one run on the activity's own task queue, or hands a target with a Lane
-// to that lane, which starts the run in its turn. A run that already exists is success: an
-// earlier attempt or delivery got there first. Routing lives here, not in EventDispatch,
-// so a dispatch in flight replays on either side of the upgrade that added lanes.
-func (a *Activities) StartRun(ctx context.Context, t DispatchTarget) error {
+// StartRuns starts each target of a batch on the activity's own task queue, or hands a
+// target with a Lane to that lane, which starts the run in its turn. A run that already
+// exists is success: an earlier attempt or delivery got there first.
+func (a *Activities) StartRuns(ctx context.Context, in DispatchInput) error {
+	return each(ctx, len(in.Targets), func(ctx context.Context, i int) error {
+		return a.startRun(ctx, in.Target(i))
+	})
+}
+
+func (a *Activities) startRun(ctx context.Context, t DispatchTarget) error {
 	if t.Lane != nil {
 		return a.enqueue(ctx, t)
 	}
 	return a.start(ctx, t)
 }
 
-// StartRuns starts each target of a batch as StartRun does.
-func (a *Activities) StartRuns(ctx context.Context, in DispatchInput) error {
-	return each(ctx, len(in.Targets), func(ctx context.Context, i int) error {
-		return a.StartRun(ctx, in.Target(i))
-	})
-}
-
-// DeliverAll delivers the event to each of the mailboxes as Deliver does.
+// DeliverAll signals the event to each of the mailboxes, starting a mailbox if none is
+// running. A repeated delivery is a duplicate the mailbox drops.
 func (a *Activities) DeliverAll(ctx context.Context, in DispatchInput) error {
 	return each(ctx, len(in.Mailboxes), func(ctx context.Context, i int) error {
-		return a.Deliver(ctx, Delivery{MailboxKey: in.Mailboxes[i], Retention: in.Retention, Event: in.Event})
+		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention})
 	})
 }
 
@@ -677,12 +676,6 @@ func (a *Activities) CancelRun(ctx context.Context, id string) error {
 		return nil
 	}
 	return err
-}
-
-// Deliver signals one event to its mailbox, starting the mailbox if none is running. A
-// repeated delivery is a duplicate the mailbox drops.
-func (a *Activities) Deliver(ctx context.Context, d Delivery) error {
-	return a.signalMailbox(ctx, d.MailboxKey, d.Retention, EventSignal, MailboxEvent{Event: d.Event, Retention: d.Retention})
 }
 
 // SubscribeInput adds one run's waitEvent step to a mailbox.

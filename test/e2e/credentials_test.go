@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -89,15 +88,9 @@ func TestASecretIsSentOnlyToASourceItIsSharedWith(t *testing.T) {
 	temporal := "TEMPORAL_NAMESPACE=" + temporalNS
 	// The worker runs the dispatch that starts the run. The run waits on an approval, so it
 	// never calls kagent.
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(t.ArtifactDir(), "credentials-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", "http://127.0.0.1:1"}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(t.ArtifactDir(), "credentials-server.log"),
-		env:  []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile, "--event-namespaces", testNS}}
-	for _, p := range []*process{worker, server} {
-		p.start()
-		t.Cleanup(p.crash)
-	}
+	_, server := startPair(t, bin, "credentials",
+		procSpec{[]string{temporal}, []string{"--kagent-url", "http://127.0.0.1:1"}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile, "--event-namespaces", testNS}})
 
 	ready := func() *metav1.Condition {
 		var src v1alpha1.EventSource

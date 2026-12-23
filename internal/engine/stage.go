@@ -98,8 +98,8 @@ func evalNext(ctx context.Context, in nextInput) (chosen, error) {
 	return out, out.attemptError()
 }
 
-// chooseNext takes the first transition whose when is true or left out. The compiler
-// requires the last to leave it out (TestCompileGraphErrors).
+// chooseNext takes the first transition whose when is true or left out. The CRD
+// requires the last to leave it out (TestCRDValidation).
 func chooseNext(ctx context.Context, next []ir.Transition, vars map[string]any) chosen {
 	var out chosen
 	b := expr.NewBudget(ctx)

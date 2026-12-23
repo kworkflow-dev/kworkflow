@@ -237,6 +237,22 @@ func buildBinary(t *testing.T, dir string) string {
 	return bin
 }
 
+type procSpec struct{ env, args []string }
+
+// startPair starts a worker and a server from bin, with logs in the artifact directory named
+// prefix-worker.log and prefix-server.log, and crashes both when the test ends.
+func startPair(t *testing.T, bin, prefix string, worker, server procSpec) (*process, *process) {
+	t.Helper()
+	logs := t.ArtifactDir()
+	w := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, prefix+"-worker.log"), env: worker.env, args: worker.args}
+	s := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, prefix+"-server.log"), env: server.env, args: server.args}
+	for _, p := range []*process{w, s} {
+		p.start()
+		t.Cleanup(p.crash)
+	}
+	return w, s
+}
+
 type platform struct {
 	worker, server, controller, authoring *process
 	// baseURL is the server's, and authoringURL the authoring server's MCP endpoint.

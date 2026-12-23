@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"time"
 
@@ -90,7 +91,27 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if err := pinOpening(ctx, &opening); err != nil {
 		return nil, err
 	}
+	capped := workflow.GetVersion(ctx, "opening-within-timeout", workflow.DefaultVersion, 1) == 1
+	sendOptions := func() (workflow.ActivityOptions, error) {
+		o := sendOpeningOptions
+		if !capped {
+			return o, nil
+		}
+		left := deadline.Sub(workflow.Now(ctx))
+		if left <= 0 {
+			return o, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+		}
+		o.ScheduleToCloseTimeout = min(o.ScheduleToCloseTimeout, left)
+		return o, nil
+	}
+	// The cleanup below isn't registered yet, so a step with no time left sends nothing
+	// (TestAStepWithNoTimeLeftSendsNothing).
+	openOptions, err := sendOptions()
+	if err != nil {
+		return nil, err
+	}
 	var opened TaskRef
+	var refusedBusy bool
 
 	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
 	// covers this and the cases that leave a task running.
@@ -112,7 +133,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		if opened.TaskID == "" {
 			// kagent stores nothing for a refused continuation, so a resend would only start a
 			// turn once the busy one ends (TestACleanupAfterSessionBusyLandsNoTurn).
-			if ErrorType(err) == ErrSessionBusy {
+			if refusedBusy {
 				return
 			}
 			if workflow.GetVersion(ctx, "cancel-after-failed-opening", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
@@ -134,18 +155,31 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	octx = workflow.WithActivityOptions(octx, sendOpeningOptions)
-	err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+	err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
 		fresh := opening
 		fresh.ContextID, fresh.Tenant, fresh.MessageID, fresh.Pinned = "", false, deterministicID(id+"/open/fresh"), false
 		if err = pinOpening(ctx, &fresh); err == nil {
-			opening = fresh
-			err = workflow.ExecuteActivity(octx, a.SendOpening, opening).Get(octx, &opened)
+			if openOptions, err = sendOptions(); err == nil {
+				opening = fresh
+				err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
+			}
 		}
 	}
 	if err != nil {
+		// Temporal fails the activity with its last attempt's error when it has no time for
+		// another. When it cuts an attempt off, it times the activity out instead, and gives the
+		// attempt before it as the cause. kagent may have taken the message then
+		// (TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask).
+		refusedBusy = ErrorType(err) == ErrSessionBusy && (!capped || !temporal.IsTimeoutError(err))
+		act, ok := errors.AsType[*temporal.ActivityError](err)
+		if ok && act.RetryState() == enumspb.RETRY_STATE_TIMEOUT && openOptions.ScheduleToCloseTimeout < sendOpeningOptions.ScheduleToCloseTimeout {
+			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
+			}
+			return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+		}
 		return nil, err
 	}
 

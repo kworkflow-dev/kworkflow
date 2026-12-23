@@ -184,9 +184,6 @@ func TestCompileGraphErrors(t *testing.T) {
 			w.Spec.Stages["approve"].Next[0].To = "after-merge"
 			w.Spec.Stages["after-merge"] = notify
 		}, `stage "after-merge": a stage name must match`},
-		{"a last transition with a when", func(w *v1alpha1.Workflow) {
-			w.Spec.Stages["ci"].Next[1].When = "true"
-		}, `stage "ci": next[1] has a when; the last transition must leave out when`},
 		{"continueFrom names a stage of another agent", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "review"
 		}, `stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder`},

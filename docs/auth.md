@@ -341,6 +341,11 @@ token. The inbox trusts no forwarded user header. It accepts one issuer.
   `TestASignatureForAnotherTaskIsRefused`. Then `canRespond` refuses an empty user, refuses
   the initiator under `excludeInitiator`, and accepts a listed user or a member of a listed
   group (`humantask.go:canRespond`). Test: `TestResponseValidation`.
+  Last, `checkAnswers` refuses `answers` on an approval or a tool approval, which asks no
+  question. On a question it refuses the wrong number of answers, an empty answer, two
+  answers to a question that takes one, and an answer outside the question's choices
+  (`humantask.go:checkAnswers`). Tests: `TestAnApprovalRefusesAnswers`,
+  `TestResponseValidation`, `TestFreeTextQuestionRefusesABlankAnswer`.
 - **Answering for someone.** A bridge answers for a person with `Impersonate-User` and
   `Impersonate-Group`, under the same check as messages. The response, its signature and every
   check the task makes name the person, and the response and the decision record the bridge as
@@ -384,7 +389,18 @@ run in this order. Test: `TestSendMessage`.
    when any answer is no, and when the server
    has no API client (`messages.go:Impersonators.mayImpersonate`, `Inbox.actAs`). Tests:
    `TestImpersonatorsAskTheAuthorizerByName` (envtest), `TestSendMessage`,
-   `TestImpersonationIsRefusedWithoutAChecker`. Every later check runs as the
+   `TestImpersonationIsRefusedWithoutAChecker`. The inbox drops repeated group names. Before
+   it sends any review, it refuses with 400 more than 32 distinct groups, and any user or
+   group name over 1,024 bytes. That is about three times the longest ServiceAccount username. It keeps each
+   answer, allow or deny, for 10 seconds from when the review began. The key is the caller's
+   user and groups and the name the review checked. It keeps at most 4,096 answers, and never
+   keeps a failed review or one with an evaluation error. It keeps a hash of the key, not
+   the names. Concurrent requests that need the same answer wait for one review, and a
+   request whose caller hung up starts no more reviews. So a request costs at most 33 reviews, and a
+   repeat costs none. Tests:
+   `TestImpersonationChecksAreBounded`, `TestAKeptImpersonationAnswerExpires`,
+   `TestImpersonatedNamesAreBounded`, `TestImpersonationStopsWhenTheCallerHangsUp`.
+   `kw_inbox_impersonation_reviews_total` counts the reviews it sends. Every later check runs as the
    impersonated person, and the message records the caller as `via`. Seven routes honour
    the headers: this one, `POST /v1/tasks/respond`, `GET /v1/tasks`, `GET /v1/tasks/{id}`,
    `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}` and `POST /v1/runs/{namespace}/{workflow}`.
@@ -486,6 +502,8 @@ who caused a run from an event, list that person in `users` or in a policy.
 | Threat | Effect | Control |
 |---|---|---|
 | The bridge's token leaks | The holder reads runs, sends messages and answers tasks as anyone the bridge may impersonate, wherever those people may. It gains no one's RBAC in the cluster, because the grant is on `inbox.kworkflow.dev` resources | `resourceNames` on the grant. Without them the holder could act as anyone. A projected token expires within its `expirationSeconds`. Rotate a static token in the tokens file |
+| A grant is removed, or the bridge's token leaks and is revoked | The bridge, or the token's holder, still acts for the people and groups it was allowed for in the last 10 seconds | Kept answers last 10 seconds from when their review began. The same holds for a grant just added, which the caller can't use until a kept deny expires. Test: `TestAKeptImpersonationAnswerExpires` |
+| A caller with a token the inbox accepts sends many `Impersonate-Group` headers | Each name costs a SubjectAccessReview | At most 32 distinct groups, so at most 33 reviews a request, and a kept answer costs none. A caller that sends new names on each request still costs up to 33 reviews a request, and a caller with no grant costs one review for each new user name. There is no shared budget for these reviews, because a flood could spend it and lock out the bridge. Test: `TestImpersonationChecksAreBounded` |
 | A ServiceAccount holds a wildcard role, such as `cluster-admin` | It acts in the inbox for anyone, as it can already act in the cluster. A role with `apiGroups: [kworkflow.dev]` and `resources: ["*"]` grants nothing here | Only a rule with `apiGroups: ["*"]` matches `inbox.kworkflow.dev`. Keep such rules to cluster admins. Tests: `TestImpersonatorsAskTheAuthorizerByName`, `TestServiceAccountTokensActOnlyForAPerson` |
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
@@ -739,7 +757,13 @@ checks these rules:
   name no user or group.
 - A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
   fields.
-- Without auto-approve, the direct-mode ServiceAccount creates triggers suspended.
+- Without auto-approve, the direct-mode ServiceAccount writes triggers suspended, on CREATE
+  and on UPDATE. Only the worker sets a trigger live, after a person approves it.
+- Every Workflow the direct-mode ServiceAccount writes keeps the
+  `kworkflow.dev/approval-gated` annotation. Without that mark, a live trigger runs any
+  version of the Workflow, not only the one a person approved.
+
+Test: `TestTheAuthoringServiceAccountCannotGetPastApproval` (envtest).
 
 A second policy, `<release>-authoring-owned`, refuses every UPDATE, DELETE and status write by
 the direct-mode ServiceAccount or the worker to a Workflow, WorkflowTrigger or

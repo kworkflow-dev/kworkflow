@@ -1,0 +1,35 @@
+# The agent that the finance policy's remind starts every 6h while an approval is open.
+# It has no tool that needs approval, because nothing answers a notifier that pauses.
+# Bind a messaging tool, such as a Slack or email MCP server, so it can reach finance.
+# Only the policy's users and groups can decide the approval, whoever the agent contacts.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: notifier
+  namespace: kagent
+spec:
+  kagent: {}
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://your-bucket/kagent
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: notifier
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: default-model-config
+      description: Reminds finance that an order approval is waiting.
+      systemPrompt: >-
+        You remind people that an approval is waiting. Read the task from the data part:
+        its title, age, reminder number, assignees and inbox link. Write a short message
+        that names the order in the title, says how long the task has waited from its age,
+        and gives the inbox link.
+  harnessRef:
+    name: notifier

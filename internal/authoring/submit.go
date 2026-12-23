@@ -719,11 +719,14 @@ func (d *directApply) DeleteTool(ctx context.Context, agent, name string) (Recei
 // approval or its CreateTool runs or retries that long, as
 // TestADeleteToolNoWorkerAnswersSaysTryAgain and
 // TestADeleteToolThatOutlastsTheApprovedWriteSaysTryAgain show. A worker from before the update
-// rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows.
+// rejects it, and closeTool then terminates the run, as TestDeleteToolWithAnOldWorker shows. When
+// it can't describe such a run for that minute, the error says so, as
+// TestADeleteToolThatCantDescribeAnOldWorkersApprovalSaysSo shows.
 func (d *directApply) withdrawTool(ctx context.Context, id string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	creating := false
+	var undescribed error
 	for {
 		h, err := d.temporal.UpdateWorkflow(ctx, temporalclient.UpdateWorkflowOptions{
 			WorkflowID: id, UpdateName: withdrawToolUpdate, WaitForStage: temporalclient.WorkflowUpdateStageCompleted})
@@ -738,7 +741,7 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		case none:
 			return "", nil
 		case rejected != nil && rejected.Type() == toolBeingCreated:
-			creating = true
+			creating, undescribed = true, nil
 		// The SDK rejects an update the workflow has no handler for with a plain error that
 		// says so, as go.temporal.io/sdk internal/internal_update.go does in v1.53.0.
 		case rejected != nil && strings.HasPrefix(rejected.Message(), "unknown update "+withdrawToolUpdate+"."):
@@ -750,6 +753,10 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 			if err == nil && !writingTool(run) {
 				return h.RunID(), nil
 			}
+			// A describe cut off by the minute after one showed the write says nothing new.
+			if err == nil || ctx.Err() == nil || !creating {
+				undescribed = err
+			}
 			creating = true
 		case ctx.Err() == nil:
 			return "", fmt.Errorf("the waiting approval could not be withdrawn; try again: %w", err)
@@ -758,6 +765,10 @@ func (d *directApply) withdrawTool(ctx context.Context, id string) (string, erro
 		}
 		select {
 		case <-ctx.Done():
+			if undescribed != nil {
+				d.logger.WarnContext(ctx, "could not describe an old worker's tool approval", "approval", id, "error", undescribed)
+				return "", errors.New("couldn't check whether the approved tool is being written; try again")
+			}
 			return "", errors.New("the approved tool is still being created; try again")
 		case <-time.After(100 * time.Millisecond):
 		}

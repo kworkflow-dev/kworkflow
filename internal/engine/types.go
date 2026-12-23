@@ -28,11 +28,8 @@ const (
 	AgentStepWorkflowName = "AgentStep_v1"
 	HumanTaskWorkflowName = "HumanTask_v1"
 	DispatchWorkflowName  = "EventDispatch_v2"
-	// DispatchV1WorkflowName is the dispatch that copied the event and Definition into
-	// every target. It can go once no dispatch started before EventDispatch_v2 is open.
-	DispatchV1WorkflowName = "EventDispatch_v1"
-	MailboxWorkflowName    = "EventMailbox_v1"
-	LaneWorkflowName       = "RunLane_v1"
+	MailboxWorkflowName   = "EventMailbox_v1"
+	LaneWorkflowName      = "RunLane_v1"
 )
 
 // RespondUpdate is the Temporal update a human task is answered with.
@@ -354,16 +351,6 @@ func (in *DispatchInput) Target(i int) DispatchTarget {
 	}}
 }
 
-// dispatchInputV1 is EventDispatch_v1's input, which copied the event and Definition into
-// every target.
-type dispatchInputV1 struct {
-	EventID   string
-	Targets   []DispatchTarget
-	Event     map[string]any `json:",omitempty"`
-	Retention time.Duration  `json:",omitempty"`
-	Mailboxes []MailboxKey   `json:",omitempty"`
-}
-
 // MailboxKey names one correlation key value's mailbox.
 type MailboxKey struct {
 	Namespace string
@@ -375,14 +362,6 @@ type MailboxKey struct {
 // ID is the mailbox's workflow ID. The value is hashed, so any value makes a safe ID.
 func (k MailboxKey) ID() string {
 	return fmt.Sprintf("mbx/%s/%s/%s/%s", k.Namespace, k.Source, k.Key, ids.Short(k.Value))
-}
-
-// Delivery is one event for one mailbox, the Deliver activity's input. Retention is the
-// source's, at accept time.
-type Delivery struct {
-	MailboxKey
-	Retention time.Duration
-	Event     map[string]any
 }
 
 // DispatchTarget is one run to start, whole, as a lane receives it. With a Lane, the run

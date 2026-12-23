@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,16 +73,10 @@ func startKeyedPlatform(t *testing.T, ctx context.Context, policy v1alpha1.Concu
 	dir := t.TempDir()
 	bin := buildBinary(t, dir)
 	tokensFile := noInbox(t)
-	logs := t.ArtifactDir()
 	temporal := "TEMPORAL_NAMESPACE=" + ns
-	worker := &process{t: t, bin: bin, name: "worker", log: filepath.Join(logs, "lane-worker.log"), env: []string{temporal},
-		args: []string{"--kagent-url", p.fake.URL}}
-	server := &process{t: t, bin: bin, name: "server", log: filepath.Join(logs, "lane-server.log"), env: []string{temporal, "KUBECONFIG=" + kubeconfig},
-		args: []string{"--inbox-tokens", tokensFile}}
-	for _, proc := range []*process{worker, server} {
-		proc.start()
-		t.Cleanup(proc.crash)
-	}
+	worker, server := startPair(t, bin, "lane",
+		procSpec{[]string{temporal}, []string{"--kagent-url", p.fake.URL}},
+		procSpec{[]string{temporal, "KUBECONFIG=" + kubeconfig}, []string{"--inbox-tokens", tokensFile}})
 	p.workerMetrics = worker.addr("metrics")
 	p.hook = "http://" + server.addr("http") + "/hooks/" + testNS + "/" + name
 	return p

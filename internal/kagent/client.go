@@ -238,11 +238,34 @@ func Refused(err error) bool {
 // kagent v1.0.1 defines it as ThoughtMetadataKey in go/api/a2a/metadata.go.
 const thoughtKey = "kagent.dev/a2a/thought"
 
+// schemaDigestKey marks the data part that holds the reply of an agent with an output schema.
+// That part's media type is application/json. kagent v1.1.0 defines the key in
+// go/api/a2a/structured_output.go.
+const schemaDigestKey = "kagent.dev/a2a/output-schema-sha256"
+
 // Part is one message part.
 type Part struct {
-	Text     string         `json:"text,omitempty"`
-	Data     map[string]any `json:"data,omitempty"`
-	Metadata map[string]any `json:"metadata,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	MediaType string          `json:"mediaType,omitempty"`
+	Metadata  map[string]any  `json:"metadata,omitempty"`
+}
+
+// answer returns the part's text, or the JSON of a structured-output part, and "" for
+// reasoning or other data. It follows PartsText in kagent v1.1.0's
+// go/core/cli/internal/a2a/assembler.go.
+func (p Part) answer() string {
+	if thought, _ := p.Metadata[thoughtKey].(bool); thought {
+		return ""
+	}
+	if p.Text != "" {
+		return p.Text
+	}
+	mediaType, _, _ := strings.Cut(p.MediaType, ";")
+	if _, signed := p.Metadata[schemaDigestKey].(string); signed && strings.EqualFold(strings.TrimSpace(mediaType), "application/json") {
+		return string(p.Data)
+	}
+	return ""
 }
 
 // Message is an A2A message.
@@ -356,16 +379,14 @@ func (t *Task) HasMessage(id string) bool {
 	return slices.ContainsFunc(t.History, func(m Message) bool { return m.MessageID == id })
 }
 
-// FinalText returns the agent's final reply, the answer text of its last artifact whose
-// text is not only whitespace. A harness streams a reply as many text parts of one
-// artifact, so the parts are joined as they are.
+// FinalText returns the agent's final reply, the answer of its last artifact whose answer is
+// not only whitespace. A harness streams a reply as many text parts of one artifact, so the
+// parts are joined as they are.
 func (t *Task) FinalText() string {
 	for _, a := range slices.Backward(t.Artifacts) {
 		var text strings.Builder
 		for _, p := range a.Parts {
-			if thought, _ := p.Metadata[thoughtKey].(bool); !thought {
-				text.WriteString(p.Text)
-			}
+			text.WriteString(p.answer())
 		}
 		if strings.TrimSpace(text.String()) != "" {
 			return text.String()

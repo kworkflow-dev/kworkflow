@@ -82,9 +82,14 @@ func GroupsPrefix(flag string) string {
 	return flag
 }
 
+// maxOIDCToken fits an Entra ID token at its 200-group limit, past which Entra sends a
+// link in place of the groups. A longer token is refused before any parse
+// (TestOIDCIdentifiesFromTheConfiguredClaims).
+const maxOIDCToken = 16 << 10
+
 func (o *OIDC) identify(r *http.Request) (Identity, bool) {
 	raw := httpx.BearerToken(r.Header)
-	if raw == "" {
+	if raw == "" || len(raw) > maxOIDCToken {
 		return Identity{}, false
 	}
 	token, err := o.Verifier.Verify(r.Context(), raw)

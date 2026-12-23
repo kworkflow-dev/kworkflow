@@ -506,8 +506,8 @@ type WebhookSource struct {
 }
 
 // DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
-// Secret's keys, or a Kubernetes token for an identity allowed to create
-// eventsources/events on this source.
+// Secret's keys, or a token the cluster's ServiceAccount issuer signed for an identity
+// allowed to create eventsources/events on this source.
 type DirectSource struct {
 	// SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources
 	// annotation must list this source. Without one, only Kubernetes identities may send.

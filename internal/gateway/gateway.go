@@ -164,13 +164,15 @@ func record(ctx context.Context, ns, source string, outcome Outcome, start time.
 }
 
 // outcomeLabel is what kw_events_total records for an event: its Outcome, or rejected
-// and unavailable by the status the sender gets.
+// and unavailable by the status the sender gets. errUnknownKey is rejected despite its 503,
+// because anyone can cause one and unavailable fires an alert
+// (TestAnUnknownKeyIDGetsA503WithoutAnAlert).
 func outcomeLabel(result *Result, err error) Outcome {
 	se, isStatus := errors.AsType[*httpx.StatusError](err)
 	switch {
 	case err == nil:
 		return result.Outcome
-	case isStatus && se.Status < 500:
+	case err == errUnknownKey, isStatus && se.Status < 500:
 		return OutcomeRejected
 	}
 	return OutcomeUnavailable

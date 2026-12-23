@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -38,9 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -153,61 +150,6 @@ type noEvents struct{}
 
 func (noEvents) HasNext() bool                          { return false }
 func (noEvents) Next() (*historypb.HistoryEvent, error) { return nil, io.EOF }
-
-// cluster starts a kube-apiserver with the chart's authoring RBAC and admission policy, and
-// returns an admin client and a client acting as the authoring ServiceAccount.
-func cluster(t *testing.T, values ...string) (admin, kube client.Client) {
-	t.Helper()
-	admin, kube, _ = clusterWithWorker(t, values...)
-	return admin, kube
-}
-
-// workers maps each authoring client that clusterWithWorker returns to its worker client, so
-// settle runs as the worker's ServiceAccount, as in the chart.
-var workers sync.Map
-
-// clusterWithWorker is cluster, and also returns a client acting as the worker's
-// ServiceAccount, which settles approvals.
-func clusterWithWorker(t *testing.T, values ...string) (admin, kube, worker client.Client) {
-	t.Helper()
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds"), filepath.Join("..", "..", "test", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, env.Stop()) })
-	admin, err = client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
-	require.NoError(t, err)
-	require.NoError(t, admin.Create(t.Context(), &corev1.Namespace{Name: testNS}))
-	chart(t, t.Context(), admin, values...)
-
-	kube, worker = impersonate(t, cfg, authoringSA), impersonate(t, cfg, workerSA)
-	workers.Store(kube, worker)
-	t.Cleanup(func() { workers.Delete(kube) })
-	if !slices.Contains(values, "authoring.policy.enabled=false") {
-		// A policy becomes active a moment after it is created.
-		unowned, trig := authored(t, "waits-for-the-policy", nil)
-		unowned.Labels = nil
-		require.NoError(t, admin.Create(t.Context(), unowned))
-		trig.Spec.WorkflowRef.Name = "another"
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			assert.ErrorContains(c, kube.Create(t.Context(), trig.DeepCopy(), client.DryRunAll), "an authored WorkflowTrigger may run only the Workflow of the same name")
-			assert.ErrorContains(c, kube.Delete(t.Context(), unowned, client.DryRunAll), "no agent authored")
-		}, 10*time.Second, 200*time.Millisecond, "the chart's admission policies never took effect")
-		require.NoError(t, admin.Delete(t.Context(), unowned))
-	}
-	return admin, kube, worker
-}
-
-func impersonate(t *testing.T, cfg *rest.Config, user string) client.Client {
-	t.Helper()
-	cfg = rest.CopyConfig(cfg)
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
-	c, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
-	require.NoError(t, err)
-	return c
-}
 
 // chart renders the authoring policy and RBAC with values and applies them, so
 // the tests run under the same rules a cluster would enforce. It skips without helm on PATH.

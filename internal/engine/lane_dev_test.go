@@ -328,7 +328,7 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			t.Parallel()
 			release := make(chan struct{})
-			ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
+			ns := testutil.Queue(t)
 			d := lostReplyLane(t, ns, engine.RunID(ns, "t", "e2"), release)
 			e1 := d.target("k", "e1", ir.Queue)
 			d.dispatch(e1)
@@ -383,7 +383,7 @@ func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
 	t.Parallel()
 	c := devClient(t)
 	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
-	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
+	ns := testutil.Queue(t)
 	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
@@ -611,13 +611,14 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	t.Parallel()
 	c := devClient(t)
 	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
-	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
+	ns := testutil.Queue(t)
 	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
-	refusedFor := sharedStartTimeout + engine.LateCloseCheck + 5*time.Second
-	w.RegisterActivity(&engine.Activities{Temporal: refusedStarts{Client: c, id: "/e1", until: time.Now().Add(refusedFor)}})
+	// The lane tries at 0, 2, 6 and 14 s, then waits until 44 s. The refusals end in that wait.
+	refusedUntil := time.Now().Add(sharedStartTimeout + engine.LateCloseCheck/2)
+	w.RegisterActivity(&engine.Activities{Temporal: refusedStarts{Client: c, id: "/e1", until: refusedUntil}})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -625,8 +626,9 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
-	if took := d.awaitStart(e1.WorkflowID, 2*time.Minute); took < refusedFor {
-		t.Errorf("e1 started %s after its dispatch, while every start of it was refused", took)
+	d.awaitStart(e1.WorkflowID, 2*time.Minute)
+	if early := time.Until(refusedUntil); early > 0 {
+		t.Errorf("e1 started %s too early, while refusedStarts still refused it", early)
 	}
 	d.finish(e1.WorkflowID)
 	d.dispatch(e2)

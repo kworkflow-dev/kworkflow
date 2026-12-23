@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,13 +57,19 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	alive, err := killServersWithTests()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	for _, s := range slices.Concat(slices.Collect(maps.Values(idle))...) {
-		if err := s.stop(); err != nil {
+		if err := s.env.Stop(); err != nil {
 			fmt.Fprintln(os.Stderr, "stop the API server:", err)
 			code = 1
 		}
 	}
+	_ = alive.Close()
 	os.Exit(code)
 }
 
@@ -93,7 +98,7 @@ func clusterWithWorker(t *testing.T, values ...string) (admin, kube, worker clie
 	calls := &testCalls{}
 	t.Cleanup(func() {
 		if !calls.end() {
-			require.NoError(t, srv.stop())
+			require.NoError(t, srv.env.Stop())
 			return
 		}
 		giveBack(values, srv)
@@ -135,7 +140,7 @@ func takeServer(t *testing.T, values []string) *apiServer {
 			return srv
 		}
 		t.Logf("replacing the API server: %v", err)
-		require.NoError(t, srv.stop())
+		require.NoError(t, srv.env.Stop())
 	}
 }
 
@@ -152,12 +157,12 @@ func startServer(t *testing.T, values []string) *apiServer {
 	ready := false
 	defer func() {
 		if !ready {
-			assert.NoError(t, srv.stop())
+			assert.NoError(t, srv.env.Stop())
 		}
 	}()
 	var err error
 	srv.cfg, err = srv.env.Start()
-	require.NoError(t, errors.Join(err, killWithTests()))
+	require.NoError(t, err)
 	srv.admin = impersonate(t, srv.cfg, "")
 	require.NoError(t, srv.admin.Create(t.Context(), &corev1.Namespace{Name: testNS}))
 	chart(t, t.Context(), srv.admin, values...)
@@ -195,8 +200,6 @@ func startServer(t *testing.T, values []string) *apiServer {
 	ready = true
 	return srv
 }
-
-func (s *apiServer) stop() error { return errors.Join(s.env.Stop(), killWithTests()) }
 
 // objects returns the metadata of every object on the server. It lists the kinds at once,
 // because the first list of each custom resource takes a second.
@@ -297,30 +300,25 @@ func (c *testCalls) end() bool {
 	return !c.lost.Load()
 }
 
-// killer kills the API servers and etcds that a test process leaves behind when it dies in a
-// panic or a timeout (TestAPanicLeavesNoServerRunning).
-var killer = sync.OnceValues(func() (io.Writer, error) {
-	cmd := exec.Command("sh", "-c", `trap '' INT HUP; while read -r line; do pids=$line; done; [ -z "$pids" ] || kill -9 $pids`)
-	in, err := cmd.StdinPipe()
+// killServersWithTests moves TMPDIR, where envtest keeps each server's files, to a directory
+// of this process. Once alive closes, a shell kills the servers still running on files there
+// and deletes the directory. The operating system closes alive when the process dies in a
+// panic or a timeout (TestAPanicLeavesNoServerRunning). The caller must keep alive, because
+// the garbage collector closes a pipe that nothing refers to.
+func killServersWithTests() (alive io.Closer, err error) {
+	dir, err := os.MkdirTemp("", "authoring-test-")
 	if err != nil {
 		return nil, err
 	}
-	return in, cmd.Start()
-})
-
-// killWithTests tells killer which servers run now.
-func killWithTests() error {
-	in, err := killer()
+	if err := os.Setenv("TMPDIR", dir); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("sh", "-c", `trap '' INT HUP; read -r _; pids=$(pgrep -f "$TMPDIR/"); [ -z "$pids" ] || kill -9 $pids; rm -rf "$TMPDIR"`)
+	alive, err = cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pids, err := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "^(etcd|kube-apiserver)$").Output()
-	// pgrep exits 1 when nothing matches.
-	if exit, ok := errors.AsType[*exec.ExitError](err); err != nil && (!ok || exit.ExitCode() != 1) {
-		return err
-	}
-	_, err = fmt.Fprintln(in, strings.Join(strings.Fields(string(pids)), " "))
-	return err
+	return alive, cmd.Start()
 }
 
 func TestAServerKeepsNothingOfTheTestBefore(t *testing.T) {
@@ -374,23 +372,22 @@ func TestAWriteWithNoAnswerRetiresTheServer(t *testing.T) {
 	}
 }
 
-// The test runs itself again as a process that panics while it holds a server. A sleep under
-// the name etcd stands in for the server.
+// The test runs itself again as a process that panics while it holds a server. A sleep whose
+// command line names TMPDIR, as a server's does, stands in for the server.
 func TestAPanicLeavesNoServerRunning(t *testing.T) {
-	if etcd := os.Getenv("KW_TEST_PANIC_WITH"); etcd != "" {
-		cmd := exec.Command(etcd, "300")
+	sleep, err := exec.LookPath("sleep")
+	require.NoError(t, err)
+	if os.Getenv("KW_TEST_PANIC") != "" {
+		server := filepath.Join(os.TempDir(), "server")
+		require.NoError(t, os.Symlink(sleep, server))
+		cmd := exec.Command(server, "300")
 		require.NoError(t, cmd.Start())
-		require.NoError(t, killWithTests())
 		fmt.Println("pid", cmd.Process.Pid)
 		go panic("a test's goroutine panicked")
 		select {}
 	}
-	sleep, err := exec.LookPath("sleep")
-	require.NoError(t, err)
-	etcd := filepath.Join(t.TempDir(), "etcd")
-	require.NoError(t, os.Symlink(sleep, etcd))
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
-	cmd.Env = append(os.Environ(), "KW_TEST_PANIC_WITH="+etcd)
+	cmd.Env = append(os.Environ(), "KW_TEST_PANIC=1")
 	out, err := cmd.Output()
 	require.Error(t, err)
 	var pid int

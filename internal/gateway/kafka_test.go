@@ -28,7 +28,7 @@ import (
 )
 
 // kafkaBus is an in-process Kafka cluster with one-partition topics events and dead, and
-// the gateway consuming events through the kafka EventSource "bus" as group kw.
+// the gateway consuming events through the kafka EventSource busName as group kw.
 type kafkaBus struct {
 	t       *testing.T
 	cluster *kfake.Cluster
@@ -61,10 +61,10 @@ func newKafkaBus(t *testing.T, starter *fakeStarter, mutate func(*v1alpha1.Kafka
 	}
 	kube := newKube(t, append(objects,
 		&corev1.Secret{
-			Namespace: ns, Name: "kafka", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "bus"},
+			Namespace: ns, Name: "kafka", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: busName(t)},
 			Data: map[string][]byte{"username": []byte("kw"), "password": []byte("kafka-secret")},
 		},
-		&v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: v1alpha1.EventSourceSpec{Kafka: spec}},
+		&v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: v1alpha1.EventSourceSpec{Kafka: spec}},
 	)...)
 	b := &kafkaBus{t: t, cluster: cluster, client: client, kube: kube, starter: starter}
 	b.start()
@@ -153,8 +153,8 @@ func header(r *kgo.Record, key string) string {
 
 func TestKafkaMessagesAreCommittedOnceTheirRunStarts(t *testing.T) {
 	starter := &fakeStarter{}
-	accepted := counted(t, "bus", "accepted")
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	accepted := counted(t, busName(t), "accepted")
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.produce(`{"n":1}`)
 	b.produce(`{"specversion":"1.0","id":"c1","source":"billing","type":"events.paid","data":{"n":2}}`)
 	b.produce(`{"n":3}`, "ce_specversion", "1.0", "ce_id", "c2", "ce_source", "shop", "ce_type", "order.created", "ce_subject", "o-3", "ce_initiator", "svc")
@@ -188,7 +188,7 @@ func TestAKafkaMessageTheServerCantStartEndsItsSpanAsAnError(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 	starter := &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.produce(`{"n":1}`)
 
 	var first sdktrace.ReadOnlySpan
@@ -201,7 +201,7 @@ func TestAKafkaMessageTheServerCantStartEndsItsSpanAsAnError(t *testing.T) {
 		}
 		return false
 	}, wait, tick, "a kafka message span")
-	wantEventAttributes(t, first, "bus", OutcomeUnavailable)
+	wantEventAttributes(t, first, busName(t), OutcomeUnavailable)
 	if first.Status().Code != codes.Error {
 		t.Errorf("status = %v, want Error for an outcome of unavailable", first.Status())
 	}
@@ -215,7 +215,7 @@ func TestAKafkaMessageIsASpanThatParentsTheStart(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 	starter := &fakeStarter{}
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.produce(`{"n":1}`)
 	b.settled(1)
 
@@ -230,21 +230,21 @@ func TestAKafkaMessageIsASpanThatParentsTheStart(t *testing.T) {
 	if starter.snapshot()[0].span.TraceID() != spans[0].SpanContext().TraceID() {
 		t.Error("the dispatch start is not in the message's trace")
 	}
-	wantEventAttributes(t, spans[0], "bus", OutcomeAccepted)
+	wantEventAttributes(t, spans[0], busName(t), OutcomeAccepted)
 }
 
 func TestKafkaDuplicateAndNoMatchAreCommitted(t *testing.T) {
 	t.Run("duplicate", func(t *testing.T) {
-		duplicate := counted(t, "bus", "duplicate")
-		b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewWorkflowExecutionAlreadyStarted("exists", "", "")}, nil, trigger("on-bus", "bus", "review"))
+		duplicate := counted(t, busName(t), "duplicate")
+		b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewWorkflowExecutionAlreadyStarted("exists", "", "")}, nil, trigger("on-bus", busName(t), "review"))
 		b.produce(`{}`)
 		b.settled(1)
 		reaches(t, duplicate, 1)
 	})
 	t.Run("no match", func(t *testing.T) {
-		noMatch := counted(t, "bus", "noMatch")
+		noMatch := counted(t, busName(t), "noMatch")
 		starter := &fakeStarter{}
-		b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "event.type == 'other'" }))
+		b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "event.type == 'other'" }))
 		b.produce(`{}`)
 		b.settled(1)
 		reaches(t, noMatch, 1)
@@ -255,10 +255,11 @@ func TestKafkaDuplicateAndNoMatchAreCommitted(t *testing.T) {
 }
 
 func TestKafkaRetriesThroughATemporalOutage(t *testing.T) {
-	unavailable := counted(t, "bus", "unavailable")
-	accepted := counted(t, "bus", "accepted")
+	t.Parallel()
+	unavailable := counted(t, busName(t), "unavailable")
+	accepted := counted(t, busName(t), "accepted")
 	starter := &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	// Both messages arrive in one poll.
 	b.stop()
 	b.produce(`{"n":1}`)
@@ -281,9 +282,10 @@ func TestKafkaRetriesThroughATemporalOutage(t *testing.T) {
 // A Temporal outage that outlasts maxDeliver attempts must not drop the events sent during
 // it.
 func TestKafkaRetriesAnUnavailableEventPastMaxDeliver(t *testing.T) {
-	unavailable := counted(t, "bus", "unavailable")
-	rejected := counted(t, "bus", "rejected")
-	b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
+	t.Parallel()
+	unavailable := counted(t, busName(t), "unavailable")
+	rejected := counted(t, busName(t), "rejected")
+	b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 	// A producer may set no timestamp (-1), or any other. The outage limit must not read it.
 	b.produceAt(time.UnixMilli(-1), `{}`)
 	require.Eventually(t, func() bool { return unavailable() >= 2 }, wait, tick, "a second attempt")
@@ -304,11 +306,11 @@ func TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted(t *testing.T) {
 	for _, topic := range []string{"", "dead"} {
 		t.Run("dead-letter topic "+cmp.Or(topic, "none"), func(t *testing.T) {
 			temporal, front := hungTemporal(t)
-			unavailable := counted(t, "bus", "unavailable")
+			unavailable := counted(t, busName(t), "unavailable")
 			b := newKafkaBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.KafkaSource) {
 				s.MaxDeliver = 1
 				s.DeadLetterTopic = topic
-			}, trigger("on-bus", "bus", "review"))
+			}, trigger("on-bus", busName(t), "review"))
 			b.produce(`{}`)
 			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
 			b.stop()
@@ -321,7 +323,7 @@ func TestKafkaShutdownDuringAStartLeavesTheMessageUncommitted(t *testing.T) {
 // An outage still ends in the dead letters, even for a message timestamped in the future.
 func TestKafkaDeadLettersAnOutageAfterTheLimit(t *testing.T) {
 	shortenOutageRetry(t)
-	b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 	b.produceAt(time.Now().AddDate(10, 0, 0), `{}`)
 	b.settled(1)
 	if dead := b.deadLetters(1); header(dead[0], "kw-error") != "frontend down" {
@@ -330,10 +332,11 @@ func TestKafkaDeadLettersAnOutageAfterTheLimit(t *testing.T) {
 }
 
 func TestKafkaDeadLettersAndCommits(t *testing.T) {
+	t.Parallel()
 	t.Run("malformed CloudEvent", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
+		rejected := counted(t, busName(t), "rejected")
 		starter := &fakeStarter{}
-		b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+		b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 		body := `{"specversion":"1.0","id":"x"}`
 		b.produce(body, "trace", "abc")
 		b.settled(1)
@@ -352,7 +355,7 @@ func TestKafkaDeadLettersAndCommits(t *testing.T) {
 		}
 	})
 	t.Run("binary-mode CloudEvent without a source", func(t *testing.T) {
-		b := newKafkaBus(t, &fakeStarter{}, nil, trigger("on-bus", "bus", "review"))
+		b := newKafkaBus(t, &fakeStarter{}, nil, trigger("on-bus", busName(t), "review"))
 		b.produce(`{}`, "ce_specversion", "1.0", "ce_id", "c1", "ce_type", "t")
 		b.settled(1)
 		if dead := b.deadLetters(1); !strings.Contains(header(dead[0], "kw-error"), "id, source and type are required") {
@@ -360,8 +363,8 @@ func TestKafkaDeadLettersAndCommits(t *testing.T) {
 		}
 	})
 	t.Run("out of attempts", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
-		b := newKafkaBus(t, &fakeStarter{err: errors.New("start refused")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
+		rejected := counted(t, busName(t), "rejected")
+		b := newKafkaBus(t, &fakeStarter{err: errors.New("start refused")}, func(s *v1alpha1.KafkaSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 		b.produce(`{}`)
 		b.settled(1)
 		if dead := b.deadLetters(1); header(dead[0], "kw-error") != "start refused" {
@@ -370,9 +373,9 @@ func TestKafkaDeadLettersAndCommits(t *testing.T) {
 		reaches(t, rejected, 1)
 	})
 	t.Run("kept when the dead letter can't be written", func(t *testing.T) {
-		unavailable := counted(t, "bus", "unavailable")
-		rejected := counted(t, "bus", "rejected")
-		b := newKafkaBus(t, &fakeStarter{}, func(s *v1alpha1.KafkaSource) { s.DeadLetterTopic = "missing" }, trigger("on-bus", "bus", "review"))
+		unavailable := counted(t, busName(t), "unavailable")
+		rejected := counted(t, busName(t), "rejected")
+		b := newKafkaBus(t, &fakeStarter{}, func(s *v1alpha1.KafkaSource) { s.DeadLetterTopic = "missing" }, trigger("on-bus", busName(t), "review"))
 		b.produce(`{"specversion":"1.0"}`)
 		reaches(t, unavailable, 1)
 		if rejected() != 0 || b.committed() != -1 {
@@ -380,8 +383,8 @@ func TestKafkaDeadLettersAndCommits(t *testing.T) {
 		}
 	})
 	t.Run("dropped without a dead-letter topic", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
-		b := newKafkaBus(t, &fakeStarter{}, func(s *v1alpha1.KafkaSource) { s.DeadLetterTopic = "" }, trigger("on-bus", "bus", "review"))
+		rejected := counted(t, busName(t), "rejected")
+		b := newKafkaBus(t, &fakeStarter{}, func(s *v1alpha1.KafkaSource) { s.DeadLetterTopic = "" }, trigger("on-bus", busName(t), "review"))
 		b.produce(`{"specversion":"1.0"}`)
 		b.settled(1)
 		reaches(t, rejected, 1)
@@ -391,9 +394,9 @@ func TestKafkaDeadLettersAndCommits(t *testing.T) {
 // A consumer that stops mid-retry leaves the failed message uncommitted, so the next one
 // starts there and not before.
 func TestKafkaRestartResumesFromTheCommittedOffset(t *testing.T) {
-	unavailable := counted(t, "bus", "unavailable")
+	unavailable := counted(t, busName(t), "unavailable")
 	starter := &fakeStarter{}
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.produce(`{"n":1}`)
 	b.settled(1)
 	starter.fail(errors.New("connection refused"))
@@ -417,7 +420,7 @@ func TestKafkaRestartResumesFromTheCommittedOffset(t *testing.T) {
 // producers such as Kafka Streams or Debezium abort and retry.
 func TestKafkaSkipsRecordsFromAbortedTransactions(t *testing.T) {
 	starter := &fakeStarter{}
-	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	tx, err := kgo.NewClient(kgo.SeedBrokers(b.cluster.ListenAddrs()...),
 		kgo.SASL(scram.Auth{User: "kw", Pass: "kafka-secret"}.AsSha512Mechanism()), kgo.TransactionalID("orders-tx"))
 	require.NoError(t, err)
@@ -438,7 +441,7 @@ func TestKafkaSkipsRecordsFromAbortedTransactions(t *testing.T) {
 // of consuming nothing in silence.
 func TestKafkaMissingTopicFailsToStart(t *testing.T) {
 	b := newKafkaBus(t, &fakeStarter{}, nil)
-	src := &v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: v1alpha1.EventSourceSpec{Kafka: &v1alpha1.KafkaSource{
+	src := &v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: v1alpha1.EventSourceSpec{Kafka: &v1alpha1.KafkaSource{
 		Brokers: b.cluster.ListenAddrs(), Topic: "evnets", Group: "typo", CredentialsRef: &v1alpha1.LocalRef{Name: "kafka"},
 	}}}
 	gw := &Gateway{Kube: b.kube, Logger: slog.New(slog.DiscardHandler)}
@@ -453,9 +456,9 @@ func TestKafkaSASLMechanisms(t *testing.T) {
 		cluster, err := kfake.NewCluster(kfake.SeedTopics(1, "events"), kfake.EnableSASL(), kfake.Superuser(broker, "kw", "kafka-secret"))
 		require.NoError(t, err)
 		defer cluster.Close()
-		kube := newKube(t, &corev1.Secret{Namespace: ns, Name: "kafka", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "bus"}, Data: map[string][]byte{"username": []byte("kw"), "password": []byte("kafka-secret")}})
+		kube := newKube(t, &corev1.Secret{Namespace: ns, Name: "kafka", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: busName(t)}, Data: map[string][]byte{"username": []byte("kw"), "password": []byte("kafka-secret")}})
 		gw := &Gateway{Kube: kube, Logger: slog.New(slog.DiscardHandler)}
-		c, err := gw.newKafkaConsumer(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: v1alpha1.EventSourceSpec{Kafka: &v1alpha1.KafkaSource{
+		c, err := gw.newKafkaConsumer(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: v1alpha1.EventSourceSpec{Kafka: &v1alpha1.KafkaSource{
 			Brokers: cluster.ListenAddrs(), Topic: "events", Group: "kw",
 			CredentialsRef: &v1alpha1.LocalRef{Name: "kafka"}, SASLMechanism: mechanism,
 		}}})

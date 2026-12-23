@@ -380,8 +380,9 @@ func TestStartRunsResumesWhereAnAttemptStopped(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	t.Parallel()
 	c := devClient(t)
-	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
+	ns := testutil.Queue(t)
 	in := fanOut(ns, 64, false)
 	slow := &slowClient{Client: c, delay: 600 * time.Millisecond, hang: in.Targets[0].WorkflowID, release: make(chan struct{}), calls: map[string]int{}}
 	t.Cleanup(func() { close(slow.release) })

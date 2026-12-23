@@ -1,6 +1,10 @@
 package engine
 
-import "time"
+import (
+	"sync"
+	"testing"
+	"time"
+)
 
 const SettleChecks = settleChecks
 
@@ -24,10 +28,44 @@ const LateCloseCheck = lateCloseCheck
 
 var LaneStartTimeout, StartRunTimeout = laneStartOptions.ScheduleToCloseTimeout, startRunOptions.ScheduleToCloseTimeout
 
-func SetLaneStartTimeout(d time.Duration) func() {
-	prev := laneStartOptions.ScheduleToCloseTimeout
-	laneStartOptions.ScheduleToCloseTimeout = d
-	return func() { laneStartOptions.ScheduleToCloseTimeout = prev }
+func ShareLaneStartTimeout(t *testing.T, d time.Duration) {
+	share(t, &laneStartOptions.ScheduleToCloseTimeout, d)
+}
+
+type sharedSetting struct {
+	tests int
+	prev  time.Duration
+}
+
+var (
+	sharedMu sync.Mutex
+	shared   = map[*time.Duration]*sharedSetting{}
+)
+
+// share sets a package setting for parallel tests that need the same value, and the last of
+// them to end restores it. A parallel test whose worker reads the setting must share it too.
+func share(t *testing.T, setting *time.Duration, d time.Duration) {
+	t.Helper()
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	s := shared[setting]
+	if s == nil {
+		s = &sharedSetting{prev: *setting}
+		shared[setting] = s
+		*setting = d
+	}
+	if *setting != d {
+		t.Fatalf("a parallel test set this to %s, want %s", *setting, d)
+	}
+	s.tests++
+	t.Cleanup(func() {
+		sharedMu.Lock()
+		defer sharedMu.Unlock()
+		if s.tests--; s.tests == 0 {
+			*setting = s.prev
+			delete(shared, setting)
+		}
+	})
 }
 
 var StartRun = (*Activities).startRun

@@ -34,7 +34,7 @@ import (
 )
 
 // bus is an in-process NATS server with an EVENTS stream on events.> and a DEAD stream on
-// dead.>, and the gateway consuming EVENTS through the nats EventSource "bus".
+// dead.>, and the gateway consuming EVENTS through the nats EventSource busName.
 type bus struct {
 	t        *testing.T
 	opts     *server.Options
@@ -45,6 +45,13 @@ type bus struct {
 	starter  *fakeStarter
 	shutdown context.CancelFunc
 	done     <-chan struct{}
+}
+
+// busName is the EventSource's name. The event counters are per source, so parallel tests
+// each need their own.
+func busName(t *testing.T) string {
+	name, _, _ := strings.Cut(strings.ToLower(t.Name()), "/")
+	return name
 }
 
 func newBus(t *testing.T, starter *fakeStarter, mutate func(*v1alpha1.NATSSource), objects ...ctrlclient.Object) *bus {
@@ -99,10 +106,10 @@ func newBusWith(t *testing.T, setup func(*server.Options, *jetstream.StreamConfi
 	}
 	kube := newKube(t, append(objects,
 		&corev1.Secret{
-			Namespace: ns, Name: "nats", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "bus, slow, other"},
+			Namespace: ns, Name: "nats", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: busName(t) + ", slow, other"},
 			Data: map[string][]byte{"username": []byte("kw"), "password": []byte("nats-secret")},
 		},
-		&v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: v1alpha1.EventSourceSpec{NATS: spec}},
+		&v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: v1alpha1.EventSourceSpec{NATS: spec}},
 	)...)
 	api := &kubeAPI{Client: kube}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -327,8 +334,8 @@ const wait, tick = 15 * time.Second, 10 * time.Millisecond
 
 func TestJetStreamMessagesAreAckedOnceTheirRunStarts(t *testing.T) {
 	starter := &fakeStarter{}
-	accepted := counted(t, "bus", "accepted")
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review", func(s *v1alpha1.WorkflowTriggerSpec) {
+	accepted := counted(t, busName(t), "accepted")
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review", func(s *v1alpha1.WorkflowTriggerSpec) {
 		s.Filter = "event.type.startsWith('events.')"
 	}))
 	b.publish("events.created", `{"n":1}`)
@@ -358,8 +365,8 @@ func TestJetStreamMessagesAreAckedOnceTheirRunStarts(t *testing.T) {
 
 func TestJetStreamDuplicateAndNoMatchAreAcked(t *testing.T) {
 	t.Run("duplicate", func(t *testing.T) {
-		duplicate := counted(t, "bus", "duplicate")
-		b := newBus(t, &fakeStarter{err: serviceerror.NewWorkflowExecutionAlreadyStarted("exists", "", "")}, nil, trigger("on-bus", "bus", "review"))
+		duplicate := counted(t, busName(t), "duplicate")
+		b := newBus(t, &fakeStarter{err: serviceerror.NewWorkflowExecutionAlreadyStarted("exists", "", "")}, nil, trigger("on-bus", busName(t), "review"))
 		b.publish("events.created", `{}`)
 		b.settled(1)
 		recorded(t, duplicate, 1)
@@ -368,9 +375,9 @@ func TestJetStreamDuplicateAndNoMatchAreAcked(t *testing.T) {
 		}
 	})
 	t.Run("no match", func(t *testing.T) {
-		noMatch := counted(t, "bus", "noMatch")
+		noMatch := counted(t, busName(t), "noMatch")
 		starter := &fakeStarter{}
-		b := newBus(t, starter, nil, trigger("on-bus", "bus", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "event.type == 'other'" }))
+		b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "event.type == 'other'" }))
 		b.publish("events.created", `{}`)
 		b.settled(1)
 		recorded(t, noMatch, 1)
@@ -381,10 +388,11 @@ func TestJetStreamDuplicateAndNoMatchAreAcked(t *testing.T) {
 }
 
 func TestJetStreamRedeliversThroughATemporalOutage(t *testing.T) {
-	unavailable := counted(t, "bus", "unavailable")
-	accepted := counted(t, "bus", "accepted")
+	t.Parallel()
+	unavailable := counted(t, busName(t), "unavailable")
+	accepted := counted(t, busName(t), "accepted")
 	starter := &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	require.Eventually(t, func() bool { return unavailable() == 1 }, wait, tick, "a nak")
 	starter.fail(nil)
@@ -486,7 +494,7 @@ func (*bodyMsg) Subject() string      { return "events.created" }
 // during it.
 func TestJetStreamRedeliversAnOutagePastMaxDeliver(t *testing.T) {
 	t.Parallel()
-	b := newBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
+	b := newBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	require.Eventually(t, func() bool { info := b.consumer(); return info != nil && info.Delivered.Consumer >= 2 }, wait, tick, "a second delivery")
 	if len(b.deadLetters()) != 0 {
@@ -495,27 +503,27 @@ func TestJetStreamRedeliversAnOutagePastMaxDeliver(t *testing.T) {
 }
 
 func TestJetStreamDeadLettersAnOutageInTime(t *testing.T) {
-	t.Run("after the outage limit", func(t *testing.T) {
-		shortenOutageRetry(t)
-		b := newBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
-		b.publish("events.created", `{}`)
-		require.Eventually(t, func() bool { return len(b.deadLetters()) == 1 }, wait, tick, "a dead letter")
-		if got := b.deadLetters()[0].Header.Get("Kw-Error"); got != "frontend down" {
-			t.Errorf("Kw-Error = %q", got)
-		}
-	})
-	// A stream whose MaxAge would delete the message before the outage limit must not lose
-	// it without a dead letter.
-	t.Run("before the stream's MaxAge", func(t *testing.T) {
-		b := newBusWith(t, func(_ *server.Options, events *jetstream.StreamConfig) {
-			events.MaxAge, events.Duplicates = 12*time.Second, 5*time.Second
-		}, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, nil, trigger("on-bus", "bus", "review"))
-		b.publish("events.created", `{}`)
-		require.Eventually(t, func() bool { return len(b.deadLetters()) == 1 }, wait, tick, "a dead letter")
-		if got := b.deadLetters()[0].Header.Get("Kw-Error"); got != "frontend down" {
-			t.Errorf("Kw-Error = %q", got)
-		}
-	})
+	shortenOutageRetry(t)
+	b := newBus(t, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
+	b.publish("events.created", `{}`)
+	require.Eventually(t, func() bool { return len(b.deadLetters()) == 1 }, wait, tick, "a dead letter")
+	if got := b.deadLetters()[0].Header.Get("Kw-Error"); got != "frontend down" {
+		t.Errorf("Kw-Error = %q", got)
+	}
+}
+
+// A stream whose MaxAge would delete the message before the outage limit must not lose it
+// without a dead letter.
+func TestJetStreamDeadLettersAnOutageBeforeTheStreamsMaxAge(t *testing.T) {
+	t.Parallel()
+	b := newBusWith(t, func(_ *server.Options, events *jetstream.StreamConfig) {
+		events.MaxAge, events.Duplicates = 12*time.Second, 5*time.Second
+	}, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, nil, trigger("on-bus", busName(t), "review"))
+	b.publish("events.created", `{}`)
+	require.Eventually(t, func() bool { return len(b.deadLetters()) == 1 }, wait, tick, "a dead letter")
+	if got := b.deadLetters()[0].Header.Get("Kw-Error"); got != "frontend down" {
+		t.Errorf("Kw-Error = %q", got)
+	}
 }
 
 // A login that can't read the stream's info dead-letters an outage failure at maxDeliver,
@@ -525,7 +533,7 @@ func TestJetStreamDeadLettersAnOutageAtMaxDeliverWithoutStreamInfo(t *testing.T)
 	b := newBusWith(t, func(opts *server.Options, events *jetstream.StreamConfig) {
 		events.MaxAge, events.Duplicates = 10*time.Second, 5*time.Second
 		opts.Users[0].Permissions = &server.Permissions{Publish: &server.SubjectPermission{Deny: []string{"$JS.API.STREAM.INFO.>"}}}
-	}, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 2 }, trigger("on-bus", "bus", "review"))
+	}, &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 2 }, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	require.Eventually(t, func() bool { return len(b.deadLetters()) == 1 }, wait, tick, "a dead letter")
 }
@@ -539,9 +547,9 @@ func shortenOutageRetry(t *testing.T) {
 
 func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 	t.Run("malformed CloudEvent", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
+		rejected := counted(t, busName(t), "rejected")
 		starter := &fakeStarter{}
-		b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+		b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 		body := `{"specversion":"1.0","id":"x"}`
 		b.publish("events.bad", body, "Trace", "abc", "Nats-Msg-Id", "m1")
 		b.settled(1)
@@ -561,8 +569,8 @@ func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 		}
 	})
 	t.Run("out of deliveries", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
-		b := newBus(t, &fakeStarter{err: errors.New("start refused")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", "bus", "review"))
+		rejected := counted(t, busName(t), "rejected")
+		b := newBus(t, &fakeStarter{err: errors.New("start refused")}, func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.created", `{}`)
 		b.settled(1)
 		recorded(t, rejected, 1)
@@ -575,8 +583,8 @@ func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 		}
 	})
 	t.Run("terminated without a dead-letter subject", func(t *testing.T) {
-		rejected := counted(t, "bus", "rejected")
-		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "" }, trigger("on-bus", "bus", "review"))
+		rejected := counted(t, busName(t), "rejected")
+		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "" }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.bad", `{"specversion":"1.0"}`)
 		b.settled(1)
 		recorded(t, rejected, 1)
@@ -585,9 +593,9 @@ func TestJetStreamDeadLettersAndTerminates(t *testing.T) {
 		}
 	})
 	t.Run("kept when the dead letter can't be published", func(t *testing.T) {
-		unavailable := counted(t, "bus", "unavailable")
-		rejected := counted(t, "bus", "rejected")
-		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "nowhere.bus" }, trigger("on-bus", "bus", "review"))
+		unavailable := counted(t, busName(t), "unavailable")
+		rejected := counted(t, busName(t), "rejected")
+		b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) { s.DeadLetterSubject = "nowhere.bus" }, trigger("on-bus", busName(t), "review"))
 		b.publish("events.bad", `{"specversion":"1.0"}`)
 		require.Eventually(t, func() bool { return unavailable() == 1 }, wait, tick, "a nak")
 		if info := b.consumer(); rejected() != 0 || info.AckFloor.Stream != 0 {
@@ -617,7 +625,7 @@ func TestJetStreamNakedMessagesDoNotHoldUpOthers(t *testing.T) {
 		}
 		return nil
 	}}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	for range 5 {
 		b.publish("events.created", `{}`)
 	}
@@ -629,7 +637,7 @@ func TestJetStreamNakedMessagesDoNotHoldUpOthers(t *testing.T) {
 func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	for range 7 {
 		b.publish("events.created", `{}`)
 	}
@@ -661,7 +669,7 @@ func TestJetStreamReconnectsDoNotPullAhead(t *testing.T) {
 func TestJetStreamIdleReconnectsLeaveOnePull(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -689,7 +697,7 @@ func TestJetStreamIdleReconnectsLeaveOnePull(t *testing.T) {
 func TestJetStreamSurvivesAServerRestart(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	b.restart()
@@ -706,13 +714,14 @@ func TestJetStreamSurvivesAServerRestart(t *testing.T) {
 // ack, held while the gateway reconnects, lands once the network is back instead of the
 // message waiting out the ack deadline.
 func TestJetStreamAckDuringAnOutageLandsAfterIt(t *testing.T) {
+	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	accepted := counted(t, "bus", "accepted")
+	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	b.kick()
@@ -730,16 +739,17 @@ func TestJetStreamAckDuringAnOutageLandsAfterIt(t *testing.T) {
 // A source stopped with a message in hand, which then settles while the network is down.
 // Its ack lands once the network is back.
 func TestJetStreamAckAfterAStopDuringAnOutageLandsAfterIt(t *testing.T) {
+	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	accepted := counted(t, "bus", "accepted")
+	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
-	require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus"}))
+	require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t)}))
 	time.Sleep(500 * time.Millisecond)
 	proxy.cut()
 	proxy.reconnecting(t)
@@ -755,13 +765,14 @@ func TestJetStreamAckAfterAStopDuringAnOutageLandsAfterIt(t *testing.T) {
 // out the ack deadline instead. Nothing may read consumer info between the reconnects and
 // the publish: that makes the server drop pulls whose inbox is gone, which hides the loss.
 func TestJetStreamReconnectsWithAMessageInHandLoseNothing(t *testing.T) {
+	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	accepted := counted(t, "bus", "accepted")
+	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	b.kick()
@@ -780,7 +791,7 @@ func TestJetStreamReconnectsWithAMessageInHandLoseNothing(t *testing.T) {
 func TestJetStreamRecreatesADeletedConsumer(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -799,7 +810,7 @@ func TestJetStreamRecreatesADeletedConsumer(t *testing.T) {
 func TestJetStreamRecreatesAConsumerDeletedMidMessage(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	require.NoError(t, b.js.DeleteConsumer(t.Context(), "EVENTS", "kw"))
@@ -813,7 +824,7 @@ func TestJetStreamRecreatesAConsumerDeletedMidMessage(t *testing.T) {
 func TestJetStreamRecreatesAConsumerDeletedDuringAReconnect(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -831,7 +842,7 @@ func TestJetStreamRecreatesAConsumerDeletedDuringAReconnect(t *testing.T) {
 func TestJetStreamLogsInAgainOnceThePasswordWorks(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool { return b.gatewayConn() != 0 }, wait, tick, "the consumer to connect")
 	logins := b.api.secretGets.Load()
 	b.setPassword("rotated")
@@ -848,7 +859,7 @@ func TestJetStreamLogsInAgainOnceThePasswordWorks(t *testing.T) {
 func TestJetStreamAckAfterAPasswordChangeLands(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	logins := b.api.secretGets.Load()
@@ -908,7 +919,7 @@ func TestJetStreamLogsInWithTheLastCredentialsWhenTheSecretIsUnreadable(t *testi
 	} {
 		t.Run(name, func(t *testing.T) {
 			starter := &fakeStarter{hold: make(chan struct{})}
-			b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+			b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 			b.publish("events.created", `{}`)
 			starter.awaitHeld(t)
 			unreadable(b)
@@ -926,13 +937,14 @@ func TestJetStreamLogsInWithTheLastCredentialsWhenTheSecretIsUnreadable(t *testi
 // the network is back, and Consumers.Run returns only after it does, so the process doesn't
 // exit first.
 func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
+	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	accepted := counted(t, "bus", "accepted")
+	accepted := counted(t, busName(t), "accepted")
 	var proxy *linkProxy
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
 	proxy.cut()
@@ -952,11 +964,12 @@ func TestJetStreamAckAfterAShutdownDuringAnOutageLands(t *testing.T) {
 // At shutdown with NATS unreachable, Run gives up on the flush after acceptTimeout rather
 // than the ack deadline, so the process can exit before Kubernetes kills it.
 func TestJetStreamShutdownDoesNotWaitOutAnUnreachableServer(t *testing.T) {
+	t.Parallel()
 	var proxy *linkProxy
 	b := newBus(t, &fakeStarter{}, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool { info := b.consumer(); return info != nil && info.NumWaiting > 0 }, wait, tick, "a pull waiting")
 	proxy.cut()
 	proxy.reconnecting(t)
@@ -976,11 +989,11 @@ func TestJetStreamShutdownDuringAStartRedeliversTheMessage(t *testing.T) {
 	for _, subject := range []string{"", "dead.bus"} {
 		t.Run("dead-letter subject "+cmp.Or(subject, "none"), func(t *testing.T) {
 			temporal, front := hungTemporal(t)
-			unavailable, rejected := counted(t, "bus", "unavailable"), counted(t, "bus", "rejected")
+			unavailable, rejected := counted(t, busName(t), "unavailable"), counted(t, busName(t), "rejected")
 			b := newBus(t, &fakeStarter{temporal: temporal}, func(s *v1alpha1.NATSSource) {
 				s.MaxDeliver = 1
 				s.DeadLetterSubject = subject
-			}, trigger("on-bus", "bus", "review"))
+			}, trigger("on-bus", busName(t), "review"))
 			b.publish("events.created", `{}`)
 			require.Eventually(t, func() bool { return front.starts.Load() == 1 }, wait, tick, "the start reaches Temporal")
 			b.shutdown()
@@ -1021,11 +1034,11 @@ func TestJetStreamLogsInWithACredsFile(t *testing.T) {
 	starter := &fakeStarter{}
 	b := &bus{t: t, server: srv, js: js, starter: starter}
 	kube := newKube(t,
-		&corev1.Secret{Namespace: ns, Name: "nats", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "bus"}, Data: map[string][]byte{"creds": creds}},
-		&v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{
+		&corev1.Secret{Namespace: ns, Name: "nats", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: busName(t)}, Data: map[string][]byte{"creds": creds}},
+		&v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{
 			URL: srv.ClientURL(), Stream: "EVENTS", Consumer: "kw", CredentialsRef: &v1alpha1.LocalRef{Name: "nats"},
 		}}},
-		trigger("on-bus", "bus", "review"),
+		trigger("on-bus", busName(t), "review"),
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -1228,7 +1241,7 @@ func TestJetStreamStallDoesNotLoseAMessage(t *testing.T) {
 	b := newBus(t, starter, func(s *v1alpha1.NATSSource) {
 		proxy = newLinkProxy(t, strings.TrimPrefix(s.URL, "nats://"))
 		s.URL = "nats://" + proxy.addr
-	}, trigger("on-bus", "bus", "review"))
+	}, trigger("on-bus", busName(t), "review"))
 	require.Eventually(t, func() bool {
 		info := b.consumer()
 		return info != nil && info.NumWaiting == 1
@@ -1242,9 +1255,9 @@ func TestJetStreamStallDoesNotLoseAMessage(t *testing.T) {
 // had already dropped would wait out the ack deadline.
 func TestJetStreamStoppingMidStreamSettlesEveryMessage(t *testing.T) {
 	starter := &fakeStarter{}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	src := &v1alpha1.EventSource{}
-	require.NoError(t, b.kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: "bus"}, src))
+	require.NoError(t, b.kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: busName(t)}, src))
 	const total = 400
 	published := make(chan struct{})
 	go func() {
@@ -1256,9 +1269,9 @@ func TestJetStreamStoppingMidStreamSettlesEveryMessage(t *testing.T) {
 	}()
 	for range 12 {
 		require.Eventually(t, func() bool { return b.server.NumClients() == 2 }, wait, tick, "the consumer to connect")
-		require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus"}))
+		require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t)}))
 		require.Eventually(t, func() bool { return b.server.NumClients() == 1 }, wait, tick, "the consumer to disconnect")
-		require.NoError(t, b.kube.Create(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus", Spec: src.Spec}))
+		require.NoError(t, b.kube.Create(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: src.Spec}))
 	}
 	<-published
 	b.settled(total)
@@ -1269,10 +1282,10 @@ func TestJetStreamStoppingMidStreamSettlesEveryMessage(t *testing.T) {
 func TestStoppingASourceDoesNotHoldUpAnother(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{hold: make(chan struct{})}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
 	starter.awaitHeld(t)
-	require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus"}))
+	require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t)}))
 	require.NoError(t, b.kube.Create(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "other", Spec: v1alpha1.EventSourceSpec{NATS: &v1alpha1.NATSSource{
 		URL: b.server.ClientURL(), Stream: "EVENTS", Consumer: "other", CredentialsRef: &v1alpha1.LocalRef{Name: "nats"},
 	}}}))
@@ -1316,10 +1329,10 @@ func TestAHungSecretReadDoesNotHoldUpAnotherSource(t *testing.T) {
 func TestDeletingTheEventSourceStopsItsConsumer(t *testing.T) {
 	t.Parallel()
 	starter := &fakeStarter{}
-	b := newBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	// The test's own connection is one client, and the consumer's is the other.
 	require.Eventually(t, func() bool { return b.server.NumClients() == 2 }, wait, tick, "the consumer to connect")
-	if err := b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: "bus"}); err != nil {
+	if err := b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t)}); err != nil {
 		t.Fatal(err)
 	}
 	require.Eventually(t, func() bool { return b.server.NumClients() == 1 }, wait, tick, "the consumer to disconnect")

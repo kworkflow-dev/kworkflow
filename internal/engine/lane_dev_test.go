@@ -30,6 +30,13 @@ import (
 
 const devNamespace = "kworkflow"
 
+// sharedStartTimeout is laneStartOptions' ScheduleToCloseTimeout in the parallel lane tests.
+const sharedStartTimeout = 15 * time.Second
+
+// stopTimeout lets a worker finish its workflow task before its test restores a setting that
+// the task reads.
+const stopTimeout = 10 * time.Second
+
 func devClient(t *testing.T) client.Client {
 	t.Helper()
 	c := testutil.Temporal(t, client.Options{Namespace: devNamespace, DataConverter: engine.DataConverter()})
@@ -50,6 +57,7 @@ func heldRun(ctx workflow.Context, in engine.RunInput) error {
 
 func devWorker(t *testing.T, c client.Client, queue string, opts worker.Options, dispatch any) worker.Worker {
 	t.Helper()
+	opts.WorkerStopTimeout = stopTimeout
 	w := worker.New(c, queue, opts)
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(dispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
@@ -282,7 +290,7 @@ func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devL
 	c := devClient(t)
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	a := &engine.Activities{Temporal: c}
-	w := worker.New(c, d.queue, worker.Options{})
+	w := worker.New(c, d.queue, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
@@ -314,10 +322,13 @@ func TestLaneDropsAnEventStartRunRetriesAfterItDecided(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	t.Parallel()
+	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
 	for _, policy := range []ir.ConcurrencyPolicy{ir.Skip, ir.Queue} {
 		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
 			release := make(chan struct{})
-			ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
+			ns := testutil.Queue(t)
 			d := lostReplyLane(t, ns, engine.RunID(ns, "t", "e2"), release)
 			e1 := d.target("k", "e1", ir.Queue)
 			d.dispatch(e1)
@@ -369,11 +380,11 @@ func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	t.Parallel()
 	c := devClient(t)
-	const startTimeout = 15 * time.Second
-	t.Cleanup(engine.SetLaneStartTimeout(startTimeout))
-	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
-	w := worker.New(c, ns, worker.Options{})
+	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
+	ns := testutil.Queue(t)
+	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
@@ -386,7 +397,7 @@ func TestLaneHoldsTheKeyWhenItsStartLosesEveryReply(t *testing.T) {
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
 	d.awaitStart(e1.WorkflowID, 20*time.Second)
-	time.Sleep(startTimeout + 5*time.Second)
+	time.Sleep(sharedStartTimeout + 5*time.Second)
 	d.dispatch(e2)
 	time.Sleep(5 * time.Second)
 	if d.exists(e2.WorkflowID) {
@@ -597,16 +608,17 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
+	t.Parallel()
 	c := devClient(t)
-	const startTimeout = 5 * time.Second
-	t.Cleanup(engine.SetLaneStartTimeout(startTimeout))
-	ns := fmt.Sprintf("dev-%d", time.Now().UnixNano())
-	w := worker.New(c, ns, worker.Options{})
+	engine.ShareLaneStartTimeout(t, sharedStartTimeout)
+	ns := testutil.Queue(t)
+	w := worker.New(c, ns, worker.Options{WorkerStopTimeout: stopTimeout})
 	w.RegisterWorkflowWithOptions(heldRun, workflow.RegisterOptions{Name: engine.RunWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.EventDispatch, workflow.RegisterOptions{Name: engine.DispatchWorkflowName})
 	w.RegisterWorkflowWithOptions(engine.RunLane, workflow.RegisterOptions{Name: engine.LaneWorkflowName})
-	refusedFor := startTimeout + engine.LateCloseCheck + 5*time.Second
-	w.RegisterActivity(&engine.Activities{Temporal: refusedStarts{Client: c, id: "/e1", until: time.Now().Add(refusedFor)}})
+	// The lane tries at 0, 2, 6 and 14 s, then waits until 44 s. The refusals end in that wait.
+	refusedUntil := time.Now().Add(sharedStartTimeout + engine.LateCloseCheck/2)
+	w.RegisterActivity(&engine.Activities{Temporal: refusedStarts{Client: c, id: "/e1", until: refusedUntil}})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -614,8 +626,9 @@ func TestLaneStartsAgainARunWhoseStartNeverLandedOnTheDevServer(t *testing.T) {
 	d := &devLane{t: t, c: c, ns: ns, queue: ns}
 	e1, e2 := d.target("k", "e1", ir.Queue), d.target("k", "e2", ir.Queue)
 	d.dispatch(e1)
-	if took := d.awaitStart(e1.WorkflowID, 2*time.Minute); took < refusedFor {
-		t.Errorf("e1 started %s after its dispatch, while every start of it was refused", took)
+	d.awaitStart(e1.WorkflowID, 2*time.Minute)
+	if early := time.Until(refusedUntil); early > 0 {
+		t.Errorf("e1 started %s too early, while refusedStarts still refused it", early)
 	}
 	d.finish(e1.WorkflowID)
 	d.dispatch(e2)

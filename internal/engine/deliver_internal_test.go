@@ -73,16 +73,19 @@ func TestDeliverAnswerCountsAnOutageBetweenAttemptsAsOneRetryDelay(t *testing.T)
 	}
 }
 
+const timeScale = 60
+
+// scaledBudget is the delivery budget while a hungKagent test runs. The tests run in
+// parallel, so they share it.
+var scaledBudget = deliveryBudget / timeScale
+
 // hungKagent starts a DeliverAnswer workflow against a kagent that accepts requests and
-// never answers, with a StartToClose of stc and delivery budget of budget, and returns it
-// with the activities and a count of requests kagent received. The HTTP client has no
-// timeout, so only the attempt's own deadline ends an attempt.
-func hungKagent(t *testing.T, stc, budget time.Duration) (client.Client, client.WorkflowRun, *Activities, string, *atomic.Int32) {
+// never answers, with a StartToClose of stc and a delivery budget of scaledBudget, and
+// returns it with the activities and a count of requests kagent received. The HTTP client
+// has no timeout, so only the attempt's own deadline ends an attempt.
+func hungKagent(t *testing.T, stc time.Duration) (client.Client, client.WorkflowRun, *Activities, string, *atomic.Int32) {
 	t.Helper()
-	const timeScale = 60
-	saved := deliveryBudget
-	t.Cleanup(func() { deliveryBudget = saved })
-	deliveryBudget = budget
+	share(t, &deliveryBudget, scaledBudget)
 	opts := deliverAnswerOptions
 	policy := *opts.RetryPolicy
 	policy.InitialInterval /= timeScale
@@ -135,9 +138,9 @@ func TestDeliverAnswerGivesUpOnAHungKagentAfterTheBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
-	const timeScale = 60
-	tc, run, a, queue, requests := hungKagent(t, deliverAnswerOptions.StartToCloseTimeout/timeScale, deliveryBudget/timeScale)
-	time.Sleep(deliveryBudget)
+	t.Parallel()
+	tc, run, a, queue, requests := hungKagent(t, deliverAnswerOptions.StartToCloseTimeout/timeScale)
+	time.Sleep(scaledBudget)
 	d, err := tc.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +170,8 @@ func TestDeliverAnswerGivesUpWhenWorkersRestartFasterThanOneAttempt(t *testing.T
 	if testing.Short() {
 		t.Skip("takes tens of seconds on the dev server")
 	}
-	tc, run, a, queue, requests := hungKagent(t, 12*time.Second, 20*time.Second)
+	t.Parallel()
+	tc, run, a, queue, requests := hungKagent(t, 12*time.Second)
 	for range 30 {
 		w := worker.New(tc, queue, worker.Options{DisableWorkflowWorker: true})
 		w.RegisterActivity(a)

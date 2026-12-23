@@ -7,24 +7,24 @@ inputs:
   name:
     description: The entry's name. Jobs that compile with different flags use different names.
     required: true
-  path:
-    description: What the entry holds.
-    default: |
-      ~/.cache/go-build
-      ~/.cache/golangci-lint
-      ~/go/pkg/mod
 runs:
   using: composite
   steps:
     - if: github.event_name == 'pull_request'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.path }}
+        path: |
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+          ~/go/pkg/mod
         key: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-
     # Without restore-keys, an entry holds nothing left over from an older go.mod.
     - if: github.event_name != 'pull_request'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ inputs.path }}
+        path: |
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+          ~/go/pkg/mod
         key: go-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}

@@ -2,13 +2,22 @@ name: Image build cache
 description: >-
   Compiles the binary with the Dockerfile's flags, using gocache in the runner's temporary
   directory as the build cache. A docker build that gets that directory as the build context
-  gocache reuses what it holds.
+  gocache reuses what it holds. CONTRIBUTING.md#build-caches describes the cache entry.
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/go-cache
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        name: image
         path: ${{ runner.temp }}/gocache
+        key: go-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: ${{ github.event_name == 'pull_request' && format('go-image-{0}-{1}-', runner.os, runner.arch) || '' }}
     - shell: bash
       run: GOCACHE="$RUNNER_TEMP/gocache" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/kworkflow
+    # Not the go-cache action, because an action nested two deep loses its inputs before its post
+    # step, so it saved nothing (run 51231707905).
+    - if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/gocache
+        key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -74,7 +74,10 @@ func lookup(ctx context.Context) context.Context { return context.WithValue(ctx,
 
 // lookupTransport traces each request as a client span. otelhttp marks every 404 an error,
 // but a lookup that finds nothing succeeds for the tool, so a request from lookup gets a span
-// that marks only the other 4xx, 5xx and transport failures.
+// that has error status for a failed round trip and for a 4xx other than 404 or a 5xx. The
+// span ends when the response headers arrive, so a body that is cut off shows only on the
+// tool's span. It names the host and path and never the full URL, which can hold a token
+// after a redirect.
 type lookupTransport struct{ plain, traced http.RoundTripper }
 
 func (t lookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -82,7 +85,8 @@ func (t lookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return t.traced.RoundTrip(r)
 	}
 	ctx, span := otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/authoring").Start(r.Context(), r.Method, oteltrace.WithSpanKind(oteltrace.SpanKindClient),
-		oteltrace.WithAttributes(attribute.String("http.request.method", r.Method)))
+		oteltrace.WithAttributes(attribute.String("http.request.method", r.Method),
+			attribute.String("server.address", r.URL.Hostname()), attribute.String("url.path", r.URL.Path)))
 	defer span.End()
 	res, err := t.plain.RoundTrip(r.WithContext(ctx))
 	switch {

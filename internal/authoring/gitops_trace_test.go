@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -123,14 +125,26 @@ func TestGitOpsLookupsOfMissingFilesAreNotErrorSpans(t *testing.T) {
 	list(t, cs)
 
 	require.NotZero(t, missing, "the proposal and the list look up files that don't exist")
-	var clients int
+	var clients, lookups int
 	for _, s := range rec.Ended() {
 		if s.SpanKind() == oteltrace.SpanKindClient {
 			clients++
 			require.NotEqual(t, codes.Error, s.Status().Code, "client span %q", s.Name())
+			attrs := map[attribute.Key]attribute.Value{}
+			for _, kv := range s.Attributes() {
+				attrs[kv.Key] = kv.Value
+			}
+			if _, ok := attrs["url.path"]; !ok {
+				continue
+			}
+			lookups++
+			require.Equal(t, gh.Listener.Addr().(*net.TCPAddr).IP.String(), attrs["server.address"].AsString(), "client span %q", s.Name())
+			require.Contains(t, attrs["url.path"].AsString(), "/repos/example/gitops/contents/")
+			require.NotContains(t, attrs, attribute.Key("url.full"))
 		}
 	}
 	require.NotZero(t, clients)
+	require.NotZero(t, lookups, "lookup spans")
 }
 
 type statusRecorder struct {

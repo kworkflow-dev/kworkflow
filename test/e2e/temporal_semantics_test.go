@@ -63,6 +63,9 @@ func TestRealTemporalSemantics(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	tc := dial(t)
+	if err := engine.RegisterSearchAttributes(ctx, tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	working := func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_WORKING"}} }
 

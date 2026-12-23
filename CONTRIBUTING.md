@@ -284,8 +284,8 @@ can change the changelog. release-please then pushes to the release branch, and 
 tested an old version of it.
 
 The release pull request can enter the queue only when its own checks pass. Without the
-`RELEASE_PLEASE_TOKEN` secret, its runs wait for approval after each push that release-please
-makes to it. Approve them on the pull request page, or add the secret.
+release app, its runs wait for approval after each push that release-please makes to it.
+Approve them on the pull request page, or set up the app as [Releases](#releases) says.
 
 **Breaking changes.** The queue writes the merge commit's message itself, from the repository's
 default: `Merge pull request #N from <branch>`, then the title. You can't edit it. release-please
@@ -409,14 +409,22 @@ fails, do one of these:
 Two things are left for a repository admin:
 
 1. CI doesn't run on the release-please pull request, because a pull request that
-   `GITHUB_TOKEN` opens starts no workflows. Create a fine-grained personal access token
-   for this repository with **Contents**, **Pull requests** and **Issues** set to read and
-   write, and save it as the Actions secret `RELEASE_PLEASE_TOKEN`. `release.yaml` passes
-   it to the `release-please` job, which keeps the release pull request, and falls back to
-   `GITHUB_TOKEN` while it's missing. No release job needs that job, so an expired token
-   blocks no release. A GitHub App works too, but its tokens expire within an hour, so it
-   needs a step that makes one with `actions/create-github-app-token` before release-please
-   runs.
+   `GITHUB_TOKEN` opens starts no workflows. Set up a GitHub App to open it instead.
+   GitHub gives `release.yaml` a token for the app in exchange for the run's OIDC token, so
+   there is no key or secret to store. This is a
+   [public preview](https://docs.github.com/actions/how-tos/secure-your-work/security-harden-deployments/workload-federation-in-github-apps).
+   1. In the organization's settings, under **Developer settings**, register a GitHub App
+      with **Contents**, **Issues** and **Pull requests** set to read and write. Turn its
+      webhook off, and let it be installed **Only on this account**. Install it on this
+      repository only.
+   2. In the app's settings, open **Credentials**, then **Workload federation**, and add a
+      policy for this repository, the workflow file `.github/workflows/release.yaml`, the
+      branch `main` and only the `push` event.
+   3. Save the app's client ID, which isn't secret, as the Actions variable
+      `RELEASE_APP_CLIENT_ID`.
+
+   Without the variable, `release.yaml` uses `GITHUB_TOKEN`. With a wrong policy, the
+   `release-please` job fails, but no release job needs it.
 2. `main` has no protection. Add the ruleset that [Merge queue](#merge-queue) describes.
 
 ## Sign-off

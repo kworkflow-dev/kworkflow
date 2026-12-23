@@ -496,10 +496,14 @@ never started, or leave out runs it did start.
 ## Cancelling a run
 
 A run that you cancel with `temporal workflow cancel`, or that a lane cancels under
-`replace`, ends `Canceled`, whatever its last step reported. `kw_runs_total` counts it as
-`canceled`, not `failed`. This includes a cancel that arrives after a step has timed out,
-failed or succeeded, while the run is still open. `kw_steps_total` can still count that step
-as `timed_out`, `failed` or `succeeded`. Test: `TestACancelledRunEndsCanceled`.
+`replace`, ends `Canceled`, whatever its last step reported, and `kw_runs_total` counts it as
+`canceled`. This includes a cancel that arrives after a step has timed out, failed or
+succeeded, while the run is still open. `kw_steps_total` can still count that step as
+`timed_out`, `failed` or `succeeded`. Test: `TestACancelledRunEndsCanceled`.
+
+If the cancel arrives in the few milliseconds in which the worker closes a failed run,
+`kw_runs_total` can count the run as `failed` too, and `KworkflowRunsFailing` can fire.
+[Metrics](operations.md#metrics) says why.
 
 A cancel doesn't cut off an agent step's opening, because kagent may have created a task and
 lost the reply. The step finishes the opening. If the opening failed, the step sends it again

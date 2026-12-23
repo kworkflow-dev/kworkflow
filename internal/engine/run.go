@@ -340,8 +340,8 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		}
 		cancel()
 	}
-	// A step can end without seeing the cancel (TestACancelledRunEndsCanceled). A check any
-	// earlier would change commands that open runs have already recorded.
+	// A step can end without seeing the cancel (TestACancelledRunEndsCanceled). The check comes
+	// after the signal, because a cancel can arrive during it (TestRunTellsItsLaneWhenItCloses).
 	if cerr := ctx.Err(); cerr != nil {
 		result, err = nil, cerr
 	}

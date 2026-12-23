@@ -53,7 +53,7 @@ class WorkflowTest(unittest.TestCase):
 class ScopeTest(unittest.TestCase):
     """The scope job's script, in a scratch repository whose HEAD is a merge, with a stub gh."""
 
-    def scope(self, event, changed, queue="", head_ref=""):
+    def scope(self, event, changed, queue="", head_ref="", fork=False):
         script = textwrap.dedent(JOBS["scope"].split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             repo, stub = Path(tmp, "repo"), Path(tmp, "bin", "gh")
@@ -77,10 +77,12 @@ class ScopeTest(unittest.TestCase):
             run("commit", "-qm", "change")
             run("checkout", "-q", "main")
             run("merge", "-q", "--no-ff", "-m", "merge", "change")
-            output = Path(tmp, "output")
+            output, self.summary = Path(tmp, "output"), Path(tmp, "summary")
             subprocess.run(["bash", "-e", "-c", script], cwd=repo, check=True, capture_output=True, env={
                 **os.environ, "PATH": f"{stub.parent}:{os.environ['PATH']}", "EVENT": event, "HEAD_REF": head_ref,
+                "FORK": str(fork).lower(), "GITHUB_STEP_SUMMARY": str(self.summary),
                 "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "sha"})
+            self.summary = self.summary.read_text() if self.summary.exists() else ""
             return dict(line.split("=") for line in output.read_text().splitlines())
 
     def test_the_queue_the_schedule_and_a_manual_run_are_full(self):
@@ -101,6 +103,16 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(self.scope("pull_request", "docs/a.md"),
                          {**FULL, "e2e": "none", "chart": "false", "short": "true", "quickstart": "false"})
         self.assertEqual(self.scope("pull_request", "docs/a.md", head_ref="release-please--branches--main"), FULL)
+
+    def test_a_fork_pull_request_leaves_chart_install_to_the_queue(self):
+        for head_ref in ("change", "release-please--branches--main"):
+            own = self.scope("pull_request", "internal/a.go", head_ref=head_ref)
+            self.assertEqual((own["chart"], own["quickstart"], self.summary), ("true", "true", ""))
+            fork = self.scope("pull_request", "internal/a.go", head_ref=head_ref, fork=True)
+            self.assertEqual(fork, {**own, "chart": "false"})
+            self.assertIn("The merge queue runs it", self.summary)
+        self.scope("pull_request", "docs/a.md", fork=True)
+        self.assertEqual(self.summary, "")
 
 
 if __name__ == "__main__":

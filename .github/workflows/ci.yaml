@@ -40,6 +40,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Whether the merge queue ran everything on this commit and it passed.
@@ -66,6 +67,10 @@ jobs:
           elif [ "$EVENT" = push ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) &&
             ! grep -qxF .release-please-manifest.json <<<"$files" && queue_passed; then
             checks=false e2e=none chart=false quickstart=false
+          fi
+          if [ "$FORK" = true ] && [ "$chart" = true ]; then
+            chart=false
+            echo "chart-install is skipped, because it pushes an image and a fork's token is read-only. The merge queue runs it, or the push to main while the queue is off." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           printf 'checks=%s\ne2e=%s\nchart=%s\nshort=%s\nquickstart=%s\n' "$checks" "$e2e" "$chart" "$short" "$quickstart" | tee -a "$GITHUB_OUTPUT"
 

@@ -201,6 +201,10 @@ can't list. The exception is a push to `main` of a commit that already passed CI
 [the merge queue](#merge-queue). It runs only `scope` and `ci-passed`, unless it is a release
 commit.
 
+On a pull request from a fork, `scope` skips `chart-install` and says so in the run's summary.
+That job pushes an image to ghcr.io, and a fork's token is read-only. The queue runs the job with
+a token that can push. While the queue is off, the push to `main` runs it.
+
 The `ci-passed` job fails unless each job that `scope` asked for succeeded and every other job
 was skipped. `hack/ci_passed.py` checks this. When you add a job to `ci.yaml`, add it to the
 `needs` of `ci-passed`. `hack/test_ci_passed.py` fails until you do.
@@ -292,8 +296,9 @@ pushed, add an empty commit before you queue the pull request:
 git commit --allow-empty -m "fix(gateway)!: refuse long tokens" -m "BREAKING CHANGE: the gateway takes tokens of at most 8 KiB."
 ```
 
-release-please's override block in a pull request body doesn't work here, because release-please
-applies it only to squash merges.
+Don't use release-please's override block in the pull request body. release-please puts the block in
+place of the message of the merge commit and of every commit on the branch, so the changelog
+lists its entry once for each of them.
 
 **Untrusted code.** A run in the queue has the secrets and the write permissions that the
 workflows ask for, even when the pull request comes from a fork. It also uses the pull request's

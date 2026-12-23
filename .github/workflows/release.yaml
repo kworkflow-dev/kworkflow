@@ -53,7 +53,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: |
-          for sha in $(git rev-list --first-parent "$BEFORE..$GITHUB_SHA^"); do
+          range="$GITHUB_SHA^"
+          # A push that creates main has an all-zero before, and every commit is new.
+          if [ -n "${BEFORE//0/}" ]; then range="$BEFORE..$range"; fi
+          # An assignment, because bash -e ignores a failure inside the for line.
+          commits=$(git rev-list --first-parent "$range")
+          for sha in $commits; do
             version=$(hack/release-version.sh "$GITHUB_REPOSITORY" "$sha")
             if [ -n "$version" ]; then
               echo "::error::Release commit $sha landed in one push with later commits, so nothing publishes it. See CONTRIBUTING.md#merge-queue."

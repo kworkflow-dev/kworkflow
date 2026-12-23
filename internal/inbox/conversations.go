@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -27,9 +28,10 @@ import (
 
 const (
 	maxConversationKey = 256
-	// converseTimeout is under the Slack bridge's 30-second limit on a call to the inbox. A
-	// message waits for a worker to accept it, and none may be running.
-	converseTimeout = 20 * time.Second
+	// conversationTimeout covers a whole request, its access reviews included. It is under the
+	// Slack bridge's 30-second limit on a call to the inbox. A message and a read each wait for a
+	// worker, and none may be running.
+	conversationTimeout = 20 * time.Second
 )
 
 // Verbs of a grant on conversations in inboxGroup.
@@ -72,6 +74,15 @@ func conversationKey(person Identity, via, key string) string {
 	return fmt.Sprintf("%q", []string{"user", person.User, key})
 }
 
+// within gives next's request d to finish.
+func within(d time.Duration, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), d)
+		defer cancel()
+		next(w, r.WithContext(ctx))
+	}
+}
+
 // conversation is the conversation r's path names, once person may use verb on it.
 func (b *Inbox) conversation(r *http.Request, person Identity, via, verb string) (engine.ConversationKey, error) {
 	ctx, ns, agent, key := r.Context(), r.PathValue("namespace"), r.PathValue("agent"), r.PathValue("key")
@@ -81,6 +92,10 @@ func (b *Inbox) conversation(r *http.Request, person Identity, via, verb string)
 	}
 	if len(key) > maxConversationKey {
 		return k, httpx.Error(http.StatusBadRequest, fmt.Sprintf("the conversation's key is over %d bytes", maxConversationKey))
+	}
+	// JSON would store another key in the memo.
+	if !utf8.ValidString(key) {
+		return k, httpx.Error(http.StatusBadRequest, "the conversation's key must be valid UTF-8")
 	}
 	if err := b.checkNamespace(ctx, person, ns, errNoAgent); err != nil {
 		return k, err
@@ -120,8 +135,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), converseTimeout)
-	defer cancel()
+	ctx := r.Context()
 	exists, err := kagent.AgentExists(ctx, b.Conversations.Agents, k.Namespace, k.Agent)
 	// The server's Role may not reach the namespace.
 	if err == nil && !exists || apierrors.IsForbidden(err) {
@@ -131,7 +145,11 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 		b.Logger.ErrorContext(ctx, "read agent", "namespace", k.Namespace, "agent", k.Agent, "error", err)
 		return errUnavailable
 	}
-	turn, err := engine.SendConversationMessage(ctx, b.Conversations.Temporal, engine.ConversationInput{ConversationKey: k}, msg, updateID(Person(person, via), req.ID))
+	memo := engine.ConversationMemo{Namespace: k.Namespace, Agent: k.Agent, Key: r.PathValue("key"), Via: via}
+	if via == "" {
+		memo.User = person.User
+	}
+	turn, err := engine.SendConversationMessage(ctx, b.Conversations.Temporal, engine.ConversationInput{ConversationKey: k}, memo, msg, updateID(Person(person, via), req.ID))
 	if err != nil {
 		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
 			switch app.Type() {
@@ -174,8 +192,7 @@ func (b *Inbox) getConversation(w http.ResponseWriter, r *http.Request, person I
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
-	defer cancel()
+	ctx := r.Context()
 	turns, err := engine.ReadConversation(ctx, b.Temporal, k, after)
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
 		return httpx.Error(http.StatusNotFound, "no such conversation")

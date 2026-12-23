@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -72,6 +74,7 @@ type fakeConversation struct {
 	sendErr error
 	readErr error
 	sends   int
+	sentTo  string
 	reads   int
 }
 
@@ -83,8 +86,9 @@ func (f *fakeConversation) NewWithStartWorkflowOperation(client.StartWorkflowOpt
 	return nil
 }
 
-func (f *fakeConversation) UpdateWithStartWorkflow(context.Context, client.UpdateWithStartWorkflowOptions) (client.WorkflowUpdateHandle, error) {
+func (f *fakeConversation) UpdateWithStartWorkflow(_ context.Context, o client.UpdateWithStartWorkflowOptions) (client.WorkflowUpdateHandle, error) {
 	f.sends++
+	f.sentTo = o.UpdateOptions.WorkflowID
 	return turnHandle{}, f.sendErr
 }
 
@@ -108,9 +112,9 @@ func newFakeConversation() (*fakeConversation, *Inbox) {
 		Impersonation: impersonates{bridgeSA: {"user:alice", "user:eve", "group:eng"}},
 		Conversations: &Conversations{
 			Temporal: f,
-			Agents:   fake.NewClientBuilder().WithObjects(agent("team-a", "coder"), agent("team-a", "secret"), agent("team-b", "coder")).Build(),
+			Agents:   fake.NewClientBuilder().WithObjects(agent("team-a", "coder"), agent("team-a", "secret"), agent("team-b", "coder"), agent("team-b", "helper")).Build(),
 			Access: talks{
-				"alice":  {"create team-a/coder", "get team-a/coder", "create team-a/gone"},
+				"alice":  {"create team-a/coder", "get team-a/coder", "create team-a/gone", "create team-a/helper", "create team-b/helper"},
 				"sender": {"create team-a/coder"},
 				"reader": {"get team-a/coder"},
 				bridgeSA: {"create team-a/coder", "get team-a/coder"},
@@ -172,6 +176,7 @@ func TestWhoMayTalkToAnAgent(t *testing.T) {
 		{"an agent with an escaped slash", nil, "team-a/coder%2Fx/k", "alice", nil, 404, 404},
 		{"a key at the limit", nil, "team-a/coder/" + strings.Repeat("k", maxConversationKey), "alice", nil, 202, 200},
 		{"a key over the limit", nil, "team-a/coder/" + strings.Repeat("k", maxConversationKey+1), "alice", nil, 400, 400},
+		{"a key that isn't UTF-8", nil, "team-a/coder/%FF", "alice", nil, 400, 400},
 		{"tenancy on, a namespace the person may read", readable, "team-a/coder/k", "alice", nil, 202, 200},
 		{"tenancy on, a namespace the person may not read", noTenants, "team-a/coder/k", "alice", nil, 404, 404},
 		{"tenancy on, a readable namespace without the grant", readable, "team-a/coder/k", "eve", nil, 403, 403},
@@ -232,6 +237,10 @@ func TestARefusedMessageStartsNoConversation(t *testing.T) {
 		require.Equal(t, tt.want, send("coder", tt.body), name)
 	}
 	require.Equal(t, http.StatusNotFound, send("gone", `{"text": "hi"}`), "an agent that doesn't exist")
+	require.Equal(t, http.StatusNotFound, send("helper", `{"text": "hi"}`), "an agent that exists only in another namespace")
+	w := call(routes(b), http.MethodPost, "/v1/conversations/team-b/helper/k/messages", "alice", `{"text": "hi"}`)
+	require.Equal(t, http.StatusAccepted, w.Code, "the same agent in its own namespace")
+	f.sends = 0
 
 	kubeSays := func(err error) {
 		b.Conversations.Agents = fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
@@ -386,7 +395,7 @@ func TestAConversationOverHTTP(t *testing.T) {
 
 	opens := a2a.Opens()
 	require.Len(t, opens, 2, "the agent gets each message once")
-	require.Equal(t, map[string]any{"from": "bob", "via": bridgeSA}, openingData(t, opens[1]))
+	require.Contains(t, opens[1]["parts"].([]map[string]any)[0]["text"], fmt.Sprintf("\n{%q:%q,%q:%q,%q:%q}", "from", "bob", "via", bridgeSA, "text", "then tidy up"))
 	require.Equal(t, "ctx-0", opens[1]["contextId"], "bob's turn continues alice's session")
 
 	require.Equal(t, 3, send("alice", `{"text": "again"}`))
@@ -423,10 +432,114 @@ func TestNobodyReachesAConversationByItsKey(t *testing.T) {
 	shared := readTurns(t, callAs(mux, http.MethodGet, path, "bridge", "", "bob")).Turns
 	require.Len(t, shared, 1)
 	require.Equal(t, "from alice through the bridge", shared[0].Text, "bob is in the bridge's thread too")
+}
 
-	// A name and a key can't be split another way into the same scope.
-	require.NotEqual(t, conversationKey(Identity{User: `a", "b`}, "", "c"), conversationKey(Identity{User: "a"}, "", `b", "c`))
-	require.NotEqual(t, conversationKey(Identity{User: "a"}, "", "k"), conversationKey(Identity{User: "b"}, "a", "k"))
+type everyoneTalks struct{}
+
+func (everyoneTalks) mayConverse(context.Context, Identity, string, string, string) (bool, error) {
+	return true, nil
+}
+
+// Callers and keys that look alike, or that join to the same string, name different
+// conversations.
+func TestLookalikeKeysNameDifferentConversations(t *testing.T) {
+	f, b := newFakeConversation()
+	b.Conversations.Access, b.Impersonation = everyoneTalks{}, anyone{}
+	names := map[string]string{}
+	for _, tt := range []struct{ caller, as, key string }{
+		{"a/b", "", "c"}, {"a", "", "b%2Fc"},
+		{`a", "b`, "", "c"}, {"a", "", "b%22,%20%22c"},
+		{"alice", "", "k"}, {"Alice", "", "k"}, {"alice", "", "K"},
+		{"alice", "", "k%20"}, {"alice", "", "%20k"}, {"alice", "", "k%0A"},
+		{"alice", "bob", "k"}, {"bob", "", "k"},
+	} {
+		name := fmt.Sprintf("%q for %q with key %q", tt.caller, tt.as, tt.key)
+		b.Tokens = Tokens{"t": {User: tt.caller}}
+		var as []string
+		if tt.as != "" {
+			as = []string{tt.as}
+		}
+		w := callAs(routes(b), http.MethodPost, "/v1/conversations/team-a/coder/"+tt.key+"/messages", "t", `{"text": "hi"}`, as...)
+		require.Equal(t, http.StatusAccepted, w.Code, "%s: %s", name, w.Body.String())
+		require.Empty(t, names[f.sentTo], "%s reaches the same conversation", name)
+		names[f.sentTo] = name
+	}
+}
+
+// The server's log never holds what a person wrote, whether the message is taken or fails.
+func TestTheLogHoldsNoMessageText(t *testing.T) {
+	f, b := newFakeConversation()
+	var log bytes.Buffer
+	b.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+	send := func(token string) {
+		call(routes(b), http.MethodPost, "/v1/conversations/team-a/coder/k/messages", token, `{"text": "hunter2"}`)
+	}
+	send("alice")
+	require.Contains(t, log.String(), "conversation message")
+	send("eve")
+	f.sendErr = errors.New("down")
+	send("alice")
+	require.Contains(t, log.String(), "send conversation message")
+	b.Conversations.Access = accessBroken{}
+	send("alice")
+	require.Contains(t, log.String(), "check conversation access")
+	require.NotContains(t, log.String(), "hunter2")
+}
+
+// The bridge gives up on a call after 30 seconds. One deadline covers a request's
+// impersonation reviews too, so a slow API server can't outlast it.
+func TestAConversationRequestEndsBeforeTheBridgeGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, b := newFakeConversation()
+		slow := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+				time.Sleep(9 * time.Second)
+				obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = true
+				return nil
+			},
+		}).Build()}
+		b.Impersonation, b.Conversations.Access = slow, slow
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			path := "/v1/conversations/team-a/coder/k"
+			if method == http.MethodPost {
+				path += "/messages"
+			}
+			start := time.Now()
+			w := callAs(routes(b), method, path, "bridge", `{"text": "hi"}`, method, "g1", "g2", "g3")
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			require.Equal(t, 20*time.Second, time.Since(start))
+		}
+		time.Sleep(time.Minute)
+	})
+}
+
+// A person can't tell an open conversation or run from an ID that names nothing.
+func TestRespondRevealsNoOtherWorkflow(t *testing.T) {
+	mux, _, key := conversationInbox(t, func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "ok"}}
+	})
+	require.Equal(t, 1, said(t, call(mux, http.MethodPost, "/v1/conversations/team-a/coder/"+key+"/messages", "alice", `{"text": "hi"}`)))
+	id := func(key string) string {
+		return engine.ConversationKey{Namespace: "team-a", Agent: "coder", Key: conversationKey(Identity{User: "alice"}, "", key)}.ID()
+	}
+	for _, target := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/tasks/respond", `{"id": %q, "approved": true}`},
+		{http.MethodGet, "/v1/tasks/", ""},
+	} {
+		ask := func(id string) (int, string) {
+			path, body := target.path+id, ""
+			if target.body != "" {
+				path, body = target.path, fmt.Sprintf(target.body, id)
+			}
+			w := call(mux, target.method, path, "bob", body)
+			return w.Code, w.Body.String()
+		}
+		openCode, openBody := ask(id(key))
+		noCode, noBody := ask(id(key + "x"))
+		require.Equal(t, noCode, openCode, target.path)
+		require.Equal(t, noBody, openBody, target.path)
+		require.Less(t, openCode, 500, target.path)
+	}
 }
 
 // One kept answer never stands in for another verb, namespace, agent, person or group.
@@ -461,6 +574,23 @@ func TestConversationAnswersAreKeptPerQuestion(t *testing.T) {
 		}
 	}
 	require.Equal(t, 6, asked, "the second round is answered from what the first kept")
+}
+
+// A grant to act for a person is not one to act for the group of that name.
+func TestAKeptAnswerForAPersonIsNotOneForAGroup(t *testing.T) {
+	i := &Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			review.Status.Allowed = review.Spec.ResourceAttributes.Resource == "people"
+			return nil
+		},
+	}).Build()}
+	may, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "admins", nil)
+	require.NoError(t, err)
+	require.True(t, may)
+	may, err = i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "admins", []string{"admins"})
+	require.NoError(t, err)
+	require.False(t, may)
 }
 
 // The API server's RBAC decides who may talk to an agent, by the agent's name, as

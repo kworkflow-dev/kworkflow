@@ -906,6 +906,11 @@ bridge doesn't use them yet ([#129](https://github.com/kworkflow-dev/kworkflow/i
 message to the open one, and answers 202 with the message's turn number, as `{"turn": 3}`.
 The reply comes later, through the read route. `id` is optional and makes a retry safe.
 
+Give each message its own `id`. A second message from the same person with a used `id` counts
+as a retry, even when its text differs. The inbox answers 202 with the first message's turn,
+and the agent never gets the second text. A bridge can use the chat service's ID for the
+message, and must send an edited message under a new `id`.
+
 The caller chooses `key`, such as `<channel>:<thread>`, up to 256 bytes. The inbox scopes
 the key to the person who calls it, or to the bridge that acts for them. So everyone a
 bridge acts for shares the conversation of one thread, and no one else reaches it by its key.
@@ -914,7 +919,7 @@ person needs.
 
 | Status | Meaning |
 |---|---|
-| 400 | The body isn't JSON, or the key is over 256 bytes. |
+| 400 | The body isn't JSON, or the key is over 256 bytes or isn't UTF-8. |
 | 403 | The person has no grant for this agent, or the caller may not act for them. |
 | 404 | The agent doesn't exist, the server doesn't serve its namespace, or tenancy is on and the person may not read the namespace. |
 | 413 | The message is over 4 KiB as JSON. |
@@ -929,7 +934,10 @@ oldest first. Without `after` it returns every turn the conversation still holds
 up to 20 of the conversation's open human tasks that `GET /v1/tasks` would list the caller, and
 `truncated` is true when more match. So a bridge sees a tool approval when it reads as the
 turn's `from`. The read adds nothing to the conversation's history. It returns 404 when there
-is no such conversation, and 503 after 10 seconds without an answer.
+is no such conversation, and 503 after 20 seconds without an answer.
+
+A bridge must not post a failed turn's `error` to the chat. The text can quote the agent, a
+tool or a URL inside the cluster. Post a message of your own, chosen by `errorType`.
 
 A client that polls, or that comes back after a restart:
 
@@ -945,7 +953,10 @@ A client that polls, or that comes back after a restart:
 
 A namespace, an agent and a scoped key name a conversation. Its workflow ID is
 `conv/<namespace>/<agent>/<hash of the scoped key>`. The inbox starts it with Temporal's
-update-with-start (`internal/engine/conversation.go:SendConversationMessage`).
+update-with-start (`internal/engine/conversation.go:SendConversationMessage`). The workflow's
+`conversation` memo holds the namespace, the agent, the key as the caller gave it, and the
+bridge or person the key belongs to, because the ID holds only a hash. No route returns the
+memo. Test: `TestAConversationKeepsItsMemo`.
 
 Each message has an ID, which is its Temporal update ID. The inbox makes it from the caller,
 the person and the request's `id`, so two people can use one `id` for two messages. A message
@@ -971,8 +982,12 @@ The conversation runs one turn per message, one at a time, in the order the mess
 arrived:
 
 - Each turn runs the `AgentStep` child workflow that agent steps use, with ID
-  `<conversation ID>/<first run ID>/t<turn>`. The message is the prompt, and the data is
-  `{"from": ..., "via": ...}`, which the opening labels as data, as it does a step's.
+  `<conversation ID>/<first run ID>/t<turn>`. The agent gets one text part: a fixed
+  paragraph that explains the format, a blank line, and one line of JSON such as
+  `{"from":"bob@example.com","via":"kworkflow:slack-bridge","text":"skip the docs change"}`.
+  JSON escapes the text, so everything a person types is inside `text`, even a pasted copy
+  of the format. An agent with kagent memory searches it with the
+  whole part. Test: `TestASenderCantForgeAnother`.
 - A turn continues the session of the turn before it. When that session is gone, the turn
   opens a new one and has `newSession: true`. Test: `TestALostSessionFallsBackToANewOne`.
 - A tool approval or a question from the agent opens a human task for the turn's sender
@@ -1004,7 +1019,8 @@ Each turn has these fields:
 | `text` | The message. |
 | `state` | `waiting`, `working`, `done` or `failed`. |
 | `reply` | The agent's reply to a done turn. |
-| `error` | Why a failed turn failed. |
+| `error` | Why a failed turn failed. It can quote internals, so don't show it in a chat. |
+| `errorType` | The failure's type alone, such as `AgentFailed`. Empty when the failure has none. |
 | `newSession` | The turn opened a new session because the old one was gone. |
 
 A turn adds about 16 events to the history, measured on the dev server. It adds at most about

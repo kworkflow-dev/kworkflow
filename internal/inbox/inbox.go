@@ -236,8 +236,8 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
-	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", b.actingFor(b.converse))
-	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", b.actingFor(b.getConversation))
+	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor(b.getConversation)))
 }
 
 // OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
@@ -533,6 +533,11 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	// The signature names the run, so a later task with the same ID refuses it, as
 	// engine's TestASignatureForAnotherTaskIsRefused shows.
 	task, err := b.Temporal.DescribeWorkflow(r.Context(), req.ID, "")
+	if err == nil && task.WorkflowType.Name != engine.HumanTaskWorkflowName {
+		// A run or a conversation gets the answer of an ID that names nothing
+		// (TestRespondRevealsNoOtherWorkflow).
+		return errNoTask
+	}
 	var handle client.WorkflowUpdateHandle
 	if err == nil {
 		handle, err = b.Temporal.UpdateWorkflow(r.Context(), client.UpdateWorkflowOptions{
@@ -561,6 +566,8 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))
 
+var errNoTask = httpx.Error(http.StatusConflict, "task is closed or does not exist")
+
 // classify maps a Temporal failure to what the responder is told.
 func classify(err error) *httpx.StatusError {
 	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
@@ -576,7 +583,7 @@ func classify(err error) *httpx.StatusError {
 		}
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
-		return httpx.Error(http.StatusConflict, "task is closed or does not exist")
+		return errNoTask
 	}
 	return errUnavailable
 }

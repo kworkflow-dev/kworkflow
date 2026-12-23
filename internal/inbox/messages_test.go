@@ -322,7 +322,7 @@ func TestImpersonationChecksAreBounded(t *testing.T) {
 	require.EqualValues(t, 33, slow.Load(), "20 concurrent identical checks")
 }
 
-// A kept answer lasts impersonationTTL from when its review began, so a grant removed or
+// A kept answer lasts 10 seconds, as docs/auth.md promises, from when its review began, so a grant removed or
 // added takes effect by then. A failed review isn't kept.
 func TestAKeptImpersonationAnswerExpires(t *testing.T) {
 	var n atomic.Int32
@@ -347,14 +347,14 @@ func TestAKeptImpersonationAnswerExpires(t *testing.T) {
 
 	require.True(t, may())
 	granted = false
-	clock.Step(impersonationTTL)
+	clock.Step(10 * time.Second)
 	require.True(t, may(), "a kept allow")
 	require.EqualValues(t, 1, n.Load())
 	clock.Step(time.Millisecond)
 	require.False(t, may(), "the grant was removed and the allow expired")
 	require.EqualValues(t, 2, n.Load())
 
-	clock.Step(impersonationTTL + time.Millisecond)
+	clock.Step(10*time.Second + time.Millisecond)
 	failing = true
 	_, err := i.mayImpersonate(t.Context(), Identity{User: "bridge"}, "alice", nil)
 	require.Error(t, err)

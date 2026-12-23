@@ -392,7 +392,7 @@ func (f *fakeTemporal) DescribeWorkflow(_ context.Context, id, _ string) (*clien
 		return nil, f.describeErr
 	}
 	return &client.WorkflowExecutionDescription{
-		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}}, nil
+		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}, WorkflowType: workflow.Type{Name: engine.HumanTaskWorkflowName}}, nil
 }
 
 type fakeHandle struct {

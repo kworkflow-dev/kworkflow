@@ -105,7 +105,7 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	v, err, _ := i.inflight.Do(key, func() (any, error) {
+	review := i.inflight.DoChan(key, func() (any, error) {
 		if v, ok := i.answers.Get(key); ok {
 			return v, nil
 		}
@@ -131,7 +131,12 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 		}
 		return allowed, nil
 	})
-	return v.(bool), err
+	select {
+	case r := <-review:
+		return r.Val.(bool), r.Err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 // errNoMoreMessages answers a run that has taken all the messages it will take. It is 409,

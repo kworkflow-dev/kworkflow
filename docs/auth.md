@@ -654,7 +654,21 @@ subjects:
 
 Nobody has this grant until you add it. No API serves `conversations`, and a rule on all of
 `kworkflow.dev` or `api.kagent.dev`, or the built-in `admin` role, doesn't match it. A rule
-with `apiGroups: ["*"]` and `resources: ["*"]`, such as `cluster-admin`, does.
+with `apiGroups: ["*"]` and `resources: ["*"]`, such as `cluster-admin`, does. When such a rule
+has only the verb `get`, as a cluster-wide read-only role may, its holders can read their own
+conversations and those of a bridge that acts for them, with every agent, and can't send.
+
+**What `create` gives.** A person with `create` on an agent can ask it for anything the agent
+may do, with the agent's tools and credentials. That includes starting each Workflow whose
+`allowedStarters` names the agent, even one the person may not start. Before you grant it,
+read what the agent may do.
+
+**An agent must not authorize by `from`.** Each message tells the agent its sender, as `from`
+in a line of JSON that the sender's text can't change. That lets the agent answer the right
+person. A model reads it as text, and a message can persuade the model to ignore it.
+Authority comes only from the grants here, from `allowedStarters`, and from the approvals and
+tool approvals that a person answers in the inbox. Require an approval for anything that only
+some people in a conversation may do.
 
 **The key.** The caller chooses a conversation's key, so the key alone gives no access. The
 inbox scopes it to the person or bridge that calls it (`conversations.go:conversationKey`). Test:
@@ -677,6 +691,7 @@ starts new ones.
 | A bridge takes a key from what a person typed, instead of from the thread the message came from | That person reads or joins another thread's conversation | The bridge must build the key from the chat service's event. The person still needs the grant for that agent |
 | A bridge's token leaks | The holder reads and joins the bridge's conversations as anyone it may impersonate who has a grant, if they know or guess the key | `resourceNames` on the `impersonate` grant, each person's own grant, and the token's expiry |
 | One person in a thread steers the agent for the others | They share one session, so the agent acts on what anyone with the grant wrote | Each turn's `from` names its sender to the agent and to readers, and a tool approval goes only to the sender of its turn. Grant `create` only to people who may share a session. Test: `TestAConversationOverHTTP` |
+| A person types text that looks like another person's message, or like the line that names the sender | The text reaches the agent inside `text`, under the person's own name. A model may still believe it | The server writes `from`, and JSON escapes the text. Never authorize by `from`. Test: `TestASenderCantForgeAnother` |
 | A person with the grant starts many conversations, or sends many messages | Each turn is an agent call, and each conversation is an open workflow for up to 6 days after its last turn | At most 200 messages wait in one conversation, and it runs one turn at a time. There is no cap on conversations per person, as there is none on [runs started](#who-may-start-a-run-in-the-inbox). An operator stops a person by removing the grant, which takes effect within 10 seconds |
 | A person sends many agent names | Each name costs a SubjectAccessReview | None, as for impersonated names. The caller must be signed in |
 | A person's grant is removed | They may send and read for up to 10 seconds more. With tenancy on, a lost namespace read counts for up to a minute | Kept answers expire. A turn that already waits still runs |
@@ -744,7 +759,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
 | `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
-| `GET /v1/conversations/{namespace}/{agent}/{key}` | The turns: each sender, `via`, message, reply, state, and a failed turn's error, which can quote the agent. Up to 20 open tasks in the shape `GET /v1/tasks` lists them. Decrypted, because the messages and replies are what the people in the conversation wrote and read (`conversations.go:getConversation`, test `TestAConversationOverHTTP`) | People with the verb `get` on `conversations` for the agent, in their own conversations or in those of the bridge that acts for them. With tenancy on, only those who may also read the namespace. Tasks only by assignment |
+| `GET /v1/conversations/{namespace}/{agent}/{key}` | The turns: each sender, `via`, message, reply, state, and a failed turn's error, which can quote the agent or name a URL inside the cluster. Up to 20 open tasks in the shape `GET /v1/tasks` lists them. Decrypted, because the messages and replies are what the people in the conversation wrote and read (`conversations.go:getConversation`, test `TestAConversationOverHTTP`) | People with the verb `get` on `conversations` for the agent, in their own conversations or in those of the bridge that acts for them. With tenancy on, only those who may also read the namespace. Tasks only by assignment |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
 | Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs it started with `startRun`, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
@@ -975,10 +990,10 @@ client to some namespaces or to reading. Temporal's default is no authorizer and
 mapper, so it allows every call. The chart configures neither.
 
 `--payload-keys-dir` turns on payload encryption with one key ring for every process and tenant.
-It covers inputs, outputs and task memos, including each task's initiator. Search attributes,
-workflow IDs and failure messages stay plain text. The server serves `/codec/` to decrypt
-payloads for Temporal's UI and CLI. It authenticates the caller as the inbox does, and allows
-only `server.codecAccess` (`internal/encryption/encryption.go:Handler`, `inbox.go:Inbox.Authorize`).
+It covers inputs, outputs, conversation memos and task memos, including each task's initiator.
+Search attributes, workflow IDs and failure messages stay plain text. The server serves
+`/codec/` to decrypt payloads for Temporal's UI and CLI. It authenticates the caller as the
+inbox does, and allows only `server.codecAccess` (`internal/encryption/encryption.go:Handler`, `inbox.go:Inbox.Authorize`).
 Test: `TestHandler`.
 
 ## Trust boundaries

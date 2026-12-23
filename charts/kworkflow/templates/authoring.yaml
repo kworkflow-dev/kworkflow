@@ -127,9 +127,8 @@ metadata:
     app.kubernetes.io/component: authoring
 spec:
   # maxSurge 0 creates the new pod only once the old one is terminating, so the two serve
-  # together only while the old one drains. The new one closes approvals on the retired task
-  # queue for a minute, longer than that drain. Recreate would wait for the old pod to exit,
-  # but a server-side apply can't switch an existing Deployment to Recreate.
+  # together only while the old one drains. Recreate would wait for the old pod to exit, but a
+  # server-side apply can't switch an existing Deployment to Recreate.
   replicas: 1
   strategy:
     rollingUpdate:

@@ -163,16 +163,12 @@ func (g *gate) afterNextWrite(hook func()) {
 }
 
 func (g *gate) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	// Apply reads the server's answer, spec included, back into obj.
-	u, ok := obj.(interface{ UnstructuredContent() map[string]any })
-	metadataOnly := ok && u.UnstructuredContent()["spec"] == nil
 	err := g.Client.Apply(ctx, obj, opts...)
 	o := &client.ApplyOptions{}
 	o.ApplyOptions(opts)
-	if len(o.DryRun) > 0 || metadataOnly {
-		return err
+	if len(o.DryRun) == 0 {
+		g.fire()
 	}
-	g.fire()
 	return err
 }
 
@@ -446,7 +442,7 @@ func TestAnApplyIntoATriggerBeingDeletedIsRefused(t *testing.T) {
 	require.False(t, approvals.open["approve/"+testNS+"/again"], "an approval is open in the inbox for a watch that does not exist")
 }
 
-func TestADeleteBetweenTheWorkflowWriteAndTheMarkWriteLeavesNothing(t *testing.T) {
+func TestADeleteBetweenTheTwoWritesOfALaterApplyLeavesNothing(t *testing.T) {
 	admin, kube := cluster(t, "authoring.policy.enabled=false")
 	approvals := &starts{}
 	g := &gate{Client: kube}
@@ -467,6 +463,51 @@ func TestADeleteBetweenTheWorkflowWriteAndTheMarkWriteLeavesNothing(t *testing.T
 	require.True(t, apierrors.IsNotFound(err), "a Workflow holds the name: labels=%v annotations=%v steps=%d", wf.Labels, wf.Annotations, len(wf.Spec.Steps))
 	require.True(t, apierrors.IsNotFound(admin.Get(t.Context(), key, &v1alpha1.WorkflowTrigger{})))
 	require.False(t, approvals.open["approve/"+testNS+"/between"])
+}
+
+// On a first apply the trigger is new, so nothing refuses it when its Workflow is gone.
+// listMine says so in both modes, an approval sets nothing live, and applying again fixes it.
+func TestADeleteBetweenTheTwoWritesOfAFirstApplyIsReported(t *testing.T) {
+	for _, mode := range []struct {
+		name   string
+		values []string
+		auto   *authoring.AutoApprove
+		state  authoring.State
+	}{
+		{"approval", nil, nil, authoring.StatePending},
+		{"auto-approve", []string{"authoring.autoApprove=true"}, &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Minute}, authoring.StateLive},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			admin, kube := cluster(t, mode.values...)
+			approvals := &starts{}
+			key := client.ObjectKey{Namespace: testNS, Name: "between-first"}
+			yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", key.Name)
+			agent := serve(t, &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
+				assert.NoError(t, admin.Delete(t.Context(), &v1alpha1.Workflow{Namespace: key.Namespace, Name: key.Name}))
+			}}}, approvals, mode.auto)
+			apply := func() {
+				t.Helper()
+				r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": yaml})
+				require.Empty(t, msg)
+				require.Equal(t, mode.state, r.State)
+			}
+			gone := []authoring.Receipt{{Name: key.Name, State: authoring.StateSuperseded, Detail: "its Workflow is gone; apply it again, or delete it"}}
+
+			apply()
+			require.Equal(t, gone, list(t, agent).Items)
+			require.Empty(t, runningDigest(t, admin, key))
+			if mode.auto == nil {
+				require.NoError(t, settle(t.Context(), kube, approvals, approvals.started[0], yes))
+				var trig v1alpha1.WorkflowTrigger
+				require.NoError(t, admin.Get(t.Context(), key, &trig))
+				require.True(t, trig.Spec.Suspend)
+				require.Equal(t, gone, list(t, agent).Items)
+			}
+
+			apply()
+			require.Equal(t, mode.state, list(t, agent).Items[0].State)
+		})
+	}
 }
 
 func TestListMineLabelsAWorkflowWithNoTrigger(t *testing.T) {

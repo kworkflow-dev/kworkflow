@@ -349,9 +349,8 @@ delivery dedupe and log queries don't change. The activity starts the run and th
 describes the latest execution under that ID, and the lane holds the key on what the
 description showed, never on whether the start went through. A start whose reply was lost
 did start the run, so the activity's retry finds it running and the lane holds the key. A
-run that already existed and had closed, because a worker from before lanes started it or
-a source replayed an old event, frees the key at once. The lane's start retries for five
-minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
+run that already existed and had closed, because a source replayed an old event, frees the
+key at once. The lane's start retries for five minutes, not the dispatch's day. When every attempt fails, the lane can't tell whether the
 run exists, so it holds the key for that run, counts the event `unconfirmed` and checks
 the run 30 seconds later. A run Temporal shows running keeps the key until it closes. One
 it shows closed frees the key. The lane reads an absent run as no attempt landing, which
@@ -434,9 +433,7 @@ the lane logs each one it forgets. While every wake finds a signal buffered, the
 forgets nothing by age, and only this cap bounds the memory. Forgetting late is the safe
 direction. The lane drops a replay from after the window as a duplicate, where forgetting
 early would admit a retry as a new event. A target that reaches its key after the lane
-completed starts a new lane, which knows nothing of the old one's runs. A worker from before lanes
-starts a run directly, and that run sends no signal to a lane, so a lane handed its target
-holds the key while it runs and for up to 15 minutes after it closes.
+completed starts a new lane, which knows nothing of the old one's runs.
 
 ```mermaid
 flowchart LR
@@ -496,11 +493,6 @@ can get `noMatch` instead of `duplicate`. The two evaluations differ when, for e
 trigger or a correlation key changed, a trigger was suspended or deleted, or the gateway
 skipped a trigger on the evaluation deadline. Then the response can name runs this event
 never started, or leave out runs it did start.
-
-Upgrade the worker before setting `concurrency`. An older worker's `StartRun` doesn't know
-the lane field and starts the run directly, so during a rollout the runs of one key can
-overlap the way they did before lanes, and nothing is lost. A run an older worker finishes
-sends no signal to its lane, which learns of the close at its next check.
 
 ## What an agent step sends
 

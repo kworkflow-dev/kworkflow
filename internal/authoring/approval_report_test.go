@@ -4,13 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,107 +17,21 @@ import (
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
-	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
-	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
-const retiredQueue = "kagent-workflows-authoring"
-
-// testNamespace is this package's Temporal namespace. CloseRetiredApprovals closes every
-// approval on retiredQueue in its namespace, including another package's if they share one.
+// testNamespace is this package's Temporal namespace.
 var testNamespace = cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow-test-authoring")
-
-func closeRetired(t *testing.T, tc authoring.Approvals) int {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
-	defer cancel()
-	n, err := authoring.CloseRetiredApprovals(ctx, tc, 200*time.Millisecond, 0, slog.Default())
-	require.NoError(t, err)
-	return n
-}
-
-func runStatus(t *testing.T, tc temporalclient.Client, run temporalclient.WorkflowRun) enumspb.WorkflowExecutionStatus {
-	t.Helper()
-	d, err := tc.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
-	require.NoError(t, err)
-	return d.Status
-}
-
-// An approval that an older authoring server started on its own task queue has no poller
-// after the upgrade. One call closes every approval there, including those that visibility
-// lists only a moment after they start, and leaves other workflows alone.
-func TestApprovalsLeftOnTheRetiredQueueAreClosed(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	start := func(id, queue, workflowType string) temporalclient.WorkflowRun {
-		run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, workflowType, authoring.ApprovalRequest{})
-		require.NoError(t, err)
-		return run
-	}
-	suffix := time.Now().Format("150405.000000")
-	others := []temporalclient.WorkflowRun{
-		start("approve/other-queue/"+suffix, "unpolled-"+suffix, authoring.ApprovalWorkflowName),
-		start("not-an-approval/"+suffix, retiredQueue, "SomethingElse_v1"),
-	}
-	t.Cleanup(func() {
-		for _, run := range others {
-			_ = tc.TerminateWorkflow(context.Background(), run.GetID(), run.GetRunID(), "test over")
-		}
-	})
-
-	for i := range 10 {
-		stranded := []temporalclient.WorkflowRun{
-			start(fmt.Sprintf("approve/retired-%s/%d", suffix, i), retiredQueue, authoring.ApprovalWorkflowName),
-			start(fmt.Sprintf("approve-tool/retired-%s/%d", suffix, i), retiredQueue, authoring.ToolApprovalWorkflowName),
-		}
-		require.GreaterOrEqual(t, closeRetired(t, tc), len(stranded))
-		for _, run := range stranded {
-			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, runStatus(t, tc, run), run.GetID())
-		}
-	}
-	for _, run := range others {
-		require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, runStatus(t, tc, run), run.GetID())
-	}
-}
-
-// A rejected watch applied again unchanged keeps its generation, so the rejection still
-// matches it. When the upgrade closes the new approval, listMine asks the agent to apply
-// again instead of reporting the old rejection, and the trigger stays suspended.
-func TestAnApprovalClosedAtTheUpgradeAsksTheAgentToApplyAgain(t *testing.T) {
-	admin, kube, worker := clusterWithWorker(t)
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	old := &starts{}
-	before := serve(t, kube, old, nil)
-	after := serve(t, kube, tc, nil)
-	yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "rejected-once")
-
-	applyPending(t, before, yaml)
-	require.NoError(t, settle(t.Context(), worker, old, old.started[0], engine.Decision{Responder: "alice", Reason: "not yet"}))
-	applyPending(t, before, yaml)
-	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: "approve/" + testNS + "/rejected-once", TaskQueue: retiredQueue},
-		authoring.ApprovalWorkflowName, old.started[1])
-	require.NoError(t, err)
-
-	require.Positive(t, closeRetired(t, tc))
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, runStatus(t, tc, run))
-	var trig v1alpha1.WorkflowTrigger
-	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "rejected-once"}, &trig))
-	require.True(t, trig.Spec.Suspend)
-	item := list(t, after).Items[0]
-	require.Equal(t, authoring.StateSuperseded, item.State)
-	require.Contains(t, item.Detail, "apply it again")
-}
 
 // A worker started without --namespace, or one mid-rollout, fails every attempt at an
 // approval's workflow task, so no task reaches the inbox. listMine says so, and names both
@@ -159,36 +71,9 @@ func TestListMineSaysWhenTheDecisionIsBeingRecorded(t *testing.T) {
 	require.Equal(t, "suspended while the decision in the inbox is recorded on the trigger; attempt 2 failed with: etcd leader changed", item.Detail)
 }
 
-// lostReply terminates the run, and loses the reply to the first terminate.
-type lostReply struct {
-	temporalclient.Client
-	lost atomic.Bool
-}
-
-func (l *lostReply) TerminateWorkflow(ctx context.Context, id, run, reason string, details ...any) error {
-	err := l.Client.TerminateWorkflow(ctx, id, run, reason, details...)
-	if err == nil && !l.lost.Swap(true) {
-		return serviceerror.NewUnavailable("reply lost")
-	}
-	return err
-}
-
-// lagging lists nothing for the first n lists, like visibility that has not indexed a run.
-type lagging struct {
-	temporalclient.Client
-	empty atomic.Int32
-}
-
-func (l *lagging) ListWorkflow(ctx context.Context, req *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
-	if l.empty.Add(-1) >= 0 {
-		return &workflowservice.ListWorkflowExecutionsResponse{}, nil
-	}
-	return l.Client.ListWorkflow(ctx, req)
-}
-
-// rejectedThenRetired rejects a watch, applies it again unchanged, and leaves that approval
-// open on the retired queue. It returns the approval and the agent's listMine.
-func rejectedThenRetired(t *testing.T, name string) (tc temporalclient.Client, run temporalclient.WorkflowRun, item func() authoring.Receipt) {
+// rejectedThenReapplied rejects a watch, applies it again unchanged, and leaves that approval
+// open on a queue nothing polls. It returns the approval and the agent's listMine.
+func rejectedThenReapplied(t *testing.T, name string) (tc temporalclient.Client, run temporalclient.WorkflowRun, item func() authoring.Receipt) {
 	t.Helper()
 	_, kube, worker := clusterWithWorker(t)
 	tc = testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
@@ -199,109 +84,11 @@ func rejectedThenRetired(t *testing.T, name string) (tc temporalclient.Client, r
 	applyPending(t, before, yaml)
 	require.NoError(t, settle(t.Context(), worker, old, old.started[0], engine.Decision{Responder: "alice", Reason: "not yet"}))
 	applyPending(t, before, yaml)
-	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: "approve/" + testNS + "/" + name, TaskQueue: retiredQueue},
+	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: "approve/" + testNS + "/" + name, TaskQueue: "unpolled-" + t.Name()},
 		authoring.ApprovalWorkflowName, old.started[1])
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
 	return tc, run, func() authoring.Receipt { return list(t, after).Items[0] }
-}
-
-func TestATerminateWhoseReplyIsLostStillClosesTheApproval(t *testing.T) {
-	tc, run, item := rejectedThenRetired(t, "lost-reply")
-
-	closeRetired(t, &lostReply{Client: tc})
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, runStatus(t, tc, run))
-	got := item()
-	require.Equal(t, authoring.StateSuperseded, got.State, got.Detail)
-	require.Contains(t, got.Detail, "approvals moved to the worker")
-}
-
-// Visibility that lists a run only from the fourth search on doesn't end the close before
-// the minimum time.
-func TestClosingRetiredApprovalsOutlastsVisibilityLag(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	id := "approve/lag-" + time.Now().Format("150405.000000") + "/x"
-	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: retiredQueue}, authoring.ApprovalWorkflowName, authoring.ApprovalRequest{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
-	lag := &lagging{Client: tc}
-	lag.empty.Store(3)
-
-	start := time.Now()
-	n, err := authoring.CloseRetiredApprovals(t.Context(), lag, 100*time.Millisecond, time.Second, slog.Default())
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, time.Since(start), time.Second)
-	require.Positive(t, n)
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, runStatus(t, tc, run))
-}
-
-// A tool waiting for approval at the upgrade has no object to record that on. listMine reads
-// the approval's terminate reason and asks the agent to apply the tool again, until the
-// agent applies it.
-func TestAToolApprovalClosedAtTheUpgradeAsksTheAgentToApplyAgain(t *testing.T) {
-	_, kube := cluster(t)
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	old := &starts{}
-	before := serve(t, kube, old, nil)
-	after := serve(t, kube, tc, nil)
-	r, msg := call(t, before, "applyTool", map[string]any{"yaml": jiraTool})
-	require.Empty(t, msg)
-	require.Equal(t, authoring.StatePending, r.State)
-	req := old.tools[0]
-	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: "approve-tool/" + testNS + "/assistant/" + req.Tool.Name, TaskQueue: retiredQueue},
-		authoring.ToolApprovalWorkflowName, req)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
-	// listMine reads tool approvals from Temporal's visibility, which lags each start and terminate.
-	listsTools := func(want ...authoring.Receipt) {
-		require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Equal(c, want, list(t, after).Tools) }, 10*time.Second, 200*time.Millisecond)
-	}
-	pending := authoring.Receipt{Name: "jira", State: authoring.StatePending, Detail: "created once approved in the inbox"}
-	listsTools(pending)
-
-	require.Positive(t, closeRetired(t, tc))
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, runStatus(t, tc, run))
-	listsTools(authoring.Receipt{Name: "jira", State: authoring.StateSuperseded,
-		Detail: "the approval closed when approvals moved to the worker; apply it again to ask for approval"})
-
-	again, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: run.GetID(), TaskQueue: "unpolled-" + t.Name()}, authoring.ToolApprovalWorkflowName, req)
-	require.NoError(t, err)
-	listsTools(pending)
-
-	// The upgrade closed an earlier approval of the name, not this one.
-	require.NoError(t, tc.TerminateWorkflow(t.Context(), again.GetID(), again.GetRunID(), "tool deleted"))
-	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Empty(c, list(t, after).Tools) }, 10*time.Second, 200*time.Millisecond)
-}
-
-// staleOnce lists, once, a run of the approval that a later run replaced, as visibility
-// does for a moment after the replacement.
-type staleOnce struct {
-	temporalclient.Client
-	run    *commonpb.WorkflowExecution
-	listed atomic.Bool
-}
-
-func (s *staleOnce) ListWorkflow(context.Context, *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
-	resp := &workflowservice.ListWorkflowExecutionsResponse{}
-	if !s.listed.Swap(true) {
-		resp.Executions = []*workflowpb.WorkflowExecutionInfo{{Execution: s.run, Type: &commonpb.WorkflowType{Name: authoring.ApprovalWorkflowName}}}
-	}
-	return resp, nil
-}
-
-func TestTheCloseLeavesTheApprovalThatReplacedARetiredOne(t *testing.T) {
-	tc := testutil.Temporal(t, temporalclient.Options{Namespace: testNamespace})
-	id := "approve/replaced-" + time.Now().Format("150405.000000") + "/x"
-	run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: retiredQueue}, authoring.ApprovalWorkflowName, authoring.ApprovalRequest{})
-	require.NoError(t, err)
-	replacement, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: "unpolled-" + t.Name(),
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_TERMINATE_EXISTING}, authoring.ApprovalWorkflowName, authoring.ApprovalRequest{})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
-	stale := &staleOnce{Client: tc, run: &commonpb.WorkflowExecution{WorkflowId: id, RunId: run.GetRunID()}}
-
-	closeRetired(t, stale)
-	require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, runStatus(t, tc, replacement))
 }
 
 // toolWorker runs a stand-in for ToolApproval that creates the tool at once, through the
@@ -366,6 +153,16 @@ func TestAToolTheClusterRefusesIsReportedNotApplied(t *testing.T) {
 			}
 		}
 		assert.Equal(c, map[string]authoring.State{"changed": authoring.StateLive, "forged": authoring.StateRejected}, states)
+	}, 10*time.Second, 200*time.Millisecond)
+
+	later, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: "approve-tool/" + testNS + "/refused/forged", TaskQueue: "unpolled-" + t.Name()},
+		authoring.ToolApprovalWorkflowName, authoring.ToolRequest{})
+	require.NoError(t, err)
+	require.NoError(t, tc.TerminateWorkflow(t.Context(), later.GetID(), later.GetRunID(), "test over"))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		for _, tool := range list(t, agent).Tools {
+			assert.NotEqual(c, "forged", tool.Name, "a later approval replaced the failed one")
+		}
 	}, 10*time.Second, 200*time.Millisecond)
 }
 
@@ -466,7 +263,7 @@ func (startFails) ExecuteWorkflow(context.Context, temporalclient.StartWorkflowO
 // A person terminates the approval that the agent opened after a rejection. listMine reports
 // that approval, the newer outcome, instead of the rejection.
 func TestAnApprovalTerminatedAfterARejectionIsReported(t *testing.T) {
-	tc, run, item := rejectedThenRetired(t, "terminated")
+	tc, run, item := rejectedThenReapplied(t, "terminated")
 	require.NoError(t, tc.TerminateWorkflow(t.Context(), run.GetID(), run.GetRunID(), "closed by an operator"))
 	got := item()
 	require.Equal(t, authoring.StateSuperseded, got.State, got.Detail)

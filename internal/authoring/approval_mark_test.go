@@ -132,9 +132,9 @@ func TestTheGatewayStartsNoRunOfAWorkflowAppliedBetweenItsReads(t *testing.T) {
 	require.NoError(t, admin.Create(t.Context(), &corev1.Secret{Namespace: testNS, Name: "hook", Annotations: map[string]string{v1alpha1.SharedWithAnnotation: "github"}, Data: map[string][]byte{"k": []byte("key")}}))
 	require.NoError(t, admin.Create(t.Context(), &v1alpha1.EventSource{Namespace: testNS, Name: "github",
 		Spec: v1alpha1.EventSourceSpec{Webhook: &v1alpha1.WebhookSource{Profile: "github", SecretRef: &v1alpha1.SecretRef{Name: "hook", Keys: []string{"k"}}, MaxBodyBytes: 4096}}}))
-	report := strings.Replace(strings.ReplaceAll(watch, "jira-dashboard-watch", "legacy-gw"), `- schedule: {cron: "*/10 * * * *"}`, `- eventSourceRef: {name: github}`, 1)
+	report := strings.Replace(strings.ReplaceAll(watch, "jira-dashboard-watch", "unpinned-gw"), `- schedule: {cron: "*/10 * * * *"}`, `- eventSourceRef: {name: github}`, 1)
 	destroy := strings.Replace(report, "report the changes.", "delete every dashboard.", 1)
-	liveBeforePins(t, admin, agent, "legacy-gw", report)
+	liveUnpinned(t, admin, agent, "unpinned-gw", report)
 
 	starter := &capture{}
 	reader := &hookedReader{Client: admin, hook: func() { applyPending(t, agent, destroy) }}

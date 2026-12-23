@@ -368,21 +368,22 @@ func TestASubmittedToolNameTakenAfterTheReadStaysItsAuthors(t *testing.T) {
 	})
 }
 
-// Agent B takes the name after A creates its Workflow and hands it over, and before A marks it.
-func TestAWatchTakenBetweenTheHandOverAndTheMarkStaysItsAuthors(t *testing.T) {
+// Agent B takes the name after A creates its Workflow and hands it over, and before A writes
+// its trigger.
+func TestAWatchTakenBetweenTheHandOverAndTheTriggerWriteStaysItsAuthors(t *testing.T) {
 	withAndWithoutThePolicy(t, func(t *testing.T, values ...string) {
 		admin, kube := cluster(t, values...)
-		wfB, trigB := authored(t, "raced-mark", nil)
+		wfB, trigB := authored(t, "raced-trigger", nil)
 		wfB.Labels[authoring.AuthoredBy], trigB.Labels[authoring.AuthoredBy] = "agent-b", "agent-b"
 		raced := &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
-			assert.NoError(t, admin.Delete(t.Context(), &v1alpha1.Workflow{Namespace: testNS, Name: "raced-mark"}))
+			assert.NoError(t, admin.Delete(t.Context(), &v1alpha1.Workflow{Namespace: testNS, Name: "raced-trigger"}))
 			assert.NoError(t, kube.Create(t.Context(), wfB))
 			assert.NoError(t, kube.Create(t.Context(), trigB))
 		}}}
 
-		_, msg := call(t, serve(t, raced, &starts{}, nil), "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-mark")})
+		_, msg := call(t, serve(t, raced, &starts{}, nil), "applyWorkflow", map[string]any{"yaml": strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-trigger")})
 
-		requireWatchIsAgentBs(t, admin, "raced-mark")
+		requireWatchIsAgentBs(t, admin, "raced-trigger")
 		require.Contains(t, msg, authoring.ErrNotYours.Error())
 	})
 }
@@ -505,13 +506,13 @@ func TestAWatchSplitBetweenTwoAgentsCannotHappen(t *testing.T) {
 			bResult := make(chan string, 1)
 
 			deleterA := serveAs(t, kube, &starts{}, mode.auto, "assistant")
-			racerB := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			racerB := &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
 				close(bParked)
 				<-aTrigDone
 			}}}
 			sessionB := serveAs(t, racerB, &starts{}, mode.auto, "agent-b")
 
-			innerA := &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			innerA := &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
 				_, msg := call(t, deleterA, "deleteWorkflow", map[string]any{"name": "adv-cross"})
 				assert.Empty(t, msg, "A's own delete")
 				go func() {
@@ -582,8 +583,8 @@ func TestAFailedApplyKeepsAWorkflowAPersonTookOver(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := client.ObjectKey{Namespace: testNS, Name: "taken-" + name}
-			// The second write is the apply's last one to the Workflow.
-			agent := serveAs(t, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+			// The hand-over's patch is the apply's last write to the Workflow.
+			agent := serveAs(t, &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
 				var wf v1alpha1.Workflow
 				assert.NoError(t, admin.Get(context.Background(), key, &wf))
 				orig := wf.DeepCopy()
@@ -634,7 +635,7 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 		require.Empty(t, apply(t, name, kube, &starts{}))
 		wf, trig := authored(t, name, nil)
 		require.NoError(t, admin.Delete(t.Context(), wf))
-		require.NotEmpty(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+		require.NotEmpty(t, apply(t, name, &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
 			assert.NoError(t, admin.Delete(context.Background(), trig))
 		}}}, &starts{}))
 		require.False(t, exists(t, name))
@@ -648,7 +649,7 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 			wf.Status.LatestRevision = "sha256:abc"
 			return admin.Status().Update(context.Background(), &wf)
 		}}
-		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", patches: map[int]func(){1: othersTrigger(t, name)}}, &starts{})
 		require.Contains(t, msg, authoring.ErrNotYours.Error())
 		require.False(t, exists(t, name))
 	})
@@ -656,7 +657,7 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 	t.Run("and says so when it can't", func(t *testing.T) {
 		const name = "delete-fails"
 		hook := &workflowDeleteHook{Client: kube, before: func() error { return errors.New("the API server went away") }}
-		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", writes: map[int]func(){2: othersTrigger(t, name)}}, &starts{})
+		msg := apply(t, name, &racer{Client: hook, kind: "Workflow", patches: map[int]func(){1: othersTrigger(t, name)}}, &starts{})
 		require.Contains(t, msg, authoring.ErrNotYours.Error())
 		require.Contains(t, msg, "ask a person to delete the Workflow")
 		require.True(t, exists(t, name))
@@ -676,7 +677,7 @@ func TestAFailedApplyTakesBackItsWorkflow(t *testing.T) {
 
 	t.Run("but not from the agent's other apply on another replica", func(t *testing.T) {
 		const name = "two-applies"
-		require.Contains(t, apply(t, name, &racer{Client: kube, kind: "Workflow", writes: map[int]func(){2: func() {
+		require.Contains(t, apply(t, name, &racer{Client: kube, kind: "Workflow", patches: map[int]func(){1: func() {
 			assert.Empty(t, apply(t, name, kube, &starts{}))
 		}}}, &terminateFails{starts: &starts{}, fail: true}), "connection refused")
 		require.True(t, exists(t, name), "the accepted apply lost its Workflow")

@@ -92,11 +92,10 @@ or not.
 
 A Workflow without the mark needs no pin, so it runs under any live trigger that the label
 rule above allows. Such a Workflow is one Flux applied from a merged pull request in GitOps
-mode, one an admin wrote, or one an agent applied through a release up to 0.14. An admin who
-removes the mark takes the Workflow over, and it runs that way until an agent applies the
-name again, which marks it again and asks for approval. An admin who wants the name for good removes the label from both
-the Workflow and the trigger, or deletes them, because the agent's label is what lets its
-apply through. With the label off the Workflow alone, the trigger runs nothing.
+mode, or one an admin wrote. An admin who removes the mark takes the Workflow over, and it
+runs that way until an agent applies the name again, which marks it again and asks for
+approval. An admin who wants the name for good removes the label from both the Workflow and
+the trigger, or deletes them, because the agent's label is what lets its apply through. With the label off the Workflow alone, the trigger runs nothing.
 
 `TriggerApproval_v1` runs the engine's `HumanTask_v1` as a child on the engine's queue, so
 the task appears in the inbox like any approval step. The task shows the Workflow spec, named
@@ -120,17 +119,14 @@ its approval replaced, logs that, and stops. The trigger's approval ID doesn't d
 Two applies of one watch at once can write the trigger in one order and open their
 approvals in the other, so the trigger can name the replaced approval while the open one is
 the one the inbox offers, and the decision on the open one is carried out all the same. A
-decision on the open approval when the trigger or the Workflow changed since, or on an
-approval opened by a release up to 0.14, sets `Approved` to `False` with reason
-`Superseded`. So does an apply whose approval could not be opened, after it has written the
-trigger.
+decision on the open approval when the trigger or the Workflow changed since sets `Approved`
+to `False` with reason `Superseded`. So does an apply whose approval could not be opened,
+after it has written the trigger.
 
-`listMine` reports a suspended trigger as `pendingApproval` while an approval is open for
-its name, which it asks Temporal. Otherwise it reports the newer of two outcomes: the latest
+`listMine` reports a suspended trigger whose Workflow exists as `pendingApproval` while an
+approval is open for its name, which it asks Temporal. Otherwise it reports the newer of two outcomes: the latest
 approval of the name, if it closed without a decision, and the `Approved` condition. A failed
-approval is `rejected`, with the failure's message. One that the upgrade to approvals on the
-worker terminated is `superseded`, and its detail says to apply the watch again, until
-Temporal's retention removes that approval. One terminated otherwise, as by a person, is
+approval is `rejected`, with the failure's message. One terminated, as by a person, is
 `superseded`, and its detail says it closed without a decision. When the worker records a
 decision, it sets the condition's `lastTransitionTime` to the time the person decided, even
 if it writes the condition later. Every other write, such as `Refused` or an approval that
@@ -143,9 +139,9 @@ its generation, whatever left it so, is `superseded` too, with a detail that say
 approval is open. So is a live trigger whose
 pin does not allow the Workflow in place. It runs nothing. `listMine` asks Temporal only
 about suspended triggers, so the detail gives the gate's reason and says to wait for the
-open approval, or to apply again if none is open. A Workflow with no trigger is
-`superseded` as well, with a detail that says to apply it again or delete it. Applying
-again is always the way back. An apply that writes closes the approval open for the name
+open approval, or to apply again if none is open. A Workflow with no trigger, or a trigger
+with no Workflow, is `superseded` as well, even while an approval is open, with a detail that
+says to apply it again or delete it. Applying again is always the way back. An apply that writes closes the approval open for the name
 before it writes the trigger. A decision that the worker reads after the close changes
 nothing, even when the watch is identical. A decision the worker read just before the close
 can still set the trigger live, but only with the spec the person approved, and only until
@@ -169,13 +165,16 @@ Temporal outage for example, refuses every apply of the name until the finalizer
 `deleteWorkflow` still works on it. Otherwise it would write into a trigger the controller's
 finalizer is about to release, and report it pending. A delete that lands after that check
 and before the trigger write can still leave a Workflow with no trigger, which `listMine`
-labels, or an approval for a trigger that then goes, which Settle drops. A delete that lands
-between the Workflow's write and the mark's fails the apply and leaves nothing. The mark's
-write carries the Workflow's UID, and the API server refuses it once that Workflow is gone.
+labels, or an approval for a trigger that then goes, which Settle drops. A delete that removes
+both between the two writes of an apply to an existing watch fails the apply and leaves
+nothing, because the trigger's write carries the UID of the trigger that is gone. On a first
+apply, a delete there can leave a trigger with no Workflow, suspended with an approval open,
+or live under auto-approve. The apply still answers `pendingApproval` or `live`. The trigger
+runs nothing, and an approval doesn't set it live. `listMine` reports it `superseded`.
 
 An apply that changes a live watch writes the Workflow first. Between that write and the
 trigger's, and after a trigger write that fails, the trigger's pin names an old version of
-a marked Workflow, or no version for a watch that went live before marks, so the trigger
+a marked Workflow, or no version for a watch that GitOps mode landed, so the trigger
 runs nothing. Applying again converges either way.
 
 An edit made outside the authoring server can leave a live trigger on a Workflow nobody
@@ -352,20 +351,12 @@ worker is already creating the approved tool, the call waits for that write to f
 The call waits up to a minute. If no worker answers in that time, or the write takes
 longer, the call fails and says to try again. The approval closes as it takes the
 withdrawal, even while it still checks the namespace. Its task leaves the inbox, even if the
-call fails after that. A worker from a release before the withdrawal rejects it, and the
-call then terminates the approval, as that release's server did. If that worker is already
-creating the tool, the call first waits for the write as it does on a new worker. A write
-that starts between that check and the terminate still lands. So does a write whose attempt
-timed out after its request reached the API server. During a rollout, a deleted tool can
-therefore come back until every worker runs the new release. `listMine` reads
-live tools from the cluster and waiting ones from Temporal's visibility store. It also reads
-from there each tool approval that closed without a decision, if it is the latest approval
-of the name and Temporal still keeps it. A failed approval, as when the admission
-policy refused the approved tool, is `rejected`, with the failure's message. When the tool
+call fails after that. `listMine` reads live tools from the cluster and waiting ones from
+Temporal's visibility store. It also reads from there each tool approval that failed, if it
+is the latest approval of the name and Temporal still keeps it. A failed approval, as when
+the admission policy refused the approved tool, is `rejected`, with the failure's message. When the tool
 is live, a failed approval of a change to it leaves it `live`, and the message is its
-detail. One that the upgrade to approvals on the worker terminated is `superseded`, and its
-detail says to apply the tool again. Once Temporal's retention removes that approval,
-`listMine` no longer lists the tool.
+detail.
 
 An approved tool is still unusable until a person adds it to an `Agent`'s `tools`. Agents
 cannot edit `Agent` resources, so that is a second gate.

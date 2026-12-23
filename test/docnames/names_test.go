@@ -30,6 +30,7 @@ var external = map[string][]string{
 	"Home Assistant secret in examples/home-assistant-approvals": {"kw_notify_webhook_id"},
 	"a CRD docs/other-engines.md proposes":                       {"WorkflowEngine"},
 	"an interface docs/identity-and-auth.md proposes":            {"TokenStore"},
+	"failure types docs/workflow-step.md proposes":               {"CalledRunFailed", "WorkflowUnavailable", "CallRefused", "CallConflict"},
 
 	"AWS SDK":                    {"AWS_", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION", "AWS_ENDPOINT_URL_S3"},
 	"OpenTelemetry SDK":          {"OTEL_SERVICE_NAME", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
@@ -46,6 +47,7 @@ var external = map[string][]string{
 		"UpdateWorkflowExecution", "PollActivityTaskQueue", "PollWorkflowTaskQueue",
 		"RespondWorkflowTaskCompleted", "StartWorkflow", "PayloadsTooLarge", "ActivityType",
 		"ScheduleToClose", "StartToClose", "RespondActivityTaskCompletedById", "WorkflowService", "AdminService",
+		"RootWorkflowId", "HistorySizeBytes",
 	},
 	"hack/coverage.sh and the CI workflow": {"COVERAGE_FLOOR"},
 	"hack/check.sh":                        {"--allow-missing"},

@@ -1087,12 +1087,26 @@ run stays open, and each of its workflow tasks fails with `[TMPRL1100]`.
 
 **Open runs.** Before 1.0, a release may change those commands. Its notes then say so under
 `BREAKING CHANGES`. Before you upgrade to such a release, or roll back from one, stop the
-events that start runs, and let each open run finish or cancel it. This lists every open
-workflow, including the ones a run starts:
+events that start runs, and let the open runs and approvals finish or cancel them. This
+lists them:
 
 ```shell
-temporal workflow list --namespace <namespace> --query "ExecutionStatus = 'Running'"
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType IN ('WorkflowRun_v1','TriggerApproval_v1','ToolApproval_v1') AND ExecutionStatus = 'Running'"
 ```
+
+Repeat it until it lists nothing, because a concurrency lane starts the run that waits once
+the run before it closes. Cancelling a run also cancels its agent steps and human tasks. After
+you cancel an approval, the agent must apply again. Let a conversation's running turn finish
+too.
+
+Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
+for later runs, and a lane remembers which events it has handled. Each one closes by itself
+about a day after its last event, once no run uses it.
+
+The first release after 0.28.0 is such a release. Runs that 0.28.0 started survive the
+upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
+or older, runs that the newer release started can get stuck too.
 
 **The oldest version to upgrade from.** Releases after 0.27.0 support an upgrade only from
 0.22.0 or later. An older install first upgrades to 0.27.0, as
@@ -1117,7 +1131,7 @@ runs it, so what an activity does can change while runs are open.
 **Messages and rollback.** A worker older than run messages has no handler for the
 `message` update, so it can't replay a run that accepted one. A rollback to such a worker
 fails each workflow task of those runs as nondeterministic. They wait that way until a
-current worker returns. Runs that took no message replay on either worker.
+current worker returns.
 
 **Answers through a bridge.** The inbox signs a response that a bridge sends for a person
 with the bridge as `via`. A worker from before `via` drops the field and refuses the

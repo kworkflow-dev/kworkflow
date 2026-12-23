@@ -462,10 +462,9 @@ cancel still gets its audit line. The task waits up to 5 minutes for the line, t
 without it and logs an error. When the task holds an agent's question or tool approval, the
 cancelled run waits for it too. So during an audit outage, a cancelled agent step's kagent
 task stays paused up to 5 more minutes, and under `replace` the lane's next run can start up
-to 5 minutes late. After the upgrade to this behavior, a cancel still ends a task without
-its line when an older worker had already scheduled the task's `Audit`. When a cancel
-fails, the lane asks again 30 seconds later, then after twice as long each time
-up to its 15-minute check interval, or at its next signal if one comes first, until one reaches the run or the run closes, whatever policy the events in between
+to 5 minutes late. When a cancel fails, the lane asks again 30 seconds later, then after twice
+as long each time up to its 15-minute check interval, or at its next signal if one comes
+first, until one reaches the run or the run closes, whatever policy the events in between
 bring. A `replace` event can arrive while the running run's start has had no answer. The
 lane then waits for the check 30 seconds after the start gave up, because a cancel sent
 before the start's request landed would find no run. When the check finds the run running,

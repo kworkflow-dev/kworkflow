@@ -98,12 +98,11 @@ func TestStateOf(t *testing.T) {
 		state   State
 		detail  string
 	}{
-		{name: "live without a Workflow", trigger: trigger(false), state: StateLive},
 		{name: "live on an ungated Workflow", trigger: trigger(false), wf: &v1alpha1.Workflow{}, state: StateLive},
 		{name: "live on the approved version", trigger: pinned("u/3"), wf: gated, state: StateLive},
 		{name: "live on a version it was not approved for", trigger: pinned("u/2"), wf: gated, state: StateSuperseded,
 			detail: `live, but it runs nothing until the open approval is decided, or apply it again if none is open: workflow "watch" is version u/3, and the trigger was approved for version u/2, so it starts no run; apply it again to ask for approval`},
-		{name: "live ignores the Approved condition", trigger: trigger(false, rejected), state: StateLive},
+		{name: "live ignores the Approved condition", trigger: trigger(false, rejected), wf: &v1alpha1.Workflow{}, state: StateLive},
 
 		{name: "open", trigger: trigger(true), latest: open(1), state: StatePending, detail: inInbox},
 		{name: "open, two task attempts is under the hint", trigger: trigger(true), latest: open(2), state: StatePending, detail: inInbox},

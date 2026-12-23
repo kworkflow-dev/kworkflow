@@ -123,8 +123,8 @@ decision on the open approval when the trigger or the Workflow changed since set
 to `False` with reason `Superseded`. So does an apply whose approval could not be opened,
 after it has written the trigger.
 
-`listMine` reports a suspended trigger as `pendingApproval` while an approval is open for
-its name, which it asks Temporal. Otherwise it reports the newer of two outcomes: the latest
+`listMine` reports a suspended trigger whose Workflow exists as `pendingApproval` while an
+approval is open for its name, which it asks Temporal. Otherwise it reports the newer of two outcomes: the latest
 approval of the name, if it closed without a decision, and the `Approved` condition. A failed
 approval is `rejected`, with the failure's message. One terminated, as by a person, is
 `superseded`, and its detail says it closed without a decision. When the worker records a
@@ -139,9 +139,9 @@ its generation, whatever left it so, is `superseded` too, with a detail that say
 approval is open. So is a live trigger whose
 pin does not allow the Workflow in place. It runs nothing. `listMine` asks Temporal only
 about suspended triggers, so the detail gives the gate's reason and says to wait for the
-open approval, or to apply again if none is open. A Workflow with no trigger is
-`superseded` as well, with a detail that says to apply it again or delete it. Applying
-again is always the way back. An apply that writes closes the approval open for the name
+open approval, or to apply again if none is open. A Workflow with no trigger, or a trigger
+with no Workflow, is `superseded` as well, even while an approval is open, with a detail that
+says to apply it again or delete it. Applying again is always the way back. An apply that writes closes the approval open for the name
 before it writes the trigger. A decision that the worker reads after the close changes
 nothing, even when the watch is identical. A decision the worker read just before the close
 can still set the trigger live, but only with the spec the person approved, and only until
@@ -168,8 +168,9 @@ and before the trigger write can still leave a Workflow with no trigger, which `
 labels, or an approval for a trigger that then goes, which Settle drops. A delete that removes
 both between the two writes of an apply to an existing watch fails the apply and leaves
 nothing, because the trigger's write carries the UID of the trigger that is gone. On a first
-apply, a delete there can leave a suspended trigger with no Workflow. An approval of it sets
-nothing live, and `listMine` says to apply the watch again.
+apply, a delete there can leave a trigger with no Workflow, suspended with an approval open,
+or live under auto-approve. The apply still answers `pendingApproval` or `live`. The trigger
+runs nothing, and an approval doesn't set it live. `listMine` reports it `superseded`.
 
 An apply that changes a live watch writes the Workflow first. Between that write and the
 trigger's, and after a trigger write that fails, the trigger's pin names an old version of

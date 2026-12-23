@@ -1425,8 +1425,8 @@ approval. Once Temporal drops the closed approval, `listMine` shows the workflow
 state instead, such as an old rejection. If its trigger is live but was
 approved for another version of the Workflow, or for none, someone changed the Workflow or
 the trigger outside these tools, or an apply of it failed partway. Wait if a person has an
-approval of it open, and otherwise call `applyWorkflow` again. If its trigger is gone,
-apply it again or delete it. An apply that reports the workflow is being deleted ran right
+approval of it open, and otherwise call `applyWorkflow` again. If its trigger or
+its Workflow is gone, apply it again or delete it. An apply that reports the workflow is being deleted ran right
 after a delete, so wait a moment and apply again. A trigger stuck terminating refuses every
 apply of its name until it is gone, and `deleteWorkflow` still works on it. A one-shot `at` that passes before the
 person approves or merges it never fires, so tell them when it is due.

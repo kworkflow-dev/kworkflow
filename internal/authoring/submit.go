@@ -58,7 +58,8 @@ const (
 	// StateTimedOut means nobody decided before the deadline and the trigger stays suspended.
 	StateTimedOut State = "timedOut"
 	// StateSuperseded means the watch is not running what was approved: suspended with no approval
-	// open, live on a Workflow version it was not approved for, or a Workflow with no trigger.
+	// open, live on a Workflow version it was not approved for, or missing its Workflow or its
+	// trigger.
 	StateSuperseded State = "superseded"
 	// StateDeleted is what deleteWorkflow reports.
 	StateDeleted State = "deleted"
@@ -513,7 +514,7 @@ func (d *directApply) List(ctx context.Context, agent string) (Mine, error) {
 				"namespace", t.Namespace, "workflow", t.Name, "attempt", n)
 		}
 		wf := byName[t.Name]
-		if wf == nil && !t.Spec.Suspend {
+		if wf == nil {
 			var others v1alpha1.Workflow
 			err := d.kube.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &others)
 			if client.IgnoreNotFound(err) != nil {
@@ -523,7 +524,11 @@ func (d *directApply) List(ctx context.Context, agent string) (Mine, error) {
 				wf = &others
 			}
 		}
-		r.State, r.Detail = stateOf(&t, wf, latest, closed)
+		if wf == nil {
+			r.State, r.Detail = StateSuperseded, "its Workflow is gone; apply it again, or delete it"
+		} else {
+			r.State, r.Detail = stateOf(&t, wf, latest, closed)
+		}
 		if c := meta.FindStatusCondition(t.Status.Conditions, "Compiled"); c != nil {
 			r.Compiled = string(c.Status) + ": " + c.Message
 		}
@@ -787,14 +792,12 @@ func settling(run *temporalclient.WorkflowExecutionDescription) *workflowpb.Pend
 // TestAStaleSettleDoesNotHideANewerFailure show the second on a Temporal server.
 func stateOf(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, latest *temporalclient.WorkflowExecutionDescription, closed *historypb.HistoryEvent) (State, string) {
 	if !t.Spec.Suspend {
-		if wf != nil {
-			err := compiler.CheckApproved(t, wf)
-			if err != nil && wf.Labels[AuthoredBy] != t.Labels[AuthoredBy] {
-				return StateSuperseded, "live, but it runs nothing: " + err.Error()
-			}
-			if err != nil {
-				return StateSuperseded, "live, but it runs nothing until the open approval is decided, or apply it again if none is open: " + err.Error()
-			}
+		err := compiler.CheckApproved(t, wf)
+		if err != nil && wf.Labels[AuthoredBy] != t.Labels[AuthoredBy] {
+			return StateSuperseded, "live, but it runs nothing: " + err.Error()
+		}
+		if err != nil {
+			return StateSuperseded, "live, but it runs nothing until the open approval is decided, or apply it again if none is open: " + err.Error()
 		}
 		return StateLive, ""
 	}

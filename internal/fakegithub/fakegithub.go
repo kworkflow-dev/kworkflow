@@ -249,13 +249,24 @@ func (r *Repo) createRef(w http.ResponseWriter, req *http.Request) {
 
 func (r *Repo) updateRef(w http.ResponseWriter, req *http.Request) {
 	branch := req.PathValue("branch")
-	var body struct{ SHA string }
+	var body struct {
+		SHA   string
+		Force bool
+	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		invalid(w, err.Error())
 		return
 	}
 	if r.refs[branch] == "" || r.trees[body.SHA] == nil {
 		invalid(w, "Reference does not exist")
+		return
+	}
+	ancestor := body.SHA
+	for ancestor != "" && ancestor != r.refs[branch] {
+		ancestor = r.parents[ancestor]
+	}
+	if ancestor == "" && !body.Force {
+		invalid(w, "Update is not a fast forward")
 		return
 	}
 	r.refs[branch] = body.SHA

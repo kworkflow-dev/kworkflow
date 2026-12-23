@@ -3,11 +3,13 @@ package authoring_test
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
@@ -270,6 +272,121 @@ func TestGitOpsModeTools(t *testing.T) {
 		_, msg := call(t, assistant, "deleteTool", map[string]any{"name": "jira"})
 		require.Equal(t, `nothing named "jira" is yours`, msg, "a missing name and another agent's get one refusal")
 	})
+}
+
+// gitOpsServer serves GitOps mode over repo to the agents assistant and intruder. It passes
+// each GitHub request, with its number since the last reset of the counter, to intercept.
+func gitOpsServer(t *testing.T, repo *fakegithub.Repo, calls *atomic.Int64, intercept func(n int64, w http.ResponseWriter, r *http.Request)) (assistant, intruder *mcp.ClientSession) {
+	t.Helper()
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { intercept(calls.Add(1), w, r) }))
+	t.Cleanup(gh.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("token"), 0o600))
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: gh.URL, TokenFile: tokenFile, Owner: "example", Repo: "gitops", Branch: "main", Dir: "clusters/production/workflows"}, nil, testNS, toolHosts, 0, slog.Default())
+	require.NoError(t, err)
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant", "intruder-token": "intruder"}.Verify))
+	t.Cleanup(web.Close)
+	return connect(t, web.URL, "assistant-token"), connect(t, web.URL, "intruder-token")
+}
+
+// Whichever GitHub call fails, the open pull request holds the whole old change or the whole
+// new one, and trying again lands the new one on the same pull request.
+func TestAFailedGitHubCallKeepsTheOpenPullRequest(t *testing.T) {
+	every := func(minutes string) string { return strings.Replace(watch, "*/10", minutes, 1) }
+	for name, tc := range map[string]struct {
+		merged bool
+		tool   string
+		args   map[string]any
+		want   string
+	}{
+		"a new version of a watch that was never merged": {tool: "proposeWorkflow", args: map[string]any{"yaml": every("*/7")}, want: "*/7"},
+		"a new version of a merged watch":                {merged: true, tool: "proposeWorkflow", args: map[string]any{"yaml": every("*/7")}, want: "*/7"},
+		"the removal of a merged watch":                  {merged: true, tool: "deleteWorkflow", args: map[string]any{"name": "jira-dashboard-watch"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for fail := int64(1); ; fail++ {
+				repo := fakegithub.New("example", "gitops", "main", "token")
+				var calls atomic.Int64
+				var armed atomic.Bool
+				var failed string
+				assistant, _ := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+					if armed.Load() && n == fail {
+						failed = r.Method + " " + r.URL.Path
+						http.Error(w, `{"message": "try later"}`, http.StatusForbidden)
+						return
+					}
+					repo.ServeHTTP(w, r)
+				})
+				propose := func(yaml string) {
+					_, msg := call(t, assistant, "proposeWorkflow", map[string]any{"yaml": yaml})
+					require.Empty(t, msg)
+				}
+				if tc.merged {
+					propose(watch)
+					require.NoError(t, repo.Merge(1))
+				}
+				propose(every("*/5"))
+				before, _ := repo.File(watchBranch, watchFile)
+				pulls := len(repo.Pulls())
+
+				calls.Store(0)
+				armed.Store(true)
+				_, msg := call(t, assistant, tc.tool, tc.args)
+				armed.Store(false)
+				if failed == "" {
+					require.Empty(t, msg)
+					require.Greater(t, fail, int64(1))
+					return
+				}
+				require.NotEmpty(t, msg, failed)
+				holdsNew := func() bool {
+					content, ok := repo.File(watchBranch, watchFile)
+					return ok == (tc.want != "") && strings.Contains(content, tc.want)
+				}
+				after, _ := repo.File(watchBranch, watchFile)
+				require.True(t, after == before || holdsNew(), "%s failed and the pull request holds %q", failed, after)
+				require.True(t, repo.Pulls()[pulls-1].Open, failed)
+
+				_, msg = call(t, assistant, tc.tool, tc.args)
+				require.Empty(t, msg, failed)
+				require.True(t, holdsNew(), failed)
+				require.Len(t, repo.Pulls(), pulls, failed)
+			}
+		})
+	}
+}
+
+// Whenever another agent's file of the same name merges during a proposal, the proposal is
+// refused or its pull request conflicts, so merging it can't replace that file.
+func TestAProposalNeverReplacesAFileMergedMeanwhile(t *testing.T) {
+	for after := int64(1); ; after++ {
+		repo := fakegithub.New("example", "gitops", "main", "token")
+		var calls atomic.Int64
+		var armed, merged atomic.Bool
+		assistant, intruder := gitOpsServer(t, repo, &calls, func(n int64, w http.ResponseWriter, r *http.Request) {
+			repo.ServeHTTP(w, r)
+			if armed.Load() && n == after {
+				merged.Store(repo.Merge(1) == nil)
+			}
+		})
+		_, msg := call(t, intruder, "proposeWorkflow", map[string]any{"yaml": watch})
+		require.Empty(t, msg)
+		theirs, _ := repo.File(repo.Pulls()[0].Head, watchFile)
+
+		calls.Store(0)
+		armed.Store(true)
+		_, msg = call(t, assistant, "proposeWorkflow", map[string]any{"yaml": strings.Replace(watch, "*/10", "*/5", 1)})
+		if !merged.Load() {
+			require.Empty(t, msg)
+			require.Greater(t, after, int64(1))
+			return
+		}
+		if msg == "" {
+			require.ErrorContains(t, repo.Merge(2), "conflict", "merged after call %d", after)
+		}
+		got, _ := repo.File("main", watchFile)
+		require.Equal(t, theirs, got, "merged after call %d", after)
+	}
 }
 
 // A verifier that names no agent fails the call closed, before any tool runs. A tokens file

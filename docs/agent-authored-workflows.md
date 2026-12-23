@@ -44,7 +44,8 @@ inject a credential into a `RemoteMCPServer` call that the agent's runtime never
   verifies it against Substrate's issuer for its own audience, `kworkflow-authoring`.
   It then sends the token to kagent's `AgentIdentityService/ResolveAgentIdentity` (audience
   `kagent-agent-info`), which answers with the Agent's namespace and name. One
-  `RemoteMCPServer` serves every agent.
+  `RemoteMCPServer` serves every agent. The server refuses an Agent whose name can't be a
+  label value, such as one longer than 63 characters.
 - A static per-agent token in a Secret named in `headersFrom`, where there is no Substrate.
   It needs one `RemoteMCPServer` and one Secret per agent. The e2e test runs this way.
 
@@ -254,10 +255,13 @@ namespace is a path in the repository. It refuses these:
 - `kustomization`, whose file would replace the one Flux generates.
 - A file at that path whose objects carry another agent's label, or no label.
 
-The server points the branch at the target branch's head, commits with the GitHub contents
-API, and opens a pull request or retitles the open one. Proposing the same name again
-replaces that commit. Proposing the file that is already merged opens nothing and closes the
-agent's open pull request for that name. The server never merges.
+The server commits on top of the target branch's head, points the branch at that commit, and
+opens a pull request or retitles the open one. Proposing the same name again replaces the
+commit. The branch moves only after the new commit exists. So when a GitHub call fails, an
+open pull request holds either its old change or the new one
+(`TestAFailedGitHubCallKeepsTheOpenPullRequest`). Proposing the file that is already merged
+opens nothing and closes the agent's open pull request for that name. The server never
+merges.
 
 The merge is a gate only when GitHub enforces it. The target branch needs a branch
 protection rule or ruleset that requires an approving review from a code owner, dismisses

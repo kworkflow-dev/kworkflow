@@ -108,14 +108,19 @@ func TestActorJWTNamesTheAgentKagentResolves(t *testing.T) {
 			require.ErrorIs(t, err, auth.ErrInvalidToken)
 		})
 	}
-	t.Run("an agent outside the server's namespace", func(t *testing.T) {
-		other := issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour))
-		verify, err := authoring.NewActorJWT(context.Background(), issuer.url, ca, fakeKagent(t, other, &apiv1.AgentIdentity{Namespace: "elsewhere", Name: "assistant"}), "kagent")
-		require.NoError(t, err)
-		t.Cleanup(func() { verify.Close() })
-		_, err = verify.Verify(t.Context(), other, nil)
-		require.ErrorIs(t, err, auth.ErrInvalidToken)
-	})
+	for name, agent := range map[string]*apiv1.AgentIdentity{
+		"an agent outside the server's namespace":           {Namespace: "elsewhere", Name: "assistant"},
+		"an agent whose name is too long for a label value": {Namespace: "kagent", Name: strings.Repeat("x", 64)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour))
+			verify, err := authoring.NewActorJWT(context.Background(), issuer.url, ca, fakeKagent(t, other, agent), "kagent")
+			require.NoError(t, err)
+			t.Cleanup(func() { verify.Close() })
+			_, err = verify.Verify(t.Context(), other, nil)
+			require.ErrorIs(t, err, auth.ErrInvalidToken)
+		})
+	}
 }
 
 func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {

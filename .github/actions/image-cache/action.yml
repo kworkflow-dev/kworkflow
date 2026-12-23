@@ -21,7 +21,11 @@ runs:
         # overwrite them.
         GOMODCACHE: ${{ runner.temp }}/gomod
         CGO_ENABLED: "0"
-      run: go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/kworkflow
+      run: |
+        # As in go-cache, keep Go from trimming the restored files.
+        mkdir -p "$GOCACHE"
+        date +%s > "$GOCACHE/trim.txt"
+        go build -trimpath -ldflags="-s -w" -o /dev/null ./cmd/kworkflow
     # Not the go-cache action, because an action nested two deep loses its inputs before its post
     # step, so it saved nothing (run 51231707905).
     - if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.cache.outputs.cache-hit != 'true'

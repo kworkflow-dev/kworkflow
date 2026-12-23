@@ -234,11 +234,13 @@ Each key ends in a hash of `go.mod` and `go.sum`. The first full run on `main` a
 file changes finds no entry, so it compiles everything and saves new entries. With the merge
 queue on, that is the nightly run or a release commit's, or one you start with
 `gh workflow run ci.yaml --ref main`. Pull requests and the merge queue only restore entries.
-Until `main` has an entry for their `go.mod`, they start from the newest entry of another. A
-run started by hand on another branch saves entries that only that branch can use.
+Until `main` has an entry for their `go.mod`, they start from the newest entry of another.
 
 A set of entries takes about 4.7 GB. GitHub deletes the entries used least recently when a
-repository passes 10 GB.
+repository passes 10 GB. A run started by hand on a branch that changes `go.mod` saves a set of
+its own, which only that branch can use. Two such sets can push out the entries of `main`, so
+delete them when you're done: `gh cache list --ref refs/heads/<branch>`, then
+`gh cache delete <id>`.
 
 The Dockerfile mounts the build context `gocache` as its Go build cache. The action in
 `.github/actions/image-cache` fills that directory, and `chart-install` and `quickstart` pass
@@ -330,6 +332,14 @@ it the same way.
 
 `scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
 changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
+
+### Outdated runs
+
+A new push to a pull request cancels the CI run of its previous push, if that run hasn't
+finished. `chart-install` still deletes its image and cluster when it is cancelled. Rerunning
+an older run of a pull request cancels its newer run the same way, so rerun only the latest.
+Runs on `main`, in the merge queue, on the release-please pull request, on the schedule and
+started by hand each have a concurrency group of their own, so a later run doesn't cancel them.
 
 ### Releases
 

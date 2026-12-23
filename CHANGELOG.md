@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.29.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.29.0...v0.29.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **engine:** leave data empty when a reply has JSON before its block ([5dbcf5a](https://github.com/kworkflow-dev/kworkflow/commit/5dbcf5a238655e4bf38ff3c6108d9f8c993dc32a))
+* **engine:** read an agent's JSON block that follows prose ([1bade17](https://github.com/kworkflow-dev/kworkflow/commit/1bade170e318f3f76588addee6198384304fbcdf))
+* **engine:** read an agent's JSON block that follows prose ([755c0dd](https://github.com/kworkflow-dev/kworkflow/commit/755c0dd5829761d321d74215aa072c732a7c90d4))
+
 ## [0.29.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.28.0...v0.29.0) (2026-12-23)
 
 

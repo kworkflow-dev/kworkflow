@@ -235,10 +235,12 @@ correlation:
 
 ## Branching on an agent's reply
 
-An agent's JSON reply is in `steps.<stage>.output.data`, and a reply that isn't a JSON
-object leaves `data` empty. An agent with an output schema in kagent replies with JSON that
-matches the schema, so the reply has every key the schema requires. Ask for an explicit
-verdict, and give every verdict you expect a transition of its own:
+An agent's JSON reply is in `steps.<stage>.output.data`. Ask for the JSON object alone. The
+object can also be in a code block fenced with three backticks. Prose may come before the
+block if it has no other fenced block and no `{`, and the reply must end with the block. Any
+other reply with prose leaves `data` empty. An agent with an output schema in kagent replies
+with JSON that matches the schema, so the reply has every key the schema requires. Ask for
+an explicit verdict, and give every verdict you expect a transition of its own:
 
 ```yaml
 review:
@@ -258,6 +260,10 @@ the run to a person instead of on to the merge approval. Reading a missing key i
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.
+
+If the agent quotes someone else's JSON block at the end of its reply and gives no answer of
+its own, `data` holds the quoted JSON. Keep an approval before a step that merges, deploys
+or deletes something.
 
 ## Human gates and rework reasons
 

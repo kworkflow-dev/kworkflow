@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -752,16 +753,56 @@ func TestStepsSeeEarlierOutputsAndConditionsSkip(t *testing.T) {
 }
 
 func TestFencedJSONReplyIsStillData(t *testing.T) {
-	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "```json\n{\"risk\":\"low\",\"summary\":\"fine\"}\n```"}))
-	env := newEnv(t, fake)
-	def := definition(agentStep("first", "go"))
-	def.Output = map[string]string{"summary": "${{ steps.first.output.data.summary }}"}
-	res, err := run(t, env, def, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output["summary"] != "fine" {
-		t.Errorf("output = %v", res.Output)
+	const block = "```json\n{\"risk\":\"low\"}\n```"
+	for name, tc := range map[string]struct {
+		reply  string
+		parsed bool
+	}{
+		"block alone":                {block, true},
+		"block after prose":          {"All checks pass.\n\n" + block + "\n", true},
+		"block without a language":   {"All checks pass.\n```\n{\"risk\":\"low\"}\n```", true},
+		"CRLF line endings":          {"All checks pass.\r\n```json\r\n{\"risk\":\"low\"}\r\n```\r\n", true},
+		"fence in a JSON string":     {"All checks pass.\n```json\n{\"risk\":\"low\",\"fix\":\"```go\"}\n```", true},
+		"two blocks":                 {block + "\n" + block, false},
+		"two blocks after prose":     {"The diff has:\n" + block + "\nMy answer:\n" + block, false},
+		"tilde block, then a block":  {"The diff has:\n~~~json\n{}\n~~~\nMy answer:\n" + block, false},
+		"block inside a longer one":  {"The diff has:\n````\n" + block + "\n````", false},
+		"quoted block":               {"The diff has:\n> ```json\n> {\"risk\":\"low\"}\n> ```", false},
+		"bare JSON, then a block":    {"{\"risk\":\"high\"}\n\nThe diff has:\n" + block, false},
+		"inline JSON, then a block":  {"My answer: `{\"risk\":\"high\"}`. The diff has:\n" + block, false},
+		"quoted fence, then a block": {"The diff has:\n> ```\n> a\n> ```\nMy answer:\n" + block, false},
+		"quoted tilde, then a block": {"The diff has:\n> ~~~\n> a\n> ~~~\nMy answer:\n" + block, false},
+		"closing fence in a line":    {"All checks pass.\n```json\n{\"risk\":\"low\"}```", false},
+		"four-backtick opening":      {"All checks pass.\n````\n{\"risk\":\"low\"}\n```", false},
+		"prose after the block":      {"All checks pass.\n" + block + "\nDone.", false},
+		"block, then prose":          {block + "\nDone.", false},
+		"fence inside a line":        {"All checks pass. " + block, false},
+		"inline code, then a fence":  {"The diff has:\n```a``` b\n{\"risk\":\"low\"}\n```", false},
+		"unfenced JSON after prose":  {"All checks pass.\n{\"risk\":\"low\"}", false},
+		"block with an array":        {"All checks pass.\n```json\n[{\"risk\":\"low\"}]\n```", false},
+		"block with null":            {"All checks pass.\n```json\nnull\n```", false},
+		"unclosed block":             {"All checks pass.\n```json\n{\"risk\":\"low\"}", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: tc.reply})))
+			def := definition(agentStep("first", "go"))
+			def.Output = map[string]string{
+				"risk": "${{ has(steps.first.output.data.risk) ? steps.first.output.data.risk : 'none' }}",
+				"keys": "${{ size(steps.first.output.data) > 0 }}",
+				"text": "${{ steps.first.output.text }}",
+			}
+			res, err := run(t, env, def, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{"risk": "none", "keys": false, "text": tc.reply}
+			if tc.parsed {
+				want["risk"], want["keys"] = "low", true
+			}
+			if !maps.Equal(res.Output, want) {
+				t.Errorf("output = %v, want %v", res.Output, want)
+			}
+		})
 	}
 }
 

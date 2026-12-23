@@ -1,5 +1,95 @@
 # Changelog
 
+## [0.28.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.27.0...v0.28.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gateway:** the gateway takes only ServiceAccount tokens of at most 8 KiB, and the inbox refuses an OIDC ID token over 16 KiB. The server answers headers over 64 KiB with 431, and reads the signing keys through a new ClusterRoleBinding to system:service-account-issuer-discovery. The inbox also refuses more than 32 distinct Impersonate-Group headers, and any impersonated name over 1,024 bytes, with 400 ([#202](https://github.com/kworkflow-dev/kworkflow/issues/202)).
+* **authoring:** an agent can't read or message a run it started with startRun before this release.
+* **engine:** an upgrade must start from 0.22.0 or later. An older install first upgrades to 0.27.0 and runs it for at least a day, so its open EventDispatch_v1 dispatches finish.
+
+### Features
+
+* **authoring:** trace each tool call and the GitHub and kagent clients ([c8cd1e1](https://github.com/kworkflow-dev/kworkflow/commit/c8cd1e10905305802feb21c8d6c4d869d5ed72a7))
+* **cli:** compile Workflows offline with kworkflow compile ([b24da03](https://github.com/kworkflow-dev/kworkflow/commit/b24da03a50a2ee9ba7f5ef9c45a5e048bfed35a3))
+* **controller:** start a span for each reconcile ([7678d83](https://github.com/kworkflow-dev/kworkflow/commit/7678d83e5ac3c2563943be10ff417a08491266d6))
+* **gateway:** trace each queued message and name the event's source and outcome ([cf56022](https://github.com/kworkflow-dev/kworkflow/commit/cf560223a7e291fbe9407c4fad298919337d88ec))
+* **tracing:** trace reconciles, authoring tools and queued events ([a0b8ae6](https://github.com/kworkflow-dev/kworkflow/commit/a0b8ae64b877a24a545beb630acd389be5755118))
+
+
+### Bug Fixes
+
+* **api:** bound the lists CEL rules fold over ([e15ad12](https://github.com/kworkflow-dev/kworkflow/commit/e15ad12834d3d96304b1fff92e035f5c6c624a6a))
+* **authoring:** keep a person's changes when a failed apply takes back its Workflow ([e763daa](https://github.com/kworkflow-dev/kworkflow/commit/e763daa4c13205b5944dd058e1110d7a2bf5f499))
+* **authoring:** keep the old message when a describe error is stale ([f4fc695](https://github.com/kworkflow-dev/kworkflow/commit/f4fc6955fe5caf59cfeaea15fbdb6e6b66a9da6a))
+* **authoring:** list an agent's runs with one Temporal call ([2786eb2](https://github.com/kworkflow-dev/kworkflow/commit/2786eb2f0dceb29fd82748dcd7b366109e3f6dec))
+* **authoring:** refuse auto-approve where the admission policy is missing ([807b181](https://github.com/kworkflow-dev/kworkflow/commit/807b181154b9ed4f565e0579764d0a2447c4daa7))
+* **authoring:** refuse auto-approve where the admission policy is missing ([9ccb91a](https://github.com/kworkflow-dev/kworkflow/commit/9ccb91a0c2170c828258adb7d2e158fce592a29f)), refs [#8](https://github.com/kworkflow-dev/kworkflow/issues/8)
+* **authoring:** run one agent's applies one at a time with approvals too ([a5d24c1](https://github.com/kworkflow-dev/kworkflow/commit/a5d24c17d8ba39496fe7e278518e18c6097c7361))
+* **authoring:** say why deleteTool can't describe an old worker's approval ([4f6b49d](https://github.com/kworkflow-dev/kworkflow/commit/4f6b49d2481b3ae0ce5a3e2003ef6c50b32a298d))
+* **authoring:** say why deleteTool can't describe an old worker's approval ([0a19de1](https://github.com/kworkflow-dev/kworkflow/commit/0a19de18562e58b1e98eacb9a09dc1baaff6d0a8))
+* **authoring:** send no trace headers to GitHub ([506b0f0](https://github.com/kworkflow-dev/kworkflow/commit/506b0f043cfb7896afa2d44064b432c0eeaa34da))
+* **authoring:** send the policy check with the trigger's own name and labels ([5cc663c](https://github.com/kworkflow-dev/kworkflow/commit/5cc663c189514595d28d473e26eed2e682245d6d))
+* **authoring:** show a starter agent only the runs it started ([f24380b](https://github.com/kworkflow-dev/kworkflow/commit/f24380b1da07fc34aaaeccbacc86d2e8aa6c7265))
+* **authoring:** show a starter agent only the runs it started ([7c015f6](https://github.com/kworkflow-dev/kworkflow/commit/7c015f6b8e4e1b6ac1282af68617e87b6b6d234c)), refs [#111](https://github.com/kworkflow-dev/kworkflow/issues/111)
+* **authoring:** take back the Workflow when another agent holds the trigger ([cc1d5bc](https://github.com/kworkflow-dev/kworkflow/commit/cc1d5bc5d663cb82081e605dde79a053701ab144))
+* **authoring:** take back the Workflow when another agent holds the trigger ([8e427ed](https://github.com/kworkflow-dev/kworkflow/commit/8e427ed9eef2c89395f54f067922130befb23a1e)), refs [#19](https://github.com/kworkflow-dev/kworkflow/issues/19)
+* **authoring:** tell an agent's runs by who started them, not by their ID ([f21481f](https://github.com/kworkflow-dev/kworkflow/commit/f21481fd8f4fa4be4c6a87b2d7d8a7e45291e70d))
+* **chart:** hold every authoring write of a trigger to suspend true ([e369d52](https://github.com/kworkflow-dev/kworkflow/commit/e369d523dbe8bdebc4ddba8563b26610c8e25f84))
+* **chart:** hold every authoring write of a trigger to suspend true ([ae1e2fd](https://github.com/kworkflow-dev/kworkflow/commit/ae1e2fd2133409804d87edca263438fe0479b8a3)), refs [#20](https://github.com/kworkflow-dev/kworkflow/issues/20)
+* **chart:** read 0 and false as values for the namespace and audience ([e41f292](https://github.com/kworkflow-dev/kworkflow/commit/e41f29299db8cff315aefa166c9dcc983a459621))
+* **chart:** read 0 and false as values for the namespace and audience ([296376f](https://github.com/kworkflow-dev/kworkflow/commit/296376ff910aecf8e9a4ebd0140e1d351f8810e1))
+* **cli:** check the worker's Kubernetes config before it dials Temporal ([87dfe46](https://github.com/kworkflow-dev/kworkflow/commit/87dfe46d272f551800aacb215671b6ca9094de0a))
+* **compiler:** run an agent's trigger only on that agent's Workflow ([cec0e8c](https://github.com/kworkflow-dev/kworkflow/commit/cec0e8c9cb47116be3e7777f46e313d48f3798c3))
+* **compiler:** run an agent's trigger only on that agent's Workflow ([335968e](https://github.com/kworkflow-dev/kworkflow/commit/335968e450d0304d7c04eedadc3828c57c6561e4)), refs [#9](https://github.com/kworkflow-dev/kworkflow/issues/9)
+* **controller:** recheck a trigger when its Workflow's author label changes ([e8ca00f](https://github.com/kworkflow-dev/kworkflow/commit/e8ca00f29dcb6b961ec6a38f3e0d46fc219ac29f))
+* **controller:** report a failed read after a lost status write ([66c3976](https://github.com/kworkflow-dev/kworkflow/commit/66c39765c781ac03660dc7f09599d8a38bc07f0d))
+* **controller:** report a failed read after a lost status write ([a64f1ff](https://github.com/kworkflow-dev/kworkflow/commit/a64f1ff942d03fa6563ef9a9782436dd5dfd77c1))
+* **deps:** update aws-sdk-go-v2 monorepo ([0a5d5fb](https://github.com/kworkflow-dev/kworkflow/commit/0a5d5fb0f0040505394430641831db7073e06ef1))
+* **deps:** update aws-sdk-go-v2 monorepo ([716681b](https://github.com/kworkflow-dev/kworkflow/commit/716681b103fadbcccd5a844239d74b816c07388e))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 0e3ee45 ([5a2cceb](https://github.com/kworkflow-dev/kworkflow/commit/5a2cceb67612de35482e6c6d6944177293219ac0))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 0e3ee45 ([7961b47](https://github.com/kworkflow-dev/kworkflow/commit/7961b47878f1f61032d8431333df45bb4a194f49))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 22da388 ([e985b31](https://github.com/kworkflow-dev/kworkflow/commit/e985b3187af9e85d3f0c53a33723fb0c99e71ea6))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 22da388 ([1530696](https://github.com/kworkflow-dev/kworkflow/commit/1530696df5a52ddcccb4fbfa552bbcefe2906d72))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 30bd8d6 ([5a6f81e](https://github.com/kworkflow-dev/kworkflow/commit/5a6f81ed5ee9cc26c1a8998d08dfde0a3bbcbc06))
+* **deps:** update github.com/twmb/franz-go/pkg/kfake digest to 30bd8d6 ([0e88064](https://github.com/kworkflow-dev/kworkflow/commit/0e88064218b7074102bb9d435ccfc3444d9de9ec))
+* **deps:** update google.golang.org/genproto/googleapis/rpc digest to 6871568 ([6cb6709](https://github.com/kworkflow-dev/kworkflow/commit/6cb67094888434cba2fba7e58a73bc1f8a5177cd))
+* **deps:** update google.golang.org/genproto/googleapis/rpc digest to 6871568 ([07b31bc](https://github.com/kworkflow-dev/kworkflow/commit/07b31bc04c347d9768a13089099d73506b898135))
+* **deps:** update module go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc to v0.73.0 ([c5cf955](https://github.com/kworkflow-dev/kworkflow/commit/c5cf955d74a94b9a8555a0ad7025965b6e67a01e))
+* **deps:** update module go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc to v0.73.0 ([9f71e81](https://github.com/kworkflow-dev/kworkflow/commit/9f71e81e4b564fe253a27c611022199fb4aa1661))
+* **deps:** update module go.yaml.in/yaml/v3 to v4 ([e3514e6](https://github.com/kworkflow-dev/kworkflow/commit/e3514e63c7848f167563daeabd03858a9acb8b51))
+* **deps:** update module google.golang.org/grpc to v1.86.0 ([cf67349](https://github.com/kworkflow-dev/kworkflow/commit/cf67349d7bc3494e12c6b79eb86e5c2ecec6a983))
+* **engine:** cancel a cut-off opening's task and fail it as StepTimedOut ([8020d2b](https://github.com/kworkflow-dev/kworkflow/commit/8020d2b5ad39fd327d2410007039662f9c94886d))
+* **engine:** cap an agent step's opening send at the step's timeout ([1b9cbeb](https://github.com/kworkflow-dev/kworkflow/commit/1b9cbeb9c1c5def75af2fbcc4de94fae2207f67d))
+* **engine:** cap an agent step's opening send at the step's timeout ([21394a8](https://github.com/kworkflow-dev/kworkflow/commit/21394a84eaf589ee7e20487c884a259ddad5b8b1))
+* **engine:** fail an agent question that has no id and no tools ([3b82d72](https://github.com/kworkflow-dev/kworkflow/commit/3b82d729776db3dc48f6b4eeb227fddd39bfa9d5))
+* **engine:** fail an agent question that has no id and no tools ([8e5486c](https://github.com/kworkflow-dev/kworkflow/commit/8e5486c45b848a376e5753cc4e3bcb00e8023213))
+* **engine:** refuse answers on an approval task ([99ecdd0](https://github.com/kworkflow-dev/kworkflow/commit/99ecdd009bafc85a089b15f9c1767691d27ca032))
+* **engine:** refuse answers on an approval task ([23043d2](https://github.com/kworkflow-dev/kworkflow/commit/23043d21cd80738a3fe4bb2a85b97b3c37ed7354)), refs [#124](https://github.com/kworkflow-dev/kworkflow/issues/124)
+* **gateway:** bound token size and keep usable signing keys ([33470c9](https://github.com/kworkflow-dev/kworkflow/commit/33470c952256e35665130ddcabacdaa0dc0f7f70))
+* **gateway:** check Kubernetes tokens against the issuer's keys first ([38ee1eb](https://github.com/kworkflow-dev/kworkflow/commit/38ee1eb040c32dccfa049c004d4ae3badfd341af)), refs [#113](https://github.com/kworkflow-dev/kworkflow/issues/113) [#18](https://github.com/kworkflow-dev/kworkflow/issues/18)
+* **gateway:** check Kubernetes tokens against the issuer's keys first ([#203](https://github.com/kworkflow-dev/kworkflow/issues/203)) ([099c640](https://github.com/kworkflow-dev/kworkflow/commit/099c640e42ec8b5e3a7a1a41057be5fe289f3ca8))
+* **gateway:** keep an unknown signing key from firing an alert ([fd12024](https://github.com/kworkflow-dev/kworkflow/commit/fd120242019f306829765942c8b93508d6c7c1c5))
+* **gateway:** refuse other spellings of a Kubernetes token ([c429bc3](https://github.com/kworkflow-dev/kworkflow/commit/c429bc30ad38ea24338abdb5b9e6d2cad8d77a8f))
+* **inbox:** bound and keep impersonation checks ([333ea2b](https://github.com/kworkflow-dev/kworkflow/commit/333ea2b296e2f834f58e9f1af0ab476d5ef05f9f))
+* **inbox:** bound and keep impersonation checks ([2ff3188](https://github.com/kworkflow-dev/kworkflow/commit/2ff3188581bc05c06efce311984985e4991a2e0a)), refs [#112](https://github.com/kworkflow-dev/kworkflow/issues/112)
+* **inbox:** hash impersonation keys and refuse long names ([caa9cf5](https://github.com/kworkflow-dev/kworkflow/commit/caa9cf526f856efcca8f99ae2799f21017bff86f))
+* **inbox:** key impersonation answers without ambiguity ([f885675](https://github.com/kworkflow-dev/kworkflow/commit/f885675be39b4da166b2441ac339032a9e0512ee))
+* **inbox:** share one impersonation review between concurrent requests ([6035cdd](https://github.com/kworkflow-dev/kworkflow/commit/6035cddac5a14e5998a429182cbd08c2d61f8061))
+* **kagent:** read structured-output replies in Task.FinalText ([d0ea5c4](https://github.com/kworkflow-dev/kworkflow/commit/d0ea5c47e0a9dfcb923838f2fc19d52286e322b6))
+* **kagent:** read structured-output replies in Task.FinalText ([b327b24](https://github.com/kworkflow-dev/kworkflow/commit/b327b24c0b3d1e9077753119f347c1da6a403cbc))
+* **slack:** keep a run's thread across bridge restarts ([a82d6d2](https://github.com/kworkflow-dev/kworkflow/commit/a82d6d2d5817594518ab90376dcf7c1fa360cc23))
+* **slack:** keep a run's thread across bridge restarts ([49fff8a](https://github.com/kworkflow-dev/kworkflow/commit/49fff8a5bfdec4719018a426323035b43c0174b7)), refs [#128](https://github.com/kworkflow-dev/kworkflow/issues/128)
+* **tracing:** name the host and path on a lookup span ([b839349](https://github.com/kworkflow-dev/kworkflow/commit/b8393497a93b9f3eb37e1adf8e997aa4c090222d))
+* **tracing:** span statuses that mislead error searches ([9ee02bb](https://github.com/kworkflow-dev/kworkflow/commit/9ee02bbc34f5ef79df71a3de0b698b28a37ff0a8))
+* **tracing:** span statuses that mislead error searches ([45b6ca0](https://github.com/kworkflow-dev/kworkflow/commit/45b6ca024ae413227dc2cea99c8f60335240c4da))
+
+
+### Code Refactoring
+
+* **engine:** retire EventDispatch_v1 ([46dc140](https://github.com/kworkflow-dev/kworkflow/commit/46dc140522e9071786a2a7a22d64f45d95eb4076))
+
 ## [0.27.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.26.0...v0.27.0) (2026-12-22)
 
 

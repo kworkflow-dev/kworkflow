@@ -355,6 +355,7 @@ authoring:
   # The admission policy's agents, eventSources and assignees lists are then the approval,
   # given in advance. applyTool
   # still waits for a person. The server logs each change that lands this way with audit=true.
+  # It refuses every change when the admission policy is missing or doesn't enforce.
   autoApprove: false
   # -- With autoApprove, the most live triggers one agent may author. The server refuses a
   # change past it, in compileWorkflow and applyWorkflow.

@@ -215,6 +215,9 @@ The inbox and `startRun` start no Workflow that direct mode applied, so the
 GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.
+With `autoApprove`, the server also checks on each `compileWorkflow` and `applyWorkflow`
+that the policy refuses its writes in the namespace, and refuses the change when it
+doesn't.
 With `autoApprove`, the chart leaves out the policy rule that makes the direct-mode
 ServiceAccount write triggers suspended.
 

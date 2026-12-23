@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -128,8 +129,8 @@ type Approvals interface {
 }
 
 // AutoApprove lands a workflow change live with no approval. The admission policy's lists of
-// agents and event sources are then the operator's approval, given in advance, so it is safe
-// only with that policy enabled. The limits keep a runaway agent cheap.
+// agents and event sources are then the operator's approval, given in advance, so checkPolicy
+// refuses every change without that policy. The limits keep a runaway agent cheap.
 type AutoApprove struct {
 	// MaxTriggers is the most live triggers one agent may author.
 	MaxTriggers int
@@ -266,10 +267,34 @@ func (d *directApply) check(ctx context.Context, b *Bundle, trig, wf client.Obje
 		return err
 	}
 	if d.auto != nil {
+		if err := d.checkPolicy(ctx, &b.Trigger); err != nil {
+			return err
+		}
 		return d.checkLimits(ctx, b)
 	}
 	_, _, err := shownSpecs(&b.Workflow, &b.Trigger)
 	return err
+}
+
+// unlabelled is the chart's admission policy's refusal of a write without the authored-by
+// label. TestDirectModeAutoApprove fails when the chart's text changes.
+const unlabelled = "write only objects labelled with the agent that authored them"
+
+// checkPolicy refuses auto-approve where the chart's admission policy doesn't check this
+// server's writes, as TestAutoApproveNeedsTheAdmissionPolicy shows. It sends a dry run of
+// t without its label, which that policy refuses. The rest of t stays, so another policy that
+// t passes doesn't refuse the dry run first, as TestAutoApproveBesideAnotherPolicy shows.
+func (d *directApply) checkPolicy(ctx context.Context, t *v1alpha1.WorkflowTrigger) error {
+	probe := &v1alpha1.WorkflowTrigger{Namespace: t.Namespace, Name: t.Name, Labels: maps.Clone(t.Labels), Annotations: t.Annotations, Spec: t.Spec}
+	delete(probe.Labels, AuthoredBy)
+	err := d.kube.Create(ctx, probe, client.DryRunAll)
+	switch {
+	case err == nil || apierrors.IsAlreadyExists(err):
+		return errors.New("auto-approve needs the admission policy from the chart, and the API server lets this server write a trigger the policy refuses; ask the operator to set authoring.policy.enabled")
+	case strings.Contains(err.Error(), unlabelled):
+		return nil
+	}
+	return fmt.Errorf("check that the admission policy is in place: %w", err)
 }
 
 // checkLimits refuses a schedule that fires more often than the limit, and a new live

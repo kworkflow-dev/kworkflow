@@ -2450,7 +2450,7 @@ generates the table from the code. After you change a flag, run
 | `--agent-tokens` | `AGENT_TOKENS_FILE` |  | authoring, authoring-gitops | JSON file mapping bearer tokens to agent names. Development only |
 | `--approval-deadline` | `APPROVAL_DEADLINE` | `72h0m0s` | authoring | Time the approvers have before a trigger stays suspended |
 | `--approvers` | `APPROVERS` |  | authoring | Who sets triggers live and adds tools, as users=alice,bob,groups=sre |
-| `--auto-approve` | `AUTO_APPROVE` | `false` | authoring | Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance |
+| `--auto-approve` | `AUTO_APPROVE` | `false` | authoring | Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance. The server refuses every change when that policy is missing or doesn't enforce |
 | `--codec-access` | `CODEC_ACCESS` |  | server | Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one |
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |
 | `--event-namespaces` | `EVENT_NAMESPACES` |  | server | Comma-separated namespaces whose nats and kafka EventSources the server consumes, and whose EventSources, WorkflowTriggers and Workflows it watches. Empty watches every namespace, which needs list and watch on all three across the cluster |

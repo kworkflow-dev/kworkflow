@@ -748,8 +748,13 @@ The admission policy's lists of agents, event sources and assignees stand in for
 approval. A per-agent limit on live triggers and a minimum schedule interval apply. Tools
 still wait for a person. Test: `TestDirectModeAutoApprove` (envtest). The chart refuses
 direct mode, with or without `autoApprove`, unless the policy is on
-(`templates/authoring.yaml`), but the binary doesn't
-([#8](https://github.com/kworkflow-dev/kworkflow/issues/8)).
+(`templates/authoring.yaml`). The binary checks too, on every `compileWorkflow` and
+`applyWorkflow`. It dry-runs the trigger without its `kworkflow.dev/authored-by` label,
+which the policy refuses, and refuses the change unless the API server answers with that
+refusal. So a binary run outside the chart, or with the policy deleted or bound to another
+namespace, sets nothing live (`submit.go:directApply.checkPolicy`). An apply that passed the
+check before someone removed the policy still lands. Test:
+`TestAutoApproveNeedsTheAdmissionPolicy` (envtest).
 
 The authoring ServiceAccount has a Role in the authoring namespace that writes Workflows,
 WorkflowTriggers and `RemoteMCPServer`s, reads Agents, AgentTemplates and Harnesses, and may
@@ -978,6 +983,7 @@ nothing in Temporal and no Role for kagent.
 | `run.initiator` recorded neither its source nor whether it was verified |
 | The authoring admission policy didn't check `humanPolicies` or cover DELETE, so an auto-approved Workflow sent approvals to whoever the agent named |
 | A trigger approval showed only `Set <name> live?` |
+| `--auto-approve` set triggers live without the admission policy outside the chart |
 | A labelled trigger could run a person's unlabelled Workflow of the same name, whose `humanPolicies` the admission policy never checked |
 | Temporal connections couldn't use TLS or client authentication, so anything that reached the frontend read every tenant's runs and could answer any task as anyone. TLS stays opt-in |
 | A webhook or direct `secretRef` could name any Secret in the namespace, so a person who may write EventSources but not read Secrets could test guesses against it |
@@ -990,7 +996,6 @@ nothing in Temporal and no Role for kagent.
 |---|---|---|
 | Failure messages stay plain text with encryption on, and authoring `listRuns` and `runStatus` return them, including an earlier Workflow's under a reused name in GitOps mode | Read | [#7](https://github.com/kworkflow-dev/kworkflow/issues/7), p2 |
 | Another sender can take a direct event's ID first, and a GitHub delivery can be replayed after Temporal's retention | Read | [#1](https://github.com/kworkflow-dev/kworkflow/issues/1), p1 |
-| `--auto-approve` runs without the admission policy outside the chart | Read | [#8](https://github.com/kworkflow-dev/kworkflow/issues/8), p2 |
 
 ### Decisions needed
 

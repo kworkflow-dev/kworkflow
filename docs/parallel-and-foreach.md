@@ -223,8 +223,10 @@ Cancelling the run also cancels everything inside a fan-out. The fan-out step an
 then end as `canceled`, and the run doesn't count as failed. If the timeout and the cancel
 reach the worker in the same workflow task, the cancel wins. A cancel that arrives after the
 fan-out has started to time out changes nothing, and the step fails with `StepTimedOut`.
-`TestCancellingARunDuringAFanOutIsNotATimeout` checks the first two cases on a Temporal
-server.
+When an item fails under `onFailure: fail` and the run is cancelled while the other items
+are still stopping, the run ends `Canceled` and its error doesn't name the item's failure.
+`TestCancellingARunDuringAFanOutIsNotATimeout` and `TestCancellingARunAsItsForEachEnds`
+check these cases on a Temporal server.
 
 Nothing retries a failed item as a whole. Step Functions' `Retry` on an inline `Map` retries
 every iteration, so an agent review that already passed would run again.

@@ -1,7 +1,12 @@
 package engine_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +15,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	enumspb "go.temporal.io/api/enums/v1"
+	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
@@ -19,6 +25,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // On a server, cancelling the run makes the fan-out's timer ready before the fan-out sees the
@@ -140,6 +147,98 @@ func TestCancellingARunDuringAFanOutIsNotATimeout(t *testing.T) {
 			}
 			if failed() != 1 || stepTimedOut() != 1 {
 				t.Errorf("failed runs %v, timed out steps %v, want 1 and 1", failed(), stepTimedOut())
+			}
+		})
+	}
+}
+
+// The fake holds each CancelTask for a working task until the run is cancelled, so a forEach
+// that has started to stop its items can't end first.
+func TestCancellingARunAsItsForEachEnds(t *testing.T) {
+	t.Parallel()
+	c := dialTemporal(t)
+	review := agentStep("review", "PR ${{ item.number }}")
+	short := forEachStep(2, false, review)
+	short.Timeout = testutil.Scale(10 * time.Second)
+	for _, tt := range []struct {
+		name     string
+		step     ir.Step
+		first    fakea2a.Stage
+		stopping bool
+		canceled bool
+	}{
+		// The second item opens only once the first has ended.
+		{"an item finished", forEachStep(1, false, review), fakea2a.Stage{State: completed, Text: "ok"}, false, true},
+		{"an item failed", forEachStep(2, false, review), fakea2a.Stage{State: failed}, true, true},
+		{"the forEach timed out", short, fakea2a.Stage{State: working}, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := liveTemporal{t, c.Client}
+			fake := fakea2a.New(nil)
+			t.Cleanup(fake.Close)
+			byNumber(fake, func(n int) []fakea2a.Stage {
+				if n == 0 {
+					return []fakea2a.Stage{tt.first}
+				}
+				return []fakea2a.Stage{{State: working}}
+			})
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
+			gateway := fake.Config.Handler
+			fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				var call struct {
+					Method string
+					Params struct{ ID string }
+				}
+				if err := json.Unmarshal(body, &call); err != nil {
+					t.Error(err)
+				}
+				if call.Method == "CancelTask" && fake.TaskState(call.Params.ID) == working {
+					<-held
+				}
+				gateway.ServeHTTP(w, r)
+			})
+			queue := testutil.Queue(t)
+			c.startAgentWorker(queue, fake)
+			run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "run/" + queue, TaskQueue: queue}, engine.RunWorkflowName,
+				engine.RunInput{Definition: definition(tt.step), Input: prs(2)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.stopping {
+				eventually(t, "the forEach to stop its items", func() bool {
+					return slices.ContainsFunc(c.history(run.GetID()).Events, func(e *historypb.HistoryEvent) bool {
+						return e.GetEventType() == enumspb.EVENT_TYPE_REQUEST_CANCEL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED
+					})
+				})
+			} else {
+				eventually(t, "the second item to open", func() bool { return len(fake.Opens()) == 2 })
+			}
+			if err := c.CancelWorkflow(t.Context(), run.GetID(), run.GetRunID()); err != nil {
+				t.Fatal(err)
+			}
+			release()
+
+			err = run.Get(t.Context(), nil)
+			d, derr := c.DescribeWorkflow(t.Context(), run.GetID(), run.GetRunID())
+			if derr != nil {
+				t.Fatal(derr)
+			}
+			if !tt.canceled {
+				if engine.ErrorType(err) != engine.ErrTimedOut || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
+					t.Errorf("the run ended %s with %v, want %s", d.Status, err, engine.ErrTimedOut)
+				}
+				return
+			}
+			if !temporal.IsCanceledError(err) || d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED {
+				t.Errorf("the run ended %s with %v, want canceled", d.Status, err)
+			}
+			if err != nil && strings.Contains(err.Error(), failed) {
+				t.Errorf("the run's error names the item's failure: %v", err)
 			}
 		})
 	}

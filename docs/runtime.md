@@ -1,7 +1,7 @@
 # How runs behave
 
-Reference for schedules, JetStream and Kafka sources, `waitEvent`, fan-out, stages, reminders, the inbox list,
-starting a run through the API, reading where a run is, and messages to a run. The
+Reference for schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out,
+stages, reminders, the inbox list, starting a run through the API, reading where a run is, and messages to a run. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
@@ -470,14 +470,6 @@ lane then waits for the check 30 seconds after the start gave up, because a canc
 before the start's request landed would find no run. When the check finds the run running,
 the lane cancels it.
 
-A cancelled run doesn't count as failed. When a step's timeout and the cancel reach the
-worker in the same workflow task, the cancel wins. A step that failed before the cancel, with
-no attempt left, still fails the run. When the cancel comes during an agent step's opening,
-the step finishes the opening first, because kagent may have created a task and lost the
-reply. The step then finds that task, cancels it and ends as `canceled`. While kagent is down,
-this can take the rest of the opening's time and up to 7 minutes more. An opening has 15
-minutes, or the step's `timeout` when that is shorter.
-
 `group` defaults to the trigger's name when that is a DNS label. A name with a dot or over
 63 bytes gets the name's label characters cut to 54 bytes, a hyphen and the first 8 hex
 digits of the name's SHA-256, such as `pr-review-86a8a738` for `pr.review`. Triggers in one
@@ -500,6 +492,21 @@ can get `noMatch` instead of `duplicate`. The two evaluations differ when, for e
 trigger or a correlation key changed, a trigger was suspended or deleted, or the gateway
 skipped a trigger on the evaluation deadline. Then the response can name runs this event
 never started, or leave out runs it did start.
+
+## Cancelling a run
+
+A run that you cancel with `temporal workflow cancel`, or that a lane cancels under
+`replace`, ends `Canceled`, whatever its last step reported. `kw_runs_total` counts it as
+`canceled`, not `failed`. This includes a cancel that arrives after a step has timed out,
+failed or succeeded, while the run is still open. `kw_steps_total` can still count that step
+as `timed_out`, `failed` or `succeeded`. Test: `TestACancelledRunEndsCanceled`.
+
+A cancel doesn't cut off an agent step's opening, because kagent may have created a task and
+lost the reply. The step finishes the opening. If the opening failed, the step sends it again
+for up to 5 minutes to find the task. It then tries to cancel the task for up to 2 minutes.
+So while kagent is down, a cancelled run can stay open for the rest of the opening's time,
+which is at most 15 minutes or the step's `timeout`, and 7 minutes more. If kagent stays down
+until the step gives up, nothing cancels the task, and it runs until its agent ends it.
 
 ## What an agent step sends
 

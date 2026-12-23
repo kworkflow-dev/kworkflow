@@ -330,15 +330,6 @@ const RunClosedSignal = "run-closed"
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
 func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
 	result, err := interpret(ctx, in, externalStorage)
-	status := "completed"
-	switch {
-	case temporal.IsCanceledError(err):
-		status = "canceled"
-	case err != nil:
-		status = "failed"
-		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
-	}
-	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
 		// signal issued in the task that completes the workflow.
@@ -349,6 +340,20 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		}
 		cancel()
 	}
+	// A step can end without seeing the cancel (TestACancelledRunEndsCanceled). A check any
+	// earlier would change commands that open runs have already recorded.
+	if cerr := ctx.Err(); cerr != nil {
+		result, err = nil, cerr
+	}
+	status := "completed"
+	switch {
+	case temporal.IsCanceledError(err):
+		status = "canceled"
+	case err != nil:
+		status = "failed"
+		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
+	}
+	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
 	return result, err
 }
 

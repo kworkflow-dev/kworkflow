@@ -328,6 +328,16 @@ One event reaches at most 10 values of a key, and the gateway drops the rest wit
 A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires
 soonest first, so a key that many events share loses events before any run subscribes.
 
+`temporal workflow cancel` on a mailbox changes nothing, because runs can still need its
+events. It takes and forwards events as before, and completes when it holds no events and no
+subscribers (`TestACancelledMailboxStillDelivers`). `temporal workflow terminate` ends it at
+once and drops its events and subscribers. A run that waits on it gets no more events, so its
+step times out.
+
+In 0.28.0 and older, a cancelled mailbox failed its workflow tasks with `[TMPRL1101]`. It
+recovers after an upgrade, unless an event or a subscription reached it after the cancel. Its
+tasks can then fail with `[TMPRL1100]`, and you have to terminate it.
+
 Upgrade the worker before writing `correlation` or `waitEvent`. An older worker fails a
 `waitEvent` step and ignores deliveries.
 

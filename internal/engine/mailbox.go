@@ -72,8 +72,11 @@ type WaitEvent struct {
 // EventMailbox is the single writer for one correlation key value. Events and
 // subscriptions reach it through one history, so whichever arrives second sees the
 // first: an event before its subscriber is buffered, and an event after it is forwarded.
-// It completes once it holds no events and no subscribers.
+// It completes once it holds no events and no subscribers. A cancel changes nothing, because
+// runs still need its events (TestACancelledMailboxStillDelivers).
 func EventMailbox(ctx workflow.Context, st MailboxState) error {
+	ctx, done := workflow.NewDisconnectedContext(ctx)
+	defer done()
 	for {
 		st.expire(workflow.Now(ctx))
 		sel := st.signals(ctx)

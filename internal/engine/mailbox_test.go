@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // forwards records what a mailbox signals to runs. A run in closed answers like a run
@@ -209,6 +210,34 @@ func TestMailboxDropsASubscriberWhoseRunClosed(t *testing.T) {
 	}
 	if f.calls != 3 {
 		t.Errorf("signals = %d, want the closed run tried once", f.calls)
+	}
+}
+
+func TestACancelledMailboxStillDelivers(t *testing.T) {
+	env, f := mailboxEnv(t)
+	at(env, 0, engine.EventSignal, mailboxEvent("e1"))
+	at(env, 0, engine.SubscribeSignal, subscriber(env, "run/a"))
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+	at(env, 2*time.Minute, engine.EventSignal, mailboxEvent("e2"))
+	at(env, 3*time.Minute, engine.SubscribeSignal, subscriber(env, "run/b"))
+	// A mailbox that never yields hangs the environment.
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		env.ExecuteWorkflow(engine.MailboxWorkflowName, engine.MailboxState{})
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testutil.Scale(10 * time.Second)):
+		t.Fatal("the mailbox never yielded after the cancel")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Errorf("the mailbox ended with %v", err)
+	}
+	for _, run := range []string{"run/a", "run/b"} {
+		if got := f.to(run); !slices.Equal(got, []string{"ci/e1", "ci/e2"}) {
+			t.Errorf("forwards to %s = %v, want both events", run, got)
+		}
 	}
 }
 

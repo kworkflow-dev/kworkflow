@@ -146,9 +146,8 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
   - A note the bridge hadn't posted yet, such as one Slack refused, is lost in a restart.
     The inbox doesn't say who decided a task, so the bridge can't post that note again. The
     thread later says the task is no longer open.
-  - Messages that a bridge from before this change posted have no metadata. After an
-    upgrade, a run started before it gets a new thread, as before. The manifest adds the
-    `metadata.message:read` scope, so reinstall an app made from an older manifest.
+  - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
+    Add the scope and reinstall the app.
   - After a restart, a run that no list shows gets nothing in its thread until a list shows
     it again.
   - The thread shows the tasks of the channel's reader. When a config change gives the

@@ -110,6 +110,3 @@ curl -sS -X POST "$SERVER/hooks/kagent/github" \
   -H "X-Hub-Signature-256: sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | awk '{print $NF}')" \
   --data-binary "$body"
 ```
-
-Upgrade the controller and the worker to a release with stages before you apply the
-workflow.

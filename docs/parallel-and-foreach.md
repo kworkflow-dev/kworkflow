@@ -275,8 +275,7 @@ orders the completions they wait on. The design adds no other source of order.
   list. After every branch and item ends, the fan-out merges the maps into the run's
   `result.Steps`. No lock is needed and there is no append order to replay.
 - `interpret` and every branch and item call the same `runSteps(ctx, scope, steps)`.
-  Top-level steps call it inline, with no coroutine, so a run without a fan-out issues the
-  same commands as before.
+  Top-level steps call it inline, with no coroutine.
 - `forEach.items` renders once in the step's own local activity, together with its `if`, so
   history pins the list. Each inner step renders in its own local activity.
 - Child workflow IDs carry the index. Inside a `forEach`, an agent attempt is
@@ -289,8 +288,7 @@ orders the completions they wait on. The design adds no other source of order.
 
 `TestReplayRecordedHistories` replays `for_each_v1` and `for_each_review_v1` from
 `internal/engine/testdata`. The second replays a `parallel` and a `forEach` with an approval
-and a CI wait in every item. A new definition on an old worker fails with
-`unknown step kind`, so upgrade the worker before using the new fields.
+and a CI wait in every item.
 
 ## Humans in branches and items
 

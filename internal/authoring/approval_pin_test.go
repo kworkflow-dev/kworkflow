@@ -236,13 +236,14 @@ func TestTheApprovalLeftOpenByCrossedAppliesTakesEffect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			admin, gate, approvals, agent := gatedDirect(t)
+			rollout := serve(t, gate, approvals, nil)
 			report := strings.ReplaceAll(watch, "jira-dashboard-watch", "crossed")
 			key := client.ObjectKey{Namespace: testNS, Name: "crossed"}
 			applyPending(t, agent, report)
 
 			gate.afterNextWrite(func() {
 				gate.afterNextWrite(func() {
-					r, msg := call(t, agent, "applyWorkflow", map[string]any{"yaml": report})
+					r, msg := call(t, rollout, "applyWorkflow", map[string]any{"yaml": report})
 					assert.Empty(t, msg)
 					assert.Equal(t, authoring.StatePending, r.State)
 				})

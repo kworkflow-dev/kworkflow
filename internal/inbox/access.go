@@ -33,6 +33,22 @@ type access struct {
 // removal adds its own time.
 const accessTTL = time.Minute
 
+// checkNamespace returns notFound when tenancy is on and id may not read ns.
+func (b *Inbox) checkNamespace(ctx context.Context, id Identity, ns string, notFound error) error {
+	if b.Access == nil {
+		return nil
+	}
+	readable, err := b.Access.readable(ctx, id)
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "check namespace access", "user", id.User, "error", err)
+		return errUnavailable
+	}
+	if !readable[ns] {
+		return notFound
+	}
+	return nil
+}
+
 func (a *Access) readable(ctx context.Context, id Identity) (map[string]bool, error) {
 	key := id.User + "\x00" + strings.Join(id.Groups, "\x00")
 	a.mu.Lock()

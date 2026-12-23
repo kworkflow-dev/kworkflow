@@ -446,7 +446,7 @@ func (c liveTemporal) send(in engine.ConversationInput, m engine.Message, id str
 func (c liveTemporal) turnDone(n int) {
 	c.t.Helper()
 	eventually(c.t, fmt.Sprint("turn ", n, " to finish"), func() bool {
-		turns, _, err := engine.ReadConversation(c.t.Context(), c, chat, n-1)
+		turns, err := engine.ReadConversation(c.t.Context(), c, chat, n-1)
 		return err == nil && len(turns) > 0 && turns[0].State == engine.TurnDone
 	})
 }
@@ -483,7 +483,7 @@ func TestARetriedWaitingMessageKeepsItsTurnAcrossContinueAsNew(t *testing.T) {
 	run, _ := c.conversationRun()
 	var tasks []engine.OpenTask
 	eventually(t, "turn 2 to ask for its approval in the next run", func() bool {
-		_, tasks, _ = engine.ReadConversation(t.Context(), c, chat, 0)
+		tasks, _ = engine.OpenTasks(t.Context(), c, chat.ID())
 		next, _ := c.conversationRun()
 		return len(tasks) > 0 && next != run
 	})
@@ -591,7 +591,10 @@ func TestAConversationOnTheDevServer(t *testing.T) {
 		t.Helper()
 		eventually(t, "the conversation to get there", func() bool {
 			var err error
-			if turns, tasks, err = engine.ReadConversation(t.Context(), c, chat, 0); err != nil {
+			if turns, err = engine.ReadConversation(t.Context(), c, chat, 0); err != nil {
+				t.Fatal(err)
+			}
+			if tasks, err = engine.OpenTasks(t.Context(), c, chat.ID()); err != nil {
 				t.Fatal(err)
 			}
 			return until(turns, tasks)

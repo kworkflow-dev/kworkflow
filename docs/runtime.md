@@ -1,7 +1,8 @@
 # How runs behave
 
 Reference for schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out,
-stages, reminders, the inbox list, starting a run through the API, reading where a run is, and messages to a run. The
+stages, reminders, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations
+with an agent. The
 designs behind them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
@@ -895,16 +896,60 @@ Messages that no agent step takes stay out of the run's result.
 
 A conversation lets a person talk to one agent over many messages, the way a chat thread
 does, with each message continuing the agent's session. The worker runs it as a
-`Conversation_v1` workflow. No inbox route starts one yet. The inbox will call
-`engine.SendConversationMessage` and `engine.ReadConversation` (#129).
+`Conversation_v1` workflow. A chat bridge or another client uses two inbox routes. The Slack
+bridge doesn't use them yet ([#129](https://github.com/kworkflow-dev/kworkflow/issues/129)).
 
-A namespace, an agent and a key, such as a chat thread, name a conversation. Its
-workflow ID is `conv/<namespace>/<agent>/<hash of the key>`.
-`SendConversationMessage` starts the conversation with Temporal's update-with-start, or sends
-the message to the one that is running. It returns the message's turn number.
+### Send a message
 
-Each message has an ID, which is its Temporal update ID. A message runs once, however many
-times the caller sends its ID, within these limits:
+`POST /v1/conversations/{namespace}/{agent}/{key}/messages` takes
+`{"text": "...", "id": "..."}`. It starts the conversation when none is open, or sends the
+message to the open one, and answers 202 with the message's turn number, as `{"turn": 3}`.
+The reply comes later, through the read route. `id` is optional and makes a retry safe.
+
+The caller chooses `key`, such as `<channel>:<thread>`, up to 256 bytes. The inbox scopes
+the key to the person who calls it, or to the bridge that acts for them. So everyone a
+bridge acts for shares the conversation of one thread, and no one else reaches it by its key.
+[Who may talk to an agent](auth.md#who-may-talk-to-an-agent) covers this and the grant each
+person needs.
+
+| Status | Meaning |
+|---|---|
+| 400 | The body isn't JSON, or the key is over 256 bytes. |
+| 403 | The person has no grant for this agent, or the caller may not act for them. |
+| 404 | The agent doesn't exist, the server doesn't serve its namespace, or tenancy is on and the person may not read the namespace. |
+| 413 | The message is over 4 KiB as JSON. |
+| 422 | The message is blank. |
+| 429 | 200 messages wait. Send the message again once a turn finishes. |
+| 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox gives up after 20 seconds, such as when no worker runs. |
+
+### Read the turns
+
+`GET /v1/conversations/{namespace}/{agent}/{key}?after=2` returns the turns after turn 2,
+oldest first. Without `after` it returns every turn the conversation still holds. `tasks` lists
+up to 20 of the conversation's open human tasks that `GET /v1/tasks` would list the caller, and
+`truncated` is true when more match. So a bridge sees a tool approval when it reads as the
+turn's `from`. The read adds nothing to the conversation's history. It returns 404 when there
+is no such conversation, and 503 after 10 seconds without an answer.
+
+A client that polls, or that comes back after a restart:
+
+- Sets `after` to the last turn it finished with. A `waiting` or `working` turn changes, so
+  read it again until it is `done` or `failed`.
+- Reads again until `turns` is empty or holds only turns that aren't finished, because one
+  response holds at most 1.5 MiB of turns.
+- Starts again from 0 when a send returns a turn number no higher than its `after`. The old
+  conversation ended, and a new one under the key counts from 1. A retry can also return an
+  old turn's number, so skip the turns whose `n` and `at` you already have.
+
+### How a conversation runs
+
+A namespace, an agent and a scoped key name a conversation. Its workflow ID is
+`conv/<namespace>/<agent>/<hash of the scoped key>`. The inbox starts it with Temporal's
+update-with-start (`internal/engine/conversation.go:SendConversationMessage`).
+
+Each message has an ID, which is its Temporal update ID. The inbox makes it from the caller,
+the person and the request's `id`, so two people can use one `id` for two messages. A message
+runs once, however many times the caller sends its ID, within these limits:
 
 - Temporal remembers an update ID only in the run that took it, so the conversation keeps
   the IDs of the last 1,000 messages it accepted and carries them through continue-as-new.
@@ -949,9 +994,7 @@ arrived:
   names no system, because a tool approval goes to the sender as an inbox user. Test:
   `TestTheConversationRefusesWhatItCantTake`.
 
-The `turns` query returns the turns after a given turn number, oldest first, up to 1.5 MiB
-of them as JSON. A reader asks again from the last turn it got. A query adds nothing to the
-history. Each turn has these fields:
+Each turn has these fields:
 
 | Field | Meaning |
 |---|---|
@@ -963,9 +1006,6 @@ history. Each turn has these fields:
 | `reply` | The agent's reply to a done turn. |
 | `error` | Why a failed turn failed. |
 | `newSession` | The turn opened a new session because the old one was gone. |
-
-`ReadConversation` also lists the conversation's open human tasks, whoever they are assigned
-to, as a run's read does.
 
 A turn adds about 16 events to the history, measured on the dev server. It adds at most about
 270 KB: the message in its update and in the turn's input, and a reply of up to 256 KiB. A

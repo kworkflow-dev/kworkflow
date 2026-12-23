@@ -307,11 +307,17 @@ func (c *conversation) carry() ConversationInput {
 	return next
 }
 
+// ConversationClient is the part of the Temporal client that sending to a conversation needs.
+type ConversationClient interface {
+	NewWithStartWorkflowOperation(options client.StartWorkflowOptions, workflow any, args ...any) client.WithStartWorkflowOperation
+	UpdateWithStartWorkflow(ctx context.Context, options client.UpdateWithStartWorkflowOptions) (client.WorkflowUpdateHandle, error)
+}
+
 // SendConversationMessage sends m to the conversation in.ConversationKey names, and starts
 // it with in when it isn't running. It returns the message's turn number. A retry with the
 // same id returns the same turn while the conversation remembers the id, as
 // docs/runtime.md describes.
-func SendConversationMessage(ctx context.Context, c client.Client, in ConversationInput, m Message, id string) (int, error) {
+func SendConversationMessage(ctx context.Context, c ConversationClient, in ConversationInput, m Message, id string) (int, error) {
 	in.TurnsPerRun = cmp.Or(in.TurnsPerRun, DefaultTurnsPerRun)
 	start := c.NewWithStartWorkflowOperation(client.StartWorkflowOptions{
 		ID:                       in.ID(),
@@ -336,17 +342,13 @@ func SendConversationMessage(ctx context.Context, c client.Client, in Conversati
 	return turn, err
 }
 
-// ReadConversation returns k's turns numbered after `after`, and the open human tasks in
-// it, whoever they are assigned to.
-func ReadConversation(ctx context.Context, c RunClient, k ConversationKey, after int) ([]Turn, []OpenTask, error) {
+// ReadConversation returns k's turns numbered after `after`.
+func ReadConversation(ctx context.Context, c RunClient, k ConversationKey, after int) ([]Turn, error) {
 	v, err := c.QueryWorkflow(ctx, k.ID(), "", TurnsQuery, after)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var turns []Turn
-	if err := v.Get(&turns); err != nil {
-		return nil, nil, err
-	}
-	tasks, err := OpenTasks(ctx, c, k.ID())
-	return turns, tasks, err
+	err = v.Get(&turns)
+	return turns, err
 }

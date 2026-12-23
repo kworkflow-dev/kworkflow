@@ -36,9 +36,10 @@ type impersonation interface {
 }
 
 // Impersonators asks the API server whether the caller may impersonate people and
-// peoplegroups in impersonationGroup by name. The API server's own impersonation checks only
-// core users, groups, serviceaccounts and userextras, so the grant gives nothing in the
-// cluster (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
+// peoplegroups in inboxGroup by name, and whether a person may talk to an agent
+// (Impersonators.mayConverse). The API server's own impersonation checks only core users,
+// groups, serviceaccounts and userextras, so the grant gives nothing in the cluster
+// (TestServiceAccountTokensActOnlyForAPerson). It keeps each answer, allow or deny,
 // for impersonationTTL from when the review began, under the caller's user and groups. It
 // keeps no failed review and no answer with an evaluation error
 // (TestImpersonationChecksAreBounded, TestAKeptImpersonationAnswerExpires,
@@ -54,9 +55,9 @@ type Impersonators struct {
 	inflight singleflight.Group
 }
 
-// impersonationGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
-// match it (TestImpersonatorsAskTheAuthorizerByName).
-const impersonationGroup = "inbox.kworkflow.dev"
+// inboxGroup is an API group no CRD uses, so a rule on all of kworkflow.dev doesn't
+// match it (TestImpersonatorsAskTheAuthorizerByName, TestConversationsAskTheAuthorizerByName).
+const inboxGroup = "inbox.kworkflow.dev"
 
 const (
 	impersonationTTL        = 10 * time.Second
@@ -72,51 +73,8 @@ var impersonationReviews, _ = metrics.Provider().Meter("kworkflow").Int64Counter
 	metric.WithDescription("SubjectAccessReviews the inbox sent to check impersonation, by outcome."))
 
 func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, user string, groups []string) (bool, error) {
-	i.once.Do(func() {
-		if i.clock == nil {
-			i.clock = clock.RealClock{}
-		}
-		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
-	})
 	check := func(resource, name string) (bool, error) {
-		// The key is a hash, so a kept answer holds no copy of the names (TestImpersonatedNamesAreBounded).
-		sum := sha256.Sum256(fmt.Appendf(nil, "%q", append([]string{resource, name, caller.User}, caller.Groups...)))
-		key := string(sum[:])
-		if v, ok := i.answers.Get(key); ok {
-			return v.(bool), nil
-		}
-		// A caller that hung up starts no more reviews (TestImpersonationStopsWhenTheCallerHangsUp).
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		v, err, _ := i.inflight.Do(key, func() (any, error) {
-			if v, ok := i.answers.Get(key); ok {
-				return v, nil
-			}
-			start := i.clock.Now()
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User: caller.User, Groups: caller.Groups,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Group: impersonationGroup, Resource: resource, Name: name},
-			}}
-			// The review outlives a caller that hangs up, because other callers wait on it.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), impersonationTimeout)
-			defer cancel()
-			if err := i.Kube.Create(ctx, review); err != nil {
-				impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
-				return false, err
-			}
-			allowed, outcome := review.Status.Allowed, "denied"
-			if allowed {
-				outcome = "allowed"
-			}
-			impersonationReviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
-			// A deny with an evaluation error may be a webhook authorizer's timeout.
-			if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
-				i.answers.Add(key, allowed, ttl)
-			}
-			return allowed, nil
-		})
-		return v.(bool), err
+		return i.allowed(ctx, caller, authorizationv1.ResourceAttributes{Verb: "impersonate", Group: inboxGroup, Resource: resource, Name: name}, impersonationReviews)
 	}
 	if ok, err := check("people", user); !ok || err != nil {
 		return false, err
@@ -127,6 +85,53 @@ func (i *Impersonators) mayImpersonate(ctx context.Context, caller Identity, use
 		}
 	}
 	return true, nil
+}
+
+// allowed asks whether who may do what attrs says, and counts each review it sends in reviews.
+func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authorizationv1.ResourceAttributes, reviews metric.Int64Counter) (bool, error) {
+	i.once.Do(func() {
+		if i.clock == nil {
+			i.clock = clock.RealClock{}
+		}
+		i.answers = cache.NewLRUExpireCacheWithClock(maxImpersonationAnswers, i.clock)
+	})
+	// The key is a hash, so a kept answer holds no copy of the names (TestImpersonatedNamesAreBounded).
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q", append([]string{attrs.Verb, attrs.Namespace, attrs.Resource, attrs.Name, who.User}, who.Groups...)))
+	key := string(sum[:])
+	if v, ok := i.answers.Get(key); ok {
+		return v.(bool), nil
+	}
+	// A caller that hung up starts no more reviews (TestImpersonationStopsWhenTheCallerHangsUp).
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	v, err, _ := i.inflight.Do(key, func() (any, error) {
+		if v, ok := i.answers.Get(key); ok {
+			return v, nil
+		}
+		start := i.clock.Now()
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: who.User, Groups: who.Groups, ResourceAttributes: &attrs,
+		}}
+		// The review outlives a caller that hangs up, because other callers wait on it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), impersonationTimeout)
+		defer cancel()
+		if err := i.Kube.Create(ctx, review); err != nil {
+			reviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "error")))
+			return false, err
+		}
+		allowed, outcome := review.Status.Allowed, "denied"
+		if allowed {
+			outcome = "allowed"
+		}
+		reviews.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+		// A deny with an evaluation error may be a webhook authorizer's timeout.
+		if ttl := impersonationTTL - i.clock.Now().Sub(start); ttl > 0 && review.Status.EvaluationError == "" {
+			i.answers.Add(key, allowed, ttl)
+		}
+		return allowed, nil
+	})
+	return v.(bool), err
 }
 
 // errNoMoreMessages answers a run that has taken all the messages it will take. It is 409,
@@ -179,18 +184,41 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 	return Identity{User: user, Groups: groups}, caller.User, nil
 }
 
+func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error) {
+	var req messageRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+			return req, httpx.Error(http.StatusRequestEntityTooLarge, "the message is too long")
+		}
+		return req, httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
+	}
+	return req, nil
+}
+
+var errMessageTooBig = httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
+
+func messageTooBig(m engine.Message) bool {
+	return engine.QueuedMessage{From: m.From, Via: m.Via, At: time.Now(), Text: m.Text}.Size() > engine.MaxMessageSize
+}
+
+// updateID is the Temporal update ID of a message c sends with key. A retry with the same
+// key gets the same ID. Without a key, every message gets its own.
+func updateID(c Caller, key string) string {
+	if key == "" {
+		return uuid.NewString()
+	}
+	return ids.Short(c.scope(key))
+}
+
 // sendMessage queues a message from person on an open run.
 func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	path, ok := strings.CutSuffix(r.PathValue("id"), "/messages")
 	if !ok {
 		return httpx.Error(http.StatusNotFound, "not found")
 	}
-	var req messageRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
-		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-			return httpx.Error(http.StatusRequestEntityTooLarge, "the message is too long")
-		}
-		return httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
+	req, err := readMessage(w, r)
+	if err != nil {
+		return err
 	}
 	ns := r.PathValue("namespace")
 	id, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+path, req.Text, req.ID, time.Time{})
@@ -208,18 +236,11 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 // run that doesn't exist, as testRunTools in internal/authoring shows.
 func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (string, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
-	if (engine.QueuedMessage{From: msg.From, Via: msg.Via, At: time.Now(), Text: msg.Text}).Size() > engine.MaxMessageSize {
-		return "", httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
+	if messageTooBig(msg) {
+		return "", errMessageTooBig
 	}
-	if b.Access != nil {
-		readable, err := b.Access.readable(ctx, c.person)
-		if err != nil {
-			b.Logger.ErrorContext(ctx, "check namespace access", "user", c.person.User, "error", err)
-			return "", errUnavailable
-		}
-		if !readable[ns] {
-			return "", errNoRun
-		}
+	if err := b.checkNamespace(ctx, c.person, ns, errNoRun); err != nil {
+		return "", err
 	}
 	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && (d.WorkflowType.Name != engine.RunWorkflowName || d.WorkflowStartTime.Before(since)) {
@@ -244,10 +265,7 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 	if !may {
 		return "", httpx.Error(http.StatusForbidden, c.name()+" may not send this run messages")
 	}
-	id := uuid.NewString()
-	if key != "" {
-		id = ids.Short(c.scope(key))
-	}
+	id := updateID(c, key)
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   runID,
 		RunID:        d.WorkflowExecution.RunID,

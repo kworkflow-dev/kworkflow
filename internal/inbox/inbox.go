@@ -195,6 +195,9 @@ type Inbox struct {
 	// actingFor. When it is nil, a request that names someone else is refused
 	// (TestImpersonationIsRefusedWithoutAChecker).
 	Impersonation impersonation
+	// Conversations, when set, lets people talk to agents. When it is nil, the routes refuse
+	// everyone (TestConversationsAreRefusedWithoutAChecker).
+	Conversations *Conversations
 	// Workflows reads the Workflows that POST /v1/runs/{namespace}/{workflow} starts.
 	Workflows ctrlclient.Reader
 	// SessionIdleBudget is the engine's limit on a human wait in an agent step, compiled into
@@ -233,6 +236,8 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
+	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", b.actingFor(b.converse))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", b.actingFor(b.getConversation))
 }
 
 // OpenTasks is a gauge of human tasks waiting for a decision, counted on each scrape.
@@ -667,15 +672,8 @@ type RunDetail struct {
 // the caller may not read are both 404, as TestGetRun shows.
 func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	ns := r.PathValue("namespace")
-	if b.Access != nil {
-		readable, err := b.Access.readable(r.Context(), id)
-		if err != nil {
-			b.Logger.ErrorContext(r.Context(), "check namespace access", "user", id.User, "error", err)
-			return errUnavailable
-		}
-		if !readable[ns] {
-			return errNoRun
-		}
+	if err := b.checkNamespace(r.Context(), id, ns, errNoRun); err != nil {
+		return err
 	}
 	runID := "run/" + ns + "/" + r.PathValue("id")
 	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
@@ -692,14 +690,21 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 	v.Failure = ""
 	run := RunDetail{RunView: v}
 	if v.Close == nil {
-		tasks, err := b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(runID+"/"))
-		if err != nil {
+		if run.Tasks, run.Truncated, err = b.tasksUnder(ctx, id, runID); err != nil {
 			return err
 		}
-		slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
-		run.Truncated = len(tasks) > maxRunTasks
-		run.Tasks = tasks[:min(len(tasks), maxRunTasks)]
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)
 	return nil
+}
+
+// tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a run or a
+// conversation, and says whether there are more.
+func (b *Inbox) tasksUnder(ctx context.Context, id Identity, workflowID string) (tasks []TaskItem, more bool, err error) {
+	tasks, err = b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(workflowID+"/"))
+	if err != nil {
+		return nil, false, err
+	}
+	slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
+	return tasks[:min(len(tasks), maxRunTasks)], len(tasks) > maxRunTasks, nil
 }

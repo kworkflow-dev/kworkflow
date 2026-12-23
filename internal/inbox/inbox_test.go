@@ -309,6 +309,8 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 		{http.MethodPost, "/v1/tasks/respond"},
 		{http.MethodPost, "/v1/runs/team-a/t/abc/messages"},
 		{http.MethodPost, "/v1/runs/team-a/wf"},
+		{http.MethodPost, "/v1/conversations/team-a/coder/k/messages"},
+		{http.MethodGet, "/v1/conversations/team-a/coder/k"},
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(target.method, target.path, nil))

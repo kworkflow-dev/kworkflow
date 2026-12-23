@@ -179,6 +179,7 @@ fork has to turn on GitHub Actions, which GitHub turns off in a new fork, and th
 scheduled workflows, `ci.yaml`, `image-scan.yaml` and `links.yaml`.
 Release-please also needs **Allow GitHub Actions to create and approve pull requests**
 under **Settings > Actions > General**. CI needs no repository variables.
+The release workflow reads one optional variable, which [Releases](#releases) describes.
 
 ### How much of the end-to-end suite runs
 
@@ -211,8 +212,9 @@ was skipped. `hack/ci_passed.py` checks this. When you add a job to `ci.yaml`, a
 
 When any job in the nightly run fails, it opens an issue titled `Nightly e2e failed <date>`, or
 comments on the one still open. The next nightly run that passes closes it. To run everything on a
-branch, start CI by hand: `gh workflow run ci.yaml --ref <branch>`. CI on the release-please
-pull request waits, as `action_required`, until a maintainer approves the run.
+branch, start CI by hand: `gh workflow run ci.yaml --ref <branch>`. Without the
+release app that [Releases](#releases) describes, CI on the release-please pull request waits,
+as `action_required`, until a maintainer approves the run.
 
 On a pull request, `test` runs `go test -short`, which skips the engine tests that take
 tens of seconds each on the dev server. `test` runs those engine tests when the pull request
@@ -408,20 +410,23 @@ fails, do one of these:
 
 Two things are left for a repository admin:
 
-1. CI doesn't run on the release-please pull request, because a pull request that
-   `GITHUB_TOKEN` opens starts no workflows. Set up a GitHub App to open it instead.
+1. CI on the release-please pull request waits for a maintainer's approval, because
+   `GITHUB_TOKEN` opens and updates it. Set up a GitHub App to do that instead.
    GitHub gives `release.yaml` a token for the app in exchange for the run's OIDC token, so
    there is no key or secret to store. This is a
    [public preview](https://docs.github.com/actions/how-tos/secure-your-work/security-harden-deployments/workload-federation-in-github-apps).
    1. In the organization's settings, under **Developer settings**, register a GitHub App
-      with **Contents**, **Issues** and **Pull requests** set to read and write. Turn its
-      webhook off, and let it be installed **Only on this account**. Install it on this
-      repository only.
+      with **Contents**, **Issues** and **Pull requests** set to read and write. The form
+      needs a homepage URL, which can be this repository's. Turn the app's webhook off, and
+      let it be installed **Only on this account**. Install it on this repository only.
    2. In the app's settings, open **Credentials**, then **Workload federation**, and add a
       policy for this repository, the workflow file `.github/workflows/release.yaml`, the
       branch `main` and only the `push` event.
    3. Save the app's client ID, which isn't secret, as the Actions variable
       `RELEASE_APP_CLIENT_ID`.
+
+   A release pull request that is already open starts CI by itself after the next push to
+   `main` that changes its changelog. Until then, approve its waiting runs.
 
    Without the variable, `release.yaml` uses `GITHUB_TOKEN`. With a wrong policy, the
    `release-please` job fails, but no release job needs it.

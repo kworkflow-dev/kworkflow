@@ -209,6 +209,14 @@ cost-limit tests under `-race`, so `test` runs that package a second time withou
 nightly run also runs the lane tests against a second dev server that suggests
 continue-as-new after 24 history events.
 
+### Outdated runs
+
+A new push to a pull request cancels the CI run of its previous push, if that run hasn't
+finished. `chart-install` still deletes its image and cluster when it is cancelled. Rerunning
+an older run of a pull request cancels its newer run the same way, so rerun only the latest.
+Runs on `main`, on the release-please pull request, on the schedule and started by hand each
+have a concurrency group of their own, so a later run doesn't cancel them.
+
 ### The quickstart gate
 
 The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind

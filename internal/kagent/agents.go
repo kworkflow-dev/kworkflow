@@ -137,7 +137,8 @@ func unsettled(agent *unstructured.Unstructured) string {
 }
 
 // agentWalk reads each AgentTemplate once, so a template that binds itself as a subagent
-// ends the walk.
+// ends the walk
+// (the case "through a template's subagent" in TestASendIsRefusedWhenTheAgentForwardsItsToken).
 type agentWalk struct {
 	kube      client.Reader
 	namespace string

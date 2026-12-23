@@ -158,8 +158,8 @@ func newGitOps(gh *github.Client, repo GitHub, idleBudget time.Duration) *gitOps
 			}
 			return wf.Labels[AuthoredBy], def.Digest
 		}},
-		// A subdirectory and a branch prefix of their own, so no watch name collides with a
-		// tool's path or branch.
+		// A subdirectory and a branch prefix of their own, so a watch and a tool of one name
+		// are different files (TestGitOpsModeTools).
 		tools: shelf{noun: "tool", dir: path.Join(repo.Dir, "tools"), prefix: "kagent-workflows-tools", read: func(content string) (string, string) {
 			var t Tool
 			if yaml.Unmarshal([]byte(content), &t) != nil || t.GroupVersionKind() != toolGVK {

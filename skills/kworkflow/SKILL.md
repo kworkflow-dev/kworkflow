@@ -889,6 +889,9 @@ spec:
   on. Finished steps keep their results, the running ones read `timed_out`, and those that
   never ran read `skipped`. So a later step may see a `parallel`'s inner step with output `{}`.
   Test its status first.
+- **Check before you repeat an item that reads `timed_out`.** Its agent may have finished just
+  before the timeout, or done part of the work. A step or run that tries it again first looks
+  for what is already there, such as an open pull request on the item's branch.
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
   outputs, so without external storage, 200 replies of 8 KB fail the run with
   `ResultTooLarge` at the item that passes 1.5 MiB.

@@ -461,6 +461,39 @@ func TestACancelledItemUnsubscribesItsPath(t *testing.T) {
 	}
 }
 
+// The run goes on after the timeout, so the fan-out must drop its waits itself: the open one,
+// and the one no step reached.
+func TestAFanOutThatTimesOutUnsubscribesBeforeTheRunGoesOn(t *testing.T) {
+	first, second := waitStep("${{ 'a' }}", success), waitStep("${{ 'b' }}", success)
+	second.Name = "later"
+	for _, tt := range []struct {
+		step ir.Step
+		want []string
+	}{
+		{forEachStep(1, true, waitStep("${{ item.sha }}", success)), []string{"each/0/ci", "each/1/ci"}},
+		{parallelStep(true, []ir.Step{first, second}), []string{"ci", "later"}},
+	} {
+		t.Run(string(tt.step.Kind), func(t *testing.T) {
+			env, calls := waitEnv(t)
+			tt.step.Timeout = time.Hour
+			var dropped []string
+			env.RegisterDelayedCallback(func() {
+				calls.mu.Lock()
+				defer calls.mu.Unlock()
+				dropped = slices.Clone(calls.unsubscribedPaths)
+			}, 90*time.Minute)
+			input := commits("a", "b")
+			input["v"] = "1"
+			if _, err := run(t, env, definition(tt.step, approveAfter(env, time.Hour)), input); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(dropped, tt.want) {
+				t.Errorf("unsubscribed %v while the next step ran, want %v", dropped, tt.want)
+			}
+		})
+	}
+}
+
 // Item 0's Subscribe fails, which fails the forEach. The other items subscribed at the same
 // time, and the run must still drop them.
 func TestAFailedSubscribeStillDropsTheOthers(t *testing.T) {

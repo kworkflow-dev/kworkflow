@@ -224,9 +224,10 @@ slot, because the SDK's `Acquire` takes a free slot before it checks.
 ### When a fan-out times out
 
 A fan-out's own `timeout` cancels everything inside it, starts nothing more, and waits for
-the agent steps to cancel their kagent tasks. With `onFailure: fail`, the step then fails with
-`StepTimedOut`, and so does the run. With `onFailure: continue`, the step's status is
-`timed_out`, it keeps every result, and the run goes on:
+the agent steps to cancel their kagent tasks and for the human tasks to close. With
+`onFailure: fail`, the step then fails with `StepTimedOut`, and so does the run. With
+`onFailure: continue`, the step's status is `timed_out`, it keeps every result, and the run
+goes on:
 
 | When the timeout came | The item | Its steps |
 |---|---|---|
@@ -237,8 +238,16 @@ the agent steps to cancel their kagent tasks. With `onFailure: fail`, the step t
 The steps in a `parallel`'s branches follow the same table. A branch has no status of its own.
 
 An item can still end by itself while the fan-out stops, such as when its agent's opening
-fails. It then keeps the result it ended with. A result over the [size limit](#limits) still fails the
-run with `ResultTooLarge`.
+fails. It then keeps the result it ended with. An approval that the inbox accepted before the
+timeout counts, even when its audit line was not yet written. The answer to an agent's question
+doesn't reach the agent after the timeout, so that step reads `timed_out`. A result over the
+[size limit](#limits) still fails the run with `ResultTooLarge`.
+
+**`timed_out` doesn't mean that nothing happened.** The step polls kagent every 5 seconds, so
+an agent that finished just before the timeout can read `timed_out`, without its reply. Any
+agent may also have done part of its work before the cancel. Before a later step or another
+run repeats an item, have it check what is already there, such as an open pull request on the
+item's branch.
 
 A later step can't assume that every item was tried. Test for `succeeded`, because a test for
 `failed` misses the items that timed out or never started. In a stage, `next` can branch on

@@ -458,12 +458,12 @@ as `temporal workflow cancel` on the run. An agent step cancels its kagent task,
 task closes, a `waitEvent` step unsubscribes, and the run ends as `canceled`. A human task
 that the cancel closes before a person decides writes no audit line. A task that times out
 writes its line with `timedOut=true`. A person's decision that the inbox accepted before the
-cancel still gets its audit line. The task waits up to 5 minutes for the line, then closes
-without it and logs an error. When the task holds an agent's question or tool approval, the
-cancelled run waits for it too. So during an audit outage, a cancelled agent step's kagent
-task stays paused up to 5 more minutes, and under `replace` the lane's next run can start up
-to 5 minutes late. When a cancel fails, the lane asks again 30 seconds later, then after twice
-as long each time up to its 15-minute check interval, or at its next signal if one comes
+cancel stands. It gets its audit line, and the task returns it, but a cancelled run starts
+nothing because of it and still ends `canceled`. The task waits up to 5 minutes for the line,
+then closes without it and logs an error. The cancelled run waits for the task. So during an
+audit outage, a cancelled agent step's kagent task stays paused up to 5 more minutes, and
+under `replace` the lane's next run can start up to 5 minutes late. When a cancel fails, the
+lane asks again 30 seconds later, then after twice as long each time up to its 15-minute check interval, or at its next signal if one comes
 first, until one reaches the run or the run closes, whatever policy the events in between
 bring. A `replace` event can arrive while the running run's start has had no answer. The
 lane then waits for the check 30 seconds after the start gave up, because a cancel sent
@@ -551,7 +551,8 @@ refuses a list of more than 200 elements with `TooManyItems`. The steps inside a
 - When the step reaches its own `timeout`, it cancels what is running and starts nothing more.
   With `fail`, it fails with `StepTimedOut`. With `continue`, it reads `timed_out` and the run
   goes on. Finished items keep their results, the running ones read `timed_out`, and those
-  that never started read `skipped`.
+  that never started read `skipped`. An item that reads `timed_out` may still have done its
+  work, so check before a later step repeats it.
   [When a fan-out times out](parallel-and-foreach.md#when-a-fan-out-times-out) has the details.
 - A `forEach` outputs its items in list order, and the inbox shows each human task's item
   index.

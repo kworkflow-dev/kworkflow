@@ -171,6 +171,29 @@ func TestAnItemThatNeverStartedCountsTowardTheLimit(t *testing.T) {
 	}
 }
 
+// Items 0 and 1 hold 400 KiB each, and the later replies 200 KiB each, so the run fits in the
+// limit only when the finished item and the timed-out one each count once.
+func TestATimedOutForEachCountsEachItemOnce(t *testing.T) {
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		switch text {
+		case "review 0":
+			return []fakea2a.Stage{{State: completed, Text: "ok"}}
+		case "review 1":
+			return []fakea2a.Stage{{State: working}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("x", 200<<10)}}
+	}
+	each := forEachStep(1, true, agentStep("review", "review ${{ index }}"))
+	each.Timeout = 30 * time.Second
+	value := strings.Repeat("x", 400<<10)
+	res, err := run(t, newEnv(t, fake), definition(each, agentStep("a", "a"), agentStep("b", "b")), map[string]any{"prs": []any{value, value}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantItems(t, res, []string{"review"}, "succeeded: succeeded", "timed_out: timed_out")
+}
+
 // A stage that runs again replaces its last visit's result, so the visits don't add up.
 func TestARevisitedStageCountsOnce(t *testing.T) {
 	a := agentStep("a", "go")

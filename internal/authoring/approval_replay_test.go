@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/activity"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -88,6 +90,43 @@ func TestApprovalsOnTheDevServer(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".json"), data, 0o644))
 	}
+}
+
+// The approval is cancelled while alice's decision is being audited. The task still returns
+// it, and the cancelled approval writes nothing to the cluster.
+func TestACancelledApprovalDoesNotActOnItsDecision(t *testing.T) {
+	tc := ownTemporal(t)
+	w := worker.New(tc, engine.TaskQueue, worker.Options{})
+	w.RegisterWorkflowWithOptions(authoring.TriggerApproval, workflow.RegisterOptions{Name: authoring.ApprovalWorkflowName})
+	w.RegisterWorkflowWithOptions(authoring.ToolApproval, workflow.RegisterOptions{Name: authoring.ToolApprovalWorkflowName})
+	asked := make(chan struct{}, 2)
+	w.RegisterWorkflowWithOptions(func(ctx workflow.Context, _ engine.TaskInput) (*engine.Decision, error) {
+		asked <- struct{}{}
+		_ = workflow.Await(ctx, func() bool { return false })
+		return &engine.Decision{Responder: "alice", Approved: true}, nil
+	}, workflow.RegisterOptions{Name: engine.HumanTaskWorkflowName})
+	w.RegisterActivity((&authoring.Activities{Namespace: testNS}).CheckNamespace)
+	var writes atomic.Int32
+	w.RegisterActivityWithOptions(func(context.Context, authoring.ApprovalRequest, engine.Decision, string) error {
+		writes.Add(1)
+		return nil
+	}, activity.RegisterOptions{Name: authoring.SettleActivity})
+	w.RegisterActivityWithOptions(func(context.Context, authoring.ToolRequest) error {
+		writes.Add(1)
+		return nil
+	}, activity.RegisterOptions{Name: "CreateTool"})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+
+	for name, a := range approvals(t) {
+		run, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: a.id, TaskQueue: engine.TaskQueue}, a.workflow, a.request)
+		require.NoError(t, err)
+		<-asked
+		require.NoError(t, tc.CancelWorkflow(t.Context(), a.id, run.GetRunID()))
+		err = run.Get(t.Context(), nil)
+		require.True(t, temporal.IsCanceledError(err), "%s ended with %v", name, err)
+	}
+	require.Zero(t, writes.Load(), "a cancelled approval wrote to the cluster")
 }
 
 // TestReplayRecordedApprovals replays the approvals' recorded histories through the current

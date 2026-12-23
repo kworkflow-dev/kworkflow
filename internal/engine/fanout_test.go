@@ -521,11 +521,47 @@ func TestAForEachThatTimesOutClosesItsHumanTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantItems(t, res, []string{"ask", "ok"}, "timed_out: skipped timed_out", "timed_out: timed_out skipped", "failed: skipped canceled")
-	if len(closed) != 2 {
-		t.Errorf("cancelled tasks = %v, want item 0's and item 1's", closed)
+	if len(closed) != 3 {
+		t.Errorf("cancelled tasks = %v, want all three", closed)
 	}
 	if fake.TaskState("task-0") == working || len(fake.Cancels()) != 1 {
 		t.Errorf("the asking agent's kagent task is %s, cancels %v", fake.TaskState("task-0"), fake.Cancels())
+	}
+}
+
+// The forEach times out at 30s while item 1, which takes 2 minutes, is still running.
+func TestAFailureAsAForEachTimesOut(t *testing.T) {
+	big := strings.Repeat("x", 800<<10)
+	for _, tt := range []struct {
+		name      string
+		keepGoing bool
+		fails     bool
+		want      string
+		status    string
+	}{
+		{"an item passes the size limit while the step stops", true, false, engine.ErrResultTooLarge, "failed"},
+		{"an item failed before the timeout under onFailure fail", false, true, engine.ErrTimedOut, "timed_out"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+				dctx, _ := workflow.NewDisconnectedContext(ctx)
+				if *in.Item == 0 {
+					if tt.fails {
+						return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
+					}
+					return &engine.AgentStepResult{Text: big}, nil
+				}
+				return &engine.AgentStepResult{Text: big}, workflow.Sleep(dctx, 2*time.Minute)
+			})
+			ended := growth(t, "kw_steps_total", map[string]string{"step": "each", "status": tt.status})
+			each := forEachStep(2, tt.keepGoing, agentStep("review", "PR ${{ item.number }}"))
+			each.Timeout = 30 * time.Second
+			_, err := run(t, env, definition(each), prs(2))
+			if engine.ErrorType(err) != tt.want || ended() != 1 {
+				t.Errorf("the run ended with %v and %v forEach steps counted as %s, want %s and 1", err, ended(), tt.status, tt.want)
+			}
+		})
 	}
 }
 

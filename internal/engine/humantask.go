@@ -312,8 +312,8 @@ const auditAfterCancel = 5 * time.Minute
 
 // audit writes the decision's audit line. A person's decision is audited even when the
 // parent cancels the task after it, because the inbox already told them it stands
-// (TestADecisionCancelledBeforeAuditIsStillAudited). After a cancel, it waits up to
-// auditAfterCancel for the line.
+// (TestADecisionCancelledBeforeAuditStands). After a cancel, it waits up to
+// auditAfterCancel for the line, and the task still returns the decision.
 func audit(ctx workflow.Context, in TaskInput, d Decision) error {
 	var a *Activities
 	if d.TimedOut {
@@ -322,8 +322,7 @@ func audit(ctx workflow.Context, in TaskInput, d Decision) error {
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
 	f := workflow.ExecuteActivity(workflow.WithActivityOptions(dctx, auditOptions), a.Audit, in, d)
-	err := workflow.Await(ctx, f.IsReady)
-	if err == nil {
+	if workflow.Await(ctx, f.IsReady) == nil {
 		return f.Get(ctx, nil)
 	}
 	if ok, _ := workflow.AwaitWithTimeout(dctx, auditAfterCancel, f.IsReady); !ok {
@@ -331,5 +330,5 @@ func audit(ctx workflow.Context, in TaskInput, d Decision) error {
 	} else if aerr := f.Get(dctx, nil); aerr != nil {
 		workflow.GetLogger(ctx).Error("audit failed", "error", aerr)
 	}
-	return err
+	return nil
 }

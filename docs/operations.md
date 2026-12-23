@@ -1105,6 +1105,11 @@ The first release after 0.28.0 is such a release. Runs that 0.28.0 started survi
 upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
 or older, runs that the newer release started can get stuck too.
 
+The first release after 0.29.1 changes what a `parallel` or `forEach` with `onFailure: continue`
+does when it times out. The old code failed the run, and the new code goes on. If you upgrade
+in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
+`[TMPRL1100]` until you terminate it or roll the worker back.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

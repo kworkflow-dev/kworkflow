@@ -205,6 +205,11 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, be
 	timer := workflow.NewTimer(tctx, step.Timeout)
 	err := workflow.Await(ctx, func() bool { return done == n || timer.IsReady() })
 	timedOut := err == nil && done < n
+	// Cancelling the run readies the timer too, before Await sees the cancellation
+	// (TestCancellingARunDuringAFanOutIsNotATimeout).
+	if timedOut {
+		err = ctx.Err()
+	}
 	cancel()
 	cancelTimer()
 	dctx, _ := workflow.NewDisconnectedContext(ctx)

@@ -245,38 +245,6 @@ The Dockerfile mounts the build context `gocache` as its Go build cache. The act
 it to their builds. `release.yaml` passes none, so it compiles the published image from an
 empty cache.
 
-### The quickstart gate
-
-The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind
-cluster, through the composite action in `.github/actions/quickstart`.
-`hack/readme_shell.py` reads the ```` ```sh ```` blocks under `## Quickstart` from the
-README, so a change to them changes what the job runs. It fails on any other code block in
-the section, fenced or indented, except ```` ```yaml ````, so a step can't drop out unseen.
-`hack/test_readme_shell.py` pins the number of shell blocks at five.
-
-The job changes four things in the README's commands, each with a `--replace` that fails
-when the README no longer has the text it changes:
-
-- It gives kagent the key `mock`.
-- It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
-  with the replies in `hack/quickstart-mockllm.json` only to a request that sends
-  `Authorization: Bearer mock`. `platform-agent` hands the question off to its `kubernetes`
-  subagent, which calls kagent-tools' `k8s_get_resources`, and the mock replies only to a
-  tool result that lists `kube-system`. So kagent-tools and its RBAC run as they do for a
-  user.
-- It installs the chart from `charts/` with the image it built.
-- It runs the port-forward in the background instead of in a second terminal, restarts it
-  when it drops, and waits up to 60 seconds for the inbox to answer before the run starts.
-
-The job then approves the task through the inbox API, as the README says to do in the
-browser. It checks the browser step only by loading `localhost:8080`. The job checks that
-the task's title holds the mock's reply, which shows that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
-ends without a task. Then it starts a run with `{"input": {"skipAgent": true}}` and checks
-it the same way.
-
-`scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
-changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
-
 ### Merge queue
 
 The workflows support a GitHub
@@ -322,14 +290,46 @@ pushed, add an empty commit before you queue the pull request:
 git commit --allow-empty -m "fix(gateway)!: refuse long tokens" -m "BREAKING CHANGE: the gateway takes tokens of at most 8 KiB."
 ```
 
-release-please ignores a `BEGIN_COMMIT_OVERRIDE` block in a pull request that lands with a merge
-commit.
+release-please's override block in a pull request body doesn't work here, because release-please
+applies it only to squash merges.
 
 **Untrusted code.** A run in the queue has the secrets and the write permissions that the
 workflows ask for, even when the pull request comes from a fork. It also uses the pull request's
 copy of the workflows. A pull request's own run from a fork has a read-only token and no other
 secrets. So queueing a pull request trusts its code as much as merging it does. Review it first,
 the changes under `.github/` and `hack/` above all.
+
+### The quickstart gate
+
+The `quickstart` job runs the README's [Quickstart](README.md#quickstart) in a new kind
+cluster, through the composite action in `.github/actions/quickstart`.
+`hack/readme_shell.py` reads the ```` ```sh ```` blocks under `## Quickstart` from the
+README, so a change to them changes what the job runs. It fails on any other code block in
+the section, fenced or indented, except ```` ```yaml ````, so a step can't drop out unseen.
+`hack/test_readme_shell.py` pins the number of shell blocks at five.
+
+The job changes four things in the README's commands, each with a `--replace` that fails
+when the README no longer has the text it changes:
+
+- It gives kagent the key `mock`.
+- It points kagent's model at [mockllm](https://github.com/kagent-dev/mockllm), which answers
+  with the replies in `hack/quickstart-mockllm.json` only to a request that sends
+  `Authorization: Bearer mock`. `platform-agent` hands the question off to its `kubernetes`
+  subagent, which calls kagent-tools' `k8s_get_resources`, and the mock replies only to a
+  tool result that lists `kube-system`. So kagent-tools and its RBAC run as they do for a
+  user.
+- It installs the chart from `charts/` with the image it built.
+- It runs the port-forward in the background instead of in a second terminal, restarts it
+  when it drops, and waits up to 60 seconds for the inbox to answer before the run starts.
+
+The job then approves the task through the inbox API, as the README says to do in the
+browser. It checks the browser step only by loading `localhost:8080`. The job checks that
+the task's title holds the mock's reply, which shows that the agent step ran, and that the run ends `Completed`. It fails as soon as the run
+ends without a task. Then it starts a run with `{"input": {"skipAgent": true}}` and checks
+it the same way.
+
+`scope` runs `quickstart` on every pull request that runs `chart-install`, and on one that
+changes `README.md`, `hack/readme_shell.py` or `hack/quickstart-mockllm.json`.
 
 ### Releases
 

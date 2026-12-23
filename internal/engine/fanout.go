@@ -90,20 +90,16 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	for i, v := range items {
 		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline)
 	}
-	// The forEach's timer bounds the subscribes too. Runs from before it did subscribe first.
-	subscribe := func(ctx workflow.Context) error { return r.subscribeItems(ctx, step, scopes) }
-	early := len(items) > 0 && slices.ContainsFunc(f.Steps, func(s ir.Step) bool { return s.Kind == ir.KindWaitEvent && s.WaitEvent.Early })
-	if !early || workflow.GetVersion(ctx, "foreach-timeout-subscribes", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-		if err := subscribe(ctx); err != nil {
-			return StepResult{}, err
-		}
-		subscribe = nil
+	// The forEach's timer bounds the subscribes too.
+	var subscribe func(workflow.Context) error
+	if slices.ContainsFunc(f.Steps, func(s ir.Step) bool { return s.Kind == ir.KindWaitEvent && s.WaitEvent.Early }) {
+		subscribe = func(ctx workflow.Context) error { return r.subscribeItems(ctx, step, scopes) }
 	}
 	size := 0
 	errs, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], f.Steps)
 		size += itemSize(f.Steps, items[i], scopes[i])
-		if ferr := r.fits(ctx, size-r.sizes[step.Name]); ferr != nil {
+		if ferr := r.fits(size - r.sizes[step.Name]); ferr != nil {
 			return ferr
 		}
 		return err

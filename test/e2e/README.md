@@ -55,14 +55,13 @@ instead, or none of these tests, depending on the files it changes. See
 
 | Command | Covers |
 |---|---|
-| `go test -tags e2e ./test/e2e -run TestRealTemporalSemantics` | Real deadlines, cancellation, concurrent responders and reminders, using the fake gateway |
+| `go test -tags e2e ./test/e2e -run TestRealTemporalSemantics` | Real deadlines, cancellation, concurrent responders, reminders, and a run that waits for an answer, an approval and an event, using the fake gateway |
 | `go test -tags e2e ./test/e2e -run TestInboxListsFromSearchAttributes` | The inbox's one list query on a real visibility store: assignees by user and by group see a task, the excluded initiator and others don't, and a task past its deadline counts as overdue while the worker is down. Needs only Temporal |
 | `go test -tags e2e ./test/e2e -run TestScheduledTriggerStartsAPinnedRun` | A schedule source as a real Temporal Schedule: a pinned run on fire, overlap skip, a hand edit reverted, and deletion with the trigger. Needs only Temporal |
 | `go test -tags e2e ./test/e2e -run TestOneShotScheduleFiresOnce` | A schedule source with `at`, reconciled on envtest against real Temporal, fires one run, which reads its fire time as `run.scheduledTime`, and the trigger reports `Fired=True`, then `Waiting` once `at` moves later. An `at` already past never fires, and the trigger reports it `Missed`. Needs Temporal and `KUBEBUILDER_ASSETS` |
 | `go test -tags e2e ./test/e2e -run TestWaitEventRace` | The `waitEvent` race through the real gateway handler and real Temporal: a CI result before the pull request, after it, and both at once for 20 commits, each run receiving its CI result exactly once, and an event sent at offsets around its mailbox's close. Needs only Temporal, and runs its worker on its own task queue |
 | `go test -tags e2e ./test/e2e -run TestFanOutRespectsLimits` | The phase 4 limit: a `forEach` of 50 items at `concurrency: 10` never holds more than 10 sessions open on the fake gateway. It then measures the history events each item of a review, approval and CI wait costs, batched and one item at a time, and checks that the item cap stays 10% under Temporal's 10,240-event warning one item at a time. Needs only Temporal, and runs its worker on its own task queue |
 | `go test -tags e2e ./test/e2e -run TestLargePayloadsStayOutOfHistory` | External Storage with the worker and server as built binaries configured by environment, real Temporal and MinIO: a 1 MB agent reply completes with its full output while no history event, the run's or its agent step's, holds more than a reference, and the server lists a task whose 300 KB memo is stored. Needs Temporal and MinIO (see [MinIO](#minio)), and runs in its own Temporal namespace |
-| `go test -tags e2e ./test/e2e -run TestUpgradeWithInFlightRuns` | The phase 5 upgrade. It builds two workers, one from the last release tag before `HEAD` (or `KW_E2E_PREVIOUS_REF`) with `git archive` and one from this tree. It runs them as versions `prev` and `head` of one Worker Deployment. Runs park on `prev` on an approval, a `waitEvent`, an agent step between polls, an agent step waiting on the answer to its question, and a `waitEvent` timeout. Then `head` becomes the current version and `prev` gets SIGTERM. Every run, child and mailbox must finish with no failed workflow task, and each run's last workflow task must be on `head`. A release from before Worker Versioning polls unversioned, so in that case the test covers the move to versioned. Needs Temporal and the repository's tags, and runs in its own Temporal namespace |
 | `go test -tags e2e ./test/e2e -run TestTraceFromWebhookToKagent` | One trace from a signed webhook through the real gateway handler, EventDispatch, the run, the agent step and its activities. The opening goes to the fake gateway in a second trace, linked both ways to `RunActivity:SendOpening`. Needs only Temporal |
 | `go test -tags e2e ./test/e2e -run TestTraceFromAConversationMessageToKagent` | Two messages to one conversation, each sent from its own trace. Each trace runs from the send through the update, the turn's agent step and its activities, and the opening's `kagent.SendMessage` links to it. Needs only Temporal |
 | `go test -tags e2e ./test/e2e -run TestPayloadsAreEncryptedAcrossTheBinaries` | The worker and server binaries with one key ring: no history event in the namespace holds the prompt, the agent's question, the answer or the reply in plaintext, yet alice reads the question in the inbox and her answer reaches the agent. The server's `/codec/decode` decrypts a stored payload for a user `--codec-access` lists and for an OIDC user in a listed group, and refuses others. Needs only Temporal, and runs in its own Temporal namespace |
@@ -118,7 +117,6 @@ docker rm -f kw-minio
 | `wait_event_test.go` | `TestWaitEventRace`, the gateway on a fake Kubernetes client with dispatches moved to the test's own task queue |
 | `fan_out_test.go` | `TestFanOutRespectsLimits`, the engine on real Temporal against the fake gateway, with approvals answered and CI events delivered by the test |
 | `external_storage_test.go` | `TestLargePayloadsStayOutOfHistory` and `storedHistory`, which reads a history as the server stores it. It starts the binaries itself, with `buildBinary` and `process.env` from the harness |
-| `upgrade_test.go` | `TestUpgradeWithInFlightRuns`, `buildRef`, which builds the binary at a git ref, and `workflowTaskBuilds`, the build each workflow task of an execution ran on |
 | `send-release-cut.sh` | Sends a `release.cut` CloudEvent listing real pull requests, for `examples/release-review` |
 | `trace_test.go` | `TestTraceFromWebhookToKagent` and `TestTraceFromAConversationMessageToKagent`, with spans kept in memory and the Kubernetes side faked |
 | `send-github-pr.sh` | Replays a real GitHub pull request as a signed `pull_request.opened` webhook, for a gateway GitHub can't reach |
@@ -146,26 +144,11 @@ binary's log. The test deletes the logs when it ends. To keep them, add `-artifa
 `go test -tags e2e -artifacts ./test/e2e -run TestEventToAgentToHuman`. The logs land under
 the test's directory in `-outputdir`, which defaults to the current directory.
 
-`hack/record-histories.sh` refreshes the histories that `TestReplayRecordedHistories`
-replays. It first runs `TestEventDispatchHistoryReplays`,
-`TestAPersonsDecisionIsAuditedOnTheDevServer`,
-`TestLaneRemembersAnEventWhoseRetryWaitedBehindAFiredTimer`, `TestAStageLoopOnTheDevServer` and
-`TestAContinuedStageLoopSurvivesAWorkerRestart` in `internal/engine`, which need only Temporal
-at `TEMPORAL_ADDRESS`, and `TestReviewLoopThroughTheBinaries` here, which also needs the envtest
-API server at `KUBEBUILDER_ASSETS`. Then
-it runs `TestRealTemporalSemantics`,
-`TestEventToAgentToHuman`, `TestWaitEventRace`, `TestFanOutRespectsLimits`,
-`TestOneShotScheduleFiresOnce`, `TestKeyedEventsRunOneAtATime` and
-`TestReplacedRunIsCancelled`, which need the full environment, kagent included. Each test
-writes its history to `KW_E2E_RECORD_DIR=$PWD/internal/engine/testdata`, and the script
-replays the new files last. With the `dev` argument, it skips the tests that need the full
-environment. Rerun it after a
-replay-compatible change, so the files pin the commands the code issues now. Before a
-change that breaks replay, keep the old files under a new name for as long as runs from
-that version can be open. Nothing re-records `run_lane_retry_behind_timer_v0`. It holds a run of the
-lane from before the `forget-with-no-start-buffered` version gate, which the current code
-can't make, and `TestReplayRetryBehindTimerAtShortLinger` replays it to show that the gate
-keeps that lane's decision.
+`hack/record-histories.sh` re-records the histories that `TestReplayRecordedHistories` in
+`internal/engine` and `TestReplayRecordedApprovals` in `internal/authoring` replay, and then
+runs both. It needs Temporal at `TEMPORAL_ADDRESS` and `KUBEBUILDER_ASSETS`, but no cluster and
+no kagent. Run it after a change to the commands a workflow issues.
+[AGENTS.md](../../AGENTS.md#sources-of-truth) says what else such a change needs.
 
 ## Cleanup
 

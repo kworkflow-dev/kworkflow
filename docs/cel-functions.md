@@ -62,10 +62,7 @@ history, so replay never evaluates an expression again. `engine.evalOptions` giv
 attempt twice `EvalTimeout` as a backstop for a call the budget cannot interrupt, and a
 retry policy of three attempts 5 seconds apart. A deadline is the only error an attempt
 returns. Every other failure is in the result, and the run fails with `ExpressionError`
-once the attempts are spent. Runs that started before this change recorded each evaluation
-in a SideEffect, and `workflow.GetVersion(ctx, "expression-local-activity", ...)` keeps
-them on that path. That path is why the worker sets `DeadlockDetectionTimeout` above the
-default. Remove both together once no such run is open.
+once the attempts are spent.
 
 `matchEvent` tests a batch's events in order under one budget. When the budget runs out,
 cost or deadline, after the first event, the result names the events not reached as

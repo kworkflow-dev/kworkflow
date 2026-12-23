@@ -162,11 +162,9 @@ go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 object paths=./ap
 go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0 crd paths=./api/... output:crd:artifacts:config=deploy/crds
 ```
 
-Before changing workflow code, read the replay notes in
-[`test/e2e/README.md`](test/e2e/README.md). A change that fails `TestReplayRecordedHistories`
-breaks open runs, so it needs a new workflow type or a `workflow.GetVersion` patch.
-`TestUpgradeWithInFlightRuns` checks runs the last release left open. See
-[Upgrading](docs/operations.md#upgrading).
+A change to workflow code that fails `TestReplayRecordedHistories` or
+`TestReplayRecordedApprovals` breaks open runs. AGENTS.md says
+[what such a change needs](AGENTS.md#sources-of-truth).
 
 ## License
 

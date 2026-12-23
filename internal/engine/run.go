@@ -60,8 +60,8 @@ func DataConverter(codecs ...converter.PayloadCodec) converter.DataConverter {
 // Versioning makes a worker one version of a Temporal Worker Deployment, or leaves it
 // unversioned when either argument is empty. Every workflow type moves to the current version
 // on its next workflow task: runs wait days on people, and pinning them would keep each old
-// version running until its last run ends. So a change to workflow code still needs
-// workflow.GetVersion, and the replay test still guards it.
+// version running until its last run ends. So a run open across an upgrade fails its workflow
+// tasks when the release changed the commands the run issues.
 func Versioning(deployment, buildID string) worker.DeploymentOptions {
 	if deployment == "" || buildID == "" {
 		return worker.DeploymentOptions{}
@@ -110,8 +110,6 @@ type renderedStep struct {
 	failure
 }
 
-const localEvaluation = "expression-local-activity"
-
 // evalOptions bound one evaluation: the budget's own deadline, expr.EvalTimeout, ends the
 // work, and the activity's timeout is the backstop for a call the budget cannot interrupt.
 var evalOptions = workflow.LocalActivityOptions{
@@ -122,14 +120,9 @@ var evalOptions = workflow.LocalActivityOptions{
 
 // evaluate runs fn outside the workflow goroutine, which Temporal's deadlock detector
 // bounds, and records the result. Replay reads the recorded result instead of calling fn,
-// so a cel-go upgrade doesn't change an open run. Runs started before localEvaluation
-// recorded each result in a SideEffect, whose result carries every failure.
-func evaluate[In, Out any](ctx workflow.Context, r *runner, fn func(context.Context, In) (Out, error), in In) (Out, error) {
+// so a cel-go upgrade doesn't change an open run.
+func evaluate[In, Out any](ctx workflow.Context, fn func(context.Context, In) (Out, error), in In) (Out, error) {
 	var out Out
-	if !r.local {
-		err := workflow.SideEffect(ctx, func(workflow.Context) any { res, _ := fn(context.Background(), in); return res }).Get(&out)
-		return out, err
-	}
 	err := workflow.ExecuteLocalActivity(workflow.WithLocalActivityOptions(ctx, evalOptions), fn, in).Get(ctx, &out)
 	return out, err
 }
@@ -369,8 +362,7 @@ type runner struct {
 	id string
 	in RunInput
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
-	run   map[string]any
-	local bool
+	run map[string]any
 	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds
 	// the JSON size of each top-level step's result as the run's result keeps it, and total
 	// their sum.
@@ -429,7 +421,6 @@ func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunRes
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
-	r.local = workflow.GetVersion(ctx, localEvaluation, workflow.DefaultVersion, 1) == 1
 	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}
 	// Search attributes set at start are in the started event, so a replay reads the same time.
 	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
@@ -459,7 +450,7 @@ func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunRes
 
 	result := &RunResult{Digest: def.Digest, Steps: top.steps}
 	if len(def.Output) > 0 {
-		out, err := evaluate(ctx, r, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top), Limit: r.limit})
+		out, err := evaluate(ctx, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top), Limit: r.limit})
 		if err != nil {
 			return nil, expressionFailed("output", err)
 		}
@@ -523,16 +514,12 @@ func (r *runner) keep(name string, size int) {
 
 // fits fails the run once its results, with extra bytes not yet kept, pass the limit, so a
 // run stops as soon as its result can't be kept (TestAResultFailsAsSoonAsItPassesTheLimit).
-// A run recorded before this check replays without it, and the check at its end fails it
-// instead (TestARunOpenAcrossTheUpgradeFailsAtItsEnd).
-func (r *runner) fits(ctx workflow.Context, extra int) error {
-	if r.limit == 0 || r.total+extra <= r.limit || workflow.GetVersion(ctx, failEarly, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+func (r *runner) fits(extra int) error {
+	if r.limit == 0 || r.total+extra <= r.limit {
 		return nil
 	}
 	return finalError(ErrResultTooLarge, "the run's results reach %d bytes of JSON, more than the %d a run keeps in history", r.total+extra, r.limit)
 }
-
-const failEarly = "fail-result-too-large-early"
 
 // runSteps runs steps in order and stops at the first that fails, recording how it ended.
 // The top-level list runs in the run's own coroutine, so a definition without a fan-out
@@ -560,7 +547,7 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		if sc.item == nil && step.Kind != ir.KindForEach {
 			r.keep(step.Name, keptSize(step.Kind, sr.Output))
 		}
-		if err := r.fits(ctx, 0); err != nil {
+		if err := r.fits(0); err != nil {
 			return err
 		}
 	}
@@ -586,7 +573,7 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
-	rendered, err := evaluate(ctx, r, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: r.limit})
+	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: r.limit})
 	if err != nil {
 		return StepResult{}, expressionFailed("step "+step.Name, err)
 	}
@@ -686,7 +673,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	if step.MaxAttempts < 1 {
 		return StepResult{}, finalError(ErrExpression, "maxAttempts is %d, must be at least 1", step.MaxAttempts)
 	}
-	if strings.TrimSpace(input.Message) == "" && workflow.GetVersion(ctx, "refuse-blank-message", workflow.DefaultVersion, 1) == 1 {
+	if strings.TrimSpace(input.Message) == "" {
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
 	for attempt := 1; ; attempt++ {

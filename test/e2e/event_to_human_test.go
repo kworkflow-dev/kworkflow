@@ -362,9 +362,4 @@ func TestEventToAgentToHuman(t *testing.T) {
 		metric(t, workerMetrics, "kw_steps_total", waitSucceeded) <= waits {
 		t.Error("kw_correlated_events_total and kw_steps_total{kind=\"wait_event\"} did not move")
 	}
-
-	recordHistory(t, ctx, f.tc, runID, "workflow_run_v1")
-	recordHistory(t, ctx, f.tc, runID+"/s/analyze/a1", "agent_step_v1")
-	recordHistory(t, ctx, f.tc, question.ID, "human_task_question_v1")
-	recordHistory(t, ctx, f.tc, approval.ID, "human_task_approval_v1")
 }

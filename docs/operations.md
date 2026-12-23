@@ -1081,9 +1081,32 @@ the authoring server instead, so its version always matches the compiler, is on 
 
 ## Upgrading
 
-Runs wait days on people, so every upgrade meets open runs. A new worker replays an open
-run's history before it continues the run, so new workflow code must replay what the old
-code recorded.
+A new worker replays an open run's history before it continues the run. When a release changes
+the commands a workflow issues, the worker can't replay a run that the old code recorded. The
+run stays open, and each of its workflow tasks fails with `[TMPRL1100]`.
+
+**Open runs.** Before 1.0, a release may change those commands. Its notes then say so under
+`BREAKING CHANGES`. Before you upgrade to such a release, or roll back from one, stop the
+events that start runs, and let the open runs and approvals finish or cancel them. This
+lists them:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "WorkflowType IN ('WorkflowRun_v1','TriggerApproval_v1','ToolApproval_v1') AND ExecutionStatus = 'Running'"
+```
+
+Repeat it until it lists nothing, because a concurrency lane starts the run that waits once
+the run before it closes. Cancelling a run also cancels its agent steps and human tasks. After
+you cancel an approval, the agent must apply again. Let a conversation's running turn finish
+too.
+
+Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
+for later runs, and a lane remembers which events it has handled. Each one closes by itself
+about a day after its last event, once no run uses it.
+
+The first release after 0.28.0 is such a release. Runs that 0.28.0 started survive the
+upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
+or older, runs that the newer release started can get stuck too.
 
 **The oldest version to upgrade from.** Releases after 0.27.0 support an upgrade only from
 0.22.0 or later. An older install first upgrades to 0.27.0, as
@@ -1102,42 +1125,13 @@ temporal workflow list --namespace <namespace> \
   --query "WorkflowType = 'EventDispatch_v1' AND ExecutionStatus = 'Running'"
 ```
 
-**The patch rule.** A change that makes the interpreter issue different commands for a
-history it already recorded goes behind `workflow.GetVersion` or into a new workflow type.
-That covers a new activity, timer or child workflow, or the same ones in another order. Two
-CI tests enforce the rule. `TestReplayRecordedHistories` replays histories recorded by
-earlier releases. `TestUpgradeWithInFlightRuns` parks runs on the last release's worker and
-finishes them on the current code. A change that fails either test leaves open runs stuck
-on a failed workflow task. A rollback is an upgrade too, so the old code must replay what
-the new code recorded.
-
-**Gates and rollback.** A `workflow.GetVersion` gate records a marker when a run first
-reaches it on the new code, and the run takes the new branch. The old code skips that
-marker and the search attribute update after it, so a run that recorded a gate replays on
-the old code until its first command that the old code doesn't issue, such as the new
-branch's timer or activity. There the workflow task fails with
-`[TMPRL1100] nondeterministic workflow`, and the run waits, still open, until a worker that
-knows the gate returns. This follows the Temporal Go SDK's replay check (v1.53.0,
-`matchReplayWithHistory`). A dev server showed it: histories recorded on the `forEach`
-path's gate failed to replay on code without the gate, with `a matching Timer command was
-expected`. A run that never reached the gate replays on either code.
-So does a run whose new branch issues the same commands as the old one. A rollback after a
-release that adds a gate is therefore safe only for the runs that never took the gate's
-new branch. Before you roll back, list the runs that did with the `TemporalChangeVersion`
-search attribute, which holds `<change ID>-<version>` for each gate a run recorded, for
-example `temporal workflow list --query 'TemporalChangeVersion = "foreach-timeout-subscribes-1"'`.
-Either wait for those runs to finish, or reset each one with `temporal workflow reset` to
-a workflow task before the gate. A reset run takes the old branch and loses what it did
-after that point, including a decision a person made. To find the gates a release adds,
-compare the `workflow.GetVersion` calls in `internal/engine` between the two releases.
-
 **Activities may change freely.** Replay reads an activity's result from history and never
-runs it, so what an activity does can change between releases without a version guard.
+runs it, so what an activity does can change while runs are open.
 
 **Messages and rollback.** A worker older than run messages has no handler for the
 `message` update, so it can't replay a run that accepted one. A rollback to such a worker
 fails each workflow task of those runs as nondeterministic. They wait that way until a
-current worker returns. Runs that took no message replay on either worker.
+current worker returns.
 
 **Answers through a bridge.** The inbox signs a response that a bridge sends for a person
 with the bridge as `via`. A worker from before `via` drops the field and refuses the
@@ -1234,7 +1228,7 @@ The chart rolls both in one upgrade, so the 503s last at most as long as the rol
 
 **Unversioned, the default.** The worker is a Deployment. A rolling update replaces the
 pod, and each open run continues on the new code at its next workflow task. For a moment
-both pods take tasks, so only the patch rule protects open runs.
+both pods take tasks.
 
 **Versioned, with the Temporal Worker Controller.** Set `worker.versioning.enabled=true`.
 The chart then renders a `WorkerDeployment` and a `Connection` (`temporal.io/v1alpha1`) for
@@ -1274,10 +1268,7 @@ options.
 - **Turning it on.** One `helm upgrade` deletes the worker Deployment and creates the
   WorkerDeployment. Workflow tasks wait in their queue until the controller makes the first
   version current, and nothing fails. Open runs move from unversioned to the first version at
-  their next workflow task. `TestUpgradeWithInFlightRuns` covers this move when its old
-  worker predates versioning. Since v0.7.0 it builds a versioned old worker by default. To
-  test the move again, build the old worker from v0.6.1 as
-  [test/e2e/README.md](../test/e2e/README.md) describes.
+  their next workflow task.
 - **Rollback.** Set the old image again. The controller makes a version that was current in
   the last hour current again at once, without a rollout.
 - **Turning it off.** Set `worker.versioning.enabled=false`, or `helm rollback` to a revision
@@ -1310,7 +1301,7 @@ options.
   ```
 - **Why not Pinned.** A pinned run stays on its version until it ends. Runs wait up to the
   session budget, 144 hours by default, so each release would keep its old worker running for
-  days. AutoUpgrade with the patch rule moves runs forward instead.
+  days. AutoUpgrade moves runs forward instead.
 - **Without the controller.** Anything that sets both variables gets a versioned worker and
   must make each version current itself.
 
@@ -2110,11 +2101,6 @@ because the driver checks whether an object exists before it uploads.
   longest a run can stay open plus the namespace's retention. A schedule reads its stored
   input on every tick for its whole life, so keep the expiry longer than any trigger lives,
   or keep definitions under the threshold.
-- **Runs from before the limits.** A run that completed before this release with a result
-  between 1.5 MiB and 2 MiB fails an offline replay, such as `temporal workflow replay`,
-  under this release's worker. A run still open at the upgrade runs to its end, and fails
-  there with `ResultTooLarge` if its result is over 1.5 MiB. That includes a run stuck
-  retrying its last workflow task because its result was over 2 MB.
 - **Once on, keep it on.** A process without the bucket fails with `TMPRL1105` on a stored
   payload, so open runs that stored payloads stall and the inbox can't show their tasks. Keep
   the bucket name, because each reference names its bucket.

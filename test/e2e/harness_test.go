@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -214,16 +213,11 @@ func (p *process) logTail() string {
 }
 
 // crash kills the process with no chance to clean up.
-func (p *process) crash() { p.end(syscall.SIGKILL) }
-
-// stop ends the process the way Kubernetes does.
-func (p *process) stop() { p.end(syscall.SIGTERM) }
-
-func (p *process) end(sig os.Signal) {
+func (p *process) crash() {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return
 	}
-	_ = p.cmd.Process.Signal(sig)
+	_ = p.cmd.Process.Kill()
 	<-p.exited
 	p.cmd = nil
 }

@@ -290,13 +290,8 @@ event has no target and no key. An event with only keys is `accepted`, and `Resu
 
 ## Replay and versioning
 
-No recorded history changes behaviour, so the design needs no new type for an existing
-workflow and no `GetVersion` call. The four histories under `internal/engine/testdata` at the
-time came from definitions with no `waitEvent` step and dispatches with no deliveries. The
-new code issues commands only for a `waitEvent` step or a non-empty `Mailboxes`, so those
-histories replay to the same commands. Registering a signal channel adds no command.
-`EventMailbox_v1` is new. `TestReplayRecordedHistories` also replays the recorded
-`wait_event_v1` and `event_mailbox_v1` histories.
+`TestReplayRecordedHistories` replays the recorded `wait_event_v1` and `event_mailbox_v1`
+histories.
 
 The rollout risk is not replay. A new definition on an old worker fails at the `waitEvent`
 step with `unknown step kind`, and an old worker decodes a new `DispatchInput` without its

@@ -97,8 +97,7 @@ func renderWaitValue(b *expr.Budget, w *ir.WaitEventStep, vars map[string]any) r
 }
 
 type matched struct {
-	Index int
-	// A history recorded before the field existed decodes it as zero: every event was tested.
+	Index    int
 	Untested int `json:",omitempty"`
 	failure
 }
@@ -189,7 +188,7 @@ func evalWaitValues(ctx context.Context, in waitValues) ([]renderedStep, error) 
 // waits subscribes when its step starts, which renders the value again and reports the
 // error or skips the step.
 func (r *runner) earlyValues(ctx workflow.Context, values []waitValue) ([]renderedStep, error) {
-	rendered, err := evaluate(ctx, r, evalWaitValues, waitValues{Values: values, Limit: r.limit})
+	rendered, err := evaluate(ctx, evalWaitValues, waitValues{Values: values, Limit: r.limit})
 	if err != nil {
 		if temporal.IsCanceledError(err) {
 			return nil, err
@@ -220,9 +219,6 @@ func (r *runner) subscribeEarly(ctx workflow.Context, top *scope) error {
 	if len(early) == 0 {
 		return nil
 	}
-	if !r.local {
-		return r.subscribeEarlyBefore(ctx, top, early, bounds)
-	}
 	values := make([]waitValue, len(early))
 	for i, step := range early {
 		values[i] = waitValue{Wait: step.WaitEvent, Vars: r.vars(top)}
@@ -236,27 +232,6 @@ func (r *runner) subscribeEarly(ctx workflow.Context, top *scope) error {
 			continue
 		}
 		if err := r.subscribeWait(ctx, early[i], rs.Value, bounds[early[i].Name]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// subscribeEarlyBefore is subscribeEarly as runs started before localEvaluation recorded
-// it: each value in a SideEffect of its own, each subscription before the next value.
-func (r *runner) subscribeEarlyBefore(ctx workflow.Context, top *scope, early []ir.Step, bounds map[string]time.Duration) error {
-	for _, step := range early {
-		values := r.vars(top)
-		var rendered renderedStep
-		if err := workflow.SideEffect(ctx, func(workflow.Context) any {
-			return renderWaitValue(expr.NewBudget(context.Background()), step.WaitEvent, values)
-		}).Get(&rendered); err != nil {
-			return err
-		}
-		if rendered.Err != "" {
-			continue
-		}
-		if err := r.subscribeWait(ctx, step, rendered.Value, bounds[step.Name]); err != nil {
 			return err
 		}
 	}
@@ -337,7 +312,7 @@ func (r *runner) subscribe(ctx workflow.Context, step ir.Step, path, value strin
 		return r.sendSubscribe(ctx, f, until)
 	}
 	joined := f.subscribed
-	if joined == nil || joined.IsReady() || workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+	if joined == nil || joined.IsReady() {
 		return nil
 	}
 	r.subs[path].joined = true
@@ -384,7 +359,7 @@ func (f *feed) failed(sub workflow.Future) {
 // with each Subscribe, so a Subscribe after a failed one asks for the latest Until a wait on
 // the feed needs, not only the sender's.
 func (r *runner) sendSubscribe(ctx workflow.Context, f *feed, until time.Time) workflow.Future {
-	if need := f.need(); need.After(until) && workflow.GetVersion(ctx, "join-subscribe", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+	if need := f.need(); need.After(until) {
 		until = need
 	}
 	f.until = until
@@ -548,7 +523,7 @@ func (r *runner) match(ctx workflow.Context, sc *scope, step ir.Step, c *cursor)
 	if len(pending) == 0 {
 		return nil, nil
 	}
-	m, err := evaluate(ctx, r, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: r.consumed[sc.site(step.Name)]})
+	m, err := evaluate(ctx, evalMatch, matchInput{Filter: step.WaitEvent.Filter, Vars: r.vars(sc), Events: pending, Taken: r.consumed[sc.site(step.Name)]})
 	if err != nil {
 		return nil, expressionFailed("step "+step.Name, err)
 	}

@@ -43,8 +43,12 @@ add a CEL function.
   The "Docs required" check fails a code change that touches no doc, but it can't tell
   whether the right doc changed. No test checks the prose, so reread each of these against
   your change.
-- The recorded Temporal histories in `internal/engine/testdata` come from real runs.
-  Re-record them with `hack/record-histories.sh`. Don't edit them by hand.
+- The recorded Temporal histories in `internal/engine/testdata` and
+  `internal/authoring/testdata` come from real runs. Don't edit them by hand. A change to the
+  commands a workflow issues, such as a new activity, timer or child workflow, or the same ones
+  in another order, needs no `workflow.GetVersion` before 1.0. Re-record the histories with
+  `hack/record-histories.sh`, and add a `BREAKING CHANGE:` footer that says open runs must
+  finish or be cancelled before the upgrade.
 - Conventions are in kagent's [STYLE.md](https://github.com/kagent-dev/kagent/blob/main/STYLE.md),
   adjusted by the next section.
 

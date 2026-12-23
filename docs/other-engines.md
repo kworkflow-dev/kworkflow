@@ -23,7 +23,7 @@ non-test, non-generated Go:
 
 | Area | File | Temporal feature |
 |---|---|---|
-| Interpreter | `internal/engine/run.go`, `agentstep.go`, `humantask.go`, `dispatch.go`, `types.go`, `fanout.go` | Workflows replayed after a crash, child workflows, `SideEffect`, `Await` |
+| Interpreter | `internal/engine/run.go`, `agentstep.go`, `humantask.go`, `dispatch.go`, `types.go`, `fanout.go` | Workflows replayed after a crash, child workflows, `Await` |
 | Concurrency lanes and event waits | `internal/engine/lane.go`, `mailbox.go`, `waitevent.go` | Long-lived workflows with signals and continue-as-new |
 | Agent polling | `internal/engine/activities.go` | Activity retry with `NextRetryDelay` |
 | Event dedupe | `internal/gateway/gateway.go`, `internal/engine/activities.go` | `WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE` |

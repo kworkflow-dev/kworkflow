@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -97,10 +97,7 @@ func clusterWithWorker(t *testing.T, values ...string) (admin, kube, worker clie
 	srv := takeServer(t, values)
 	calls := &testCalls{}
 	t.Cleanup(func() {
-		if !calls.end() {
-			require.NoError(t, srv.env.Stop())
-			return
-		}
+		calls.end()
 		giveBack(values, srv)
 	})
 	cfg := rest.CopyConfig(srv.cfg)
@@ -120,8 +117,7 @@ func impersonate(t *testing.T, cfg *rest.Config, user string) client.Client {
 	return c
 }
 
-// takeServer resets an idle server for values, or starts one if there is none. It stops a
-// server whose reset fails.
+// takeServer resets an idle server for values, or starts one if there is none.
 func takeServer(t *testing.T, values []string) *apiServer {
 	t.Helper()
 	set := strings.Join(values, ",")
@@ -268,8 +264,6 @@ func (s *apiServer) reset(ctx context.Context) error {
 type testCalls struct {
 	mu    sync.RWMutex
 	ended bool
-	// lost says that a write got no answer, so the server may still carry it out.
-	lost atomic.Bool
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -283,21 +277,14 @@ func (c *testCalls) wrap(next http.RoundTripper) http.RoundTripper {
 		if c.ended {
 			return nil, errors.New("the test that this client belongs to has ended")
 		}
-		resp, err := next.RoundTrip(req)
-		if err != nil && req.Method != http.MethodGet {
-			c.lost.Store(true)
-		}
-		return resp, err
+		return next.RoundTrip(req)
 	})
 }
 
-// end waits for the requests in flight and refuses later ones. It reports whether every
-// write got an answer.
-func (c *testCalls) end() bool {
+func (c *testCalls) end() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ended = true
-	return !c.lost.Load()
 }
 
 // killServersWithTests moves TMPDIR, where envtest keeps each server's files, to a directory
@@ -313,7 +300,10 @@ func killServersWithTests() (alive io.Closer, err error) {
 	if err := os.Setenv("TMPDIR", dir); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("sh", "-c", `trap '' INT HUP; read -r _; pids=$(pgrep -f "$TMPDIR/"); [ -z "$pids" ] || kill -9 $pids; rm -rf "$TMPDIR"`)
+	cmd := exec.Command("sh", "-c", `read -r _; pids=$(pgrep -f "/${TMPDIR##*/}/"); [ -z "$pids" ] || kill -9 $pids; rm -rf "$TMPDIR"`)
+	// A signal to the test's process group, such as Ctrl-C, must not kill the shell
+	// (TestAPanicLeavesNoServerRunning).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	alive, err = cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -340,8 +330,10 @@ func TestAServerKeepsNothingOfTheTestBefore(t *testing.T) {
 	})
 	require.ErrorContains(t, before.Create(t.Context(), &corev1.Namespace{Name: "late"}), "has ended")
 
-	srv := takeServer(t, nil)
-	t.Cleanup(func() { giveBack(nil, srv) })
+	require.NotEmpty(t, idle[""])
+	srv := idle[""][len(idle[""])-1]
+	require.NoError(t, srv.admin.Get(t.Context(), client.ObjectKey{Namespace: "left-behind", Name: "left-behind"}, &corev1.Secret{}))
+	require.NoError(t, srv.reset(t.Context()))
 	now, err := srv.objects(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, srv.fresh, now)
@@ -361,19 +353,9 @@ func TestAServerWhoseRulesATestChangedIsNotReused(t *testing.T) {
 	require.ErrorContains(t, srv.reset(t.Context()), "a test changed Namespace /"+testNS)
 }
 
-func TestAWriteWithNoAnswerRetiresTheServer(t *testing.T) {
-	for method, reuse := range map[string]bool{http.MethodGet: true, http.MethodPost: false} {
-		calls := &testCalls{}
-		req, err := http.NewRequestWithContext(t.Context(), method, "http://localhost", nil)
-		require.NoError(t, err)
-		_, err = calls.wrap(roundTripper(func(*http.Request) (*http.Response, error) { return nil, context.Canceled })).RoundTrip(req)
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, reuse, calls.end(), method)
-	}
-}
-
-// The test runs itself again as a process that panics while it holds a server. A sleep whose
-// command line names TMPDIR, as a server's does, stands in for the server.
+// The test runs itself again as a process that signals its process group and panics while it
+// holds a server. A sleep whose command line names TMPDIR, as a server's does, stands in for
+// the server. Like a server, it has a process group of its own.
 func TestAPanicLeavesNoServerRunning(t *testing.T) {
 	sleep, err := exec.LookPath("sleep")
 	require.NoError(t, err)
@@ -381,13 +363,21 @@ func TestAPanicLeavesNoServerRunning(t *testing.T) {
 		server := filepath.Join(os.TempDir(), "server")
 		require.NoError(t, os.Symlink(sleep, server))
 		cmd := exec.Command(server, "300")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		require.NoError(t, cmd.Start())
 		fmt.Println("pid", cmd.Process.Pid)
+		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM} {
+			signal.Ignore(sig)
+			require.NoError(t, syscall.Kill(0, sig))
+		}
 		go panic("a test's goroutine panicked")
 		select {}
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
-	cmd.Env = append(os.Environ(), "KW_TEST_PANIC=1")
+	tmp := filepath.Join(t.TempDir(), "a+b")
+	require.NoError(t, os.Mkdir(tmp, 0o700))
+	cmd.Env = append(os.Environ(), "KW_TEST_PANIC=1", "TMPDIR="+tmp)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.Output()
 	require.Error(t, err)
 	var pid int

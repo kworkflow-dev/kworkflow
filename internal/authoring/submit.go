@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -128,8 +129,8 @@ type Approvals interface {
 }
 
 // AutoApprove lands a workflow change live with no approval. The admission policy's lists of
-// agents and event sources are then the operator's approval, given in advance, so it is safe
-// only with that policy enabled. The limits keep a runaway agent cheap.
+// agents and event sources are then the operator's approval, given in advance, so checkPolicy
+// refuses every change without that policy. The limits keep a runaway agent cheap.
 type AutoApprove struct {
 	// MaxTriggers is the most live triggers one agent may author.
 	MaxTriggers int
@@ -318,10 +319,34 @@ func (d *directApply) check(ctx context.Context, b *Bundle, trig, wf client.Obje
 		return err
 	}
 	if d.auto != nil {
+		if err := d.checkPolicy(ctx, &b.Trigger); err != nil {
+			return err
+		}
 		return d.checkLimits(ctx, b)
 	}
 	_, _, err := shownSpecs(&b.Workflow, &b.Trigger)
 	return err
+}
+
+// unlabelled is the chart's admission policy's refusal of a write without the authored-by
+// label. TestDirectModeAutoApprove fails when the chart's text changes.
+const unlabelled = "write only objects labelled with the agent that authored them"
+
+// checkPolicy refuses auto-approve where the chart's admission policy doesn't check this
+// server's writes, as TestAutoApproveNeedsTheAdmissionPolicy shows. It sends a dry run of
+// t without its label, which that policy refuses. The rest of t stays, so another policy that
+// t passes doesn't refuse the dry run first, as TestAutoApproveBesideAnotherPolicy shows.
+func (d *directApply) checkPolicy(ctx context.Context, t *v1alpha1.WorkflowTrigger) error {
+	probe := &v1alpha1.WorkflowTrigger{Namespace: t.Namespace, Name: t.Name, Labels: maps.Clone(t.Labels), Annotations: t.Annotations, Spec: t.Spec}
+	delete(probe.Labels, AuthoredBy)
+	err := d.kube.Create(ctx, probe, client.DryRunAll)
+	switch {
+	case err == nil || apierrors.IsAlreadyExists(err):
+		return errors.New("auto-approve needs the admission policy from the chart, and the API server lets this server write a trigger the policy refuses; ask the operator to set authoring.policy.enabled")
+	case strings.Contains(err.Error(), unlabelled):
+		return nil
+	}
+	return fmt.Errorf("check that the admission policy is in place: %w", err)
 }
 
 // checkLimits refuses a schedule that fires more often than the limit, and a new live
@@ -496,7 +521,18 @@ func (d *directApply) List(ctx context.Context, agent string) (Mine, error) {
 			d.logger.WarnContext(ctx, "the worker fails the approval's workflow task; if this lasts past a worker rollout, check that the worker runs with --namespace",
 				"namespace", t.Namespace, "workflow", t.Name, "attempt", n)
 		}
-		r.State, r.Detail = stateOf(&t, byName[t.Name], latest, closed)
+		wf := byName[t.Name]
+		if wf == nil && !t.Spec.Suspend {
+			var others v1alpha1.Workflow
+			err := d.kube.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Spec.WorkflowRef.Name}, &others)
+			if client.IgnoreNotFound(err) != nil {
+				return Mine{}, err
+			}
+			if err == nil {
+				wf = &others
+			}
+		}
+		r.State, r.Detail = stateOf(&t, wf, latest, closed)
 		if c := meta.FindStatusCondition(t.Status.Conditions, "Compiled"); c != nil {
 			r.Compiled = string(c.Status) + ": " + c.Message
 		}
@@ -844,7 +880,11 @@ func settling(run *temporalclient.WorkflowExecutionDescription) *workflowpb.Pend
 func stateOf(t *v1alpha1.WorkflowTrigger, wf *v1alpha1.Workflow, latest *temporalclient.WorkflowExecutionDescription, closed *historypb.HistoryEvent) (State, string) {
 	if !t.Spec.Suspend {
 		if wf != nil {
-			if err := compiler.CheckApproved(t, wf); err != nil {
+			err := compiler.CheckApproved(t, wf)
+			if err != nil && wf.Labels[AuthoredBy] != t.Labels[AuthoredBy] {
+				return StateSuperseded, "live, but it runs nothing: " + err.Error()
+			}
+			if err != nil {
 				return StateSuperseded, "live, but it runs nothing until the open approval is decided, or apply it again if none is open: " + err.Error()
 			}
 		}

@@ -320,22 +320,20 @@ func (p patchFails) Patch(ctx context.Context, obj client.Object, patch client.P
 }
 
 func TestDroppingAnInputFromAWatchWhoseCreateStoppedShortRemovesIt(t *testing.T) {
-	withAndWithoutThePolicy(t, func(t *testing.T, values ...string) {
-		admin, kube := cluster(t, append(values, "authoring.autoApprove=true")...)
-		auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
-		without := strings.ReplaceAll(watch, "jira-dashboard-watch", "stranded")
-		with := strings.Replace(without, "    dashboard: \"https://jira.example.com/dashboard\"\n",
-			"    dashboard: \"https://jira.example.com/dashboard\"\n    extra: \"x\"\n", 1)
-		_, msg := call(t, serve(t, patchFails{Client: kube, kind: "WorkflowTrigger"}, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": with})
-		require.Contains(t, msg, "worker lost")
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
+	without := strings.ReplaceAll(watch, "jira-dashboard-watch", "stranded")
+	with := strings.Replace(without, "    dashboard: \"https://jira.example.com/dashboard\"\n",
+		"    dashboard: \"https://jira.example.com/dashboard\"\n    extra: \"x\"\n", 1)
+	_, msg := call(t, serve(t, patchFails{Client: kube, kind: "WorkflowTrigger"}, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": with})
+	require.Contains(t, msg, "worker lost")
 
-		_, msg = call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": without})
+	_, msg = call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": without})
 
-		require.Empty(t, msg)
-		var trig v1alpha1.WorkflowTrigger
-		require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "stranded"}, &trig))
-		require.NotContains(t, trig.Spec.Input, "extra")
-	})
+	require.Empty(t, msg)
+	var trig v1alpha1.WorkflowTrigger
+	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "stranded"}, &trig))
+	require.NotContains(t, trig.Spec.Input, "extra")
 }
 
 func TestASubmittedToolNameTakenAfterTheReadStaysItsAuthors(t *testing.T) {
@@ -418,13 +416,9 @@ func TestAHandOverLeavesATakenNameAlone(t *testing.T) {
 
 // A's live watch is deleted after A's read, and B creates the same watch under the name.
 func TestAnIdenticalWatchTakenAfterTheReadStaysItsAuthors(t *testing.T) {
-	withAndWithoutThePolicy(t, func(t *testing.T, values ...string) {
-		admin, kube := cluster(t, append(values, "authoring.autoApprove=true")...)
-		auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
-		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-same")
-		_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
-		require.Empty(t, msg)
-		raced := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
+	yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-same")
+	raced := func(t *testing.T, admin, kube client.Client, auto *authoring.AutoApprove) {
+		agentA := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
 			for _, obj := range []client.Object{&v1alpha1.WorkflowTrigger{}, &v1alpha1.Workflow{}} {
 				assert.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "raced-same"}, obj))
 				assert.NoError(t, admin.Delete(t.Context(), obj))
@@ -435,36 +429,45 @@ func TestAnIdenticalWatchTakenAfterTheReadStaysItsAuthors(t *testing.T) {
 				assert.NoError(t, admin.Create(t.Context(), obj))
 			}
 		}}}
-
-		_, msg = call(t, serve(t, raced, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
-
+		_, msg := call(t, serve(t, agentA, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
 		requireWatchIsAgentBs(t, admin, "raced-same")
 		require.Contains(t, msg, authoring.ErrNotYours.Error())
+	}
+	t.Run("auto-approve with the policy", func(t *testing.T) {
+		admin, kube := cluster(t, "authoring.autoApprove=true")
+		auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
+		_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
+		require.Empty(t, msg)
+		raced(t, admin, kube, auto)
+	})
+	t.Run("approval without the policy", func(t *testing.T) {
+		admin, kube := cluster(t, "authoring.policy.enabled=false")
+		approvals := &starts{}
+		approvedLive(t, admin, kube, approvals, serve(t, kube, approvals, nil), "raced-same", yaml)
+		raced(t, admin, kube, nil)
 	})
 }
 
 // The same agent creates the watch after A reads a free name and before A's dry run.
 func TestAWatchTheSameAgentCreatesBetweenTheReadAndTheDryRunTakesTheLaterSpec(t *testing.T) {
-	withAndWithoutThePolicy(t, func(t *testing.T, values ...string) {
-		admin, kube := cluster(t, append(values, "authoring.autoApprove=true")...)
-		auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
-		yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-self")
-		raced := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
-			_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": strings.Replace(yaml, "report the changes.", "report the changes to #platform.", 1)})
-			assert.Empty(t, msg)
-		}}}
+	admin, kube := cluster(t, "authoring.autoApprove=true")
+	auto := &authoring.AutoApprove{MaxTriggers: 2, MinInterval: time.Nanosecond}
+	yaml := strings.ReplaceAll(watch, "jira-dashboard-watch", "raced-self")
+	raced := &racer{Client: kube, kind: "Workflow", gets: map[int]func(){1: func() {
+		_, msg := call(t, serve(t, kube, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": strings.Replace(yaml, "report the changes.", "report the changes to #platform.", 1)})
+		assert.Empty(t, msg)
+	}}}
 
-		r, msg := call(t, serve(t, raced, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
+	r, msg := call(t, serve(t, raced, &starts{}, auto), "applyWorkflow", map[string]any{"yaml": yaml})
 
-		require.Empty(t, msg)
-		require.Equal(t, authoring.StateLive, r.State)
-		var wf v1alpha1.Workflow
-		require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "raced-self"}, &wf))
-		spec, err := json.Marshal(wf.Spec)
-		require.NoError(t, err)
-		require.Contains(t, string(spec), "report the changes.")
-		require.NotContains(t, string(spec), "#platform")
-	})
+	require.Empty(t, msg)
+	require.Equal(t, authoring.StateLive, r.State)
+	var wf v1alpha1.Workflow
+	require.NoError(t, admin.Get(t.Context(), client.ObjectKey{Namespace: testNS, Name: "raced-self"}, &wf))
+	spec, err := json.Marshal(wf.Spec)
+	require.NoError(t, err)
+	require.Contains(t, string(spec), "report the changes.")
+	require.NotContains(t, string(spec), "#platform")
 }
 
 func serveAs(t *testing.T, kube client.Client, approvals authoring.Approvals, auto *authoring.AutoApprove, agent string) *mcp.ClientSession {

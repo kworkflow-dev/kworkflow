@@ -67,7 +67,8 @@ func (t Tokens) Verify(_ context.Context, token string, _ *http.Request) (*auth.
 }
 
 // ActorJWT identifies the agent behind a Substrate actor JWT. The gateway mints the token
-// for the agent's session and the agent's runtime never sees it, so a prompt can't forge it.
+// for the agent's session. This package relies on kagent not handing it to the agent's
+// runtime, which no test here can check.
 // The token names a session, and kagent's identity service names the Agent behind it.
 type ActorJWT struct {
 	verifier  *oidc.IDTokenVerifier

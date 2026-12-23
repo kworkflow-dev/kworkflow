@@ -56,8 +56,8 @@ The gate passes only on a verdict event that the server took from the scorer, ab
 `run` step's session, for the trigger's golden and thresholds:
 
 - **The sender.** `agentevals-verdicts` has no `secretRef`, so it accepts only Kubernetes
-  tokens. The server checks each token with a TokenReview for the audience
-  `kworkflow`, then asks the API server whether that identity may `create`
+  tokens. The server checks each token against the cluster's ServiceAccount keys and with a
+  TokenReview, both for the audience `kworkflow`, then asks the API server whether that identity may `create`
   `eventsources/events` on the source. The Role in `scorer.yaml` allows that only for the
   scorer's ServiceAccount. The scorer sends a projected token with that audience, which the
   kubelet rotates, and reads it again for each verdict.

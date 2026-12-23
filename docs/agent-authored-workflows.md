@@ -86,13 +86,17 @@ on a marked Workflow, whoever created the trigger. So a trigger an admin creates
 `kubectl` that names an agent's Workflow runs nothing until the admin pins it to a version
 they vouch for. A trigger that named a Workflow before an agent applied one of that name
 stops running when the agent's lands. The trigger's `Compiled` condition says which.
+A live trigger with a `kworkflow.dev/authored-by` label runs only a Workflow whose label has
+the same value. So an agent's trigger runs no person's Workflow and no other agent's, marked
+or not.
 
-A Workflow without the mark runs under any live trigger, as every Workflow did before marks:
-one Flux applied from a merged pull request in GitOps mode, one an admin wrote, and one an
-agent applied through a release up to 0.14. An admin who removes the mark takes the
-Workflow over, and it runs that way until an agent applies the name again, which marks it
-again and asks for approval. An admin who wants the name for good relabels or deletes the
-objects, because the agent's label is what lets its apply through.
+A Workflow without the mark needs no pin, so it runs under any live trigger that the label
+rule above allows. Such a Workflow is one Flux applied from a merged pull request in GitOps
+mode, one an admin wrote, or one an agent applied through a release up to 0.14. An admin who
+removes the mark takes the Workflow over, and it runs that way until an agent applies the
+name again, which marks it again and asks for approval. An admin who wants the name for good removes the label from both
+the Workflow and the trigger, or deletes them, because the agent's label is what lets its
+apply through. With the label off the Workflow alone, the trigger runs nothing.
 
 `TriggerApproval_v1` runs the engine's `HumanTask_v1` as a child on the engine's queue, so
 the task appears in the inbox like any approval step. The task shows the Workflow spec, named
@@ -211,6 +215,9 @@ The inbox and `startRun` start no Workflow that direct mode applied, so the
 GitOps mode has no equivalent, because a merge already needs a person.
 
 The chart refuses direct mode, `autoApprove` included, without `authoring.policy.enabled`.
+With `autoApprove`, the server also checks on each `compileWorkflow` and `applyWorkflow`
+that the policy refuses its writes in the namespace, and refuses the change when it
+doesn't.
 With `autoApprove`, the chart leaves out the policy rule that makes the direct-mode
 ServiceAccount write triggers suspended.
 

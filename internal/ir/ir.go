@@ -1,5 +1,6 @@
 // Package ir is the compiled workflow definition. The interpreter reads only this,
-// never the CRD types, and each run carries its own copy so edits can't affect it.
+// never the CRD types, and each run carries its own copy. The compiler's copy shares no
+// storage with the CR (TestCompiledDefinitionSharesNoStorageWithTheCR).
 package ir
 
 import (
@@ -248,7 +249,7 @@ const (
 )
 
 // Concurrency keys a trigger's runs. Key is a template over event. Group is the key
-// space, the trigger's name when the spec names none, so it is never empty here.
+// space, the trigger's name when the spec names none (TestCompileTriggerConcurrency).
 type Concurrency struct {
 	Key    string
 	Group  string

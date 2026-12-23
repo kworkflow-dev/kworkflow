@@ -52,7 +52,7 @@ type WorkflowTriggerReconciler struct {
 // Reconcile compiles one WorkflowTrigger and applies its schedules.
 func (r *WorkflowTriggerReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	ctx, end := startReconcile(ctx, "WorkflowTrigger", req)
-	defer func() { end(err) }()
+	defer end(&err)
 	var t v1alpha1.WorkflowTrigger
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		r.readFailures.Delete(req.NamespacedName)
@@ -415,15 +415,16 @@ func (r *WorkflowTriggerReconciler) triggersWhere(ctx context.Context, namespace
 	return reqs
 }
 
-// markToggled passes an added or removed mark, which moves no generation, as
-// TestRemovingTheMarkResumesTheSchedule shows.
-var markToggled = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+// gateChanged passes an added or removed mark and a changed author label, which move no
+// generation and decide what CheckApproved lets run, as TestRemovingTheMarkResumesTheSchedule
+// and TestTheScheduleFollowsTheWorkflowsAuthorLabel show.
+var gateChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 	_, was := e.ObjectOld.GetAnnotations()[v1alpha1.ApprovalGatedAnnotation]
 	_, is := e.ObjectNew.GetAnnotations()[v1alpha1.ApprovalGatedAnnotation]
-	return was != is
+	return was != is || e.ObjectOld.GetLabels()[v1alpha1.AuthoredByLabel] != e.ObjectNew.GetLabels()[v1alpha1.AuthoredByLabel]
 }}
 
-var workflowChanged = predicate.Or(predicate.GenerationChangedPredicate{}, markToggled)
+var workflowChanged = predicate.Or(predicate.GenerationChangedPredicate{}, gateChanged)
 
 // SetupWithManager registers the reconciler. The trigger's own watch takes no
 // predicate: the finalizer path returns after a metadata Update and relies on that

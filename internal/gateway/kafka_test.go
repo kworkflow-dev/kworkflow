@@ -16,6 +16,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -179,6 +180,33 @@ func TestKafkaMessagesAreCommittedOnceTheirRunStarts(t *testing.T) {
 	if got := starts[2].input.Target(0).Run.Initiator; got != "svc" {
 		t.Errorf("binary-mode initiator = %q", got)
 	}
+}
+
+func TestAKafkaMessageTheServerCantStartEndsItsSpanAsAnError(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+	starter := &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}
+	b := newKafkaBus(t, starter, nil, trigger("on-bus", "bus", "review"))
+	b.produce(`{"n":1}`)
+
+	var first sdktrace.ReadOnlySpan
+	require.Eventually(t, func() bool {
+		for _, s := range rec.Ended() {
+			if s.Name() == "kafka message" {
+				first = s
+				return true
+			}
+		}
+		return false
+	}, wait, tick, "a kafka message span")
+	wantEventAttributes(t, first, "bus", OutcomeUnavailable)
+	if first.Status().Code != codes.Error {
+		t.Errorf("status = %v, want Error for an outcome of unavailable", first.Status())
+	}
+	starter.fail(nil)
+	b.settled(1)
 }
 
 func TestAKafkaMessageIsASpanThatParentsTheStart(t *testing.T) {

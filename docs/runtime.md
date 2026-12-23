@@ -29,7 +29,9 @@ and fires twice at 09:00 UTC.
 - `suspend: true` pauses the schedule. So does a trigger or workflow that stops compiling,
   and a live trigger on a Workflow that carries `kworkflow.dev/approval-gated` when the
   trigger's `kworkflow.dev/approved-workflow` annotation is missing, empty or names another
-  version of it. The gateway skips such a trigger for events too.
+  version of it. So does a live trigger with a `kworkflow.dev/authored-by` label on a
+  Workflow whose label differs or is missing. The gateway skips such a trigger for events
+  too.
 - A deleted Workflow pauses the schedule. When the controller can't read the Workflow, it sets
   `Compiled` to `Unknown`, leaves the schedule as it is, and tries again. The reason is
   `WorkflowReadRefused` when the API server refuses the read, as for a denied `get`. A

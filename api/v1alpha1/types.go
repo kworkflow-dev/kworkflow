@@ -506,8 +506,8 @@ type WebhookSource struct {
 }
 
 // DirectSource accepts structured CloudEvents authenticated by bearer token: one of the
-// Secret's keys, or a Kubernetes token for an identity allowed to create
-// eventsources/events on this source.
+// Secret's keys, or a token the cluster's ServiceAccount issuer signed for an identity
+// allowed to create eventsources/events on this source.
 type DirectSource struct {
 	// SecretRef holds shared bearer tokens. The Secret's kworkflow.dev/event-sources
 	// annotation must list this source. Without one, only Kubernetes identities may send.
@@ -783,10 +783,15 @@ type WorkflowTriggerSpec struct {
 	Suspend bool `json:"suspend,omitempty"`
 }
 
+// AuthoredByLabel names the agent that authored a Workflow, WorkflowTrigger or
+// RemoteMCPServer. A live WorkflowTrigger with it runs only a Workflow with the same value, and
+// nothing when the value is empty, as TestCheckApproved in internal/compiler shows.
+const AuthoredByLabel = "kworkflow.dev/authored-by"
+
 // ApprovalGatedAnnotation marks a Workflow the direct-mode authoring server wrote. A live
 // WorkflowTrigger runs a marked Workflow only when its ApprovedWorkflowAnnotation names the
-// Workflow's version, and an unmarked Workflow under any live trigger, as TestCheckApproved
-// in internal/compiler shows.
+// Workflow's version. An unmarked Workflow needs no pin. AuthoredByLabel limits both, as
+// TestCheckApproved in internal/compiler shows.
 const ApprovalGatedAnnotation = "kworkflow.dev/approval-gated"
 
 // ApprovedWorkflowAnnotation on a WorkflowTrigger is the version of a marked Workflow that it

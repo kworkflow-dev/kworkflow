@@ -14,6 +14,12 @@ import (
 	"time"
 )
 
+// MaxHeaderBytes bounds a request's headers, so one request can't make a token parser
+// allocate much. It fits a 16 KiB ID token with 32 Impersonate-Group names of 1 KiB each
+// and room to spare. net/http answers a request over it, plus its own 4 KiB of slack, with
+// 431 (TestServe).
+const MaxHeaderBytes = 64 << 10
+
 // Serve listens on addr until ctx ends, then shuts down gracefully. A failure to listen
 // is returned; a shutdown is not. Once listening it logs the address, which names the
 // port when addr asks for any free one with port 0.
@@ -26,7 +32,7 @@ func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler
 		return err
 	}
 	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: MaxHeaderBytes}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)

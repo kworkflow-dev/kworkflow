@@ -132,7 +132,8 @@ an approval fills it. A Workflow deleted and created again gets a new UID. While
 is live on a marked Workflow and its pin is missing, empty or names any other version, the
 trigger starts no run, its schedules pause, and `Compiled` is `False` with a message that
 says so. A Workflow without the mark, which the authoring server never wrote, runs under any
-live trigger at any version.
+live trigger at any version, except a trigger with a `kworkflow.dev/authored-by` label. A
+live trigger with that label runs only a Workflow whose label has the same value.
 
 ## EventSource
 
@@ -162,7 +163,7 @@ topic or stream. A source edited into a `webhook` or `direct` source loses `Read
 | `spec.webhook.secretRef.name` | string | Required | A Secret in the source's namespace. Its `kworkflow.dev/event-sources` annotation must list this source. |
 | `spec.webhook.secretRef.keys` | list of strings | Required, at least one | Keys of that Secret. A delivery signed with any of them, or with any of them as its token, is accepted, so list two while rotating. |
 | `spec.webhook.maxBodyBytes` | integer | Default 1 MiB | Larger bodies get 413 |
-| `spec.direct` | object | One of four | CloudEvents with a bearer token to `POST /v1/events/<namespace>/<name>`. A Kubernetes token is always accepted from an identity allowed to `create` `eventsources/events` on the source. |
+| `spec.direct` | object | One of four | CloudEvents with a bearer token to `POST /v1/events/<namespace>/<name>`. A Kubernetes ServiceAccount token is always accepted from an identity allowed to `create` `eventsources/events` on the source. |
 | `spec.direct.secretRef` | object | Optional | Shared tokens, accepted besides Kubernetes tokens. Leave it out to accept Kubernetes identities only. |
 | `spec.direct.secretRef.name` | string | Required | A Secret in the source's namespace. Its `kworkflow.dev/event-sources` annotation must list this source. |
 | `spec.direct.secretRef.keys` | list of strings | Required, at least one | Keys of that Secret. Each value is an accepted bearer token. |

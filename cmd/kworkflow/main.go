@@ -660,10 +660,16 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 
+	keys, err := gateway.NewServiceAccountKeys(cfg, logger)
+	if err != nil {
+		return err
+	}
+	g.Go(func() error { keys.Run(ctx); return nil })
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	gw := &gateway.Gateway{Kube: kube, Cache: triggers, Temporal: tc, Logger: logger, SessionIdleBudget: f.idleBudget,
-		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience}}
+		Callers: &gateway.Callers{Kube: kube, Audience: f.eventAudience, Keys: keys}}
 	gw.Routes(mux)
 	consumers := &gateway.Consumers{Gateway: gw, Status: kube.Status(), Namespaces: commaList(f.eventNamespaces), Interval: 15 * time.Second}
 	ib := &inbox.Inbox{Temporal: tc, DataConverter: opts.DataConverter, SigningKey: key, Logger: logger, Impersonation: &inbox.Impersonators{Kube: kube},
@@ -682,7 +688,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 			UserPrefix: inbox.UsernamePrefix(f.userPrefix, f.userClaim, f.oidcIssuer), GroupsClaim: f.groupsClaim, GroupsPrefix: inbox.GroupsPrefix(f.groupsPrefix), AccountClaims: claims}
 	}
 	if f.inboxAudience != "" {
-		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience}
+		ib.TokenReview = &gateway.Callers{Kube: kube, Audience: f.inboxAudience, Keys: keys}
 	}
 	gw.Maps = ib.Maps
 	if f.tenancy {
@@ -799,7 +805,7 @@ func (f *authoringFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.approvers, "approvers", "", "Who sets triggers live and adds tools, as users=alice,bob,groups=sre")
 	toolHostsFlag(fs, &f.toolHosts)
 	fs.DurationVar(&f.deadline, "approval-deadline", 72*time.Hour, "Time the approvers have before a trigger stays suspended")
-	fs.BoolVar(&f.autoApprove, "auto-approve", false, "Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance")
+	fs.BoolVar(&f.autoApprove, "auto-approve", false, "Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance. The server refuses every change when that policy is missing or doesn't enforce")
 	fs.IntVar(&f.maxTriggers, "max-triggers-per-agent", 20, "With --auto-approve, the most live triggers one agent may author")
 	fs.DurationVar(&f.minInterval, "min-schedule-interval", 5*time.Minute, "With --auto-approve, the shortest time between two fires of an authored schedule. Over 24h refuses every schedule")
 	idleBudgetFlag(fs, &f.idleBudget)

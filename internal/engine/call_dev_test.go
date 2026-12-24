@@ -100,9 +100,13 @@ func (c countingClient) CountWorkflow(ctx context.Context, r *workflowservice.Co
 	return &workflowservice.CountWorkflowExecutionsResponse{Count: n}, err
 }
 
-func (l *callLab) worker() (stop func()) {
+func (l *callLab) worker(edit ...func(*worker.Options)) (stop func()) {
 	l.t.Helper()
-	w := worker.New(l.Client, l.queue, worker.Options{DeadlockDetectionTimeout: 5 * time.Second})
+	opts := worker.Options{DeadlockDetectionTimeout: 5 * time.Second}
+	for _, e := range edit {
+		e(&opts)
+	}
+	w := worker.New(l.Client, l.queue, opts)
 	engine.Register(withoutRuns{w}, &engine.Activities{
 		Temporal: countingClient{l.Client, l.count},
 		Kagent:   &kagent.Client{BaseURL: l.fake.URL, HTTP: http.DefaultClient},
@@ -1069,20 +1073,8 @@ func TestWavesAtEveryLimit(t *testing.T) {
 	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-60)}
 	l := newCallLab(t, succeeds, callable("child", child, "wave"))
 	l.worker()
-	in := prs(n)
-	for _, it := range in["prs"].([]any) {
-		it.(map[string]any)["body"] = strings.Repeat("b", engine.MaxValueBytes/n-40)
-	}
-	def := renamed("wave", definition())
-	def.Steps = nil
 	sizes := []int{31000, 27000, 10000, 1500, 1}
-	for i, size := range sizes {
-		name := fmt.Sprintf("w%d", i+1)
-		in[name] = strings.Repeat("i", size)
-		step := forEachStep(50, true, callStep("change", "child", true, map[string]string{"n": "${{ item.number }}", "pad": "${{ input." + name + " }}"}))
-		step.Name = name
-		def.Steps = append(def.Steps, step)
-	}
+	def, in := waves(n, engine.MaxValueBytes/n-40, sizes)
 	def.Output = map[string]string{
 		"why":   "${{ steps.w5.output.items[0].steps.change.output.failure.type }}",
 		"links": "${{ steps.w1.output.items.map(i, i.steps.change.output.result) }}",
@@ -1121,8 +1113,117 @@ func TestWavesAtEveryLimit(t *testing.T) {
 	if sr := res.Steps["w1"]; sr.Status != engine.StatusSucceeded || len(sr.Output) != 0 {
 		t.Errorf("w1 = %s with %d outputs, want its status only, because the outputs pass the result's limit", sr.Status, len(sr.Output))
 	}
+	if len(res.Calls) != 4*n || res.Calls[0].Run == "" || res.Calls[0].Status != engine.StatusSucceeded {
+		t.Errorf("the result lists %d calls, want %d that succeeded", len(res.Calls), 4*n)
+	}
 	if size > 45<<20 {
 		t.Errorf("the history has %d bytes, too near the 50 MiB that end a run", size)
+	}
+}
+
+// waves calls child n times in a wave per input size, from a list whose items have a body of
+// body bytes.
+func waves(n, body int, sizes []int) (ir.Definition, map[string]any) {
+	in := prs(n)
+	for _, it := range in["prs"].([]any) {
+		it.(map[string]any)["body"] = strings.Repeat("b", body)
+	}
+	def := renamed("wave", definition())
+	def.Steps = nil
+	for i, size := range sizes {
+		name := fmt.Sprintf("w%d", i+1)
+		in[name] = strings.Repeat("i", size)
+		step := forEachStep(50, true, callStep("change", "child", true, map[string]string{"n": "${{ item.number }}", "pad": "${{ input." + name + " }}"}))
+		step.Name = name
+		def.Steps = append(def.Steps, step)
+	}
+	return def, in
+}
+
+// Four waves nearly fill the history, and then other steps go on filling it.
+func TestARunStopsBeforeItsHistoryIsFull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs 1,600 agent tasks")
+	}
+	t.Parallel()
+	const n = 200
+	child := leaf()
+	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-60)}
+	four := []int{31000, 27000, 10000, 1500}
+	refused, in := waves(n, engine.MaxValueBytes/n-40, append(slices.Clone(four), slices.Repeat([]int{1}, 8)...))
+	agents, _ := waves(n, 0, four)
+	review := forEachStep(50, true, agentStep("review", "PR ${{ item.number }} ${{ input.w1 }}"))
+	review.Name, review.ForEach.Items = "reviews", "${{ input.prs.map(p, {'number': p.number}) }}"
+	agents.Steps = append(agents.Steps, review, agentStep("last", "PR 1"))
+	for name, def := range map[string]ir.Definition{"refused waves": refused, "agents": agents} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newCallLab(t, succeeds, callable("child", child, "wave"))
+			l.worker()
+			run := l.start(def, in)
+			err := run.Get(t.Context(), nil)
+			if engine.ErrorType(err) != engine.ErrCallRefused || !strings.Contains(err.Error(), "start a new run for the work that is left") {
+				t.Fatalf("the run ended with %.300v, want CallRefused", err)
+			}
+			app, _ := errors.AsType[*temporal.ApplicationError](err)
+			var ended []engine.CallEnd
+			if err := app.Details(&ended); err != nil {
+				t.Fatal(err)
+			}
+			listed := map[string]bool{}
+			for _, c := range ended {
+				if c.Status != engine.StatusSucceeded || c.Step != "change" {
+					t.Fatalf("call %+v, want succeeded", c)
+				}
+				// The child's input says which item it ran for.
+				if n := len(listed); n%100 == 0 && l.input(c.Run).Input["n"] != float64(*c.Item) {
+					t.Errorf("%s is listed for item %d", c.Run, *c.Item)
+				}
+				listed[c.Run] = true
+			}
+			if len(listed) != len(four)*n || len(ended) != len(listed) {
+				t.Errorf("the failure lists %d calls, %d of them distinct, want %d", len(ended), len(listed), len(four)*n)
+			}
+			l.replay(run.GetID())
+		})
+	}
+}
+
+// Each review reads one call's result, and the items of the second forEach hold the first's
+// results again. Together they pass the size of a run's result, and the calls are done.
+func TestARunReviewsWhatItsCallsReturned(t *testing.T) {
+	t.Parallel()
+	const n = 100
+	child := leaf()
+	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-100)}
+	l := newCallLab(t, succeeds, callable("child", child, "wave"))
+	l.worker()
+	def, in := waves(n, 0, []int{1})
+	for _, name := range []string{"r1", "r2"} {
+		s := forEachStep(50, true, agentStep("review"+name, "PR ${{ index }}"))
+		s.Name, s.ForEach.Items = name, "${{ steps.w1.output.items.map(i, i.steps.change.output.result) }}"
+		def.Steps = append(def.Steps, s)
+	}
+	res := l.result(l.start(def, in))
+	if len(l.fake.Opens()) != 3*n || res.Steps["r2"].Status != engine.StatusSucceeded {
+		t.Errorf("%d agent tasks ran and r2 = %s, want %d and succeeded", len(l.fake.Opens()), res.Steps["r2"].Status, 3*n)
+	}
+}
+
+// The replies in a forEach that also makes calls pass the size of a run's result.
+func TestAgentRepliesBesideCallsDoNotFailTheRun(t *testing.T) {
+	t.Parallel()
+	const n = 8
+	l := newCallLab(t, func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: completed, Text: strings.Repeat("r", 250<<10)}}
+	}, callable("child", leaf(), "wave"))
+	l.worker()
+	def := wave("child", 2)
+	body := &def.Steps[0].ForEach.Steps
+	*body = append([]ir.Step{agentStep("plan", "PR ${{ item.number }}")}, *body...)
+	res := l.result(l.start(def, prs(n)))
+	if left := res.Output["left"].([]any); len(left) != 0 || len(l.fake.Opens()) != 2*n {
+		t.Errorf("%d agent tasks ran, and items %v are left", len(l.fake.Opens()), left)
 	}
 }
 
@@ -1201,7 +1302,7 @@ func TestACalledRunsVisitsAndEmptyOutput(t *testing.T) {
 
 func TestCallsGoAheadWhenTheCountFails(t *testing.T) {
 	if testing.Short() {
-		t.Skip("waits a minute for the count to give up")
+		t.Skip("waits 25 seconds for the count to give up")
 	}
 	t.Parallel()
 	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
@@ -1210,8 +1311,28 @@ func TestCallsGoAheadWhenTheCountFails(t *testing.T) {
 	begin := time.Now()
 	res := l.result(l.start(wave("child", 2), prs(2)))
 	wantEqual(t, "calls", ends(t, res), slices.Repeat([]string{"succeeded/succeeded"}, 2))
-	if took := time.Since(begin); took < 30*time.Second {
+	if took := time.Since(begin); took < 20*time.Second {
 		t.Errorf("the calls went ahead after %s", took)
+	}
+}
+
+// No worker takes the count for a minute, and the tree is full.
+func TestACountWaitsForAWorker(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits over a minute")
+	}
+	t.Parallel()
+	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
+	l.count = func(string) (int64, error) { return engine.MaxTreeRuns, nil }
+	stop := l.worker(func(o *worker.Options) { o.LocalActivityWorkerOnly = true })
+	run := l.start(wave("child", 2), prs(2))
+	time.Sleep(65 * time.Second)
+	stop()
+	l.worker()
+	for _, it := range items(t, l.result(run)) {
+		if got := failureType(inner(it, "change")["output"]); got != engine.ErrCallRefused {
+			t.Errorf("a call ended %q, want CallRefused", got)
+		}
 	}
 }
 

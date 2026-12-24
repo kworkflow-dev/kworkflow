@@ -28,7 +28,9 @@ func TestWorkerReadsACalledWorkflow(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
 	}
-	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace})
+	// The package's other tests run workers without a Kubernetes client on the same queue.
+	namespace := testNamespace + "-call"
+	tc := testutil.Temporal(t, client.Options{Namespace: namespace})
 	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	if err != nil {
@@ -56,7 +58,7 @@ func TestWorkerReadsACalledWorkflow(t *testing.T) {
 	_, keys := inboxkey.Files(t)
 	go func() {
 		stopped <- run(ctx, slog.New(slog.DiscardHandler), "worker",
-			[]string{"--temporal-namespace", testNamespace, "--namespace", "default", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
+			[]string{"--temporal-namespace", namespace, "--namespace", "default", "--metrics-addr", "127.0.0.1:0", "--response-keys-dir", keys})
 	}()
 	t.Cleanup(func() {
 		cancel()

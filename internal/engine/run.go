@@ -265,7 +265,13 @@ type outputInput struct {
 
 func evalOutput(ctx context.Context, in outputInput) (renderedOutput, error) {
 	out := renderOutput(ctx, in.Templates, in.Vars)
-	if f, ok := tooLarge(ErrResultTooLarge, "the run's output", out, in.Limit); ok {
+	kind := ErrResultTooLarge
+	// Against the caller's limit, a failure would read as an output to drop
+	// (TestAFailingOutputFailsACalledRun).
+	if out.Err != "" {
+		out.Values, in.Limit, kind = nil, maxValueBytes, ErrExpression
+	}
+	if f, ok := tooLarge(kind, "the run's output", out, in.Limit); ok {
 		out = renderedOutput{failure: f}
 	}
 	return out, out.attemptError()
@@ -401,7 +407,11 @@ type runner struct {
 	top         *scope
 	at          string
 	transitions []Transition
-	messages    queue
+	// makesCalls says that the definition has a workflow step, and ended lists the calls that
+	// ended.
+	makesCalls bool
+	ended      []CallEnd
+	messages   queue
 	waits
 }
 
@@ -449,10 +459,12 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 	if err := r.setMessageHandlers(ctx); err != nil {
 		return nil, err
 	}
+	run := r.interpret
 	if r.in.Call != nil {
-		return r.called(ctx)
+		run = r.called
 	}
-	return r.interpret(ctx)
+	res, err := run(ctx)
+	return res, r.withCalls(err)
 }
 
 func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
@@ -467,6 +479,9 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	}
 	if !graph && len(def.Steps) == 0 {
 		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
+	}
+	for leaf := range ir.Leaves(def.AllSteps()) {
+		r.makesCalls = r.makesCalls || leaf.Kind == ir.KindWorkflow
 	}
 	if graph {
 		r.consumed = map[string]map[string]bool{}
@@ -488,10 +503,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	result := &RunResult{Digest: def.Digest, Steps: top.steps}
 	// A result too large to keep doesn't fail a run whose calls are done, or a called run
 	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
-	drop, limit := r.in.Call != nil, r.limit
-	for leaf := range ir.Leaves(def.AllSteps()) {
-		drop = drop || leaf.Kind == ir.KindWorkflow
-	}
+	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.limit, ""
 	if r.in.Call != nil {
 		limit = r.in.Call.MaxOutput
 	}
@@ -501,7 +513,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		case err != nil:
 			return nil, expressionFailed("output", err)
 		case drop && out.ErrType == ErrResultTooLarge:
-			result.OutputDropped = true
+			result.OutputDropped, dropped = true, out.Err
 		case out.Err != "":
 			return nil, finalError(cmp.Or(out.ErrType, ErrExpression), "%s", out.Err)
 		}
@@ -515,8 +527,17 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		for name, sr := range top.steps {
 			result.Steps[name] = StepResult{Status: sr.Status, Visits: sr.Visits}
 		}
+		if r.in.Call == nil {
+			dropped, result.Calls = cmp.Or(dropped, f.Err), r.ended
+			if _, over := tooLarge("", "", result, r.limit); over {
+				result.Calls = nil
+			}
+		}
 	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
+	}
+	if dropped != "" {
+		workflow.GetLogger(ctx).Warn("the run ended without outputs that are too large to keep", "run", r.id, "reason", dropped)
 	}
 	return result, nil
 }
@@ -551,14 +572,9 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 }
 
 // keptSize is the JSON size of a step's output as the run's result keeps it, without an
-// agent's data. A call's counts nothing: shareCalls bounds it, and a run with calls can drop
-// its step outputs when it ends, so no wave fails a run whose earlier waves are done
-// (TestWavesAtEveryLimit).
+// agent's data.
 func keptSize(kind ir.StepKind, output map[string]any) int {
-	switch kind {
-	case ir.KindWorkflow:
-		return 0
-	case ir.KindAgent:
+	if kind == ir.KindAgent {
 		output = maps.Clone(output)
 		delete(output, "data")
 	}
@@ -574,8 +590,10 @@ func (r *runner) keep(name string, size int) {
 
 // fits fails the run once its results, with extra bytes not yet kept, pass the limit, so a
 // run stops as soon as its result can't be kept (TestAResultFailsAsSoonAsItPassesTheLimit).
+// A run that makes calls can drop its outputs when it ends, so only full bounds it
+// (TestARunReviewsWhatItsCallsReturned).
 func (r *runner) fits(extra int) error {
-	if r.limit == 0 || r.total+extra <= r.limit {
+	if r.limit == 0 || r.makesCalls || r.total+extra <= r.limit {
 		return nil
 	}
 	return finalError(ErrResultTooLarge, "the run's results reach %d bytes of JSON, more than the %d a run keeps in history", r.total+extra, r.limit)
@@ -637,6 +655,9 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
+	if err := r.full(ctx, step.Name); err != nil {
+		return StepResult{}, err
+	}
 	limit := r.limit
 	if step.Kind == ir.KindWorkflow {
 		if sc == r.top {
@@ -682,6 +703,9 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		sr, err = r.waitEvent(ctx, sc, step, rendered)
 	case ir.KindWorkflow:
 		sr, err = r.call(ctx, sc, step, rendered.Data)
+		if id, _ := sr.Output["run"].(string); id != "" {
+			r.ended = append(r.ended, CallEnd{Step: step.Name, Item: sc.index(), Run: id, Status: cmp.Or(sr.Status, StatusCanceled)})
+		}
 	case ir.KindParallel:
 		sr, err = r.parallel(ctx, sc, step)
 	case ir.KindForEach:

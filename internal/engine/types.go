@@ -224,6 +224,8 @@ type RunResult struct {
 	// OutputDropped says that the output was too large to keep, for a called run over its
 	// caller's MaxOutput. Only a run that is called or makes calls drops it.
 	OutputDropped bool `json:"outputDropped,omitempty"`
+	// Calls lists the calls that ended, when Steps was too large to keep their outputs.
+	Calls []CallEnd `json:"calls,omitempty"`
 }
 
 // AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may

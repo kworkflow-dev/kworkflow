@@ -11,11 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 func renamed(name string, d ir.Definition) ir.Definition {
@@ -195,5 +200,189 @@ func TestAWorkflowThatCantBeLoadedIsRetried(t *testing.T) {
 				t.Errorf("error = %v, want a retryable WorkflowUnavailable", err)
 			}
 		})
+	}
+}
+
+// callEnv is a test environment where every called run returns its input. started lists what
+// each one got.
+type callEnv struct {
+	*testsuite.TestWorkflowEnvironment
+	logs    bytes.Buffer
+	started []engine.RunInput
+}
+
+func newCallEnv() *callEnv {
+	env := &callEnv{}
+	suite := newSuite()
+	suite.SetLogger(slog.New(slog.NewTextHandler(&env.logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	env.TestWorkflowEnvironment = suite.NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
+	// The parent has its own type, because the mock would replace it too.
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
+		return engine.WorkflowRun(ctx, in, false)
+	}, workflow.RegisterOptions{Name: "parent"})
+	env.OnActivity("CountTree", mock.Anything, mock.Anything).Return(1, nil)
+	env.OnWorkflow(engine.RunWorkflowName, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
+		env.started = append(env.started, in)
+		return &engine.RunResult{Output: map[string]any{"n": in.Input["n"]}}, nil
+	})
+	return env
+}
+
+func (env *callEnv) run(def ir.Definition, input map[string]any) (res engine.RunResult, err error) {
+	env.ExecuteWorkflow("parent", engine.RunInput{Definition: def, Input: input, Initiator: "bob", InitiatorSystem: engine.SystemInbox})
+	if err := env.GetWorkflowError(); err != nil {
+		return res, err
+	}
+	return res, env.GetWorkflowResult(&res)
+}
+
+func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {
+	const mib = 1 << 20
+	for name, tt := range map[string]struct {
+		size, events int
+		// call is the failure type of the call, and run the run's.
+		call, run string
+	}{
+		"room for a call":      {39 * mib, 39_000, "", ""},
+		"too large for a call": {41 * mib, 0, engine.ErrCallRefused, ""},
+		"too long for a call":  {0, 40_001, engine.ErrCallRefused, ""},
+		"too large for a step": {45*mib + 1, 0, "", engine.ErrCallRefused},
+		"too long for a step":  {0, 46_001, "", engine.ErrCallRefused},
+		"the last step's room": {45 * mib, 46_000, engine.ErrCallRefused, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newCallEnv()
+			env.SetCurrentHistorySize(tt.size)
+			env.SetCurrentHistoryLength(tt.events)
+			res, err := env.run(one("child", true), nil)
+			if engine.ErrorType(err) != tt.run {
+				t.Fatalf("the run ended with %v, want %q", err, tt.run)
+			}
+			if err == nil {
+				if got := failureType(any(res.Steps["change"].Output)); got != tt.call {
+					t.Errorf("the call ended %q, want %q", got, tt.call)
+				}
+			}
+			if want := tt.call == "" && tt.run == ""; (len(env.started) == 1) != want {
+				t.Errorf("%d runs started", len(env.started))
+			}
+		})
+	}
+	// Temporal's limit is the only one on a run without calls, as before there were calls.
+	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+	env := newEnv(t, fake)
+	env.SetCurrentHistorySize(46 * mib)
+	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+		t.Errorf("a run without calls ended with %v", err)
+	}
+}
+
+// The calls of a parallel share what the run has left.
+func TestAParallelsCallsShareTheOutput(t *testing.T) {
+	env := newCallEnv()
+	var branches [][]ir.Step
+	for i := range 8 {
+		branches = append(branches, []ir.Step{callStep(fmt.Sprint("c", i), "child", true, nil)})
+	}
+	if _, err := env.run(definition(parallelStep(true, branches...)), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range env.started {
+		if in.Call.MaxOutput != 1<<20/8 {
+			t.Errorf("a call may return %d bytes, want an eighth of 1 MiB", in.Call.MaxOutput)
+		}
+	}
+	if len(env.started) != 8 {
+		t.Errorf("%d runs started, want 8", len(env.started))
+	}
+}
+
+func TestDroppedOutputsAreLogged(t *testing.T) {
+	const secret = "hunter2"
+	large := strings.Repeat(secret, 1<<20/len(secret))
+	for name, tt := range map[string]struct {
+		output map[string]string
+		pad    string
+		want   string
+	}{
+		"kept":                 {map[string]string{"a": "${{ input.pad }}"}, secret, ""},
+		"outputs too large":    {map[string]string{"a": "${{ input.pad }}", "b": "${{ input.pad }}"}, large, "the run's output is 2097"},
+		"only the steps' ones": {nil, large, "the run's result is 2097"},
+	} {
+		env := newCallEnv()
+		call := callStep("change", "child", true, map[string]string{"n": "${{ input.pad }}"})
+		again := call
+		again.Name = "again"
+		def := definition(call, again)
+		def.Output = tt.output
+		res, err := env.run(def, map[string]any{"pad": tt.pad})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLines := 0
+		if tt.want != "" {
+			wantLines = 1
+		}
+		log := env.logs.String()
+		if strings.Count(log, "\n") != wantLines || !strings.Contains(log, tt.want) || strings.Contains(log, secret) {
+			t.Errorf("%s: the log is %.400q", name, log)
+		}
+		if dropped := len(res.Steps["change"].Output) == 0; dropped != (tt.want != "") || dropped != (len(res.Calls) == 2) {
+			t.Errorf("%s: the steps' outputs dropped: %v, with %d calls listed", name, dropped, len(res.Calls))
+		}
+	}
+}
+
+// Only a size drops an output. An expression that fails must fail the run.
+func TestAFailingOutputFailsARunWithCalls(t *testing.T) {
+	env := newCallEnv()
+	def := one("child", true)
+	def.Output = map[string]string{"a": "${{ input.missing }}"}
+	if _, err := env.run(def, map[string]any{}); engine.ErrorType(err) != engine.ErrExpression || len(env.started) != 1 {
+		t.Errorf("the run ended with %v after %d calls, want %s after 1", err, len(env.started), engine.ErrExpression)
+	}
+}
+
+// The list of ended calls must not make a run's result too large.
+func TestTheListOfCallsIsBounded(t *testing.T) {
+	def := one("child", true)
+	def.Steps[0].Workflow.Input["n"] = "${{ input.pad }}"
+	def.Output = map[string]string{"a": "${{ input.pad }}"}
+	for room, want := range map[int]int{1000: 1, 200: 0} {
+		res, err := newCallEnv().run(def, map[string]any{"pad": strings.Repeat("x", engine.MaxValueBytes-room)})
+		if err != nil || res.OutputDropped || len(res.Calls) != want {
+			t.Errorf("with %d bytes left, the result lists %d calls, output dropped %v, %v; want %d calls", room, len(res.Calls), res.OutputDropped, err, want)
+		}
+	}
+}
+
+// b fails after a renders a value over the caller's limit, or before it.
+func TestAFailingOutputFailsACalledRun(t *testing.T) {
+	def := one("child", true)
+	def.Output = map[string]string{"a": "${{ input.pad }}", "b": "${{ input.missing }}"}
+	// The failure lists its calls when its caller takes that many bytes.
+	for limit, want := range map[int]int{1000: 1, 50: 0} {
+		for range 10 {
+			env := newCallEnv()
+			env.OnActivity("LoadDefinition", mock.Anything, mock.Anything).Return(&def, nil)
+			env.ExecuteWorkflow("parent", engine.RunInput{
+				Input: map[string]any{"pad": strings.Repeat("x", 2000)},
+				Call:  &engine.Call{Ancestors: []string{"above"}, Timeout: time.Hour, MaxOutput: limit},
+			})
+			app, ok := errors.AsType[*temporal.ApplicationError](env.GetWorkflowError())
+			if !ok || app.Type() != engine.ErrExpression {
+				t.Fatalf("the called run ended with %v, want ExpressionError", env.GetWorkflowError())
+			}
+			var ended []engine.CallEnd
+			if app.HasDetails() {
+				if err := app.Details(&ended); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(ended) != want {
+				t.Errorf("with a caller that takes %d bytes, the failure lists %d calls, want %d", limit, len(ended), want)
+			}
+		}
 	}
 }

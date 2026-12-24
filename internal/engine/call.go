@@ -32,6 +32,10 @@ const (
 	// how long. Each leaves a fifth of Temporal's limit for the rest of the run.
 	callHistory   = 40 << 20
 	maxCallEvents = 40_000
+	// fullHistory and fullEvents fail the next step of a run that makes calls. Each leaves a
+	// tenth of Temporal's limit.
+	fullHistory = 45 << 20
+	fullEvents  = 46_000
 	// callEvents is about how many events a call adds, with its render.
 	callEvents = 10
 	// minCallBytes is the smallest share worth a call, which adds 2 KB of its own.
@@ -53,9 +57,10 @@ var (
 var loadRetry = &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute}
 
 var countOptions = workflow.ActivityOptions{
-	ScheduleToCloseTimeout: time.Minute,
-	StartToCloseTimeout:    10 * time.Second,
-	RetryPolicy:            &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 10 * time.Second},
+	StartToCloseTimeout: 10 * time.Second,
+	// Attempts and not a deadline, because time in a queue with no free worker isn't a failure
+	// (TestACountWaitsForAWorker).
+	RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 10 * time.Second, MaximumAttempts: 6},
 }
 
 // callScope is what each call of a step, or of a fan-out, may use.
@@ -99,6 +104,48 @@ func shareCalls(size, events, together, n int) callScope {
 	return callScope{maxInput: min(maxValueBytes/together, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
 }
 
+// full fails a step of a run that makes calls once the history is nearly full, because
+// Temporal's own limit ends a run with no error and no record of its calls
+// (TestARunStopsBeforeItsHistoryIsFull).
+//
+// shortcut: steps already running can still add 5 MiB, as 50 replies of over 100 KB would.
+// Continue-as-new removes the limit.
+func (r *runner) full(ctx workflow.Context, step string) error {
+	info := workflow.GetInfo(ctx)
+	size, events := info.GetCurrentHistorySize(), info.GetCurrentHistoryLength()
+	if !r.makesCalls || size <= fullHistory && events <= fullEvents {
+		return nil
+	}
+	return finalError(ErrCallRefused,
+		"step %s: the run's history has %d bytes and %d events, too many for another step; start a new run for the work that is left", step, size, events)
+}
+
+// CallEnd is how a call ended, for RunResult and for the details of a failed run's failure.
+type CallEnd struct {
+	Step   string     `json:"step"`
+	Item   *int       `json:"item,omitempty"`
+	Run    string     `json:"run"`
+	Status StepStatus `json:"status"`
+}
+
+// withCalls adds the calls that ended to a run's failure, because a failed run returns no
+// result (TestARunStopsBeforeItsHistoryIsFull). A called run's failure goes into its caller's
+// history, so a list over the caller's bound stays out.
+func (r *runner) withCalls(err error) error {
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	if !ok || len(r.ended) == 0 {
+		return err
+	}
+	if r.in.Call != nil {
+		if _, over := tooLarge("", "", r.ended, r.in.Call.MaxOutput); over {
+			return err
+		}
+	}
+	return temporal.NewApplicationErrorWithOptions(app.Message(), app.Type(), temporal.ApplicationErrorOptions{
+		NonRetryable: app.NonRetryable(), Cause: app.Unwrap(), Details: []any{r.ended},
+	})
+}
+
 func (r *runner) parallelCalls(ctx workflow.Context, step ir.Step) callScope {
 	n := countCalls(step)
 	if n == 0 {
@@ -119,7 +166,7 @@ func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (ca
 }
 
 // treeFull returns the refusal of n more calls that would take the run's tree past
-// maxTreeRuns. A count that fails for a minute refuses nothing
+// maxTreeRuns. A count that fails six times refuses nothing
 // (TestCallsGoAheadWhenTheCountFails). It counts in an activity and not a local one, because
 // scheduling it sends the forEach's list to Temporal in a request before the inputs' own
 // (TestWavesAtEveryLimit).

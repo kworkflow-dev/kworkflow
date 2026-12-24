@@ -139,13 +139,10 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 }
 
 // itemSize is the JSON size of an item's value and its steps' outputs, as the run's result
-// keeps them. In a forEach that makes calls, the value counts nothing, as keptSize says.
+// keeps them.
 func itemSize(steps []ir.Step, value any, sc *scope) int {
-	size := 0
-	if !slices.ContainsFunc(steps, func(s ir.Step) bool { return s.Kind == ir.KindWorkflow }) {
-		b, _ := json.Marshal(value)
-		size = len(b)
-	}
+	b, _ := json.Marshal(value)
+	size := len(b)
 	for _, s := range steps {
 		size += keptSize(s.Kind, sc.result(s).Output)
 	}

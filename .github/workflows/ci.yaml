@@ -141,9 +141,8 @@ jobs:
           name: test
       # A test renders the chart with helm template.
       - uses: azure/setup-helm@v5
-      # setup-envtest checks each download against the hashes in its release index.
       - name: Install the envtest API server
-        run: echo "KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use 1.37.0 -p path)" >> "$GITHUB_ENV"
+        uses: ./.github/actions/envtest
       # Includes TestReplayRecordedHistories, which catches changes that would break open runs,
       # and TestCRDValidation, which runs the CRDs' rules in a real API server. -short skips
       # the slowest engine tests on the dev server.
@@ -211,9 +210,8 @@ jobs:
           name: e2e
       # Some tests render the chart with helm template.
       - uses: azure/setup-helm@v5
-      # setup-envtest checks each download against the hashes in its release index.
       - name: Install the envtest API server
-        run: echo "KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use 1.37.0 -p path)" >> "$GITHUB_ENV"
+        uses: ./.github/actions/envtest
       # These gate phase criteria: the waitEvent race passes in both orders, a 50-item forEach
       # holds at most its concurrency in open sessions. They need only the Temporal server
       # above, and some also the envtest API server.

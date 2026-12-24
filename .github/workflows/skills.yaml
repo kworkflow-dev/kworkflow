@@ -83,7 +83,7 @@ jobs:
       - name: Install crane
         working-directory: ${{ runner.temp }}
         run: |
-          curl -sSfLO https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          curl -sSfLO --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
           echo "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  go-containerregistry_Linux_x86_64.tar.gz" | sha256sum -c
           tar -xzf go-containerregistry_Linux_x86_64.tar.gz crane
           sudo mv crane /usr/local/bin/

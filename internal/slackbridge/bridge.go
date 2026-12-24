@@ -550,8 +550,11 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			delete(b.found, run)
 		} else {
+			if b.titlePending(detail) {
+				return
+			}
 			t = newThread(run, channel, "")
-			ts, err := b.send(ctx, t, openKey, "", slack.MsgOptionText(opening(run, detail), false))
+			ts, err := b.send(ctx, t, openKey, "", opening(run, detail))
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 				return
@@ -600,11 +603,31 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	_ = b.post(ctx, t, posts)
 }
 
-// opening is a thread's first message. A run that closed before the bridge read it doesn't say
-// its Workflow, so its ID does, by the name of its trigger or Workflow.
-func opening(id string, run inbox.RunDetail) string {
+// titleWait is how long a run's thread waits for its title. A called run can take an hour to
+// read its Workflow, which has the title.
+const titleWait = time.Minute
+
+// titlePending says that run hasn't reached a step, before which it has no title yet. A run from
+// before the bridge started doesn't wait, because it gets no thread once it closes.
+func (b *Bridge) titlePending(run inbox.RunDetail) bool {
+	key, _ := where(run)
+	return key == "" && run.Close == nil && run.Start.After(b.started) && time.Since(run.Start) < titleWait
+}
+
+// opening is a thread's first message. The title goes in a rich text element, which Slack shows
+// as typed. Notifications show the text instead. A closed run doesn't say its Workflow, so its
+// ID does, by the name of its trigger or Workflow.
+func opening(id string, run inbox.RunDetail) slack.MsgOption {
 	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(id)))
-	return fmt.Sprintf("I've started on *%s*.\nRun ID: `%s`", escape(about), escape(id))
+	return slack.MsgOptionCompose(
+		slack.MsgOptionText(fmt.Sprintf("I've started on %s.\nRun ID: %s", escape(about), escape(id)), false),
+		slack.MsgOptionDisableMarkdown(),
+		slack.MsgOptionBlocks(slack.NewRichTextBlock("", slack.NewRichTextSection(
+			slack.NewRichTextSectionTextElement("I've started on ", nil),
+			slack.NewRichTextSectionTextElement(about, &slack.RichTextSectionTextStyle{Bold: true}),
+			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
+			slack.NewRichTextSectionTextElement(id, &slack.RichTextSectionTextStyle{Code: true}),
+		))))
 }
 
 // where is the line that says what an open run works on, and its key in thread.posted.
@@ -692,11 +715,15 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	case run.Status != statusFailed:
 		return cmp.Or(endings[engine.ExecutionStatus(run.Status)], "I've stopped.")
 	}
+	const details = "The run ID at the top has the details."
+	if run.FailureType == engine.ErrMaxVisits {
+		return fmt.Sprintf("I've tried *%s* as many times as I'm allowed, so I've stopped. %s", name, details)
+	}
 	what := "I couldn't finish"
 	if name != "" {
 		what += " *" + name + "*"
 	}
-	return fmt.Sprintf("%s: %s. I've stopped, and I won't try again on my own.", what, cmp.Or(failureReasons[run.FailureType], unknownFailure))
+	return fmt.Sprintf("%s: %s. I've stopped. %s", what, cmp.Or(failureReasons[run.FailureType], unknownFailure), details)
 }
 
 // failedAt says whether the step that failed run opened task. It is false for a forEach item's
@@ -821,8 +848,8 @@ func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
 
 // The notes on a task that ended in a way the bridge can't tell.
 const (
-	noLongerOpen = "This can't be answered here any more."
-	endedWithRun = "I've stopped, so this can't be answered any more."
+	noLongerOpen = "This can't be answered here any more. It may have been answered in the inbox."
+	endedWithRun = "This is over, so it can't be answered any more."
 )
 
 // howItEnded is the note on a task that run says is over.

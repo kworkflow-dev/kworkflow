@@ -2,7 +2,12 @@ package slackbridge
 
 import (
 	"fmt"
+	goast "go/ast"
+	goparser "go/parser"
+	"go/token"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +179,7 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
 	want[4] = "*Plan B* <@UALICE> approved."
-	require.Equal(t, append(want, "I've finished."), visible(fs))
+	require.Equal(t, append(want, "That was my last step, so I'm done."), visible(fs))
 }
 
 // TestAnUpdateSlackRefuses keeps a decision's note through refused updates, and posts it as a
@@ -416,82 +421,85 @@ func TestHowATaskEnded(t *testing.T) {
 	cancelled := closedAt(time.Now())
 	cancelled.Status = "Canceled"
 	for want, d := range map[string]inbox.RunDetail{
-		"Approved in the inbox.":                            by(engine.OutcomeApproved, false),
-		"Rejected in the inbox.":                            by(engine.OutcomeRejected, false),
-		"Approved.":                                         by(engine.OutcomeApproved, true),
-		"Rejected.":                                         by(engine.OutcomeRejected, true),
-		"Nobody answered in time.":                          by(engine.OutcomeTimedOut, false),
-		"Sent to the *plan* agent to answer.":               replied,
-		"This can't be answered here any more.":             atStage("next", ir.KindAgent, 1),
-		"I've stopped, so this can't be answered any more.": cancelled,
+		"Approved in the inbox.":              by(engine.OutcomeApproved, false),
+		"Rejected in the inbox.":              by(engine.OutcomeRejected, false),
+		"Approved.":                           by(engine.OutcomeApproved, true),
+		"Rejected.":                           by(engine.OutcomeRejected, true),
+		"Nobody answered in time.":            by(engine.OutcomeTimedOut, false),
+		"Sent to the *plan* agent to answer.": replied,
+		"This can't be answered here any more. It may have been answered in the inbox.": atStage("next", ir.KindAgent, 1),
+		"This is over, so it can't be answered any more.":                               cancelled,
 	} {
 		require.Equal(t, want, howItEnded(task, d))
 	}
-	require.Equal(t, "I've stopped, so this can't be answered any more.", howItEnded(task, failed))
+	require.Equal(t, "This is over, so it can't be answered any more.", howItEnded(task, failed))
 	failed.FailureType, failed.Decisions = engine.ErrHumanDeadline, nil
-	require.Equal(t, "I've stopped, so this can't be answered any more.", howItEnded(task, failed))
+	require.Equal(t, "This is over, so it can't be answered any more.", howItEnded(task, failed))
 }
 
-// stopped ends the line about every failure.
-const stopped = " I've stopped, and I won't try again on my own."
+// stopped ends the line about a failure.
+const stopped = " I've stopped. The run ID at the top has the details."
 
-// TestAFailedRunHidesItsError has one reason for each type of failure, and never the error.
-func TestAFailedRunHidesItsError(t *testing.T) {
-	const unknown = "something went wrong that I can't explain here. An operator can look it up by the run ID."
-	for failure, why := range map[string]string{
-		engine.ErrAgentFailed:         "the agent stopped before sending its reply.",
-		engine.ErrSessionLost:         "the agent's conversation was gone before it replied.",
-		engine.ErrConversationLost:    "the agent's earlier conversation is gone, so it couldn't go on from there.",
-		engine.ErrSessionLocked:       "the agent couldn't take the answer it was waiting for.",
-		engine.ErrSessionBusy:         "the agent was still busy with something else in the same conversation.",
-		engine.ErrTimedOut:            "it ran out of time.",
-		engine.ErrNoPolicy:            "the agent needed an answer from a person, but the workflow doesn't say who may give it.",
-		engine.ErrNested:              "the agent asked for something nobody can answer here.",
-		engine.ErrUnanswerable:        "the agent asked for something nobody can answer here.",
-		engine.ErrRequestChanged:      "what the agent asked for changed before the answer reached it.",
-		engine.ErrTaskEnded:           "the agent stopped before the answer reached it.",
-		engine.ErrOpeningRefused:      "the agent didn't accept the request.",
-		engine.ErrForwardsToken:       "the agent isn't set up to take this request.",
-		engine.ErrTooManyItems:        "there were too many items to go through.",
-		engine.ErrMaxVisits:           "it already ran as many times as it may.",
-		engine.ErrInitiatorUnmapped:   "whoever started this may not answer it, and I can't tell who that is.",
-		engine.ErrOutputTooLarge:      "the agent's message was too long to keep.",
-		engine.ErrInputTooLarge:       "there was more input than I can pass on.",
-		engine.ErrResultTooLarge:      "the results were too large to keep.",
-		engine.ErrCallRefused:         "kworkflow didn't allow the next part to start.",
-		engine.ErrWorkflowUnavailable: "the workflow can't be read or has a mistake in it.",
-		engine.ErrCalledRunFailed:     "another workflow it started didn't finish.",
-		engine.ErrCallConflict:        "another workflow it needed had already been started.",
-		engine.ErrExpression:          "something in the workflow itself didn't work.",
-		engine.ErrStepFailed:          unknown,
-		"*url.Error":                  unknown,
-		"":                            unknown,
-	} {
-		t.Run(failure, func(t *testing.T) {
-			s, b, fs, _ := newStub(t)
-			s.update(func() {
-				s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-				s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
-			})
-			b.pollOnce(t.Context())
-			end := closedAt(time.Now())
-			end.Status, end.FailedStep, end.FailureType, end.Failure = statusFailed, "plan", failure, "dial tcp 10.0.0.7: secret"
-			s.update(func() { s.details[stubRun] = end })
-			b.pollOnce(t.Context())
-			require.Equal(t, []string{"Working on *plan*.", "I couldn't finish *plan*: " + why + stopped}, visible(fs))
-		})
+// failureTypes are the types of failure that the engine exports and that can end a run.
+func failureTypes(t *testing.T) []string {
+	file, err := goparser.ParseFile(token.NewFileSet(), "../engine/types.go", nil, 0)
+	require.NoError(t, err)
+	// The first two are how a called run ended, for its caller. The others refuse a person.
+	never := []string{engine.ErrCanceled, engine.ErrTerminated,
+		engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrUnsigned}
+	var types []string
+	goast.Inspect(file, func(n goast.Node) bool {
+		if c, ok := n.(*goast.ValueSpec); ok && strings.HasPrefix(c.Names[0].Name, "Err") {
+			kind, err := strconv.Unquote(c.Values[0].(*goast.BasicLit).Value)
+			require.NoError(t, err)
+			if !slices.Contains(never, kind) {
+				types = append(types, kind)
+			}
+		}
+		return true
+	})
+	require.Contains(t, types, engine.ErrForwardsToken)
+	return types
+}
+
+func failedRun(failure string) inbox.RunDetail {
+	d := closedAt(time.Now())
+	d.Status, d.FailedStep, d.FailureType = statusFailed, "plan", failure
+	return d
+}
+
+func TestEveryFailureTypeHasAReason(t *testing.T) {
+	for _, failure := range failureTypes(t) {
+		// StepFailed is the type of an error that has none.
+		require.Equal(t, failure == engine.ErrStepFailed, strings.Contains(ending(failedRun(failure), nil), unknownFailure), failure)
 	}
 }
 
-// TestAThreadSaysWhatItIsAbout has a title someone hostile wrote, and runs without a title.
+func TestAFailedRunHidesItsError(t *testing.T) {
+	for _, failure := range append(failureTypes(t), "*url.Error", "") {
+		s, b, fs, _ := newStub(t)
+		s.update(func() {
+			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+			s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
+		})
+		b.pollOnce(t.Context())
+		end := failedRun(failure)
+		end.Failure = "dial tcp 10.0.0.7: secret"
+		s.update(func() { s.details[stubRun] = end })
+		b.pollOnce(t.Context())
+		require.Len(t, visible(fs), 2)
+		require.NotContains(t, fmt.Sprint(fs.sent(func(post) bool { return true })), "secret", failure)
+	}
+}
+
+// TestAThreadSaysWhatItIsAbout has titles someone hostile wrote, and runs without a title.
 func TestAThreadSaysWhatItIsAbout(t *testing.T) {
-	const id = "\nRun ID: `" + stubRun + "`"
-	for _, tt := range []struct{ title, workflow, want string }{
-		{"issue #12: Fix the login page", "issue-to-pr", "I've started on *issue #12: Fix the login page*." + id},
-		{"<!channel> <@UALICE> <https://evil.example|docs> & more", "issue-to-pr",
-			"I've started on *&lt;!channel&gt; &lt;@UALICE&gt; &lt;https://evil.example|docs&gt; &amp; more*." + id},
-		{"", "issue-to-pr", "I've started on *issue-to-pr*." + id},
-		{"", "", "I've started on *w*." + id},
+	for _, tt := range []struct{ title, workflow, about string }{
+		{"issue #12: Fix the login page", "issue-to-pr", "issue #12: Fix the login page"},
+		{"<!channel> <@UALICE> <https://evil.example|docs> & more", "issue-to-pr", "<!channel> <@UALICE> <https://evil.example|docs> & more"},
+		{"a*. I've finished. *b `c` ~d~ _e_ :tada: @channel https://evil.example", "issue-to-pr", "a*. I've finished. *b `c` ~d~ _e_ :tada: @channel https://evil.example"},
+		{"", "issue-to-pr", "issue-to-pr"},
+		{"", "", "w"},
 	} {
 		s, b, fs, _ := newStub(t)
 		d := running("plan")
@@ -504,12 +512,58 @@ func TestAThreadSaysWhatItIsAbout(t *testing.T) {
 		restart(b).pollOnce(t.Context())
 		threads := bridgeThreads(fs)
 		require.Len(t, threads, 1)
-		require.Equal(t, tt.want, threads[0].text)
+		require.Equal(t, "I've started on "+escape(tt.about)+".\nRun ID: "+stubRun, threads[0].text)
+		require.True(t, threads[0].plain)
+		require.Equal(t, []slack.Block{slack.NewRichTextBlock("", slack.NewRichTextSection(
+			slack.NewRichTextSectionTextElement("I've started on ", nil),
+			slack.NewRichTextSectionTextElement(tt.about, &slack.RichTextSectionTextStyle{Bold: true}),
+			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
+			slack.NewRichTextSectionTextElement(stubRun, &slack.RichTextSectionTextStyle{Code: true}),
+		))}, threads[0].blocks.BlockSet)
 	}
 }
 
-// TestARestartInAThreadWithTheOldWords restarts on threads that an older bridge wrote. Nothing they say
-// is said again in the new words, and a run's end comes once.
+// TestAThreadWaitsForItsTitle opens no thread for a run that may still get a title, and opens
+// one for every run in the end.
+func TestAThreadWaitsForItsTitle(t *testing.T) {
+	const named, titled = "I've started on issue-to-pr.", "I've started on issue #12."
+	for name, tt := range map[string]struct {
+		// up is how long before the run the bridge started.
+		up          time.Duration
+		first, then string
+		next        func(*inbox.RunDetail)
+	}{
+		"the title comes with the first step": {time.Hour, "", titled, func(d *inbox.RunDetail) { d.Title, d.Step = "issue #12", "plan" }},
+		"the run closes first":                {time.Hour, "", "I've started on w.", func(d *inbox.RunDetail) { d.Status, d.Workflow, d.Close = string(completed), "", &d.Start }},
+		"no step for too long":                {time.Hour, "", named, func(d *inbox.RunDetail) { d.Start = d.Start.Add(-titleWait) }},
+		"started before the bridge":           {-time.Second, named, named, func(*inbox.RunDetail) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, _ := newStub(t)
+			d := running("")
+			d.Workflow, d.Start = "issue-to-pr", time.Now()
+			b.started = d.Start.Add(-tt.up)
+			start := d.Start.UTC().Format(startLayout)
+			for _, want := range []string{tt.first, tt.then} {
+				s.update(func() {
+					s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionStatus(d.Status), Start: start}}
+					s.details[stubRun] = d
+				})
+				b.pollOnce(t.Context())
+				first := ""
+				for _, p := range bridgeThreads(fs) {
+					line, _, _ := strings.Cut(p.text, "\n")
+					first += line
+				}
+				require.Equal(t, want, first)
+				tt.next(&d)
+			}
+		})
+	}
+}
+
+// TestARestartInAThreadWithTheOldWords restarts on threads that an older bridge wrote. Nothing
+// they say is said again in the new words, and a run's end comes once.
 func TestARestartInAThreadWithTheOldWords(t *testing.T) {
 	const task = stubRun + "/s/plan/v1/h"
 	for _, ended := range []bool{false, true} {
@@ -527,7 +581,7 @@ func TestARestartInAThreadWithTheOldWords(t *testing.T) {
 				old(root, closedKey, "Run failed at step *plan*.")
 				want = append(want, "Run failed at step *plan*.")
 			} else {
-				want = append(want, "I couldn't finish *plan*: the agent stopped before sending its reply."+stopped)
+				want = append(want, "I couldn't finish *plan*: "+failureReasons[engine.ErrAgentFailed]+"."+stopped)
 			}
 			s.update(func() {
 				s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
@@ -569,17 +623,19 @@ func TestHowARunEnded(t *testing.T) {
 		rejecters map[string]string
 		want      string
 	}{
-		{run("Completed", "", ""), alice, "I've finished."},
+		{run("Completed", "", ""), alice, "That was my last step, so I'm done."},
 		{declined(engine.OutcomeRejected, true), alice, "<@UALICE> rejected *ok*, so I've stopped."},
 		{declined(engine.OutcomeRejected, true), map[string]string{"other": "<@UBOB>"}, "*ok* was rejected, so I've stopped."},
 		{declined(engine.OutcomeTimedOut, true), nil, "Nobody answered *ok* in time, so I've stopped."},
-		{declined(engine.OutcomeRejected, false), alice, "I've finished."},
+		{declined(engine.OutcomeRejected, false), alice, "That was my last step, so I'm done."},
 		{run("Failed", engine.ErrRejected, "ok"), alice, "<@UALICE> rejected *ok*, so I've stopped."},
 		{run("Failed", engine.ErrRejected, "ok"), map[string]string{task: "<@UALICE>", stubRun + "/s/ok/v1/h": "<@UBOB>"}, "*ok* was rejected, so I've stopped."},
 		{run("Failed", engine.ErrRejected, "review"), alice, "*review* was rejected, so I've stopped."},
 		{run("Failed", engine.ErrHumanDeadline, "ok"), alice, "Nobody answered *ok* in time, so I've stopped."},
 		{undecided, alice, "This wasn't approved, so I've stopped."},
-		{run("Failed", engine.ErrExpression, ""), nil, "I couldn't finish: something in the workflow itself didn't work." + stopped},
+		{run("Failed", engine.ErrExpression, ""), nil, "I couldn't finish: a value I needed was missing or unusable, and an earlier step may have left it out." + stopped},
+		{run("Failed", engine.ErrStepFailed, "ok"), nil, "I couldn't finish *ok*: something went wrong that I can't explain here." + stopped},
+		{run("Failed", engine.ErrMaxVisits, "ok"), nil, "I've tried *ok* as many times as I'm allowed, so I've stopped. The run ID at the top has the details."},
 		{run("Canceled", "", ""), nil, "This was canceled, so I've stopped."},
 		{run("Terminated", "", ""), nil, "This was shut down before I could finish."},
 		{run("TimedOut", "", ""), nil, "I ran out of time before I could finish."},
@@ -637,7 +693,7 @@ func TestAnApprovalStageHasOneMessage(t *testing.T) {
 	see(hidden)
 	see(hidden)
 	see(hidden)
-	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "*Plan B* This can't be answered here any more.",
+	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "*Plan B* This can't be answered here any more. It may have been answered in the inbox.",
 		"Working on *plan* again (2nd time).", "Waiting for a decision at *approve_ship*."}, visible(fs))
 }
 
@@ -792,5 +848,5 @@ func TestAFailedItemNamesNobody(t *testing.T) {
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"Working on *each*.", "*One?* <@UALICE> rejected.",
-		"*Two?* I've stopped, so this can't be answered any more.", "*ok* was rejected, so I've stopped."}, visible(fs))
+		"*Two?* This is over, so it can't be answered any more.", "*ok* was rejected, so I've stopped."}, visible(fs))
 }

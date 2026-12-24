@@ -388,8 +388,9 @@ func count(ctx workflow.Context, name string, tags map[string]string) {
 }
 
 type runner struct {
-	id string
-	in RunInput
+	id    string
+	in    RunInput
+	title string
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
 	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds

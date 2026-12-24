@@ -409,9 +409,9 @@ type WorkflowSpec struct {
 type Conversation struct {
 	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
 	// thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
-	// once when the run starts. The engine folds it to one line and cuts it to 200 characters.
-	// Everyone who may read the run sees it. When it fails to evaluate, the run goes on without
-	// a title.
+	// once when the run starts. The engine drops invisible format characters, folds the title to
+	// one line and cuts it to 200 characters. Everyone who may read the run sees it. When it
+	// fails to evaluate, the run goes on without a title.
 	// +optional
 	Title string `json:"title,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's

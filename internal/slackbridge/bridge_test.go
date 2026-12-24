@@ -484,12 +484,12 @@ func TestBridgeRestart(t *testing.T) {
 		"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": "answer-0",
 			"value": tasks[0].blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement).Value}}})
 	require.Eventually(t, func() bool {
-		return slices.Contains(threadTexts(fs), "I've finished.")
+		return slices.Contains(threadTexts(fs), "That was my last step, so I'm done.")
 	}, testutil.Scale(30*time.Second), 50*time.Millisecond, "the run ends in its old thread")
 
 	time.Sleep(5 * restarted.interval)
 	got := threadTexts(fs)
-	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "I've finished."}, got)
+	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "That was my last step, so I'm done."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -532,6 +532,6 @@ func TestADiscussionInTheThread(t *testing.T) {
 	require.Len(t, told, 1)
 	require.Contains(t, told[0].text, "this is already over, or it doesn't exist")
 	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
-	seen("I've finished.")
+	seen("That was my last step, so I'm done.")
 	require.Equal(t, 1, count(threadTexts(fs), ended("plan 2", "<@UALICE> approved.")))
 }

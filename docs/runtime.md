@@ -718,7 +718,7 @@ Later steps read these:
 | `steps.<name>.output.run` | The called run's ID, or `""` when no run started |
 | `steps.<name>.output.result` | The called Workflow's `output`. Set when the run succeeded and `resultDropped` is false |
 | `steps.<name>.output.resultDropped` | Set when the run succeeded. True when its `output` was over the size limit below |
-| `steps.<name>.output.failure.type` | Why the call failed, such as `AgentFailed`, `StepTimedOut`, `Canceled` or `CallRefused` |
+| `steps.<name>.output.failure.type` | Why the call failed, such as `AgentFailed`, `StepTimedOut`, `Canceled`, `CallRefused` or `RunTooLarge` |
 
 - **Failures.** With `onFailure: fail`, the default, a called run that fails, times out or is
   cancelled fails the step with `CalledRunFailed`, and the message names the run and its failure
@@ -762,11 +762,11 @@ These limits keep a run under Temporal's own, which end a run with no cleanup:
 | Limit | Value | Over it |
 |---|---|---|
 | Depth | 3 runs above a run, and no Workflow below itself | The called run fails with `CallRefused` |
-| Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `CallRefused` |
+| Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `RunTooLarge` |
 | Input of one call | 1.5 MiB divided by the calls that start together, so 31 KiB at `concurrency: 50`. Less in a run with a long history | The call fails with `InputTooLarge` |
 | Output of one call | 1 MiB divided by the calls of the `forEach` or `parallel`, so about 5 KiB each for 200 calls, and never over 256 KiB | The step succeeds with `resultDropped: true` and no `result` |
-| History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `CallRefused` |
-| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `CallRefused`, and the failure's details list each call that ended |
+| History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `RunTooLarge` |
+| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `RunTooLarge`, and the failure's details list each call that ended |
 
 [External storage](operations.md#large-payloads) doesn't raise them. Return a link and a status
 from a called run, not logs.
@@ -943,12 +943,11 @@ person with `Impersonate-User`, and the inbox then checks access and lists tasks
 person ([impersonation](auth.md#who-may-send-a-run-a-message)). It returns 404 both for a
 run that doesn't exist and for one the caller may not read, so the answer doesn't reveal
 which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
-A run with a [title](#a-runs-title) has it as `title`, open or closed.
 A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
   run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). `workflow` is the name of the
-  run's Workflow. A graph run reports `stage`,
+  run's Workflow, and `title` is the run's [title](#a-runs-title). A graph run reports `stage`,
   `visits` for each stage it has visited, and its latest 20 `transitions`, each with `from`
   and `to`. One that a message to an open approval caused also has `repliedTask`, the ID of
   the task it closed. A linear run reports the top-level `step` it is in. `kind` is the kind
@@ -984,15 +983,14 @@ who would see it in that list, and 404 to anyone else and once the task closes.
 `spec.conversation.title` on a Workflow says what a run is about, such as
 `'issue #${{ input.issue }}: ${{ input.title }}'`. The run's Slack thread
 [opens with it](slack.md#what-a-runs-thread-says), and `GET /v1/runs/{namespace}/{id}`
-returns it. It is a template over `input`, `run` and `event`. Like other expressions, it
+returns it while the run is open. It is a template over `input`, `run` and `event`. Like other expressions, it
 can't read `event` when the Workflow sets `allowedStarters`.
 
-The engine evaluates it once, when the run starts. It folds line breaks and repeated spaces to
-one space and cuts the title to 200 characters (test `TestARunsTitle`). When the title fails to
-evaluate, the engine logs a warning and the run goes on without one (test
-`TestABadTitleDoesNotFailTheRun`). The title is in the run's `title` memo, so a closed run
-keeps it (test `TestReadRunReadsTheTitle`). A run that an older version of kworkflow started
-has no title.
+The engine evaluates it once, before the run's first step (test `TestReadRunReadsTheTitle`). It
+drops Unicode's invisible format characters, such as direction marks and zero-width spaces,
+folds line breaks and repeated spaces to one space, and cuts the title to 200 characters (test
+`TestARunsTitle`). When the title fails to evaluate, the engine logs a warning and the run goes
+on without one (test `TestABadTitleDoesNotFailTheRun`).
 
 A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
 it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.

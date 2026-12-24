@@ -61,10 +61,15 @@ Plan B                    @alice rejected.
 The first line shows the Workflow's
 [`conversation.title`](runtime.md#a-runs-title), here
 `'issue #${{ input.issue }}: ${{ input.title }}'`. A run without a title shows its
-Workflow's name, or the name of its trigger or Workflow in the run ID when the bridge first
-sees the run after it closed. Everyone in the channel sees the title. The bridge shows a
-mention or a formatted link in it as plain text. A web address in it still becomes a link.
-Test: `TestAThreadSaysWhatItIsAbout`.
+Workflow's name. Everyone in the channel sees the title. The bridge sends it as plain text, so
+a mention, a link or a `*` in it does nothing. Test: `TestAThreadSaysWhatItIsAbout`.
+
+The bridge opens the thread once the run reaches its first step, because it has its title then.
+It waits at most a minute, since a called run can take longer to read its Workflow. After that
+the first line shows the Workflow's name and doesn't change. A run that closes before the
+bridge first reads it shows the name in its run ID instead of its title. That is its
+Workflow's name, or its trigger's name when an event started it. Test:
+`TestAThreadWaitsForItsTitle`.
 
 While an approval is open, its buttons are where that line goes later. The thread says
 nothing more about the approval's stage, unless the channel's reader can't see the task. Then
@@ -80,18 +85,19 @@ How a task ended is one of these lines (`TestHowATaskEnded`):
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
 | "Sent to the *plan* agent to answer." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
-| "I've stopped, so this can't be answered any more." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
-| "This can't be answered here any more." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
+| "This is over, so it can't be answered any more." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
+| "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
 The last message says how the run ended (`TestHowARunEnded`):
 
 | Line | When |
 |---|---|
-| "I've finished." | The run did its last step |
+| "That was my last step, so I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
 | "@alice rejected *review*, so I've stopped." or "*review* was rejected, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
 | "Nobody answered *review* in time, so I've stopped." | The same, for an approval whose deadline passed |
 | "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
-| "I couldn't finish *build*: the agent stopped before sending its reply. I've stopped, and I won't try again on my own." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
+| "I couldn't finish *build*: I didn't get the agent's full reply, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
+| "I've tried *fix* as many times as I'm allowed, so I've stopped. The run ID at the top has the details." | The run would have gone back to a stage that had used its `maxVisits` |
 | "This was canceled, so I've stopped." | Someone or something canceled the run |
 | "This was shut down before I could finish." | The run was terminated |
 | "I ran out of time before I could finish." | The run timed out as a whole |
@@ -100,9 +106,9 @@ The last message says how the run ended (`TestHowARunEnded`):
 
 The thread never shows the error itself, because it can quote the run's data or name
 something in the cluster. For a type of failure that the bridge has no sentence for, the
-thread says "something went wrong that I can't explain here. An operator can look it up by
-the run ID." The inbox doesn't return the error either. An operator reads it in Temporal,
-under the run ID from the thread's first message. Test: `TestAFailedRunHidesItsError`.
+thread says "something went wrong that I can't explain here." The inbox doesn't return the
+error either. An operator reads it in Temporal, under the run ID from the thread's first
+message. Tests: `TestAFailedRunHidesItsError` and `TestEveryFailureTypeHasAReason`.
 
 When the run failed, an agent it asked to stop can still be working, because kagent can
 refuse the cancel. So the thread says that the run stopped, and doesn't promise that nothing

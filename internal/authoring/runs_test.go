@@ -87,7 +87,6 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.NoError(t, err)
 	def, err := compiler.Compile(&b.Workflow, 0)
 	require.NoError(t, err)
-	def.Title = "${{ input.items }}"
 	run := func(suffix string, items []any) {
 		r, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: engine.RunID(testNS, name, suffix), TaskQueue: queue},
 			engine.RunWorkflowName, engine.RunInput{Definition: *def, Input: map[string]any{"items": items}})
@@ -164,9 +163,14 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}
 		id := engine.RunID(testNS, name, "open")
 		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName,
-			engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: name, Digest: "sha256:test", Start: "s", Stages: []ir.Stage{approval}}})
+			engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: name, Digest: "sha256:test", Title: secret, Start: "s", Stages: []ir.Stage{approval}}})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			v, raw, _ := statusOf(t, reader, id)
+			assert.Equal(c, "s", v.Stage)
+			assert.NotContains(c, raw, secret, "no title")
+		}, 10*time.Second, 200*time.Millisecond)
 		slow := httptest.NewServer(authoring.NewDirect(kube, slowTasks{tc}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
 			Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
 		t.Cleanup(slow.Close)

@@ -672,7 +672,7 @@ func TestACutListKeepsAnApproval(t *testing.T) {
 	s.update(func() { s.status, s.page = nil, 0 })
 	s.end(says("OK."))
 	settle(t, b)
-	require.Equal(t, append([]string{want[0], ended("Run rm?", "This can't be answered here any more.")}, append(want[2:], "OK.", "OK.")...), textsIn(fs, root))
+	require.Equal(t, append([]string{want[0], ended("Run rm?", noLongerOpen)}, append(want[2:], "OK.", "OK.")...), textsIn(fs, root))
 }
 
 // Bob writes while the bridge posts the reply to Alice.
@@ -718,7 +718,7 @@ func TestALostAnswerFromSlackPostsAReplyOnce(t *testing.T) {
 			s.update(func() { s.tasks = nil })
 			s.end(says("Done."))
 			settle(t, b)
-			want := []string{ended("Sure?", "This can't be answered here any more."), "Done." + directHint}
+			want := []string{ended("Sure?", noLongerOpen), "Done." + directHint}
 			if refused {
 				want = append(want, "Sure?")
 			}
@@ -962,7 +962,7 @@ func TestRestartNotesATurnsTask(t *testing.T) {
 	s.end(says("Done."))
 	b = restart(b)
 	settle(t, b)
-	require.Equal(t, []string{ended("Sure?", "This can't be answered here any more."), "Done." + directHint}, textsIn(fs, root))
+	require.Equal(t, []string{ended("Sure?", noLongerOpen), "Done." + directHint}, textsIn(fs, root))
 }
 
 // Bob may send but not read. The bridge says so when nobody else in the thread may read.
@@ -1030,7 +1030,7 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	tries, refusing := 0, true
 	fs.mu.Lock()
 	fs.fail = func(p post) bool {
-		if p.method == "chat.update" || strings.Contains(p.text, "This can't be answered here any more.") {
+		if p.method == "chat.update" || strings.Contains(p.text, noLongerOpen) {
 			tries++
 			return refusing
 		}
@@ -1064,7 +1064,7 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	s.end(says("Sure."))
 	b.interval = time.Millisecond
 	settle(t, b)
-	require.Equal(t, []string{ended("Sure?", "This can't be answered here any more."), "Done." + directHint, "Sure."}, textsIn(fs, root))
+	require.Equal(t, []string{ended("Sure?", noLongerOpen), "Done." + directHint, "Sure."}, textsIn(fs, root))
 }
 
 func TestTheBridgeWaitsAsLongAsSlackAsks(t *testing.T) {

@@ -978,6 +978,7 @@ spec:
   `output`. It is there only when the status is `succeeded` and `output.resultDropped` is
   false, so test `has(steps.<name>.output.result)` when either can happen. `output.run` is the
   called run's ID, or `''` when none started, and `output.failure.type` says why a call failed.
+  `RunTooLarge` means the calling run has no room for more calls, so start a new run for the rest.
   Don't leave out `result`. A called workflow's `pr` is `steps.call.output.result.pr`.
   `steps.call.output.pr` compiles, and fails the run when it is read.
 - **Choose `onFailure` deliberately.** The default, `fail`, fails the step when the called run

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.31.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.30.0...v0.31.0) (2026-12-24)
+
+
+### Features
+
+* **slack:** send replies in a conversation's thread to the agent ([680f733](https://github.com/kworkflow-dev/kworkflow/commit/680f733c3e6cf7b61452174d3c5e8f89b40086ea))
+* **slack:** send replies in a conversation's thread to the agent ([409d33c](https://github.com/kworkflow-dev/kworkflow/commit/409d33ce90947cdb481ca2b470122111c3d8fe74))
+* **slack:** trace what the bridge does, refuses and drops ([c8daa54](https://github.com/kworkflow-dev/kworkflow/commit/c8daa540ff7a39100af8b63b89728b5e6dcf077a))
+* **slack:** trace what the bridge does, refuses and drops ([41deb43](https://github.com/kworkflow-dev/kworkflow/commit/41deb438d42e28fe4eb7a81a3d5ec78a489ef985))
+
 ## [0.30.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.29.1...v0.30.0) (2026-12-24)
 
 

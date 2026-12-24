@@ -400,25 +400,35 @@ func (b *Bridge) ours(msg slack.Message) (run, key, title string) {
 // errNoMetadata means the bridge can't tell what a thread already has.
 var errNoMetadata = errors.New("slack returned the bridge's own message without its metadata, which can mean the app lacks the metadata.message:read scope")
 
-// readThread reads the thread at ts in channel. root is its first message, or nil when Slack
-// no longer has it, and ours are the messages the bridge posted. It returns both along with
-// errNoMetadata.
-func (b *Bridge) readThread(ctx context.Context, channel, ts string) (root *slack.Message, ours []slack.Message, err error) {
+// threadRead is what Slack has of a thread. root is its first message, or nil when Slack no
+// longer has it. ours are the messages the bridge posted.
+type threadRead struct {
+	root      *slack.Message
+	all, ours []slack.Message
+}
+
+// readThread reads the thread at ts in channel, from its start or only what came after a
+// time. It returns what it read along with errNoMetadata.
+func (b *Bridge) readThread(ctx context.Context, channel, ts string, after time.Time) (read threadRead, err error) {
 	me, err := b.self(ctx)
 	if err != nil {
-		return nil, nil, err
+		return threadRead{}, err
 	}
 	var bare error
 	params := slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1000, IncludeAllMetadata: true}
+	if !after.IsZero() {
+		params.Oldest = stamp(after)
+	}
 	for {
 		msgs, more, cursor, err := b.slack.GetConversationRepliesContext(ctx, &params)
 		if err != nil {
-			return nil, nil, err
+			return threadRead{}, err
 		}
+		read.all = append(read.all, msgs...)
 		for _, msg := range msgs {
 			// Slack shows a deleted message that has replies as a tombstone.
 			if msg.Timestamp == ts && msg.SubType != "tombstone" {
-				root = &msg
+				read.root = &msg
 			}
 			if msg.BotID == "" || msg.BotID != me.BotID {
 				continue
@@ -426,10 +436,10 @@ func (b *Bridge) readThread(ctx context.Context, channel, ts string) (root *slac
 			if msg.Metadata.EventType != metaType {
 				bare = errNoMetadata
 			}
-			ours = append(ours, msg)
+			read.ours = append(read.ours, msg)
 		}
 		if !more {
-			return root, ours, bare
+			return read, bare
 		}
 		params.Cursor = cursor
 	}
@@ -440,13 +450,13 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, e
 	t := newThread(run, channel, ts)
 	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
 	defer span.End()
-	root, ours, err := b.readThread(ctx, channel, ts)
+	read, err := b.readThread(ctx, channel, ts, time.Time{})
 	if err != nil {
 		fail(span, causeOf(err))
 		return nil, err
 	}
-	t.called = root != nil && calls(*root, b.me.Load().UserID)
-	for _, msg := range ours {
+	t.called = read.root != nil && calls(*read.root, b.me.Load().UserID)
+	for _, msg := range read.ours {
 		if r, key, title := b.ours(msg); r == run {
 			t.posted[key] = true
 			if task, ok := strings.CutPrefix(key, "task/"); ok {

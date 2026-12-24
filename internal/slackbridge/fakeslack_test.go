@@ -44,6 +44,8 @@ type fakeSlack struct {
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
+	// read holds the channel, the thread and the oldest of each replies call.
+	read [][3]string
 	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
 	scopes []string
 	// traceparents holds the header of each Web API call but the one that opens a socket, by
@@ -90,6 +92,8 @@ type post struct {
 	reaction                  string
 	metadata                  slack.SlackMetadata
 	bot                       string
+	// more holds other fields of the message in Slack's JSON.
+	more map[string]any
 }
 
 // fakeBot is the bridge's bot ID in the fake, and fakeBotUser its user ID.
@@ -112,7 +116,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	})
 	mux.HandleFunc("GET /ws", f.socket)
 	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser})
+		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser, "url": "https://team.slack.com/"})
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
@@ -300,6 +304,10 @@ func message(p post, withMetadata bool) map[string]any {
 	if p.thread != "" {
 		m["thread_ts"] = p.thread
 	}
+	if len(p.blocks.BlockSet) > 0 {
+		m["blocks"] = p.blocks
+	}
+	maps.Copy(m, p.more)
 	if withMetadata && p.metadata.EventType != "" {
 		m["metadata"] = p.metadata
 	}
@@ -314,18 +322,21 @@ func (f *fakeSlack) history(w http.ResponseWriter, r *http.Request) {
 	}, true)
 }
 
-// threadReplies answers conversations.replies: the thread's first message and its replies,
-// oldest first, a page of limit at a time.
+// threadReplies answers conversations.replies: the thread's first message and its replies
+// after oldest, oldest first, a page of limit at a time.
 func (f *fakeSlack) threadReplies(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
 	ts := r.Form.Get("ts")
+	f.mu.Lock()
+	f.read = append(f.read, [3]string{r.Form.Get("channel"), ts, r.Form.Get("oldest")})
+	f.mu.Unlock()
 	if f.stuck != nil {
 		f.stuck(ts)
 	}
 	f.listed(w, r, func(p post) bool {
-		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts)
+		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts && p.ts > r.Form.Get("oldest"))
 	}, false)
 }
 

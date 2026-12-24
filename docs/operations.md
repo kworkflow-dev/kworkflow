@@ -1635,7 +1635,7 @@ The bridge's spans are:
 | Span | When | Attributes besides the channel and the thread |
 |---|---|---|
 | `slack poll` | Each `slack.pollInterval`, with a `GET` for each channel's list and each run it reads | Error status when the inbox fails or refuses a read. Its events name the channel or run |
-| `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn` |
+| `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn`. `slack.context.messages` and `slack.context.omitted` count the messages of the thread and of links that the bridge sent along and left out |
 | `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |

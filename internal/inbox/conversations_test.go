@@ -236,6 +236,19 @@ func TestARefusedMessageStartsNoConversation(t *testing.T) {
 	} {
 		require.Equal(t, tt.want, send("coder", tt.body), name)
 	}
+	withContext := func(as, more string) int {
+		body := `{"text": "hi", "context": {"at": "2026-12-23T10:00:00Z"` + more + `}}`
+		if as == "" {
+			return send("coder", body)
+		}
+		return callAs(routes(b), http.MethodPost, "/v1/conversations/team-a/coder/k/messages", "bridge", body, as).Code
+	}
+	require.Equal(t, http.StatusForbidden, withContext("", ""), "context from a person")
+	require.Equal(t, http.StatusUnprocessableEntity, withContext("alice", `, "messages": [{"kind": "admin"}]`), "context from an unknown kind of author")
+	require.Equal(t, http.StatusUnprocessableEntity, withContext("alice", fmt.Sprintf(`, "files": [%q]`, strings.Repeat("x", engine.MaxContextSize))), "context over 32 KiB")
+	require.Equal(t, http.StatusAccepted, withContext("alice", ""))
+	require.Equal(t, 1, f.sends)
+	f.sends = 0
 	require.Equal(t, http.StatusNotFound, send("gone", `{"text": "hi"}`), "an agent that doesn't exist")
 	require.Equal(t, http.StatusNotFound, send("helper", `{"text": "hi"}`), "an agent that exists only in another namespace")
 	w := call(routes(b), http.MethodPost, "/v1/conversations/team-b/helper/k/messages", "alice", `{"text": "hi"}`)
@@ -360,7 +373,9 @@ func TestAConversationOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, w.Code, "before the first message: %s", w.Body.String())
 	require.Equal(t, 1, send("alice", `{"id": "m1", "text": "clean up"}`))
 	require.Equal(t, 1, send("alice", `{"id": "m1", "text": "clean up"}`), "a retry with the same id")
-	require.Equal(t, 2, send("bob", `{"id": "m1", "text": "then tidy up"}`), "bob's message with the same id is his own")
+	around := `"context": {"at": "2026-12-23T10:00:05Z", "before": 1, "messages": [{"author": "UEVE", "kind": "unmapped", "at": "2026-12-23T10:00:01Z", "text": "hunter2"}]}`
+	require.Equal(t, 2, send("bob", `{"id": "m1", "text": "then tidy up", `+around+`}`), "bob's message with the same id is his own")
+	require.NotContains(t, callAs(mux, http.MethodGet, path, "bridge", "", "bob").Body.String(), "ontext", "a waiting turn's context")
 
 	var task string
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -395,7 +410,8 @@ func TestAConversationOverHTTP(t *testing.T) {
 
 	opens := a2a.Opens()
 	require.Len(t, opens, 2, "the agent gets each message once")
-	require.Contains(t, opens[1]["parts"].([]map[string]any)[0]["text"], fmt.Sprintf("\n{%q:%q,%q:%q,%q:%q}", "from", "bob", "via", bridgeSA, "text", "then tidy up"))
+	require.Contains(t, opens[1]["parts"].([]map[string]any)[0]["text"], fmt.Sprintf("\n{%q:%q,%q:%q,%q:%q,", "from", "bob", "via", bridgeSA, "text", "then tidy up")+
+		`"context":{"omitted":0,"messages":[{"author":"UEVE","kind":"unmapped","at":"2026-12-23T10:00:01Z","text":"hunter2"}]}}`)
 	require.Equal(t, "ctx-0", opens[1]["contextId"], "bob's turn continues alice's session")
 
 	require.Equal(t, 3, send("alice", `{"text": "again"}`))

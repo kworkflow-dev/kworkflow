@@ -33,7 +33,16 @@ type Channel struct {
 type Agent struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
+	// Context is contextThread or contextNone. Empty means contextThread.
+	Context string `json:"context,omitempty"`
 }
+
+// The values of Agent.Context: the agent gets what the thread says around a message, or only
+// the message.
+const (
+	contextThread = "thread"
+	contextNone   = "none"
+)
 
 // DirectMessages is the key in Config.Agents of the agent that answers direct messages.
 const DirectMessages = "directMessages"
@@ -95,6 +104,9 @@ func (c Config) validate() error {
 		}
 		if a.Namespace == "" || a.Name == "" {
 			errs = append(errs, fmt.Errorf("agents: %s needs a namespace and a name", where))
+		}
+		if !slices.Contains([]string{"", contextThread, contextNone}, a.Context) {
+			errs = append(errs, fmt.Errorf("agents: %s has context %q, which is neither %s nor %s", where, a.Context, contextThread, contextNone))
 		}
 	}
 	return errors.Join(errs...)

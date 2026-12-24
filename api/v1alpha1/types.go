@@ -453,6 +453,7 @@ type Starters struct {
 	// trusts everyone who can edit it, start it, answer its tasks, send it messages or send the
 	// events it reads, and the same for each Workflow that calls it. Such a call isn't checked
 	// against policies, users, groups or agents.
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +listType=set
 	// +optional
 	Workflows []string `json:"workflows,omitempty"`

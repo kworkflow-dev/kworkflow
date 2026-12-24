@@ -412,6 +412,20 @@ spec:
 		}
 	})
 
+	t.Run("a caller's name that no Workflow can have", func(t *testing.T) {
+		for _, name := range []string{"Refactor", "a/b", "${{ input.w }}", ""} {
+			wf := &v1alpha1.Workflow{Namespace: "default", Name: "called", Spec: v1alpha1.WorkflowSpec{
+				AllowedStarters: &v1alpha1.Starters{Workflows: []string{"a.b-c", name}},
+				Steps:           []v1alpha1.Step{{Name: "a", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "a"}, Message: "m"}}},
+			}}
+			typed, err := client.New(cfg, client.Options{Scheme: v1alpha1.Scheme})
+			require.NoError(t, err)
+			err = typed.Create(t.Context(), wf, client.DryRunAll)
+			require.ErrorContains(t, err, "spec.allowedStarters.workflows[1]: Invalid value", name)
+			require.NotContains(t, err.Error(), "workflows[0]", name)
+		}
+	})
+
 	t.Run("a review loop of stages", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "compiler", "testdata", "review-loop.yaml"))
 		require.NoError(t, err)

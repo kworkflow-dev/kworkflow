@@ -91,6 +91,7 @@ spec:
                       events it reads, and the same for each Workflow that calls it. Such a call isn't checked
                       against policies, users, groups or agents.
                     items:
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
                     type: array
                     x-kubernetes-list-type: set

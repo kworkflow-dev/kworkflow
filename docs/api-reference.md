@@ -701,7 +701,7 @@ _Appears in:_
 | `users` _string array_ | Users who may start a run. |  | Optional: \{\} <br /> |
 | `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
 | `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
-| `workflows` _string array_ | Workflows in this Workflow's namespace that may call it with a workflow step. Naming one<br />trusts everyone who can edit it, start it, answer its tasks, send it messages or send the<br />events it reads, and the same for each Workflow that calls it. Such a call isn't checked<br />against policies, users, groups or agents. |  | Optional: \{\} <br /> |
+| `workflows` _string array_ | Workflows in this Workflow's namespace that may call it with a workflow step. Naming one<br />trusts everyone who can edit it, start it, answer its tasks, send it messages or send the<br />events it reads, and the same for each Workflow that calls it. Such a call isn't checked<br />against policies, users, groups or agents. |  | items:Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 
 
 #### Step

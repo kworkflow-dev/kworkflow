@@ -78,6 +78,12 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		errs = append(errs, errors.New("set exactly one of steps or stages"))
 	}
 	if wf.Spec.Stages != nil || wf.Spec.Start != "" {
+		// For graph workflows, all stage names have .visits valid
+		// Set this before calling graph() so stage() can use it
+		l.stageNames = map[string]bool{}
+		for name := range wf.Spec.Stages {
+			l.stageNames[name] = true
+		}
 		var err error
 		def.Version, def.Start = ir.GraphVersion, wf.Spec.Start
 		def.Stages, seen, err = l.graph(&wf.Spec)
@@ -105,7 +111,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		}
 	}
 	for name, v := range wf.Spec.Output {
-		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
+		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen, nil))); err != nil {
 			errs = append(errs, fmt.Errorf("output %q: %w", name, err))
 		}
 	}
@@ -381,6 +387,10 @@ type lowerer struct {
 	idleBudget   time.Duration
 	// hidden is the scope's Hidden for every expression but a waitEvent's filter.
 	hidden map[string]string
+	// stageNames are the names of stages in a graph workflow where .visits is valid.
+	stageNames map[string]bool
+	// inStage is true when lowering steps of a graph workflow.
+	inStage bool
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
@@ -390,10 +400,12 @@ func (l *lowerer) hide(s expr.Scope) expr.Scope {
 
 // step lowers a top-level step that may read the steps in seen.
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
+	// For graph workflows, stageNames contains all stage names where visits is valid.
+	// For linear workflows, it's nil (visits is never valid).
 	if s.Parallel == nil && s.ForEach == nil {
-		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen, l.stageNames)), nil)
 	}
-	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))
+	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen, l.stageNames)))
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
@@ -421,7 +433,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
 			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
 		}
-		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen))); err != nil {
+		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen, nil))); err != nil {
 			errs = append(errs, fmt.Errorf("items: %w", err))
 		}
 		step.ForEach.ContinueOnFailure, err = switchSetting("onFailure", f.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
@@ -436,23 +448,25 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 // the earlier steps of the list. In a body, it also reads item and index.
 func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEach bool) ([]ir.Step, error) {
 	seen := maps.Clone(before)
-	scope := expr.StepScope
-	var body map[string]bool
-	if forEach {
-		scope, body = expr.ItemScope, map[string]bool{}
-	}
 	var out []ir.Step
 	var errs []error
 	for _, s := range steps {
-		step, err := l.leaf(s, l.hide(scope(seen)), body)
+		// In a forEach body, stageNames is nil (visits is only for stages)
+		// In a parallel branch, stageNames is also nil (parallel steps don't have visits)
+		scope := expr.StepScope(seen, nil)
+		if forEach {
+			scope = expr.ItemScope(seen, nil)
+		}
+		var body map[string]bool
+		if forEach {
+			body = maps.Clone(seen)
+		}
+		step, err := l.leaf(s, l.hide(scope), body)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 		out = append(out, step)
 		seen[s.Name] = true
-		if forEach {
-			body[s.Name] = true
-		}
 	}
 	return out, errors.Join(errs...)
 }

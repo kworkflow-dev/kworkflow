@@ -1,0 +1,14 @@
+name: envtest API server
+description: Download the API server that some tests start, and set KUBEBUILDER_ASSETS to its path.
+runs:
+  using: composite
+  steps:
+    # setup-envtest checks each download against the hashes in its release index. Tests skip
+    # when KUBEBUILDER_ASSETS is empty, so a failed download must fail the job.
+    - shell: bash
+      run: |
+        for wait in 5 15 45 0; do
+          assets=$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use 1.37.0 -p path) && break
+          sleep "$wait"
+        done
+        echo "KUBEBUILDER_ASSETS=${assets:?the envtest download failed}" >> "$GITHUB_ENV"

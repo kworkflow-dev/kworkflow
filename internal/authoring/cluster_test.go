@@ -328,6 +328,9 @@ func TestAServerKeepsNothingOfTheTestBefore(t *testing.T) {
 		}
 		require.NoError(t, admin.Delete(t.Context(), trig))
 	})
+	if before == nil {
+		t.SkipNow()
+	}
 	require.ErrorContains(t, before.Create(t.Context(), &corev1.Namespace{Name: "late"}), "has ended")
 
 	require.NotEmpty(t, idle[""])

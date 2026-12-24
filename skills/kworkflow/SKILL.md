@@ -419,6 +419,10 @@ Each rule prevents a failure that the schema alone does not catch.
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored, and the compiler refuses it on a `workflow` step.
     In a stage, the history budget counts each attempt as it counts a visit.
+    When kagent may have lost only the agent's last reply, the step first asks the agent, once
+    and in the same session, to do the work that is left and send its reply. It does so
+    without `retry` too, and the agent might repeat a side effect. Put a tool that must run only
+    once behind a tool approval.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
@@ -1589,11 +1593,15 @@ person approves or merges it never fires, so tell them when it is due.
 When asked where a run is or what it waits on, call `runStatus` with its ID. When asked why
 a workflow fails, or to fix one, call `listRuns` with its name. Read
 `failedStep` and `failure` of the failed runs, change that step, compile, and land the
-change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
-`timeout` or give it less work. When `failure` ends with another error, as in
+change. When `failure` says `the message that asked the agent to finish failed`, or ends with
+`its last reply may be lost`, the agent's runtime broke in a long turn, whatever the
+`failureType` is. The agent may have done some or all of the work. Check what it did before
+you start the run again, and ask the agent for shorter replies. The explanations below are
+for the other failures. A `failureType` of `StepTimedOut` means the step ran out of time, so
+raise its `timeout` or give it less work. When `failure` ends with another error, as in
 `step exceeded its 10m0s timeout: gateway returned HTTP 502`, the step ran out of time
-sending its first message, so look at that error first. `OpeningRefused` means kagent refused the last attempt
-of the agent's first message, which no change to the workflow fixes. Tell the person to
+sending its first message, so look at that error first. `OpeningRefused`
+means kagent refused the last attempt of the agent's first message, which no change to the workflow fixes. Tell the person to
 check the credentials the worker uses to call the agent. If `failure` says the message
 ID was already used with a different request, the agent changed between retries of its
 first message, so start the run again. `UnanswerablePause` means the agent paused in a

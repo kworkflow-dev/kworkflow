@@ -58,6 +58,8 @@ var (
 // times that left keeps a tenth of it instead.
 const answerMargin = 5 * time.Minute
 
+const finishReply = `Your last reply was cut off before it arrived. Everything you did before that is saved and still counts, so don't do any of it again. If you had already done all the work that the message before this one asked for, call no tools. If some of it is left, do only that part now. Then send your complete final reply, in exactly the form that message asked for, with nothing before or after it.`
+
 // pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
 // earlier attempt created.
 func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
@@ -70,7 +72,8 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 	return nil
 }
 
-// AgentStep runs one attempt: one session, one task, any number of human questions.
+// AgentStep runs one attempt: one session, one task, any number of human questions. When the
+// task's last reply may be lost, it asks the agent once, in a second task, to finish.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
 	id := workflow.GetInfo(ctx).WorkflowExecution.ID
@@ -104,11 +107,22 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		return nil, err
 	}
 	var opened TaskRef
-	var refusedBusy bool
+	var refusedBusy, askedAgain bool
 
 	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
 	// covers this and the cases that leave a task running.
 	defer func() {
+		if askedAgain {
+			outcome := "recovered"
+			switch {
+			case temporal.IsCanceledError(err):
+				outcome = "canceled"
+			case err != nil:
+				outcome = "failed"
+				err = finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
+			}
+			count(ctx, "kw_agent_lost_replies_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})
+		}
 		if err == nil {
 			return
 		}
@@ -157,7 +171,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			}
 		}
 	}
-	if err != nil {
+	openingError := func(err error) error {
 		// Temporal fails the activity with its last attempt's error when it has no time for
 		// another. When it cuts an attempt off, it times the activity out instead, and gives the
 		// attempt before it as the cause. kagent may have taken the message then
@@ -166,11 +180,14 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		act, ok := errors.AsType[*temporal.ActivityError](err)
 		if ok && act.RetryState() == enumspb.RETRY_STATE_TIMEOUT && openOptions.ScheduleToCloseTimeout < sendOpeningOptions.ScheduleToCloseTimeout {
 			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
+				return finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, app.Message())
 			}
-			return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
+			return finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 		}
-		return nil, err
+		return err
+	}
+	if err != nil {
+		return nil, openingError(err)
 	}
 
 	lastKey := ""
@@ -199,11 +216,41 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if temporal.IsTimeoutError(err) || ErrorType(err) == errNoChange {
 				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 			}
-			return nil, err
+			if askedAgain || !replyLost(err) {
+				return nil, err
+			}
+			next, noTime := sendOptions()
+			if noTime != nil {
+				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, failureText(err))
+			}
+			workflow.GetLogger(ctx).Warn("the agent's last reply may be lost, so the step asks the agent to finish", "task", opened.TaskID, "session", opened.ContextID)
+			askedAgain, openOptions = true, next
+			opening = SendOpeningInput{
+				Namespace: in.Namespace,
+				Agent:     in.Agent,
+				MessageID: deterministicID(id + "/open/reply"),
+				Text:      finishReply,
+				ContextID: opened.ContextID,
+				Tenant:    opened.Tenant,
+				Pinned:    true,
+			}
+			opened = TaskRef{}
+			if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+				// A conversation runs a turn again after ErrConversationLost, which would repeat the
+				// work (TestASessionLostBeforeTheFollowUpDoesNotRepeatTheTurn).
+				if ErrorType(err) == ErrConversationLost {
+					return nil, finalError(ErrSessionLost, "%s", failureText(err))
+				}
+				return nil, openingError(err)
+			}
+			continue
 		}
 
 		switch snap.Outcome {
 		case OutcomeCompleted:
+			if askedAgain && snap.Text == "" {
+				return nil, finalError(ErrAgentFailed, "the agent sent a blank reply")
+			}
 			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {

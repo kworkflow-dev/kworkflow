@@ -168,7 +168,7 @@ func TestABusyThreadIsReadOnce(t *testing.T) {
 }
 
 func TestTheBridgeRemembersOnlySoManyThreads(t *testing.T) {
-	_, _, b, fs, _ := newTalkStub(t)
+	s, _, b, fs, _ := newTalkStub(t)
 	for i := range maxAsides {
 		b.asides[fmt.Sprint(i)] = "not_mentioned"
 	}
@@ -177,6 +177,7 @@ func TestTheBridgeRemembersOnlySoManyThreads(t *testing.T) {
 	}
 	require.Equal(t, 3, fs.reads())
 	require.Len(t, b.asides, maxAsides)
+	require.Empty(t, s.got())
 }
 
 // The verdict on a thread follows its first message, for the bridge that has read it and for

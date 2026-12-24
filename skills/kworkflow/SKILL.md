@@ -417,6 +417,8 @@ Each rule prevents a failure that the schema alone does not catch.
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored, and the compiler refuses it on a `workflow` step.
     In a stage, the history budget counts each attempt as it counts a visit.
+    When kagent loses only the agent's last reply, the step first asks for it once more in the
+    same session, without `retry` and without repeating the work.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
@@ -1590,7 +1592,10 @@ a workflow fails, or to fix one, call `listRuns` with its name. Read
 change. A `failureType` of `StepTimedOut` means the step ran out of time, so raise its
 `timeout` or give it less work. When `failure` ends with another error, as in
 `step exceeded its 10m0s timeout: gateway returned HTTP 502`, the step ran out of time
-sending its first message, so look at that error first. `OpeningRefused` means kagent refused the last attempt
+sending its first message, so look at that error first. When `failure` says that asking for the
+reply again failed, the agent's runtime broke in a long turn, and the agent may have done
+some or all of the work. Check what it did before you start the run again, and ask the agent
+for shorter replies. `OpeningRefused` means kagent refused the last attempt
 of the agent's first message, which no change to the workflow fixes. Tell the person to
 check the credentials the worker uses to call the agent. If `failure` says the message
 ID was already used with a different request, the agent changed between retries of its

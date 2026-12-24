@@ -1273,6 +1273,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
+| `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked for the reply again](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
@@ -1609,6 +1610,10 @@ kagent      the agent's spans
 - The `kagent.SendMessage` root span carries `kworkflow.agent.namespace` and
   `kworkflow.agent.name`, and a span link to the activity span. The activity span carries
   the new trace's ID as `kworkflow.agent.trace_id`.
+- When a task failed and its [last reply may be lost](runtime.md#when-the-last-reply-is-lost),
+  its `RunActivity:AwaitTask` span has error status and `kworkflow.agent.reply_lost` set to
+  true. The step then asks for the reply again. If that works, the `RunWorkflow:AgentStep_v1`
+  span above it has no error status. `TestALostReplyShowsInTheTrace` checks this.
 - `kagent.SendMessage` has error status when the send fails. An answer refused because the
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.
 - A workflow span ends when its workflow does, so a run waiting on a person keeps its span
@@ -1765,6 +1770,13 @@ query such as these:
 { span.kworkflow.event_source = "github" && span.kworkflow.event.outcome = "unavailable" }
 { name = "Reconcile WorkflowTrigger" && span.kworkflow.name = "review" && status = error }
 { name =~ "tools/call .*" && span.kworkflow.agent.name = "assistant" && status = error }
+```
+
+These two find the agent steps that recovered a lost reply, and those that didn't:
+
+```text
+{ name = "RunWorkflow:AgentStep_v1" && status != error } >> { span.kworkflow.agent.reply_lost = true }
+{ name = "RunWorkflow:AgentStep_v1" && status = error } >> { span.kworkflow.agent.reply_lost = true }
 ```
 
 To follow an agent step in Grafana, open the step's `RunActivity:SendOpening` span in the

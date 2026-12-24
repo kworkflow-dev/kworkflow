@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
@@ -277,6 +279,15 @@ func checkSnapshotSize(snap TaskSnapshot) error {
 // a timeout, so "no change" at the workflow means the step ran out of time.
 const errNoChange = "NoChange"
 
+// replyLost reports whether err is AwaitTask's failure for a task whose reply may be lost.
+// The failure's one detail says so. A failure recorded before the detail existed has none, so
+// its history replays (TestALostReplyRecordedBeforeTheFollowUpReplays).
+func replyLost(err error) bool {
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	var lost bool
+	return ok && app.Details(&lost) == nil && lost
+}
+
 // AwaitTask returns when the task needs attention. Until then it fails with a retry
 // delay: failed attempts add no history events, so a long wait costs almost nothing,
 // where a workflow timer would add several events per poll.
@@ -292,6 +303,9 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	switch {
 	case err != nil:
 		return nil, err
+	case task.ReplyLost():
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("kworkflow.agent.reply_lost", true))
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("agent task ended in %s, and its reply may be lost", task.Status.State), ErrAgentFailed, nil, true)
 	case snap.Outcome == OutcomeEnded:
 		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
 	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:

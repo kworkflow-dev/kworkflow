@@ -26,6 +26,8 @@ type Stage struct {
 	State   string
 	Request map[string]any
 	Text    string
+	// Message is the text of the status message, such as why the task failed.
+	Message string
 	// Artifacts, when set, are the task's artifacts in place of the one Text makes.
 	Artifacts []map[string]any
 	// Polls is how many GetTask calls this stage survives before moving to the next.
@@ -426,6 +428,9 @@ func (s *Server) view(t *task) map[string]any {
 				"role":     "ROLE_AGENT",
 				"metadata": map[string]any{hitlExtension: stage.Request},
 			}
+		}
+		if stage.Message != "" {
+			status["message"] = map[string]any{"role": "ROLE_AGENT", "parts": []map[string]any{{"text": stage.Message}}}
 		}
 		if stage.Text != "" {
 			artifacts = []map[string]any{{"parts": []map[string]any{{"text": stage.Text}}}}

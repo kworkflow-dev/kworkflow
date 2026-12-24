@@ -541,6 +541,31 @@ alone. A run that reached a blank step on a worker without this check doesn't ru
 check for the rest of the run. The worker also refuses to send an opening whose message is
 blank, so a blank step in such a run still fails with `ExpressionError` and sends nothing.
 
+### When the last reply is lost
+
+On a `claude` Harness, kagent can lose the end of a long turn after the agent has done its work
+([kagent #3759](https://github.com/kagent-dev/kagent/issues/3759)). The task then fails with
+the status message `Harness runtime execution failed`, and the session stays usable. The step
+sends one more message to the same session. It says that the reply was lost, and asks for it
+again in the same form, without repeating any work or calling a tool. That answer is the
+step's result, and `output.taskId` is the task that gave it. Test:
+`TestALostReplyIsAskedForAgain`.
+
+- kagent gives the same message for every way the Harness breaks. The step asks only when the
+  task has an artifact, so the agent had said or done something. The message tells an agent
+  that hadn't finished to answer `KWORKFLOW_NOT_FINISHED`, which fails the step, as a blank
+  answer does. Any other failed task fails the step at once, a session that the Harness
+  abandoned included. Tests: `TestOnlyALostReplyIsAskedForAgain`,
+  `TestALostReplyThatStaysLostFailsTheStepAsBefore`.
+- Each attempt asks once, within the step's `timeout`, and asking doesn't count toward
+  `retry.maxAttempts`. When it fails, the attempt fails with `AgentFailed`, and
+  `retry.maxAttempts` retries it in a new session. Test:
+  `TestEachAttemptMayAskForItsLostReplyOnce`.
+- The message has a fixed ID, so a worker that restarts while it sends gets the same task
+  back. Test: `TestACrashDuringTheFollowUpSendsItOnce`.
+- A tool approval or question during the second task goes to a person under the step's policy,
+  as in the first.
+
 ## Parallel and forEach
 
 A `parallel` step runs 2 to 50 lists of steps at once. A `forEach` step runs one list of
@@ -1189,6 +1214,8 @@ arrived:
   the turn's deadline is a "no", as in an agent step.
 - A turn that fails records the error, and the next turn continues the same session. Test:
   `TestAFailedTurnLeavesTheConversationOpen`.
+- A turn whose last reply was lost asks the agent for it once more, as
+  [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
 - At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.

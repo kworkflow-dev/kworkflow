@@ -354,6 +354,21 @@ func (r *Request) Key() string {
 	return strings.Join(ids, ",")
 }
 
+// harnessFailed is the whole status message of a task whose claude or codex Harness broke
+// during the turn (go/harness/runtime/a2a/executor.go at kagent v1.1.1). kagent gives no
+// cause. A Harness that abandoned its session sends another message.
+const harnessFailed = "Harness runtime execution failed"
+
+// ReplyLost reports whether the agent may have finished a failed task that lacks its last reply
+// (kagent #3759). A task with no artifacts failed before the agent did anything.
+func (t *Task) ReplyLost() bool {
+	if t.Status.State != StateFailed || t.Status.Message == nil || len(t.Artifacts) == 0 {
+		return false
+	}
+	parts := t.Status.Message.Parts
+	return len(parts) == 1 && parts[0].Text == harnessFailed
+}
+
 // PendingRequest returns the human request on a task, or nil if there is none.
 func (t *Task) PendingRequest() (*Request, error) {
 	if t.Status.State != StateInputRequired || t.Status.Message == nil {

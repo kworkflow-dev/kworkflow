@@ -17,7 +17,7 @@ What the bridge does:
   reply also sent to the channel counts, and so does the text of a reply with a file. The
   run takes only text, so the bridge tells the person when a reply has a file and no text.
   When the run waits at an approval that the reply doesn't close, the bridge also tells the
-  person that no agent answers until someone decides. Test: `TestAMessageToAWaitingApproval`.
+  person that an agent reads it after someone approves or rejects. Test: `TestAMessageToAWaitingApproval`.
 - **Discussions.** An approval with
   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
   thread discusses it with the agent. After a reply, the thread says that the reply closed

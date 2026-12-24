@@ -414,8 +414,13 @@ type runner struct {
 	messages   queue
 	// gates are the open approval steps that a message leaves open. repliedTask is the task
 	// the last reply closed, or "" when the reply came before its approval opened one.
+	// replies counts the replies. visited holds the stages visited since the last, and free
+	// how many of a stage's visits don't count toward its maxVisits.
 	gates       []string
 	repliedTask string
+	replies     int
+	visited     map[string]bool
+	free        map[string]int
 	waits
 }
 
@@ -841,7 +846,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	}
 	var d Decision
 	var err error
-	if with := step.Approval.DiscussWith; with != "" && r.visitsLeft(step.Name) && r.visitsLeft(with) {
+	if with := step.Approval.DiscussWith; with != "" && r.replies < ir.MaxReplies {
 		task.DiscussWith = with
 		d, err = r.discuss(ctx, opts, task)
 	} else {
@@ -883,7 +888,7 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	r.repliedTask = ""
 	if waiting() {
 		m := r.messages.queued[0]
-		return Decision{Responder: m.From, Via: m.Via, Replied: true}, nil
+		return Decision{Responder: m.From, Replied: true}, nil
 	}
 	task, err := startHumanTask(ctx, opts, in)
 	if err != nil {
@@ -901,12 +906,6 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 		r.repliedTask = opts.WorkflowID
 	}
 	return d, err
-}
-
-// visitsLeft says whether the run may enter the stage again.
-func (r *runner) visitsLeft(stage string) bool {
-	i := slices.IndexFunc(r.in.Definition.Stages, func(st ir.Stage) bool { return st.Name == stage })
-	return r.top.steps[stage].Visits < r.in.Definition.Stages[i].MaxVisits
 }
 
 func minPositive(values ...time.Duration) time.Duration {

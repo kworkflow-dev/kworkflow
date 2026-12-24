@@ -372,8 +372,29 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, "A reply closed *Plan 1?*. *plan* answers it, and then the run asks again."), "%q", texts)
+	require.Equal(t, 1, count(texts, "A reply closed *Plan 1?*. The *plan* agent answers it."), "%q", texts)
 	require.Zero(t, count(texts, "*Plan 1?* is no longer open."))
+}
+
+// A plan can be thousands of characters long, and the thread has it already.
+func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
+	long := strings.Repeat("é", 81)
+	for title, want := range map[string]string{
+		"Ship it?":                     "*Ship it?* is no longer open.",
+		"## Fix the retry\n\n- a\n- b": "*Fix the retry…* is no longer open.",
+		long:                           "*" + long[:160] + "…* is no longer open.",
+		long[:160]:                     "*" + long[:160] + "* is no longer open.",
+	} {
+		s, b, fs, _ := newStub(t)
+		s.update(func() {
+			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
+			s.details[stubRun] = running("review", approval("task/1", title))
+		})
+		b.pollOnce(t.Context())
+		s.update(func() { s.details[stubRun] = running("review") })
+		b.pollOnce(t.Context())
+		require.Equal(t, 1, count(threadTexts(fs), want), "%q", threadTexts(fs))
+	}
 }
 
 // A run that ends in its approval's stage still notes that the approval closed.
@@ -404,7 +425,7 @@ func TestAMessageToAWaitingApproval(t *testing.T) {
 		root := fs.sent(func(p post) bool { return p.thread == "" })[0].ts
 		write(t, b, fs, "C1", root, "UALICE", "what is the plan?")
 		require.Len(t, fs.sent(func(p post) bool { return p.method == "reactions.add" }), 1)
-		require.Equal(t, told, toldAlice(fs, "The run has your message, but it waits for a decision at *approve*, so no agent answers now. The next agent step to start reads it."))
+		require.Equal(t, told, toldAlice(fs, "The run has your message and waits for a decision at *approve*. An agent reads it after someone approves or rejects."))
 	}
 }
 

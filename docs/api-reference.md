@@ -62,7 +62,7 @@ _Appears in:_
 | `policy` _string_ |  |  | Required: \{\} <br /> |
 | `title` _string_ | Title is shown to the approver. May contain $\{\{ \}\} expressions. |  | Required: \{\} <br /> |
 | `onReject` _[OnReject](#onreject)_ | OnReject decides whether a rejection fails the run or lets it continue. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
-| `discussWith` _string_ | DiscussWith names an agent stage with a path to this one. A message to the run then<br />closes the approval without a decision and sends the run to that stage, whatever next<br />says, so the agent can answer before the approval opens again. Only a stage's own<br />approval step may set it. On the last visit that either stage's maxVisits allows, the<br />approval stays open and messages wait for the next agent step. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
+| `discussWith` _string_ | DiscussWith names an agent stage with a path to this one. A message to the run then<br />closes the approval without a decision and sends the run to that stage, whatever next<br />says, so the agent can answer before the approval opens again. Only a stage's own<br />approval step may set it. After each such message, the first visit to each stage doesn't<br />count toward its maxVisits. After 10 in one run, the approval stays open and messages<br />wait for the next agent step. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 
 
 #### Branch

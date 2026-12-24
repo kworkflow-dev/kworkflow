@@ -507,7 +507,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
-			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Reply in this thread to discuss this with *%s*. A reply closes this approval, and it opens again after the answer.", escape(task.DiscussWith)))))
+			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Reply in this thread to discuss this with the *%s* agent. A reply closes this approval while the agent answers.", escape(task.DiscussWith)))))
 		}
 		posts = append(posts, taskPost(task, blocks))
 	}
@@ -629,7 +629,7 @@ func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
 		}
 		text := noLongerOpen
 		if i := slices.IndexFunc(run.Transitions, func(m engine.Transition) bool { return m.RepliedTask == task }); i >= 0 {
-			text = "A reply closed *%s*. *" + escape(run.Transitions[i].To) + "* answers it, and then the run asks again."
+			text = "A reply closed *%s*. The *" + escape(run.Transitions[i].To) + "* agent answers it."
 		}
 		gone(t, task, text)
 	}
@@ -643,8 +643,20 @@ func gone(t *thread, task, text string) {
 	title := t.tasks[task]
 	delete(t.tasks, task)
 	if _, noted := t.notes[task]; !noted && !t.posted["answer/"+task] {
-		t.notes[task] = fmt.Sprintf(text, escape(title))
+		t.notes[task] = fmt.Sprintf(text, escape(oneLine(title)))
 	}
+}
+
+// oneLine is title's first line, without a heading's marks and cut to 80 characters.
+func oneLine(title string) string {
+	line, _, more := strings.Cut(strings.TrimLeft(title, "# \n"), "\n")
+	if r := []rune(line); len(r) > 80 {
+		line, more = string(r[:80]), true
+	}
+	if more {
+		line = strings.TrimSpace(line) + "…"
+	}
+	return line
 }
 
 // postNote posts the note on task in t, unless it is posted or being posted, and keeps it
@@ -847,7 +859,7 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	if sent.WaitsAt != "" {
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, fmt.Sprintf(
-			"The run has your message, but it waits for a decision at *%s*, so no agent answers now. The next agent step to start reads it.", escape(sent.WaitsAt)))
+			"The run has your message and waits for a decision at *%s*. An agent reads it after someone approves or rejects.", escape(sent.WaitsAt)))
 	}
 }
 

@@ -528,10 +528,10 @@ func TestADiscussionInTheThread(t *testing.T) {
 	first := fs.sent(func(p post) bool { return p.text == "plan 1" })[0]
 	root := first.thread
 	hint := first.blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
-	require.Equal(t, "Reply in this thread to discuss this with *plan*. A reply closes this approval, and it opens again after the answer.", hint.Text)
+	require.Equal(t, "Reply in this thread to discuss this with the *plan* agent. A reply closes this approval while the agent answers.", hint.Text)
 
 	write(t, b, fs, "C1", root, "UALICE", "why?")
-	seen("A reply closed *plan 1*. *plan* answers it, and then the run asks again.")
+	seen("A reply closed *plan 1*. The *plan* agent answers it.")
 	seen("plan 2")
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 

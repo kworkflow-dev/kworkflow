@@ -753,6 +753,41 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 	}
 }
 
+// A message goes only to the run it names. The caller keeps its own for its next agent step,
+// and the approval in the run it called stays open.
+func TestAMessageDoesNotReachACalledRun(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, succeeds, callable("plans", planned(10), "caller"))
+	l.fake.PlanText = func(string) []fakea2a.Stage { return succeeds(0) }
+	l.worker()
+	run := l.start(renamed("caller", definition(callStep("swarm", "plans", false, nil), agentStep("after", "go"))), map[string]any{})
+	var called string
+	eventually(t, "the called run", func() bool {
+		if ids := l.calls(run.GetID()); len(ids) == 1 {
+			called = ids[0]
+		}
+		return called != ""
+	})
+	gate := func(visit int) string { return fmt.Sprintf("%s/s/ok/v%d/h", called, visit) }
+	eventually(t, "the called run's approval", func() bool { return l.running(gate(1)) })
+	if err := l.message(run.GetID(), "m1", "to the caller"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.message(called, "m2", "to the called run"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the called run's second approval", func() bool { return l.running(gate(2)) })
+	if err := <-l.respond(gate(2), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	l.result(run)
+	var got []string
+	for _, o := range l.fake.Opens() {
+		got = append(got, texts(t, o)...)
+	}
+	wantEqual(t, "messages the agents received", got, []string{"to the called run", "to the caller"})
+}
+
 // a calls b, and so on to e. The chain stops at the fourth run below a, and a cycle at once.
 func TestCallsStopAtTheirDepthAndAtACycle(t *testing.T) {
 	t.Parallel()

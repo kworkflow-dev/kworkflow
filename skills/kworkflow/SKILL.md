@@ -1067,9 +1067,12 @@ spec:
     under 3,000 characters, or Slack shows no buttons.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
-  - Set `maxVisits` for the questions you expect. Each answer is a visit to both stages. On
-    the last visit of either, the approval stays open and messages wait. Each new approval
-    has the policy's whole `deadline`, so `maxVisits` also bounds how long the run can wait.
+  - Don't raise `maxVisits` for questions. After a message closes an approval, the first
+    visit to each stage doesn't count toward it. `steps.<stage>.visits` still counts every
+    visit, so a guard on it ends a loop sooner. After 10 messages have closed approvals in
+    one run, an approval stays open and messages wait. The compiler counts 10 more visits
+    to every stage toward the 8,000 history events. Each new approval has the policy's whole
+    `deadline`.
 
   A closed approval has status `replied`, with `output.approved` false and the sender in
   `output.responder`. A message is never a decision, even one that says "approved".

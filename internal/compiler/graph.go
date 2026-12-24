@@ -48,13 +48,22 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 			edges[name] = append(edges[name], t.To)
 			reverse[t.To] = append(reverse[t.To], name)
 		}
+	}
+	// A run may end with no message, and an answer goes back to the approval through next. So
+	// both need a path without discussWith.
+	ending := reach([]string{ir.End}, reverse)
+	answered := map[string]bool{}
+	for _, name := range names {
 		if a := spec.Stages[name].Approval; a != nil && a.DiscussWith != "" {
-			edges[name] = append(edges[name], a.DiscussWith)
-			reverse[a.DiscussWith] = append(reverse[a.DiscussWith], name)
+			answered[name] = reach(reverse[name], reverse)[a.DiscussWith]
 		}
 	}
+	for name := range answered {
+		with := spec.Stages[name].Approval.DiscussWith
+		edges[name] = append(edges[name], with)
+		reverse[with] = append(reverse[with], name)
+	}
 	reached := reach([]string{spec.Start}, edges)
-	ending := reach([]string{ir.End}, reverse)
 	inner := map[string][]string{}
 	all := map[string]bool{}
 	for _, name := range names {
@@ -87,12 +96,8 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 			}
 		}
 		if a := st.Approval; a != nil && a.DiscussWith != "" {
-			with := spec.Stages[a.DiscussWith]
-			switch {
-			case with.Agent == nil || !before[a.DiscussWith]:
+			if spec.Stages[a.DiscussWith].Agent == nil || !answered[name] {
 				errs = append(errs, fmt.Errorf("stage %q: discussWith %q is not an agent stage with a path to this one", name, a.DiscussWith))
-			case st.MaxVisits == 1 || with.MaxVisits == 1:
-				errs = append(errs, fmt.Errorf("stage %q: discussWith needs a maxVisits of at least 2 on this stage and on %q, because each answer is a visit to both", name, a.DiscussWith))
 			}
 		}
 		switch {
@@ -119,7 +124,12 @@ func budget(stages map[string]v1alpha1.Stage) error {
 		return fmt.Errorf("the workflow has %d stages, and at most %d fit in a run's history; each stage adds at least %d events, and a run holds at most %d", n, maxStages, eventsPerVisit, maxGraphEvents)
 	}
 	var errs []error
-	events := 0
+	events, replies, plus := 0, 0, ""
+	for _, st := range stages {
+		if st.Approval != nil && st.Approval.DiscussWith != "" {
+			replies, plus = ir.MaxReplies, fmt.Sprintf(" plus the %d visits that discussWith adds to each stage", ir.MaxReplies)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(stages)) {
 		st := stages[name]
 		if len(st.Next) > maxNext {
@@ -147,10 +157,10 @@ func budget(stages map[string]v1alpha1.Stage) error {
 			errs = append(errs, fmt.Errorf("stage %q: maxVisits is %d, must be from 1 to %d", name, st.MaxVisits, ir.MaxMaxVisits))
 			continue
 		}
-		events += cmp.Or(st.MaxVisits, ir.DefaultMaxVisits) * eventsPerVisit * perVisit
+		events += (cmp.Or(st.MaxVisits, ir.DefaultMaxVisits) + replies) * eventsPerVisit * perVisit
 	}
 	if events > maxGraphEvents {
-		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits, %d per step visit or agent attempt and %d items per forEach visit, and a run holds at most %d; lower maxVisits or retry.maxAttempts", events, eventsPerVisit, ir.MaxItems, maxGraphEvents))
+		errs = append(errs, fmt.Errorf("the stages may add about %d events to a run's history at their maxVisits%s, %d per step visit or agent attempt and %d items per forEach visit, and a run holds at most %d; lower maxVisits or retry.maxAttempts", events, plus, eventsPerVisit, ir.MaxItems, maxGraphEvents))
 	}
 	return errors.Join(errs...)
 }

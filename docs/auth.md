@@ -474,8 +474,9 @@ run in this order. Test: `TestSendMessage`.
    name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
    `TestAllowedSendersFollowTheRunsDefinition`. A message to an open approval with
    [`discussWith`](stages.md#discuss-an-approval-with-an-agent) closes it without a
-   decision, so a sender can delay an approval, up to the stage's `maxVisits`, but can't
-   approve or reject. Without `allowedSenders`, the approval's own responders may send. With
+   decision, so a sender can delay a run's approvals, up to 10 times in all, but can't
+   approve or reject. Those messages take no visits from the approvers' own rounds. Tests:
+   `TestAMessageLeavesTheApprovalOpen`, `TestADiscussionTakesNoVisits`. Without `allowedSenders`, the approval's own responders may send. With
    it, they may only when it lists them, because text for an agent can do more than a
    decision.
 6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past

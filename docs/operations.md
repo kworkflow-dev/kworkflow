@@ -1110,6 +1110,11 @@ does when it times out. The old code failed the run, and the new code goes on. I
 in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
 `[TMPRL1100]` until you terminate it or roll the worker back.
 
+The first release after 0.31.0 adds `discussWith`. An older worker ignores the field. If it
+opens such an approval while the upgrade is under way, and a message then reaches the run, the
+run can stay `Running` with `[TMPRL1100]` until you terminate it or roll the worker back. So
+set `discussWith` in a Workflow only once every worker runs the new release.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

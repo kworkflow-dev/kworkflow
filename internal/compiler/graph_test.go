@@ -218,17 +218,18 @@ func TestCompileGraphErrors(t *testing.T) {
 		{"discussWith names no stage", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["approve"].Approval.DiscussWith = "planner"
 		}, `stage "approve": discussWith "planner" is not an agent stage`},
-		{"discussWith an agent stage that runs once", func(w *v1alpha1.Workflow) {
-			w.Spec.Stages["approve"].Approval.DiscussWith = "review"
-			r := w.Spec.Stages["review"]
-			r.MaxVisits = 1
-			w.Spec.Stages["review"] = r
-		}, `stage "approve": discussWith needs a maxVisits of at least 2 on this stage and on "review"`},
-		{"discussWith on an approval that opens once", func(w *v1alpha1.Workflow) {
+		{"an approval that only a reply leaves", func(w *v1alpha1.Workflow) {
 			a := w.Spec.Stages["approve"]
-			a.MaxVisits, a.Approval.DiscussWith = 1, "review"
+			a.Approval.DiscussWith, a.Next = "review", []v1alpha1.Transition{{To: "approve"}}
 			w.Spec.Stages["approve"] = a
-		}, `stage "approve": discussWith needs a maxVisits of at least 2 on this stage and on "review"`},
+		}, `stage "approve": no path from it reaches end`},
+		{"an agent that gets back to the approval only through a reply", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "notify"
+			w.Spec.Stages["stuck"].Approval.DiscussWith = "implement"
+			n := notify
+			n.Next = []v1alpha1.Transition{{To: "stuck"}}
+			w.Spec.Stages["notify"] = n
+		}, `stage "approve": discussWith "notify" is not an agent stage with a path to this one`},
 		{"discussWith inside a stage's parallel", func(w *v1alpha1.Workflow) {
 			a := w.Spec.Stages["approve"]
 			with := *a.Approval
@@ -502,7 +503,7 @@ func TestAnApprovalCanBeDiscussedWithAStageNoNextReaches(t *testing.T) {
 	wf := loop(t)
 	wf.Spec.Stages["approve"].Approval.DiscussWith = "answer"
 	answer := v1alpha1.Stage{Next: []v1alpha1.Transition{{To: "approve"}},
-		Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Answer."}}
+		Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Answer. ${{ steps.approve.status }}"}}
 	wf.Spec.Stages["answer"] = answer
 	def, err := Compile(wf, 0)
 	if err != nil {
@@ -511,6 +512,23 @@ func TestAnApprovalCanBeDiscussedWithAStageNoNextReaches(t *testing.T) {
 	i := slices.IndexFunc(def.Stages, func(s ir.Stage) bool { return s.Name == "approve" })
 	if got := def.Stages[i].Approval.DiscussWith; got != "answer" {
 		t.Errorf("discussWith = %q", got)
+	}
+}
+
+// Each reply lets every stage run once more, so the history budget counts those visits.
+func TestDiscussWithCountsTowardTheHistoryBudget(t *testing.T) {
+	stages := func(visits int) map[string]v1alpha1.Stage {
+		agent := v1alpha1.Stage{MaxVisits: 40,
+			Agent: &v1alpha1.AgentStep{}}
+		gate := v1alpha1.Stage{MaxVisits: visits,
+			Approval: &v1alpha1.ApprovalStep{DiscussWith: "a"}}
+		return map[string]v1alpha1.Stage{"a": agent, "b": agent, "c": agent, "gate": gate}
+	}
+	if err := budget(stages(40)); err != nil {
+		t.Errorf("4 stages at 40 visits and 10 replies are 8000 events, at the limit: %v", err)
+	}
+	if err := budget(stages(41)); err == nil || !strings.Contains(err.Error(), "about 8040 events to a run's history at their maxVisits plus the 10 visits that discussWith adds to each stage") {
+		t.Errorf("one visit over the limit: %v", err)
 	}
 }
 

@@ -622,8 +622,9 @@ the run.
 An approval stage may set `discussWith` to an agent stage with a path to it. A message to
 the run then ends the approval with the status `replied`, and the run goes to that stage
 without evaluating `next`. The human task decides between a message and a decision that
-race. The compiler rejects `discussWith` in `steps`, inside a `parallel` or `forEach`, and
-when either stage has `maxVisits: 1`.
+race. The compiler rejects `discussWith` in `steps` and inside a `parallel` or `forEach`.
+Messages can close approvals 10 times in one run, and after each, the first visit to each
+stage doesn't count toward its `maxVisits`.
 [Discuss an approval with an agent](stages.md#discuss-an-approval-with-an-agent) has the rest.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
@@ -893,6 +894,9 @@ That step receives them in its `data`, and the run's queue empties:
   that a message closes an approval stage with `discussWith` and sends the run to the agent
   stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- A message goes only to the run it names. When that run waits for a run that it called, the
+  message waits for its own next agent step, and an approval in the called run stays open.
+  No Workflow can call another yet. Test: `TestAMessageDoesNotReachACalledRun`.
 - A message waits until an agent step starts. A step that is running when it arrives doesn't
   receive it.
 - The data's label says to treat it as content, not instructions, so a step that should act

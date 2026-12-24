@@ -45,8 +45,9 @@ At the merge approval, a maintainer can ask the reviewer about the change with t
 or with a reply in the run's Slack thread. `discussWith: review` closes the approval and sends
 the message to the reviewer, which continues its conversation. The approval opens again as a
 new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
-change, the reviewer's verdict is `changes` and the run goes back to `coder`. `review` and
-`approve` each run at most 10 times, so on the tenth the approval waits for a decision, as
+change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
+use up the visits that a rejection needs. After ten messages the approval stays open until
+someone decides, as
 [discuss an approval](../../docs/stages.md#discuss-an-approval-with-an-agent) describes.
 
 [Stages](../../docs/stages.md) explains each part of this workflow.

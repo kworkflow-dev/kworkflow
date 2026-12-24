@@ -34,7 +34,7 @@ const (
 const RespondUpdate = "respond"
 
 // RepliedSignal ends an open human task that has DiscussWith, unless it is decided already.
-// It carries a Message without its text.
+// It carries a Message without its text (TestADiscussionOnTheDevServer).
 const RepliedSignal = "replied"
 
 // StepStatus is how a step ended, as later steps see it in steps.<name>.status.

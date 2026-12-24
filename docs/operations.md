@@ -1666,6 +1666,7 @@ The bridge's spans are:
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |
 | `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `stage/review/1` or `closed`. `slack.message`, `kworkflow.run`, `kworkflow.task` |
+| `slack update` | Each try to replace a task's buttons with how it ended | `slack.post`, such as `answer/<task ID>`, `slack.message`, `kworkflow.run`, `kworkflow.task` |
 | `slack conversations` | Each round of reads, only while a conversation has something to post, and for a minute after a start | `slack.conversations` |
 | `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome` |
 | `slack retry`, `slack give up` | A conversation's failed read or post that the bridge tries again, and anything it stops trying to do | `slack.try`, `kworkflow.run`, `kworkflow.task`, the agent |
@@ -1689,7 +1690,7 @@ The bridge's spans are:
   error status, and `error.type` is Slack's code, such as `channel_not_found`.
 - Each try of a call that Slack or the inbox fails is a span of its own.
 - `slack.thread` is the timestamp of the thread's first message, and `slack.message` the
-  timestamp of the message that the bridge got or posted.
+  timestamp of the message that the bridge got, posted or changed.
 - The bridge calls `apps.connections.open` outside `slack connect`, so that `POST` has a trace of
   its own.
 - An idle bridge exports a `slack poll` span and one `GET` span for each channel and each open

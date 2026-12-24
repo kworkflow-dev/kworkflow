@@ -177,10 +177,10 @@ func newTraced(t *testing.T) *traced {
 }
 
 // refuse makes Slack answer each call to method with ok:false.
-func (e *traced) refuse(method string) {
+func (e *traced) refuse(methods ...string) {
 	e.slack.mu.Lock()
 	defer e.slack.mu.Unlock()
-	e.slack.fail = func(p post) bool { return p.method == method }
+	e.slack.fail = func(p post) bool { return slices.Contains(methods, p.method) }
 }
 
 // waiting opens the thread of a run that waits on an approval, and returns the thread's
@@ -300,7 +300,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		"the bridge drops a note on a task": {
 			do: func(e *traced) {
 				e.waiting()
-				e.refuse("chat.postMessage")
+				e.refuse("chat.update", "chat.postMessage")
 				click(e)
 				e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
 				for range maxMisses {
@@ -308,7 +308,8 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				}
 			},
 			want: [][]string{
-				{"slack post", "in slack interaction", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
+				{"slack update", "in slack interaction", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
+				{"slack post", "in slack poll", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
 				{"slack poll", "error=inbox_404"},
 				{"slack give up", "in slack poll", "error=inbox_404", "kworkflow.run=" + stubRun},
 				{"slack give up", "in slack poll", "error=note_not_posted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1"},
@@ -521,7 +522,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			do: func(e *traced) { e.waiting(); click(e); click(e) },
 			want: [][]string{
 				{"slack interaction", "slack.outcome=accepted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1", "slack.channel=C1"},
-				{"slack post", "in slack interaction", "slack.post=answer/task/1", "kworkflow.task=task/1"},
+				{"slack update", "in slack interaction", "slack.post=answer/task/1", "kworkflow.task=task/1", "kworkflow.run=" + stubRun, "slack.channel=C1"},
 				{"slack interaction", "slack.outcome=ignored", "slack.reason=already_decided"},
 			},
 		},

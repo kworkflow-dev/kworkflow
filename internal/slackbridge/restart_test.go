@@ -70,8 +70,8 @@ func TestRestartReusesThreads(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 2, "no thread opens twice")
-	require.Equal(t, []string{"Stage *review*, visit 1.", "One?", "Two?", "<@UALICE> approved.", "*Two?* is no longer open."}, textsIn(fs, review))
-	require.Equal(t, []string{"Stage *build*, visit 1.", "Run completed."}, textsIn(fs, build))
+	require.Equal(t, []string{"Working on *review*.", ended("One?", "<@UALICE> approved."), ended("Two?", "No longer open.")}, textsIn(fs, review))
+	require.Equal(t, []string{"Working on *build*.", "Run completed."}, textsIn(fs, build))
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	require.Equal(t, 4, fs.calls["/api/conversations.history"], "a page for each of the 3 top-level messages, and the old bridge's empty read")
@@ -108,7 +108,7 @@ func TestPollWaitsForTheScan(t *testing.T) {
 	s.update(func() { s.details[stubRun] = running("ship", approval("task/1", "One?")) })
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
-	require.Equal(t, append(before, "Stage *ship*, visit 1."), threadTexts(fs))
+	require.Equal(t, append(before, "Working on *ship*."), threadTexts(fs))
 }
 
 // TestRestartFindsARunListedLater restarts the bridge while the reader's list leaves out a
@@ -131,7 +131,7 @@ func TestRestartFindsARunListedLater(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
-	require.Equal(t, []string{"Stage *review*, visit 1.", "Stage *ship*, visit 1."}, threadTexts(fs))
+	require.Equal(t, []string{"Working on *review*.", "Working on *ship*."}, threadTexts(fs))
 }
 
 func historyCalls(fs *fakeSlack) int {
@@ -189,7 +189,7 @@ func TestScanFailureSyncsThreadedRuns(t *testing.T) {
 		}
 	})
 	b.pollOnce(t.Context())
-	require.Equal(t, n, count(threadTexts(fs), "Stage *ship*, visit 1."), "every threaded run gets its new stage in the poll")
+	require.Equal(t, n, count(threadTexts(fs), "Working on *ship*."), "every threaded run gets its new stage in the poll")
 }
 
 // TestRestartKeepsAFoundThreadThroughAReadMiss restarts the bridge, which finds the run's
@@ -255,6 +255,6 @@ func TestRestartKeepsTheNewerThread(t *testing.T) {
 	require.NotEqual(t, stale, used)
 	s.update(func() { s.details[stubRun] = running("ship") })
 	restart(old).pollOnce(t.Context())
-	require.Equal(t, []string{"Stage *review*, visit 1.", "Stage *ship*, visit 1."}, textsIn(fs, used))
+	require.Equal(t, []string{"Working on *review*.", "Working on *ship*."}, textsIn(fs, used))
 	require.Empty(t, textsIn(fs, stale))
 }

@@ -7,10 +7,11 @@ by default.
 
 What the bridge does:
 
-- **Threads.** It opens one thread per run in the run's channel. In the thread it posts each
-  stage the run enters, with the visit number, and the run's end. It reads runs by polling
-  the inbox every `slack.pollInterval`, 5 seconds by default. It misses a stage that starts
-  and ends between two reads.
+- **Threads.** It opens one thread per run in the run's channel. In the thread it says what
+  the run works on, such as "Working on *plan*" or "Working on *plan* again (2nd time)", and
+  how the run ended. It reads runs by polling the inbox every `slack.pollInterval`, 5 seconds
+  by default. It misses a stage that starts and ends between two reads. See
+  [what a run's thread says](#what-a-runs-thread-says).
 - **Replies.** A reply in a run's thread goes to the run as a
   [message](runtime.md#messages-to-a-run) from the person who wrote it. The bridge adds a
   check mark to a reply the run accepted, and tells the person when the run refuses it. A
@@ -20,29 +21,62 @@ What the bridge does:
   person that an agent reads it after someone approves or rejects. Test: `TestAMessageToAWaitingApproval`.
 - **Discussions.** An approval with
   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
-  thread discusses it with the agent. After a reply, the thread says that the reply closed
-  the approval and which stage answers it. The answer comes in the title of the next
-  approval, which has its own buttons. The old buttons stay, but a click on them decides
-  nothing, and the bridge tells the person that the task is closed. Test:
-  `TestADiscussionInTheThread`.
+  thread discusses it with the agent. After a reply, a line in place of the buttons says that
+  the reply closed the approval and which stage answers it. The answer comes in the title of
+  the next approval, which has its own buttons. Test: `TestADiscussionInTheThread`.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
-  inbox. The bridge says who answered once, in the task's own thread. If Slack refuses that
-  note, the bridge tries again at each poll, even after the run ends, or at the next click.
-  When the inbox fails before it confirms a click's answer, the bridge tells the person who
-  clicked that the inbox may or may not have taken it. A task can also leave the reader's
-  open tasks with no note from a click. Someone answered it in the inbox, it timed out,
-  the run ended, or the inbox took a click's answer without confirming it. The inbox
-  doesn't say which, so the bridge says once that the task is no longer open.
-  A task that one click can't answer, such as a free-text question or several questions,
-  says to answer it in the inbox.
+  inbox. Once the task is over, the bridge changes the task's message. The title stays, and
+  one line replaces the buttons and says how the task ended. When the inbox fails before it
+  confirms a click's answer, the bridge tells the person who clicked that the inbox may or
+  may not have taken it. A task that one click can't answer, such as a free-text question or
+  several questions, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
 - **`/kw runs`** lists up to 20 of the runs the person may read, newest first. Runs that another
   run called come after the others, and the first line counts them.
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
+
+### What a run's thread says
+
+Here the first plan is rejected in the inbox and the second one in Slack. The thread reads:
+
+```text
+Working on plan.
+Plan A                    Rejected in the inbox.
+Working on plan again (2nd time).
+Plan B                    @alice rejected.
+Run ended: @alice rejected approve_plan.
+```
+
+While an approval is open, its buttons are where that line goes later. The thread says
+nothing more about the approval's stage, unless the channel's reader can't see the task. Then
+it says "Waiting for a decision at *approve_plan*". Tests: `TestAThreadTellsARunsStory` and
+`TestAnApprovalStageHasOneMessage`.
+
+How a task ended is one of these lines (`TestHowATaskEnded`):
+
+| Line | When |
+|---|---|
+| "@alice approved.", "@alice rejected." or "@alice answered blue." | Alice clicked in the thread |
+| "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
+| "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click. "Rejected." also when a rejection in the inbox fails the run |
+| "Nobody answered in time." | The approval's deadline passed |
+| "A reply closed this. The *plan* agent answers it." | A reply in the thread closed an approval that has `discussWith` |
+| "No longer open, because the run ended." | The run was cancelled, or ended in another way with the task open |
+| "No longer open." | The bridge can't tell. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
+
+The last message says how the run ended (`TestHowARunEnded`):
+
+| Line | When |
+|---|---|
+| "Run completed." | The run did its last step |
+| "Run ended: @alice rejected *approve_plan*." or "Run ended: *approve_plan* was rejected." | The run completed, and the last thing it did was an approval that someone rejected. The line names only a person who clicked in the thread |
+| "Run ended: nobody answered *approve_plan* in time." | The same, for an approval whose deadline passed |
+| "Run failed: @alice rejected *review*.", "Run failed: *review* was rejected." or "Run failed: nobody answered *review* in time." | The rejection or the deadline failed the run |
+| "Run failed at step *build*.", "Run canceled.", "Run terminated." or "Run timed out." | Any other end |
 
 A Slack user acts only through the person the bridge's config maps them to. Anyone else in
 the channel can read the threads, and the bridge tells them, only in the thread they used,
@@ -321,7 +355,10 @@ with `Impersonate-User` and `Impersonate-Group`
   `reader`. So the channel shows the runs in namespaces the reader may read, and only the
   tasks assigned to the reader or one of the reader's groups. Put the reader in the groups
   your Workflows' `humanPolicies` assign, or no buttons appear. Everyone in the channel sees
-  what the reader sees. With tenancy on (`tenancy.invokerServiceAccount` set), the inbox
+  what the reader sees. The inbox doesn't show a reader who decided a task or their reason,
+  because both are step output, so the thread says only that a task was approved or rejected in
+  the inbox. It names the person who clicks in the thread. For the same reason the thread
+  never shows the run's `output`. With tenancy on (`tenancy.invokerServiceAccount` set), the inbox
   shows a person only the runs in namespaces where Kubernetes RBAC lets them `get`
   Workflows, so give each channel's reader that permission in the namespace it reads
   ([who sees runs](auth.md#who-sees-run-data)).
@@ -363,9 +400,10 @@ timestamp.
 | Everything in a thread | `{ span.slack.thread = "<timestamp>" }` |
 | The agent didn't answer a reply that doesn't mention the bot | `{ span.slack.message = "<timestamp>" }`. `slack.reason` is one of those in [Traces](operations.md#traces) |
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
-| A run's thread lacks a stage, a task or its end | `{ name =~ "slack post\|slack give up" && span.kworkflow.run = "<run ID>" }` |
+| A run's thread lacks a stage, a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
 | A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
+| A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |
 | A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
 | No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
@@ -418,10 +456,14 @@ trace of their own:
     it has read the channel's history for it, and it tries again at each poll. If the inbox
     or Slack fails during that first poll, the bridge connects without the thread. It ignores
     a reply sent before it has the thread. A click in that time tells only the person who
-    clicked who decided, and the thread later says the task is no longer open.
-  - A note the bridge hadn't posted yet, such as one Slack refused, is lost in a restart.
-    The inbox doesn't say who decided a task, so the bridge can't post that note again. The
-    thread later says the task is no longer open.
+    clicked who decided, and the thread later says "Approved." without a name.
+  - A name the bridge hadn't shown yet, such as one in a change Slack refused, is lost in a
+    restart. The thread then says how the task ended without it.
+  - **Threads from 0.32.0 or older.** The bridge goes on in them, and their messages keep
+    their words. When it reads a thread again after the upgrade, it puts the note of each
+    answered task in place of the task's buttons, and leaves the old note where it is. It
+    reads the threads of open runs and of runs that closed in the last 24 hours. Test:
+    `TestAThreadFromAnOlderBridge`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
     Add the scope and reinstall the app. Slack documents the scope as the one that reads
     message metadata, but its pages on reading history don't say whether they need it. When
@@ -433,7 +475,8 @@ trace of their own:
     it again.
   - The thread shows the tasks of the channel's reader. When a config change gives the
     channel a reader who isn't assigned a task the thread shows, the thread says the task
-    is no longer open, though its buttons still work for the people it's assigned to.
+    is no longer open and drops its buttons. The people it's assigned to can still answer it
+    in the inbox.
   - Slack's limits for reading history are 50 or more calls a minute and 999 messages a
     call for an app made from the [manifest](slack-app-manifest.yaml) for one workspace.
     The bridge reads one page of history per 999 top-level messages in the window, and one
@@ -477,9 +520,18 @@ trace of their own:
 - **Socket Mode only.** The bridge's handlers take events, clicks and commands from any
   transport, and the Socket Mode client acknowledges each one before it hands it over. An
   HTTP mode that verifies Slack's signing secret could feed the same handlers. It isn't built.
-- **Answered buttons stay.** After a task is answered, its buttons stay in the thread. A
-  second click on the same button by the same person gets a note, which only they see, that
-  the task is already decided. Any other click gets the inbox's refusal.
+- **Changing a task's message.** The bridge changes its own messages with
+  [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
+  `chat:write` scope the app has. Slack allows at least 50 changes a minute, and the bridge
+  makes one for each task that ends.
+  - After a 429, the bridge changes no message for as long as Slack asks, and still posts.
+  - When Slack refuses the change 3 times, such as for a deleted message, the bridge posts the
+    line as a message of its own, with the task's title. If Slack refuses that too, the bridge
+    tries again at each poll, even after the run ends. The old buttons then stay until the
+    bridge restarts and Slack takes the change. Test: `TestAnUpdateSlackRefuses`.
+  - Someone can still click a button that their Slack hasn't replaced yet. A second click on
+    the same button by the same person gets a note, which only they see, that the task is
+    already decided. Any other click gets the inbox's refusal. Test: `TestTwoPeopleClick`.
 - **One list of runs.** For each channel, the bridge reads one list of runs from the inbox,
   as [`GET /v1/runs`](auth.md#who-sees-run-data) describes. When the inbox says the list is
   cut short, the bridge opens no thread for a run past the end of the page. It logs a
@@ -487,8 +539,8 @@ trace of their own:
   off the page, the bridge reads that run on its own, up to 20 such runs
   each poll, so its thread still gets its stages and its end.
 - **Many open tasks.** A run's page in the inbox lists at most 20 of the reader's open
-  tasks. While a run has more, the bridge can't tell which tasks closed, so it posts no
-  "no longer open" notes for that run.
+  tasks. While a run has more, the bridge can't tell which tasks closed, so a task that
+  ended with no click in the thread keeps its buttons until then.
 - **Memory.** The bridge forgets a run's thread 25 hours after the run closed. The inbox
   lists a closed run for 24 hours, and the extra hour covers clocks up to an hour apart.
   The bridge forgets the thread sooner when the reader can't read the run in 3 polls in a
@@ -502,13 +554,14 @@ trace of their own:
   seconds, so one call that hangs doesn't hold up every channel. It counts a post as failed
   when Slack's answer to it is lost, such as on a timeout, even if Slack stored the message.
   It tries the post again, so a lost answer to the run's first post opens a second thread at
-  the next poll, and a restart keeps the newer one. A lost answer to a task or a note shows
-  it twice. A task whose post failed still counts as shown, because someone may click it. So
-  a click on it gets its note, and when it leaves the open tasks the thread says it is no
-  longer open, even if Slack never showed it. The bridge doesn't post a task again while a
-  click on it waits on the inbox, or once it has a note. The inbox lists a decided task
-  until the task finishes its notification and audit, which can take minutes. A second post
-  would show live buttons under the note that says who decided.
+  the next poll, and a restart keeps the newer one. A lost answer to a task shows it twice.
+  A click on one of the two takes the buttons off both. Otherwise the older one keeps them
+  until the bridge restarts (`TestALostAnswerToATaskPost`). A task whose post failed still
+  counts as shown, because someone may click it. So when it ends, the thread says how, even
+  if Slack never showed the task. The bridge doesn't post a task again while a click on it
+  waits on the inbox, or once it has a note. The inbox lists a decided task until the task
+  finishes its notification and audit, which can take minutes. A second post would show live
+  buttons on a decided task.
 - **Mentions.** A mention reaches the run in Slack's form, such as `<@U0456EFGH>`.
 
 Test: `TestBridge` in `internal/slackbridge` runs the bridge against a fake Slack and the

@@ -407,6 +407,10 @@ type runner struct {
 	top         *scope
 	at          string
 	transitions []Transition
+	// decisions are the latest approvals' outcomes. declined says that the last top-level
+	// step that ran is an approval that nobody approved.
+	decisions []TaskDecision
+	declined  bool
 	// makesCalls says that the definition has a workflow step, and ended lists the calls that
 	// ended.
 	makesCalls bool
@@ -509,7 +513,10 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		return nil, err
 	}
 
-	result := &RunResult{Digest: def.Digest, Steps: top.steps}
+	result := &RunResult{Digest: def.Digest, Steps: top.steps, Declined: r.declined}
+	if n := len(r.decisions); n > 0 {
+		result.Decision = &r.decisions[n-1]
+	}
 	// A result too large to keep doesn't fail a run whose calls are done, or a called run
 	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
 	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.limit, ""
@@ -634,6 +641,9 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			return err
 		}
 		sc.steps[step.Name] = sr
+		if sc == r.top && sr.Status != StatusSkipped {
+			r.declined = sr.Status == StatusRejected
+		}
 		// A forEach keeps its own size as its items end.
 		if sc.item == nil && step.Kind != ir.KindForEach {
 			r.keep(step.Name, keptSize(step.Kind, sr.Output))
@@ -858,6 +868,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	if err != nil {
 		return StepResult{}, err
 	}
+	r.decided(opts.WorkflowID, step.Name, d)
 	if d.TimedOut && policy.FailOnDeadline {
 		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
 	}

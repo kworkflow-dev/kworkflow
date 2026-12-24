@@ -242,7 +242,7 @@ spec:
 	firstTS, secondTS := thread(first), thread(second)
 
 	for _, ts := range []string{firstTS, secondTS} {
-		eventually("stage review", func(c *assert.CollectT) { assert.Contains(c, texts(ts), "Stage *review*, visit 1.") })
+		task(ts, map[string]string{firstTS: "Review one?", secondTS: "Review two?"}[ts])
 	}
 	labels := []string{}
 	for _, b := range task(firstTS, "Review one?") {
@@ -298,17 +298,19 @@ spec:
 	click(team, alice, secondTS, approve)
 	eventually("the answer and the next stage", func(c *assert.CollectT) {
 		got := texts(firstTS)
-		assert.Contains(c, got, "<@UALICE> approved.")
-		assert.Contains(c, got, "Stage *ship*, visit 1.")
+		assert.Contains(c, got, ended("Review one?", "<@UALICE> approved."))
+		assert.Contains(c, got, "Ship &lt;!channel&gt;?")
 	})
 	task(firstTS, "Ship &lt;!channel&gt;?")
 	click(team, alice, firstTS, approve)
 	toldOnly(firstTS, alice, "already decided")
 	// The second run still waits on its own review.
-	require.NotContains(t, texts(secondTS), "Stage *ship*, visit 1.")
+	require.NotContains(t, texts(secondTS), "Ship &lt;!channel&gt;?")
 
 	click(team, alice, secondTS, task(secondTS, "Review two?")[1])
-	eventually("the end of the run", func(c *assert.CollectT) { assert.Contains(c, texts(secondTS), "Run failed at step *review*.") })
+	eventually("the end of the run", func(c *assert.CollectT) {
+		assert.Contains(c, texts(secondTS), "Run failed: <@UALICE> rejected *review*.")
+	})
 
 	time.Sleep(10 * bridge.interval)
 	for _, ts := range []string{firstTS, secondTS} {
@@ -322,7 +324,7 @@ spec:
 		}
 	}
 	require.Len(t, slackFake.sent(func(p post) bool { return p.thread == "" && p.method == "chat.postMessage" }), 2, "one thread per run")
-	require.ElementsMatch(t, []string{"Stage *review*, visit 1.", "Review two?", "<@UALICE> rejected.", "Run failed at step *review*."}, texts(secondTS))
+	require.ElementsMatch(t, []string{ended("Review two?", "<@UALICE> rejected."), "Run failed: <@UALICE> rejected *review*."}, texts(secondTS))
 }
 
 // messages are the messages run accepted, from its history.
@@ -423,6 +425,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 			return false
 		}
 		stored = &p
+		fs.posts = append(fs.posts, p)
 		return true
 	}
 	fs.mu.Unlock()
@@ -436,19 +439,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 
-	var texts []string
-	note, live := -1, 0
-	for i, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread != "" }) {
-		texts = append(texts, p.text)
-		if p.text == "<@UALICE> approved." {
-			note = i
-		}
-		if note >= 0 && len(p.blocks.BlockSet) == 2 {
-			live++
-		}
-	}
-	require.GreaterOrEqual(t, note, 0, "alice's click is noted: %q", texts)
-	require.Zero(t, live, "a live copy of the task after its decision: %q", texts)
+	require.Equal(t, []string{"*One?* <@UALICE> approved."}, visible(fs))
 }
 
 // TestBridgeRestart restarts the bridge while a run waits on a task. The new bridge reuses
@@ -497,7 +488,7 @@ func TestBridgeRestart(t *testing.T) {
 
 	time.Sleep(5 * restarted.interval)
 	got := threadTexts(fs)
-	require.Equal(t, []string{"Stage *review*, visit 1.", "One?", "<@UALICE> approved.", "Run completed."}, got)
+	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "Run completed."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -531,7 +522,7 @@ func TestADiscussionInTheThread(t *testing.T) {
 	require.Equal(t, "Reply in this thread to discuss this with the *plan* agent. A reply closes this approval while the agent answers.", hint.Text)
 
 	write(t, b, fs, "C1", root, "UALICE", "why?")
-	seen("A reply closed *plan 1*. The *plan* agent answers it.")
+	seen(ended("plan 1", "A reply closed this. The *plan* agent answers it."))
 	seen("plan 2")
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 
@@ -541,5 +532,5 @@ func TestADiscussionInTheThread(t *testing.T) {
 	require.Contains(t, told[0].text, "task is closed or does not exist")
 	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
 	seen("Run completed.")
-	require.Equal(t, 1, count(threadTexts(fs), "<@UALICE> approved."))
+	require.Equal(t, 1, count(threadTexts(fs), ended("plan 2", "<@UALICE> approved.")))
 }

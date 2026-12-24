@@ -632,14 +632,28 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	maps.Copy(t.posted, had.posted)
-	maps.Copy(t.tasks, had.tasks)
 	for key := range had.posted {
 		if task, ok := strings.CutPrefix(key, "answer/"); ok {
-			// Slack stored a note whose answer the bridge never got.
-			delete(t.notes, task)
+			// Slack stored a note whose answer the bridge never got. A task that is noted keeps
+			// its count of tries, as TestAnOldNoteInAConversation shows.
+			if p := t.tasks[task]; p == nil || !p.ending && !p.noted {
+				delete(t.notes, task)
+				delete(t.tasks, task)
+			}
 		}
 		if strings.HasPrefix(key, replyPrefix) {
 			t.last = max(t.last, key)
+		}
+	}
+	for task, p := range had.tasks {
+		if t.tasks[task] == nil {
+			t.tasks[task] = p
+		}
+		if t.notes[task] == "" && had.notes[task] != "" {
+			t.notes[task] = had.notes[task]
+		}
+		for _, ts := range p.ts {
+			t.tasks[task].at(ts)
 		}
 	}
 	t.called = had.called

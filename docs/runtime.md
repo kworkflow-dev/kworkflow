@@ -946,18 +946,24 @@ which runs exist. Each response has `id`, `status`, `start` and, once the run cl
 A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
-  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
-  `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
-  with `from` and `to`. One that a message to an open approval caused also has
-  `repliedTask`, the ID of the task it closed. A linear run reports the top-level `step` it
-  is in. `tasks` lists up
-  to 20 of the run's open human tasks, from approval steps and agents' questions, in the
+  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports `stage`,
+  `visits` for each stage it has visited, and its latest 20 `transitions`, each with `from`
+  and `to`. One that a message to an open approval caused also has `repliedTask`, the ID of
+  the task it closed. A linear run reports the top-level `step` it is in. `kind` is the kind
+  of that stage or step: `agent`, `approval`, `wait_event`, `parallel`, `for_each` or
+  `workflow`. `decisions` lists how the run's latest 20 approvals ended, each with its
+  `task` ID, `step` and `outcome`: `approved`, `rejected` or `timed_out`. `bridged` marks
+  one that a bridge answered for a person. It leaves out who decided and why. `tasks` lists
+  up to 20 of the run's open human tasks, from approval steps and agents' questions, in the
   shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
   caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
   run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
   reading the run and its tasks takes over 10 seconds, for example when no worker answers
   the query (test `TestGetRun`).
-- **A completed run.** It adds each stage's `visits`.
+- **A completed run.** It adds each stage's `visits` and, in `decisions`, how its last
+  approval ended. `declined` is true when nobody approved that one and the run did nothing
+  after it, so the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run that
+  completed on a worker older than this field has neither.
 - **A failed run.** It adds `failedStep` and `failureType`.
 
 The response never holds a run's output, a step's input or output, or a failure message,

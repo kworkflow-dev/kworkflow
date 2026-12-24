@@ -672,7 +672,7 @@ func TestACutListKeepsAnApproval(t *testing.T) {
 	s.update(func() { s.status, s.page = nil, 0 })
 	s.end(says("OK."))
 	settle(t, b)
-	require.Equal(t, append(want, "*Run rm?* is no longer open.", "OK.", "OK."), textsIn(fs, root))
+	require.Equal(t, append([]string{want[0], ended("Run rm?", "No longer open.")}, append(want[2:], "OK.", "OK.")...), textsIn(fs, root))
 }
 
 // Bob writes while the bridge posts the reply to Alice.
@@ -688,33 +688,44 @@ func TestAMessageDuringAPostRepeatsNoReply(t *testing.T) {
 
 // Slack stores each post, and the first answer about each is lost.
 func TestALostAnswerFromSlackPostsAReplyOnce(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	root := write(t, b, fs, "D1", "", "UALICE", "clean up")
-	s.update(func() {
-		s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/helper/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Sure?"}}
-	})
-	lost := map[string]bool{}
-	fs.mu.Lock()
-	fs.fail = func(p post) bool {
-		if lost[p.text] || p.method != "chat.postMessage" {
-			return false
-		}
-		lost[p.text] = true
-		fs.next++
-		p.ts = fs.stamp()
-		fs.posts = append(fs.posts, p)
-		return true
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("updates refused=%t", refused), func(t *testing.T) {
+			s, _, b, fs, _ := newTalkStub(t)
+			root := write(t, b, fs, "D1", "", "UALICE", "clean up")
+			s.update(func() {
+				s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/helper/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Sure?"}}
+			})
+			lost := map[string]bool{}
+			fs.mu.Lock()
+			fs.fail = func(p post) bool {
+				if p.method == "chat.update" {
+					return refused
+				}
+				if lost[p.text] || p.method != "chat.postMessage" {
+					return false
+				}
+				lost[p.text] = true
+				fs.next++
+				p.ts = fs.stamp()
+				fs.posts = append(fs.posts, p)
+				return true
+			}
+			fs.mu.Unlock()
+			for range 3 {
+				b.followOnce(t.Context())
+				time.Sleep(3 * time.Millisecond)
+			}
+			s.update(func() { s.tasks = nil })
+			s.end(says("Done."))
+			settle(t, b)
+			want := []string{ended("Sure?", "No longer open."), "Done." + directHint}
+			if refused {
+				want = append(want, "Sure?")
+			}
+			require.Len(t, lost, len(want))
+			require.ElementsMatch(t, want, textsIn(fs, root))
+		})
 	}
-	fs.mu.Unlock()
-	for range 3 {
-		b.followOnce(t.Context())
-		time.Sleep(3 * time.Millisecond)
-	}
-	s.update(func() { s.tasks = nil })
-	s.end(says("Done."))
-	settle(t, b)
-	require.Len(t, lost, 3)
-	require.ElementsMatch(t, []string{"Sure?", "*Sure?* is no longer open.", "Done." + directHint}, textsIn(fs, root))
 }
 
 // Alice's turn ends while the inbox answers her click.
@@ -736,7 +747,7 @@ func TestAClickOutlivesItsTurn(t *testing.T) {
 	})
 	b.HandleInteraction(t.Context(), approveOn(task))
 	settle(t, b)
-	require.Equal(t, []string{"Sure?", "Done." + directHint, "<@UALICE> approved."}, textsIn(fs, root))
+	require.Equal(t, []string{ended("Sure?", "<@UALICE> approved."), "Done." + directHint}, textsIn(fs, root))
 }
 
 // The conversation ends after days without a message, and the next message in the thread
@@ -933,7 +944,7 @@ func TestATurnsTaskIsForItsSender(t *testing.T) {
 	s.update(func() { s.tasks = map[string][]inbox.TaskItem{} })
 	s.end(says("Deleted."))
 	settle(t, b)
-	require.Equal(t, []string{"Hi." + channelHint, "OK.", "Run delete_file?", "<@UALICE> approved.", "Deleted.", "Deleted."}, textsIn(fs, root))
+	require.Equal(t, []string{"Hi." + channelHint, "OK.", ended("Run delete_file?", "<@UALICE> approved."), "Deleted.", "Deleted."}, textsIn(fs, root))
 }
 
 // Slack has a turn's task from before a restart, and the task closes while no bridge runs.
@@ -951,7 +962,7 @@ func TestRestartNotesATurnsTask(t *testing.T) {
 	s.end(says("Done."))
 	b = restart(b)
 	settle(t, b)
-	require.Equal(t, []string{"Sure?", "*Sure?* is no longer open.", "Done." + directHint}, textsIn(fs, root))
+	require.Equal(t, []string{ended("Sure?", "No longer open."), "Done." + directHint}, textsIn(fs, root))
 }
 
 // Bob may send but not read. The bridge says so when nobody else in the thread may read.
@@ -1019,7 +1030,7 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	tries, refusing := 0, true
 	fs.mu.Lock()
 	fs.fail = func(p post) bool {
-		if strings.Contains(p.text, "no longer open") {
+		if p.method == "chat.update" || strings.Contains(p.text, "No longer open.") {
 			tries++
 			return refusing
 		}
@@ -1045,7 +1056,7 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	}
 	require.Zero(t, b.following())
 	require.Contains(t, logs.String(), `"gave_up":true`)
-	require.Equal(t, maxTalkFails, tries)
+	require.Equal(t, maxTalkFails+1, tries, "one try changes the message, then posts the note")
 
 	// Slack takes the note at the thread's next message.
 	refusing = false
@@ -1053,7 +1064,7 @@ func TestTheBridgeGivesUpOnANote(t *testing.T) {
 	s.end(says("Sure."))
 	b.interval = time.Millisecond
 	settle(t, b)
-	require.Equal(t, []string{"Sure?", "Done." + directHint, "*Sure?* is no longer open.", "Sure."}, textsIn(fs, root))
+	require.Equal(t, []string{ended("Sure?", "No longer open."), "Done." + directHint, "Sure."}, textsIn(fs, root))
 }
 
 func TestTheBridgeWaitsAsLongAsSlackAsks(t *testing.T) {
@@ -1104,7 +1115,7 @@ func TestAnAppWithTheOldScopes(t *testing.T) {
 		runs.details[stubRun] = running("review")
 	})
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Stage *review*, visit 1."}, threadTexts(fs))
+	require.Equal(t, []string{"Working on *review*."}, threadTexts(fs))
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"hello")
 	s.end(says("Hi."))
 	settle(t, b)
@@ -1294,7 +1305,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 		}
 	})
 	clicks("UALICE", task)
-	first := []string{task.text, "<@UALICE> approved.", "deleted &lt;!channel&gt;" + channelHint}
+	first := []string{ended(task.text, "<@UALICE> approved."), "deleted &lt;!channel&gt;" + channelHint}
 	eventually("the reply", func(c *assert.CollectT) { assert.Equal(c, first, textsIn(fs, root)) })
 
 	writes("1700000001.000003", "UBOB", "then tidy up")

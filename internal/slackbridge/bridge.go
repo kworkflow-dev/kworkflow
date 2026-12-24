@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -46,11 +47,21 @@ type Bridge struct {
 	runs    map[string]string
 	// answering counts the clicks on each task that wait on the inbox, by task ID.
 	answering map[string]int
+	// talks are the conversations with a turn, a task or a note the thread hasn't had yet,
+	// by key.
+	talks map[string]*talk
 
-	// Only the poll goroutine uses these. botID is the bridge's own bot, searched marks the
-	// listed runs whose thread the bridge has looked for in Slack's history, and found holds
-	// the threads it found and hasn't reused yet, by run ID.
-	botID    string
+	// me is the bridge's own bot, once Slack has named it.
+	me atomic.Pointer[slack.AuthTestResponse]
+
+	// Only the follow goroutine uses these. relisted holds the keys of the conversations the
+	// bridge took up from the inbox's list since it started, and is nil once it has stopped
+	// asking.
+	relisted map[string]bool
+
+	// Only the poll goroutine uses these. searched marks the listed runs whose thread the
+	// bridge has looked for in Slack's history, and found holds the threads it found and
+	// hasn't reused yet, by run ID.
 	searched map[string]bool
 	found    map[string]string
 }
@@ -74,15 +85,15 @@ type thread struct {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
-		searched: map[string]bool{}, found: map[string]string{}}
+		talks: map[string]*talk{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
 }
 
 func newThread(run, channel, ts string) *thread {
 	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]string{}, notes: map[string]string{}}
 }
 
-// poll posts what changed in each channel's runs every interval until ctx ends.
-func (b *Bridge) poll(ctx context.Context) error {
+// every calls f every interval until ctx ends.
+func (b *Bridge) every(ctx context.Context, f func(context.Context)) error {
 	tick := time.NewTicker(b.interval)
 	defer tick.Stop()
 	for {
@@ -91,7 +102,7 @@ func (b *Bridge) poll(ctx context.Context) error {
 			return ctx.Err()
 		case <-tick.C:
 		}
-		b.pollOnce(ctx)
+		f(ctx)
 	}
 }
 
@@ -299,13 +310,9 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 	}
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack scan", trace.WithAttributes(attribute.String("slack.channel", ch.Channel), attribute.String("slack.oldest", from)))
 	defer span.End()
-	if b.botID == "" {
-		auth, err := b.slack.AuthTestContext(ctx)
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			return err
-		}
-		b.botID = auth.BotID
+	if _, err := b.self(ctx); err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return err
 	}
 	found := 0
 	params := slack.GetConversationHistoryParameters{ChannelID: ch.Channel, Oldest: from, Limit: 999, IncludeAllMetadata: true}
@@ -332,6 +339,18 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 	return nil
 }
 
+// self is the bridge's own bot.
+func (b *Bridge) self(ctx context.Context) (*slack.AuthTestResponse, error) {
+	if me := b.me.Load(); me != nil {
+		return me, nil
+	}
+	me, err := b.slack.AuthTestContext(ctx)
+	if err == nil {
+		b.me.Store(me)
+	}
+	return me, err
+}
+
 // metaType is the event type of the metadata on each message the bridge posts to a thread.
 // The metadata names the run and the message's key in thread.posted.
 const metaType = "kworkflow_post"
@@ -348,9 +367,9 @@ func meta(run, key, title string) slack.MsgOption {
 }
 
 // ours returns the run, key and task title in msg's metadata, or empty strings when another
-// app or a person posted msg.
+// app or a person posted msg, or before self has the bridge's bot.
 func (b *Bridge) ours(msg slack.Message) (run, key, title string) {
-	if msg.BotID == "" || msg.BotID != b.botID || msg.Metadata.EventType != metaType {
+	if me := b.me.Load(); me == nil || msg.BotID == "" || msg.BotID != me.BotID || msg.Metadata.EventType != metaType {
 		return "", "", ""
 	}
 	run, _ = msg.Metadata.EventPayload["run"].(string)
@@ -424,25 +443,18 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
 		b.mu.Unlock()
 	}
-	type post struct {
-		key  string
-		opts []slack.MsgOption
-	}
-	var posts []post
+	var posts []threadPost
 	switch {
 	case detail.Stage != "":
 		visit := detail.Visits[detail.Stage]
-		posts = append(posts, post{fmt.Sprintf("stage/%s/%d", detail.Stage, visit),
-			[]slack.MsgOption{slack.MsgOptionText(fmt.Sprintf("Stage *%s*, visit %d.", escape(detail.Stage), visit), false)}})
+		posts = append(posts, threadPost{fmt.Sprintf("stage/%s/%d", detail.Stage, visit),
+			[]slack.MsgOption{slack.MsgOptionText(fmt.Sprintf("Stage *%s*, visit %d.", escape(detail.Stage), visit), false)}, ""})
 	case detail.Step != "":
-		posts = append(posts, post{"step/" + detail.Step,
-			[]slack.MsgOption{slack.MsgOptionText(fmt.Sprintf("Step *%s*.", escape(detail.Step)), false)}})
+		posts = append(posts, threadPost{"step/" + detail.Step,
+			[]slack.MsgOption{slack.MsgOptionText(fmt.Sprintf("Step *%s*.", escape(detail.Step)), false)}, ""})
 	}
-	titles := map[string]string{}
 	for _, task := range detail.Tasks {
-		titles[task.ID] = cmp.Or(task.Title, task.Step)
-		posts = append(posts, post{"task/" + task.ID,
-			[]slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(taskBlocks(task)...)}})
+		posts = append(posts, taskPost(task, taskBlocks(task)))
 	}
 	// answered reads t.closed and t.tasks together, so they change in one b.mu section.
 	b.mu.Lock()
@@ -458,8 +470,25 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		if detail.FailedStep != "" {
 			text = fmt.Sprintf("Run %s at step *%s*.", strings.ToLower(detail.Status), escape(detail.FailedStep))
 		}
-		posts = append(posts, post{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}})
+		posts = append(posts, threadPost{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}, ""})
 	}
+	b.post(ctx, t, posts)
+}
+
+// threadPost is a message for a thread, under its key in thread.posted. A task's has its
+// title.
+type threadPost struct {
+	key   string
+	opts  []slack.MsgOption
+	title string
+}
+
+func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
+	return threadPost{"task/" + task.ID, []slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(blocks...)}, cmp.Or(task.Title, task.Step)}
+}
+
+// post posts each of posts that t hasn't posted.
+func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) {
 	for _, p := range posts {
 		task, isTask := strings.CutPrefix(p.key, "task/")
 		// A person can click a task as soon as Slack has it, before the post returns, so the
@@ -473,25 +502,25 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		if !skip {
 			t.posted[p.key] = true
 			if isTask {
-				t.tasks[task] = titles[task]
+				t.tasks[task] = p.title
 			}
 		}
 		b.mu.Unlock()
 		if skip {
 			continue
 		}
-		_, _, err := b.slack.PostMessageContext(ctx, channel, append(p.opts, slack.MsgOptionTS(t.ts), meta(run, p.key, truncate(titles[task], maxTitle)))...)
+		_, _, err := b.slack.PostMessageContext(ctx, t.channel, append(p.opts, slack.MsgOptionTS(t.ts), meta(t.run, p.key, truncate(p.title, maxTitle)))...)
 		if err == nil {
 			continue
 		}
-		b.logger.ErrorContext(ctx, "post to thread", "run", run, "key", p.key, "error", err)
+		b.logger.ErrorContext(ctx, "post to thread", "run", t.run, "key", p.key, "error", err)
 		b.mu.Lock()
 		delete(t.posted, p.key)
 		if p.key == closedKey {
 			t.closeTries++
 			if t.closeTries >= maxCloseTries {
 				t.posted[closedKey] = true
-				b.logger.ErrorContext(ctx, "gave up on the closed note", "run", run, "error", err)
+				b.logger.ErrorContext(ctx, "gave up on the closed note", "run", t.run, "error", err)
 			}
 		}
 		b.mu.Unlock()
@@ -604,20 +633,22 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 	return append(blocks, slack.NewActionBlock("task", buttons...))
 }
 
-// HandleEvent takes a reply in a run's thread to the run, as the person who wrote it.
+// HandleEvent takes a reply in a run's thread to the run, and any other message meant for
+// an agent to its conversation, as the person who wrote it.
 func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack event")
 	defer span.End()
 	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
 	// A reply also sent to the channel, or one with a file, is still a reply. Other subtypes
 	// are edits, deletions and messages from bots.
-	if !ok || msg.BotID != "" || msg.ThreadTimeStamp == "" || msg.SubType != "" && msg.SubType != "thread_broadcast" && msg.SubType != "file_share" {
+	if !ok || msg.BotID != "" || msg.User == "" || msg.SubType != "" && msg.SubType != "thread_broadcast" && msg.SubType != "file_share" {
 		return
 	}
 	b.mu.Lock()
 	run := b.runs[msg.Channel+"/"+msg.ThreadTimeStamp]
 	b.mu.Unlock()
 	if run == "" {
+		b.converse(ctx, event.TeamID, msg)
 		return
 	}
 	// A Slack Connect user's own workspace is user_team.
@@ -740,6 +771,11 @@ func (b *Bridge) taskThread(task string) *thread {
 			return t
 		}
 	}
+	for _, t := range b.talks {
+		if _, open := t.tasks[task]; open || t.posted["task/"+task] {
+			return t.thread
+		}
+	}
 	return nil
 }
 
@@ -816,9 +852,14 @@ func refusal(what string, err error) string {
 	return what + ". Try again later."
 }
 
-// tell posts text in the thread that only user sees.
+// tell posts text that only user sees, in the thread, or in the channel when thread is
+// empty.
 func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
-	if _, err := b.slack.PostEphemeralContext(ctx, channel, user, slack.MsgOptionText(text, false), slack.MsgOptionTS(thread)); err != nil {
+	opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
+	if thread != "" {
+		opts = append(opts, slack.MsgOptionTS(thread))
+	}
+	if _, err := b.slack.PostEphemeralContext(ctx, channel, user, opts...); err != nil {
 		b.logger.ErrorContext(ctx, "post to a person", "channel", channel, "error", err)
 	}
 }

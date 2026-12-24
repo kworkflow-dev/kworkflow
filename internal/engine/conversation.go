@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -60,7 +61,31 @@ type ConversationKey struct {
 
 // ID is the conversation's workflow ID. The key is hashed, so any key makes a safe ID.
 func (k ConversationKey) ID() string {
-	return fmt.Sprintf("conv/%s/%s/%s", k.Namespace, k.Agent, ids.Short(k.Key))
+	return conversationPrefix(k.Namespace, k.Agent) + ids.Short(k.Key)
+}
+
+func conversationPrefix(namespace, agent string) string {
+	return fmt.Sprintf("conv/%s/%s/", namespace, agent)
+}
+
+// RecentTurnsQuery finds the turns of conversations with one agent that run now or closed
+// after since, and OpenConversationsQuery the open conversations among ids.
+func RecentTurnsQuery(namespace, agent string, since time.Time) string {
+	return fmt.Sprintf("WorkflowType = '%s' AND WorkflowId STARTS_WITH %s AND (ExecutionStatus = 'Running' OR CloseTime > '%s')",
+		AgentStepWorkflowName, Quote(conversationPrefix(namespace, agent)), since.UTC().Format(time.RFC3339Nano))
+}
+
+func OpenConversationsQuery(ids []string) string {
+	quoted := make([]string, len(ids))
+	for i, id := range ids {
+		quoted[i] = Quote(id)
+	}
+	return fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId IN (%s)", ConversationWorkflowName, strings.Join(quoted, ", "))
+}
+
+// ConversationOfTurn is the workflow ID of the conversation whose turn has workflow ID id.
+func ConversationOfTurn(id string) string {
+	return path.Dir(path.Dir(id))
 }
 
 // ConversationInput starts a conversation. Continue-as-new carries the session and the turns

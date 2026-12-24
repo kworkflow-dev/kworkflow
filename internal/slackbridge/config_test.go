@@ -22,7 +22,8 @@ func TestLoadConfig(t *testing.T) {
 	}
 	c, err := load(`{"people": {"slack:T1/U1": {"user": "alice", "groups": ["eng"]}},
 		"channels": [{"namespace": "team-a", "channel": "C1", "reader": {"user": "watcher"}},
-		             {"namespace": "team-a", "name": "review", "channel": "C2", "reader": {"user": "watcher"}}]}`)
+		             {"namespace": "team-a", "name": "review", "channel": "C2", "reader": {"user": "watcher"}}],
+		"agents": {"C1": {"namespace": "team-a", "name": "coder"}, "directMessages": {"namespace": "team-a", "name": "helper"}}}`)
 	require.NoError(t, err)
 
 	p, ok := c.person("T1", "U1")
@@ -38,7 +39,17 @@ func TestLoadConfig(t *testing.T) {
 	_, ok = c.channel("run/team-b/review/1")
 	require.False(t, ok)
 
+	for channel, want := range map[string]string{"C1": "coder", "D9": "helper", "C2": "", "G1": ""} {
+		a, ok := c.agent(channel)
+		require.Equal(t, want, a.Name, channel)
+		require.Equal(t, want != "", ok, channel)
+	}
+
 	for _, bad := range []string{
+		`{"agents": {"C1": {"namespace": "team-a"}}}`,
+		`{"agents": {"general": {"namespace": "team-a", "name": "coder"}}}`,
+		`{"agents": {"D1": {"namespace": "team-a", "name": "coder"}}}`,
+		`{"agents": {"": {"namespace": "team-a", "name": "coder"}}}`,
 		`{"people": {"U1": {"user": "alice"}}}`,
 		`{"people": {"slack:T1/": {"user": "alice"}}}`,
 		`{"people": {"slack:T1/U1": {}}}`,

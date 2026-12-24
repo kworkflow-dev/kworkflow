@@ -434,6 +434,74 @@ func TestNobodyReachesAConversationByItsKey(t *testing.T) {
 	require.Equal(t, "from alice through the bridge", shared[0].Text, "bob is in the bridge's thread too")
 }
 
+func listed(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var out struct{ Conversations []ConversationItem }
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	keys := []string{}
+	for _, c := range out.Conversations {
+		keys = append(keys, c.Key)
+	}
+	return keys
+}
+
+// TestListConversationsShowsOnlyTheCallers has two bridges and two people each start a
+// conversation under one key, and one bridge a second one. Each caller lists their own.
+func TestListConversationsShowsOnlyTheCallers(t *testing.T) {
+	mux, _, key := conversationInbox(t, func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "ok"}}
+	})
+	send := func(key, token string, as ...string) {
+		said(t, callAs(mux, http.MethodPost, "/v1/conversations/team-a/coder/"+key+"/messages", token, `{"text": "hi"}`, as...))
+	}
+	send(key, "alice")
+	send(key, "bob")
+	send(key, "bridge", "alice")
+	send("C1:"+key, "bridge", "bob")
+	send(key+"-other", "other", "alice")
+	// Temporal keeps conversations, so other runs of this test are in the lists too.
+	list := func(token string, as ...string) []string {
+		return slices.DeleteFunc(listed(t, callAs(mux, http.MethodGet, "/v1/conversations/team-a/coder", token, "", as...)),
+			func(k string) bool { return !strings.Contains(k, key) })
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, []string{key}, list("alice"))
+		assert.Equal(c, []string{key}, list("bob"))
+		assert.ElementsMatch(c, []string{key, "C1:" + key}, list("bridge", "alice"))
+		assert.ElementsMatch(c, []string{key, "C1:" + key}, list("bridge", "bob"), "everyone a bridge acts for shares its conversations")
+		assert.Equal(c, []string{key + "-other"}, list("other", "alice"))
+	}, testutil.Scale(30*time.Second), 200*time.Millisecond)
+}
+
+func TestWhoMayListConversations(t *testing.T) {
+	for _, tt := range []struct {
+		name, agent, token string
+		as                 []string
+		tenancy            namespaceAccess
+		want               int
+	}{
+		{"a person who may read", "team-a/coder", "reader", nil, nil, 200},
+		{"a person who may only send", "team-a/coder", "sender", nil, nil, 403},
+		{"a person with no grant", "team-a/coder", "eve", nil, nil, 403},
+		{"another agent", "team-a/secret", "alice", nil, nil, 403},
+		{"a bridge for a person who may read", "team-a/coder", "bridge", []string{"alice"}, nil, 200},
+		{"a bridge for a person who may not", "team-a/coder", "bridge", []string{"eve"}, nil, 403},
+		{"a bridge as itself, though it has the grant", "team-a/coder", "bridge", nil, nil, 403},
+		{"an agent with a quote", "team-a/coder'", "alice", nil, nil, 404},
+		{"tenancy on, a namespace the person may not read", "team-a/coder", "alice", nil, readableBy{}, 404},
+	} {
+		f, b := newFakeConversation()
+		b.Access = tt.tenancy
+		w := callAs(routes(b), http.MethodGet, "/v1/conversations/"+tt.agent, tt.token, "", tt.as...)
+		require.Equal(t, tt.want, w.Code, "%s: %s", tt.name, w.Body.String())
+		require.Equal(t, tt.want == http.StatusOK, len(f.queries) > 0, tt.name)
+	}
+	f, b := newFakeConversation()
+	f.listErr = errors.New("down")
+	require.Equal(t, http.StatusServiceUnavailable, call(routes(b), http.MethodGet, "/v1/conversations/team-a/coder", "alice", "").Code)
+}
+
 type everyoneTalks struct{}
 
 func (everyoneTalks) mayConverse(context.Context, Identity, string, string, string) (bool, error) {

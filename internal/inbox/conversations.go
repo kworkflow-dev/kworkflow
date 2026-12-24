@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,11 +87,8 @@ func within(d time.Duration, next http.HandlerFunc) http.HandlerFunc {
 
 // conversation is the conversation r's path names, once person may use verb on it.
 func (b *Inbox) conversation(r *http.Request, person Identity, via, verb string) (engine.ConversationKey, error) {
-	ctx, ns, agent, key := r.Context(), r.PathValue("namespace"), r.PathValue("agent"), r.PathValue("key")
-	k := engine.ConversationKey{Namespace: ns, Agent: agent, Key: conversationKey(person, via, key)}
-	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(agent)) > 0 {
-		return k, errNoAgent
-	}
+	key := r.PathValue("key")
+	k := engine.ConversationKey{Namespace: r.PathValue("namespace"), Agent: r.PathValue("agent"), Key: conversationKey(person, via, key)}
 	if len(key) > maxConversationKey {
 		return k, httpx.Error(http.StatusBadRequest, fmt.Sprintf("the conversation's key is over %d bytes", maxConversationKey))
 	}
@@ -97,23 +96,36 @@ func (b *Inbox) conversation(r *http.Request, person Identity, via, verb string)
 	if !utf8.ValidString(key) {
 		return k, httpx.Error(http.StatusBadRequest, "the conversation's key must be valid UTF-8")
 	}
-	if err := b.checkNamespace(ctx, person, ns, errNoAgent); err != nil {
+	if err := b.checkConverse(r, person, verb); err != nil {
 		return k, err
+	}
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("kworkflow.conversation", k.ID()))
+	return k, nil
+}
+
+// checkConverse refuses person unless they may use verb on conversations with the agent r's
+// path names.
+func (b *Inbox) checkConverse(r *http.Request, person Identity, verb string) error {
+	ctx, ns, agent := r.Context(), r.PathValue("namespace"), r.PathValue("agent")
+	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(agent)) > 0 {
+		return errNoAgent
+	}
+	if err := b.checkNamespace(ctx, person, ns, errNoAgent); err != nil {
+		return err
 	}
 	may := false
 	if b.Conversations != nil {
 		var err error
 		if may, err = b.Conversations.Access.mayConverse(ctx, person, verb, ns, agent); err != nil {
 			b.Logger.ErrorContext(ctx, "check conversation access", "user", person.User, "namespace", ns, "agent", agent, "error", err)
-			return k, errUnavailable
+			return errUnavailable
 		}
 	}
 	if !may {
-		return k, httpx.Error(http.StatusForbidden, fmt.Sprintf("%s may not %s conversations with agent %s/%s", person.User, verb, ns, agent))
+		return httpx.Error(http.StatusForbidden, fmt.Sprintf("%s may not %s conversations with agent %s/%s", person.User, verb, ns, agent))
 	}
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.agent.namespace", ns),
-		attribute.String("kworkflow.agent.name", agent), attribute.String("kworkflow.conversation", k.ID()))
-	return k, nil
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.agent.namespace", ns), attribute.String("kworkflow.agent.name", agent))
+	return nil
 }
 
 // converse sends a message from person to an agent, and answers with the message's turn.
@@ -206,5 +218,65 @@ func (b *Inbox) getConversation(w http.ResponseWriter, r *http.Request, person I
 		return err
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// ConversationsListed is how long after its last turn finished an open conversation stays in
+// GET /v1/conversations/{namespace}/{agent}.
+const ConversationsListed = 24 * time.Hour
+
+// maxConversationIDs is how many workflow IDs one visibility query names.
+const maxConversationIDs = 50
+
+// ConversationItem is one row in the conversations list.
+type ConversationItem struct {
+	Key string `json:"key"`
+}
+
+// listConversations lists the caller's own open conversations with one agent that have a
+// turn running or finished within ConversationsListed.
+func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
+	if err := b.checkConverse(r, person, verbRead); err != nil {
+		return err
+	}
+	ctx, ns, agent := r.Context(), r.PathValue("namespace"), r.PathValue("agent")
+	unavailable := func(err error) error {
+		b.Logger.ErrorContext(ctx, "list conversations", "namespace", ns, "agent", agent, "error", err)
+		return errUnavailable
+	}
+	turns, err := b.executions(ctx, engine.RecentTurnsQuery(ns, agent, time.Now().Add(-ConversationsListed)))
+	if err != nil {
+		return unavailable(err)
+	}
+	recent := map[string]bool{}
+	for _, turn := range turns {
+		recent[engine.ConversationOfTurn(turn.Execution.WorkflowId)] = true
+	}
+	items := []ConversationItem{}
+	for some := range slices.Chunk(slices.Sorted(maps.Keys(recent)), maxConversationIDs) {
+		open, err := b.executions(ctx, engine.OpenConversationsQuery(some))
+		if err != nil {
+			return unavailable(err)
+		}
+		for _, exec := range open {
+			var memo engine.ConversationMemo
+			err := b.memo(ctx, exec, engine.ConversationMemoField, &memo)
+			if ctx.Err() != nil {
+				return unavailable(err)
+			}
+			if err != nil {
+				b.Logger.WarnContext(ctx, "decode conversation", "conversation", exec.Execution.WorkflowId, "error", err)
+				continue
+			}
+			// Only a key that reads this conversation for the caller is the caller's
+			// (TestListConversationsShowsOnlyTheCallers).
+			k := engine.ConversationKey{Namespace: ns, Agent: agent, Key: conversationKey(person, via, memo.Key)}
+			if k.ID() == exec.Execution.WorkflowId {
+				items = append(items, ConversationItem{Key: memo.Key})
+			}
+		}
+	}
+	slices.SortFunc(items, func(a, b ConversationItem) int { return strings.Compare(a.Key, b.Key) })
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"conversations": items})
 	return nil
 }

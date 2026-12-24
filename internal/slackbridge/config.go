@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -27,12 +29,24 @@ type Channel struct {
 	Reader    Person `json:"reader"`
 }
 
-// Config is the bridge's identity map and channels.
+// Agent is the kagent Agent that answers people in a channel or in direct messages.
+type Agent struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// DirectMessages is the key in Config.Agents of the agent that answers direct messages.
+const DirectMessages = "directMessages"
+
+// Config is the bridge's identity map, channels and agents.
 type Config struct {
 	// People maps slack:<team ID>/<user ID> to a person. Anyone else can read threads but
 	// not act, as TestBridge's unmapped replies, clicks and commands show.
 	People   map[string]Person `json:"people"`
 	Channels []Channel         `json:"channels"`
+	// Agents maps a channel ID, or DirectMessages, to the agent that answers there. No agent
+	// answers anywhere else, as TestNothingAnswersWithoutAnAgent shows.
+	Agents map[string]Agent `json:"agents,omitempty"`
 }
 
 // LoadConfig reads a JSON config file.
@@ -75,7 +89,38 @@ func (c Config) validate() error {
 		}
 		seen[key] = true
 	}
+	for where, a := range c.Agents {
+		if where != DirectMessages && (where == "" || !strings.Contains("CG", where[:1])) {
+			errs = append(errs, fmt.Errorf("agents: %q is neither a channel ID nor %s", where, DirectMessages))
+		}
+		if a.Namespace == "" || a.Name == "" {
+			errs = append(errs, fmt.Errorf("agents: %s needs a namespace and a name", where))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// direct says whether channel is a person's direct messages with the bot.
+func direct(channel string) bool { return strings.HasPrefix(channel, "D") }
+
+// agent is the agent that answers in channel, if any.
+func (c Config) agent(channel string) (Agent, bool) {
+	if direct(channel) {
+		channel = DirectMessages
+	}
+	a, ok := c.Agents[channel]
+	return a, ok
+}
+
+// named is the mapped person user names in the inbox, and one Slack user who acts as them.
+func (c Config) named(user string) (p Person, slackUser string, ok bool) {
+	for _, key := range slices.Sorted(maps.Keys(c.People)) {
+		if p := c.People[key]; p.User == user {
+			_, slackUser, _ := strings.Cut(key, "/")
+			return p, slackUser, true
+		}
+	}
+	return Person{}, "", false
 }
 
 // person is who the Slack user acts as, if anyone.

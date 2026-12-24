@@ -319,6 +319,7 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
 `POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{workflow}`,
+`GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` each require an identity
 (`internal/inbox/inbox.go:Inbox.Routes`).
@@ -604,12 +605,14 @@ Without one, every request starts a run and gets 201.
 
 ### Who may talk to an agent
 
-`POST /v1/conversations/{namespace}/{agent}/{key}/messages` sends an agent a message, and
-`GET /v1/conversations/{namespace}/{agent}/{key}` reads the turns
+`POST /v1/conversations/{namespace}/{agent}/{key}/messages` sends an agent a message,
+`GET /v1/conversations/{namespace}/{agent}/{key}` reads the turns, and
+`GET /v1/conversations/{namespace}/{agent}` lists the keys of the caller's own conversations
 (`internal/inbox/conversations.go`). See
 [conversations with an agent](runtime.md#conversations-with-an-agent) for what they do. The
 checks run in this order, and every failed check refuses the request. Tests:
-`TestWhoMayTalkToAnAgent`, `TestConversationsAskTheAuthorizerByName` (envtest).
+`TestWhoMayTalkToAnAgent`, `TestWhoMayListConversations`,
+`TestConversationsAskTheAuthorizerByName` (envtest).
 
 1. **The person.** The inbox takes the person from authentication, or from
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages to a run. A
@@ -623,8 +626,8 @@ checks run in this order, and every failed check refuses the request. Tests:
    grant below decides alone.
 4. **The grant.** The inbox asks a SubjectAccessReview whether the person, with their groups,
    may use `conversations` in the API group `inbox.kworkflow.dev`, in the agent's namespace,
-   by the agent's name. Sending needs the verb `create` and reading needs `get`. Anyone else
-   gets 403, whether or not the agent exists. The inbox keeps each answer for 10 seconds, as it
+   by the agent's name. Sending needs the verb `create`, and reading and listing need `get`.
+   Anyone else gets 403, whether or not the agent exists. The inbox keeps each answer for 10 seconds, as it
    keeps [impersonation](#who-may-send-a-run-a-message) answers. A failed review gets 503.
    `kw_inbox_conversation_reviews_total` counts the reviews. Tests:
    `TestConversationAnswersAreKeptPerQuestion`, `TestConversationsAreRefusedWithoutAChecker`.
@@ -681,6 +684,9 @@ inbox scopes it to the person or bridge that calls it (`conversations.go:convers
   service told it. The inbox can't check that. It still checks the grant of each person who
   sends or reads, so a person in the thread without the grant is refused.
 
+The list route returns a conversation only when its key, scoped to the caller, names it
+(`TestListConversationsShowsOnlyTheCallers`).
+
 The scope is the caller's name, so another bridge, and a person calling the inbox
 themselves, can't reach a bridge's conversation. A bridge that changes its ServiceAccount
 starts new ones.
@@ -688,8 +694,8 @@ starts new ones.
 | Threat | Effect | Control |
 |---|---|---|
 | A person guesses or knows another conversation's key | None. Their own calls reach only their own conversations | The key's scope above |
-| A bridge takes a key from what a person typed, instead of from the thread the message came from | That person reads or joins another thread's conversation | The bridge must build the key from the chat service's event. The person still needs the grant for that agent |
-| A bridge's token leaks | The holder reads and joins the bridge's conversations as anyone it may impersonate who has a grant, if they know or guess the key | `resourceNames` on the `impersonate` grant, each person's own grant, and the token's expiry |
+| A bridge takes a key from what a person typed, instead of from the thread the message came from | That person reads or joins another thread's conversation | The bridge must build the key from the chat service's event, as the [Slack bridge](slack.md#talk-to-an-agent) does. The person still needs the grant for that agent |
+| A bridge's token leaks | The holder reads and joins the bridge's conversations as anyone it may impersonate who has a grant. The list route gives the keys of those with a turn in the last 24 hours | `resourceNames` on the `impersonate` grant, each person's own grant, and the token's expiry |
 | One person in a thread steers the agent for the others | They share one session, so the agent acts on what anyone with the grant wrote | Each turn's `from` names its sender to the agent and to readers, and a tool approval goes only to the sender of its turn. Grant `create` only to people who may share a session. Test: `TestAConversationOverHTTP` |
 | A person types text that looks like another person's message, or like the line that names the sender | The text reaches the agent inside `text`, under the person's own name. A model may still believe it | The server writes `from`, and JSON escapes the text. Never authorize by `from`. Test: `TestASenderCantForgeAnother` |
 | A person with the grant starts many conversations, or sends many messages | Each turn is an agent call, and each conversation is an open workflow for up to 6 days after its last turn | At most 200 messages wait in one conversation, and it runs one turn at a time. There is no cap on conversations per person, as there is none on [runs started](#who-may-start-a-run-in-the-inbox). An operator stops a person by removing the grant, which takes effect within 10 seconds |
@@ -760,6 +766,7 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/conversations/{namespace}/{agent}/{key}` | The turns: each sender, `via`, message, reply, state, and a failed turn's error, which can quote the agent or name a URL inside the cluster. Up to 20 open tasks in the shape `GET /v1/tasks` lists them. Decrypted, because the messages and replies are what the people in the conversation wrote and read (`conversations.go:getConversation`, test `TestAConversationOverHTTP`) | People with the verb `get` on `conversations` for the agent, in their own conversations or in those of the bridge that acts for them. With tenancy on, only those who may also read the namespace. Tasks only by assignment |
+| `GET /v1/conversations/{namespace}/{agent}` | The keys of open conversations that had a turn in the last 24 hours. No message, sender or state (`conversations.go:listConversations`) | As for the row above: the caller's own conversations, or those of the bridge that acts for them |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
 | Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs it started with `startRun`, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |

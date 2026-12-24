@@ -47,6 +47,11 @@ func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOpti
 	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
 }
 
+func (c onQueue) NewWithStartWorkflowOperation(o client.StartWorkflowOptions, wf any, args ...any) client.WithStartWorkflowOperation {
+	o.TaskQueue = c.queue
+	return c.Client.NewWithStartWorkflowOperation(o, wf, args...)
+}
+
 // testNamespace is this package's Temporal namespace. The inbox lists one page of running
 // runs, as TestListRunsReadsRunningAndRecentlyClosedRuns shows. The bridge opens no thread
 // for a run past that page, so in a shared namespace another package's runs can hide ours.

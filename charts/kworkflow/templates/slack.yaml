@@ -6,8 +6,13 @@
 {{- if not $slack.tokensSecret }}
 {{- fail "set slack.tokensSecret to the Secret with the Slack app's botToken and appToken" }}
 {{- end }}
-{{- if not $slack.channels }}
-{{- fail "set slack.channels: the bridge posts runs only to the channels it names" }}
+{{- if not (or $slack.channels $slack.agents) }}
+{{- fail "set slack.channels, slack.agents or both: the bridge posts runs only to the channels it names, and agents answer only where it names them" }}
+{{- end }}
+{{- range $where, $agent := $slack.agents }}
+{{- if not (and ($agent | default dict).namespace ($agent | default dict).name) }}
+{{- fail (printf "slack.agents.%s needs a namespace and a name" $where) }}
+{{- end }}
 {{- end }}
 {{- $users := list }}
 {{- $groups := list }}
@@ -33,7 +38,7 @@
 {{- end }}
 {{- $users = $users | compact | uniq | sortAlpha }}
 {{- $groups = $groups | compact | uniq | sortAlpha }}
-{{- $config := dict "people" ($slack.people | default dict) "channels" $slack.channels | toPrettyJson }}
+{{- $config := dict "people" ($slack.people | default dict) "channels" ($slack.channels | default list) "agents" ($slack.agents | default dict) | toPrettyJson }}
 {{ include "kworkflow.serviceAccount" (dict "root" $ "name" "slack") }}
 automountServiceAccountToken: false
 ---

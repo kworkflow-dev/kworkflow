@@ -15,7 +15,8 @@ import (
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	b.pollOnce(ctx)
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return b.poll(ctx) })
+	g.Go(func() error { return b.every(ctx, b.pollOnce) })
+	g.Go(func() error { return b.every(ctx, b.followOnce) })
 	g.Go(func() error { return sm.RunContext(ctx) })
 	g.Go(func() error {
 		for {

@@ -5,7 +5,7 @@ Kubernetes resources and run by Temporal. A run starts from an event, a schedule
 person's request to the inbox API, or an agent's `startRun` tool call. It runs agents in a
 list of steps or in stages that can loop back, asks people, and can wait for days. While it
 runs, people can send it messages for its next agent step and read which stage or step it is
-in. People can also hold a conversation with one agent through the inbox API.
+in. People can also hold a conversation with one agent, in Slack or through the inbox API.
 
 This is a proof of concept, and its APIs will change. It is tested against kagent 1.1.0;
 1.0.x is supported. Before you run it anywhere real, read
@@ -137,7 +137,7 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |
 | [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
-| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, approvals and `/kw`, and how to set up the Slack app |
+| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, approvals, `/kw`, and talking to an agent in a channel or a direct message. How to set up the Slack app |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
 | [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |

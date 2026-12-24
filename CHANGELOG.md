@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.32.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.31.0...v0.32.0) (2026-12-24)
+
+
+### Features
+
+* discuss an approval with an agent before deciding ([59d45dd](https://github.com/kworkflow-dev/kworkflow/commit/59d45dd8a525233b025426094a7df3b3b26f7cd2))
+* discuss an approval with an agent before deciding ([2960b5a](https://github.com/kworkflow-dev/kworkflow/commit/2960b5a92510ac02fe94fdde9bc2370b5bf2e6cf))
+* **engine:** run a workflow step as a child run ([be28868](https://github.com/kworkflow-dev/kworkflow/commit/be28868301021577e3ccf09c072a703ca1139059))
+* **slack:** give the agent the thread it is in and the messages people link ([109262b](https://github.com/kworkflow-dev/kworkflow/commit/109262b8f41e24deb476cef479992473526a3e9f))
+* **slack:** give the agent the thread it is in and the messages people link ([fad4e68](https://github.com/kworkflow-dev/kworkflow/commit/fad4e68818111f72bf5e39eb9e526c911dede98b))
+
+
+### Bug Fixes
+
+* **engine:** keep a discussion from using up a graph's visits ([485ef66](https://github.com/kworkflow-dev/kworkflow/commit/485ef66962db96d86d532da7930a9aa958f388a1))
+* **slack:** send the whole thread each time and say what the agent lacks ([7126543](https://github.com/kworkflow-dev/kworkflow/commit/7126543a4d186c6e0ef03de72bb7ce78961cd360))
+
 ## [0.31.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.30.0...v0.31.0) (2026-12-24)
 
 

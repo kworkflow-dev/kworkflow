@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -60,9 +61,6 @@ type talk struct {
 	last    string
 	fails   int
 	retryAt time.Time
-	// failing is the key of the reply's post that failed last, and failed how often it did.
-	failing string
-	failed  int
 }
 
 // ask is the Slack message that became a turn, and the span that sent it.
@@ -767,36 +765,6 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	return nil
 }
 
-// maxBlockTries is how many times a post that fails goes to Slack with its blocks.
-const maxBlockTries = 3
-
-// sendReply posts part of a reply. When Slack refuses its blocks, or this post keeps failing,
-// it posts the text alone, as TestAReplySlackWontRender shows.
-func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
-	if t.failing != key {
-		t.failing, t.failed = key, 0
-	}
-	text := slack.MsgOptionText(part.text, false)
-	why := "slack_kept_failing"
-	if t.failed < maxBlockTries {
-		_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(part.blocks...))
-		if err == nil {
-			return nil
-		}
-		why = causeOf(err)
-		if !slices.Contains([]string{"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"}, why) {
-			if !slices.Contains([]string{"ratelimited", "rate_limited"}, why) {
-				t.failed++
-			}
-			return err
-		}
-	}
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", why))
-	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", why)
-	_, err := b.send(ctx, t.thread, key, title, text)
-	return err
-}
-
 // replyPost is a post with a part of a reply. text is what the blocks say, for notifications
 // and for when Slack refuses the blocks.
 type replyPost struct {
@@ -804,9 +772,34 @@ type replyPost struct {
 	blocks []slack.Block
 }
 
+// sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
+// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
+// after which Slack may have stored the post, because a second post would repeat the text
+// (TestAReplyKeepsItsBlocks).
+func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
+	text := slack.MsgOptionText(part.text, false)
+	_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(part.blocks...))
+	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
+	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
+		return err
+	}
+	if _, err := b.send(ctx, t.thread, key, title, text); err != nil {
+		return err
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
+	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
+	return nil
+}
+
+// rendering lets one reply render at a time. A hostile one can take most of the bridge's memory
+// limit, so several at once could pass it.
+var rendering sync.Mutex
+
 // replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
 // its own.
 func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
+	rendering.Lock()
+	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)

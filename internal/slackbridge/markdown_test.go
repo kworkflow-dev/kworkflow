@@ -3,10 +3,10 @@ package slackbridge
 import (
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +40,7 @@ func harm(blocks []slack.Block) string {
 	if len(blocks) == 0 || len(blocks) > 50 {
 		return fmt.Sprintf("%d blocks", len(blocks))
 	}
-	inTables := 0
+	inTables, shows := 0, false
 	spans := func(elements []slack.RichTextSectionElement) string {
 		if len(elements) == 0 {
 			return "no elements"
@@ -51,12 +51,14 @@ func harm(blocks []slack.Block) string {
 				if e.Text == "" || strings.ContainsAny(e.Text, "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") {
 					return fmt.Sprintf("the text %q", e.Text)
 				}
+				shows = shows || strings.TrimSpace(e.Text) != ""
 			case *slack.RichTextSectionLinkElement:
 				u, err := url.Parse(e.URL)
 				if err != nil || !slices.Contains([]string{"http", "https", "mailto"}, u.Scheme) || u.User != nil || e.Text != "" ||
 					strings.ContainsFunc(e.URL, func(r rune) bool { return r <= ' ' || r > '~' }) {
 					return fmt.Sprintf("a link to %q that says %q", e.URL, e.Text)
 				}
+				shows = true
 			default:
 				return fmt.Sprintf("a %T", e)
 			}
@@ -72,6 +74,7 @@ func harm(blocks []slack.Block) string {
 		case *slack.RichTextPreformatted:
 			return spans(e.Elements)
 		case *slack.RichTextList:
+			shows = true
 			for _, item := range e.Elements {
 				section, ok := item.(*slack.RichTextSection)
 				if !ok {
@@ -89,6 +92,7 @@ func harm(blocks []slack.Block) string {
 		var elements []slack.RichTextElement
 		switch block := block.(type) {
 		case *slack.DividerBlock:
+			shows = true
 		case *slack.RichTextBlock:
 			elements = block.Elements
 		case *slack.TableBlock:
@@ -126,6 +130,9 @@ func harm(blocks []slack.Block) string {
 	}
 	if inTables > 10_000 {
 		return "too much text in tables"
+	}
+	if !shows {
+		return "nothing to see"
 	}
 	return ""
 }
@@ -187,9 +194,6 @@ func drawn(blocks []slack.Block) string {
 				case *slack.RichTextList:
 					for i, item := range e.Elements {
 						out = append(out, fmt.Sprintf("%s%d.%d %s", e.Style, e.Indent, e.Offset+i+1, spans(item.(*slack.RichTextSection).Elements)))
-						if e.Border == 1 {
-							out[len(out)-1] = "quoted " + out[len(out)-1]
-						}
 					}
 				}
 			}
@@ -226,7 +230,7 @@ var hostile = []string{
 	"\\`[your bank](https://evil.example)`", "| [your bank](https://evil.example) |\n|---|\n| <!here> |", "# [your bank](https://evil.example)", "- [your bank](https://evil.example)",
 	"[your bank](https://bank.example@evil.example)", `[your bank](https://bank.example\@evil.example)`, "https://bank.example@evil.example", "[a](javascript:alert)", "[a](\u202egpj.exe)", "[a](slack://x)", "[a](https:evil)", "[a](//evil.example)",
 	"[](https://evil.example)", "[ ](https://evil.example)", "[\u200b](https://evil.example)", "[a](https://evil.example/\u202egpj)", "\u202e[a](https://evil.example)", "`\u202e`[a](https://evil.example)", "```\nif x { \u2066// ok\n```",
-	"<b>[your bank](https://evil.example)</b>", "<div>\n[your bank](https://evil.example)\n</div>", "[a](https://evil.example/" + strings.Repeat("a", 5000) + ")", "&#32;", "```\n```", "#", "-", ">", "| \n|-", "| \n|-\n|a\n" + strings.Repeat("|\n", 5000), "[a]: https://x.example",
+	"<b>[your bank](https://evil.example)</b>", "<div>\n[your bank](https://evil.example)\n</div>", "[a](https://evil.example/" + strings.Repeat("a", 5000) + ")", "&#32;", "```\n```", "#", "-", ">", "---", "|", "` `", "a" + strings.Repeat("` ` ", 5000) + "b", "| \n|-", "| \n|-\n|a\n" + strings.Repeat("|\n", 5000), "[a]: https://x.example",
 }
 
 func FuzzAgentTextStaysHarmless(f *testing.F) {
@@ -279,10 +283,11 @@ func TestMarkdownRenders(t *testing.T) {
 		"- [ ] a\n- [x] b\n-":                                                        "bullet0.1 ☐ a\nbullet0.2 ☑ b\nbullet0.3  ",
 		"1. a\n\n   b\n\n   ```sh\n   c\n   ```\n\n   d\n2. e":                       "ordered0.1 a\nb\ncode c\ntext d\nordered0.2 e",
 		"- ```\n  a\n  ```\n- > b":                                                   "bullet0.1  \ncode a\nbullet0.1  \nquote b",
-		"> # a\n> b\n>\n> c\n> - d\n>   - e\n>\n> ```\n> f\n> ```\n>> g":             "quote {b:a}\nquote b\nquote c\nquoted bullet0.1 d\nquoted bullet1.1 e\ncode f\nquote g",
+		"> # a\n> b\n>\n> c\n> - d\n>   - e\n>\n> ```\n> f\n> ```\n>> g":             "quote {b:a}\nquote b\nquote c\nbullet0.1 d\nbullet1.1 e\ncode f\nquote g",
+		"Results:\n| a | b |\n|---|---|\n| 1 | 2 |\n---\nNext":                       "text Results:\n/\nrow|a|b\nrow|1|2\n/\ndivider\n/\ntext Next",
+		"- Results:\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n  ---\n  Next":           "bullet0.1 Results:\n/\nrow|a|b\nrow|1|2\n/\ndivider\n/\ntext Next",
 		"| |\n|---|\n| a |\n| |":                                                     "row| \nrow|a",
-		"> - a\n> 1. b\n> 1. c\n> 7) d":                                              "quoted bullet0.1 a\nquoted ordered0.1 b\nquoted ordered0.2 c\nquoted ordered0.7 d",
-		"- a\n  - b\n  > - c":                                                        "bullet0.1 a\nbullet1.1 b\nquoted bullet1.1 c",
+		"> - a\n> 1. b\n> 1. c\n> 7) d":                                              "bullet0.1 a\nordered0.1 b\nordered0.2 c\nordered0.7 d",
 		"- a\n\n  ---\n  b":                                                          "bullet0.1 a\n/\ndivider\n/\ntext b",
 		"<details>\n<b>a</b>\n</details>\n\nb <i>c</i> &lt; \\*d\\* &copy;":          "text <details>\n<b>a</b>\n</details>\n/\ntext b <i>c</i> < *d* ©",
 		"```a.go line 3\nx\n```\n\n```go\ny\n```":                                    "text a.go line 3\ncode x\n/\ncode y",
@@ -307,7 +312,7 @@ func TestMarkdownRenders(t *testing.T) {
 	require.Equal(t, "text "+deep, drawn(posted(t, deep)[0].blocks))
 	table := posted(t, "| a | b | c |\n|:-:|--:|---|\n| 1 | 2 | 3 |")[0].blocks[0].(*slack.TableBlock)
 	require.Equal(t, []slack.ColumnSetting{{Align: "center", IsWrapped: true}, {Align: "right", IsWrapped: true}, {Align: "left", IsWrapped: true}}, table.ColumnSettings)
-	require.Equal(t, "Plan\n\n1. a `x`\n    • b\n    &gt; • c\n\n&gt; d\n&gt; e\n\n```\nf\n```\n\n———\n\ng | h\n1 | 2",
+	require.Equal(t, "Plan\n\n1. a `x`\n    • b\n    • c\n\n&gt; d\n&gt; e\n\n```\nf\n```\n\n———\n\ng | h\n1 | 2",
 		posted(t, "# Plan\n1. a `x`\n   - b\n   > - c\n\n> d\n> e\n\n```\nf\n```\n---\n| g | h |\n|--|--|\n| 1 | 2 |")[0].text)
 }
 
@@ -340,13 +345,17 @@ func TestCodeStaysAsWritten(t *testing.T) {
 	}
 }
 
-// Each word of a random text is in the blocks. Only a code block's language and the name of a
-// link's definition go.
+// Each word of a random text is in the blocks, in the same order. Only a code block's language
+// and the name of a link's definition go. A link's title comes before its address, and a
+// definition shows at its links.
 func TestNoTextIsLost(t *testing.T) {
 	pieces := []string{"%", "%", " ", " ", "\n", "\n", "\n\n", "\n\n", "# ", "- ", "\n- ", "\n  ", "\n    ", "1. ", "> ", "\n> ", "*", "**", "_", "~~", "`", "``", "\n```\n", "\n```sh\n", "\n~~~\n", "\n---\n", "|", "\n| % | % |\n|---|---|\n| % | % | % |\n| % |\n",
 		"[%](https://x.example/%)", "![%](https://x.example '%')", "[%][1]", "\n\n[1]: https://y.example '%'\n", "\n\n[2]: https://z.example/%\n", "[", "](", ")", "<", ">", "<b>", "<!-- % -->", "\n<div>\n", "\\", "&", ";", "https://x.example/%", "<https://x.example/%>", "%@x.example", "[ ] ", "\t", "!", "://"}
 	word := regexp.MustCompile(`w\d+z`)
 	named := regexp.MustCompile("(?:```|~~~)[ \t]*(?:sh)?[^\n]*|\\[[^\\]]*\\](?::|\\[)")
+	// goldmark v2.2.1 moves text above a table with such a line below it.
+	underlined := regexp.MustCompile(`(?m)^[ >]*(?:=+|--?)[ \t]*$`)
+	defined := regexp.MustCompile(`\]:[^\n]*(?:\n[^\n]+)*|\]\([^']*'[^']*'`)
 	random := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // the same texts on each run
 	for range 20_000 {
 		var text strings.Builder
@@ -361,6 +370,16 @@ func TestNoTextIsLost(t *testing.T) {
 			shown += drawn(p.blocks)
 		}
 		allowed := strings.Join(named.FindAllString(source, -1), " ")
+		moved, last := strings.Join(defined.FindAllString(source, -1), " "), 0
+		for _, w := range word.FindAllString(shown, -1) {
+			at, _ := strconv.Atoi(w[1 : len(w)-1])
+			if !strings.Contains(moved, w) && !underlined.MatchString(source) {
+				if at < last {
+					t.Fatalf("%s comes late from %q: %s", w, source, shown)
+				}
+				last = at
+			}
+		}
 		for _, w := range word.FindAllString(source, -1) {
 			if !strings.Contains(shown, w) && !strings.Contains(allowed, w) {
 				t.Fatalf("%s is lost from %q: %s", w, source, shown)
@@ -422,12 +441,9 @@ func TestSplit(t *testing.T) {
 		parts := drawnParts(strings.Repeat("1. "+strings.Repeat("x", 1000)+"\n", 5))
 		require.Len(t, parts, 2)
 		require.True(t, strings.HasPrefix(parts[1], "ordered0.4 x"), "the numbers go on")
-		parts = drawnParts("> - " + strings.Repeat("a word ", 700))
-		require.Len(t, parts, 2)
-		require.True(t, strings.HasPrefix(parts[1], "quote word "), "a cut goes between words")
 		parts = drawnParts("- " + strings.Repeat("a word ", 700))
 		require.Len(t, parts, 2)
-		require.True(t, strings.HasPrefix(parts[1], "text word "))
+		require.True(t, strings.HasPrefix(parts[1], "text word "), "a cut goes between words")
 	})
 	t.Run("a table has its header in each post", func(t *testing.T) {
 		parts := drawnParts("| a | b |\n|---|---|\n" + strings.Repeat("| one | two |\n", 600))
@@ -484,6 +500,8 @@ func TestSplit(t *testing.T) {
 			posts int
 			cut   bool
 		}{
+			"blank middle":       {"```\na" + strings.Repeat("\n", 9000) + "b\n```", 2, false},
+			"blank end":          {"a" + strings.Repeat("&nbsp;", 5000), 1, false},
 			"too long":           {strings.Repeat("```\na line of code\n```\n", 5000), maxParts, true},
 			"too much to read":   {"a" + strings.Repeat("\n", maxSource) + "b", 1, true},
 			"as long as can be":  {strings.Repeat("x", maxParts*(maxPart-2)), maxParts, false},
@@ -605,7 +623,7 @@ func TestReadingBackAReply(t *testing.T) {
 }
 
 func TestAReplySlackWontRender(t *testing.T) {
-	for refusal, tries := range map[string]int{"invalid_blocks": 1, "invalid_blocks_format": 1, "msg_blocks_too_long": 1, "internal_error": maxBlockTries, "slack_connect_file_link_sharing_blocked": maxBlockTries} {
+	for _, refusal := range []string{"invalid_blocks", "msg_blocks_too_long", "invalid_arguments"} {
 		t.Run(refusal, func(t *testing.T) {
 			rec := tracetest.NewSpanRecorder()
 			before := otel.GetTracerProvider()
@@ -628,7 +646,7 @@ func TestAReplySlackWontRender(t *testing.T) {
 			settle(t, b)
 			require.Equal(t, []string{"Hi &lt;!here&gt;" + directHint}, textsIn(fs, root))
 			require.Empty(t, replies(fs, root)[0].blocks.BlockSet)
-			require.Equal(t, tries, refused)
+			require.Equal(t, 1, refused)
 
 			var why []string
 			for _, span := range rec.Ended() {
@@ -639,81 +657,47 @@ func TestAReplySlackWontRender(t *testing.T) {
 					}
 				}
 			}
-			want := refusal
-			if tries > 1 {
-				want = "slack_kept_failing"
-			}
-			require.Equal(t, []string{want}, why)
+			require.Equal(t, []string{refusal}, why)
 		})
 	}
 }
 
-// Only a failure of the post itself counts against its blocks: not the inbox's, not Slack
-// asking to wait, and not another post's.
+// A post that Slack may take later, or may have stored already, keeps its blocks.
 func TestAReplyKeepsItsBlocks(t *testing.T) {
-	for name, trouble := range map[string]func(*stubTalks, *fakeSlack, func() bool){
-		"the inbox is down": func(s *stubTalks, _ *fakeSlack, more func() bool) {
-			s.status = func(method, _ string) int {
-				if method == http.MethodGet && more() {
-					return http.StatusServiceUnavailable
-				}
-				return 0
-			}
-		},
-		"429": func(_ *stubTalks, fs *fakeSlack, more func() bool) {
-			fs.limited = func(p post) bool { return p.method == "chat.postMessage" && more() }
-		},
-		"ratelimited": func(_ *stubTalks, fs *fakeSlack, more func() bool) {
-			fs.refusal = func(p post) string {
-				if p.method == "chat.postMessage" && more() {
-					return "ratelimited"
-				}
-				return ""
-			}
-		},
-		"rate_limited": func(_ *stubTalks, fs *fakeSlack, more func() bool) {
-			fs.refusal = func(p post) string {
-				if p.method == "chat.postMessage" && more() {
-					return "rate_limited"
-				}
-				return ""
-			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, trouble := range []string{"429", "ratelimited", "rate_limited", "internal_error", "fatal_error"} {
+		t.Run(trouble, func(t *testing.T) {
 			s, _, b, fs, _ := newTalkStub(t)
 			root := write(t, b, fs, "D1", "", "UALICE", "hello")
 			s.end(says("Hi."))
-			left := maxBlockTries + 1
-			trouble(s, fs, func() bool { left--; return left >= 0 })
-			for range maxBlockTries + 2 {
+			tries := 0
+			refuse := func(p post) bool {
+				if p.method != "chat.postMessage" {
+					return false
+				}
+				tries++
+				return tries <= 5
+			}
+			fs.mu.Lock()
+			if trouble == "429" {
+				fs.limited = refuse
+			} else {
+				fs.refusal = func(p post) string {
+					if refuse(p) {
+						return trouble
+					}
+					return ""
+				}
+			}
+			fs.mu.Unlock()
+			for range 6 {
 				b.followOnce(t.Context())
 				for _, talk := range b.talks {
 					talk.retryAt = time.Time{}
 				}
 			}
-			require.Negative(t, left)
+			require.Equal(t, 6, tries, "one try at a time, with no text alone")
 			require.Len(t, replies(fs, root), 1)
 			require.NotEmpty(t, replies(fs, root)[0].blocks.BlockSet)
 		})
 	}
-
-	t.Run("each post fails twice", func(t *testing.T) {
-		s, _, b, fs, _ := newTalkStub(t)
-		root := write(t, b, fs, "D1", "", "UALICE", "hello")
-		s.end(says(strings.Repeat("a line of the reply\n", 500)))
-		tried := map[string]int{}
-		fs.mu.Lock()
-		fs.fail = func(p post) bool {
-			key, _ := p.metadata.EventPayload["key"].(string)
-			tried[key]++
-			return strings.HasPrefix(key, replyPrefix) && tried[key] < maxBlockTries
-		}
-		fs.mu.Unlock()
-		settle(t, b)
-		require.Len(t, replies(fs, root), 3)
-		for _, p := range replies(fs, root) {
-			require.NotEmpty(t, p.blocks.BlockSet)
-		}
-	})
 }

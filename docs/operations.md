@@ -1668,7 +1668,7 @@ The bridge's spans are:
 | `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `stage/review/1` or `closed`. `slack.message`, `kworkflow.run`, `kworkflow.task` |
 | `slack update` | Each try to replace a task's buttons with how it ended | `slack.post`, such as `answer/<task ID>`, `slack.message`, `kworkflow.run`, `kworkflow.task` |
 | `slack conversations` | Each round of reads, only while a conversation has something to post, and for a minute after a start | `slack.conversations` |
-| `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome`. `slack.plain_text` is there only when the bridge posted the reply without formatting. It is Slack's error, or `slack_kept_failing` |
+| `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome`. When Slack refused the formatting, `slack.plain_text` is its error |
 | `slack retry`, `slack give up` | A conversation's failed read or post that the bridge tries again, and anything it stops trying to do | `slack.try`, `kworkflow.run`, `kworkflow.task`, the agent |
 | `slack connect` | Each try to open the Socket Mode connection. It has no channel, and neither do the next two | Error status when the try fails |
 | `slack disconnect` | Each loss of the connection. Slack asks for a new one every few hours, so it isn't an error | `slack.reason` |

@@ -16,6 +16,7 @@ import (
 	"github.com/yuin/goldmark/v2/extension"
 	east "github.com/yuin/goldmark/v2/extension/ast"
 	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/util"
 )
 
 const (
@@ -64,9 +65,9 @@ type piece struct {
 	// first says that the piece starts a paragraph, a list or another top-level part.
 	first bool
 
-	// An item of a list has these. quoted says that the list is in a quote.
-	indent, number  int
-	ordered, quoted bool
+	// An item of a list has these.
+	indent, number int
+	ordered        bool
 
 	// A row of a table has cells. The table's first row also has align, and the others point to
 	// it with head.
@@ -103,7 +104,10 @@ func markdown(text string) [][]piece {
 		extensions = append(extensions, extension.NewTableParser())
 	}
 	r := reader{src: []byte(text), used: map[string]bool{}}
-	doc := parser.New(parser.WithExtensions(extensions...)).Parse(r.src)
+	// Ahead of the parser for underlined headings, "---" is always a rule. As an underline, it
+	// makes goldmark v2.2.1 move the line above a table to below it (TestMarkdownRenders).
+	rules := parser.WithBlockParsers(util.Prioritized(parser.NewThematicBreakParser(), 50))
+	doc := parser.New(parser.WithExtensions(extensions...), rules).Parse(r.src)
 	_ = ast.Walk(doc, func(n ast.Node, _ bool) (ast.WalkStatus, error) {
 		switch n := n.(type) {
 		case *ast.Link:
@@ -168,7 +172,9 @@ func (r *reader) add(p piece) {
 	}
 }
 
-func blank(spans []span) bool { return strings.TrimSpace(plain(spans)) == "" }
+func blank(spans []span) bool {
+	return !slices.ContainsFunc(spans, func(s span) bool { return strings.TrimSpace(s.text) != "" })
+}
 
 func typed(text string) []span {
 	if text == "" {
@@ -191,7 +197,7 @@ func (r *reader) block(n ast.Node, indent int, quoted bool) {
 	case *ast.List:
 		number := n.Start
 		for c := range n.Children() {
-			r.item(c, piece{kind: item, indent: min(indent, maxIndent), number: number, ordered: n.IsOrdered(), quoted: quoted}, indent)
+			r.item(c, piece{kind: item, indent: min(indent, maxIndent), number: number, ordered: n.IsOrdered()}, indent, quoted)
 			number++
 		}
 	case *ast.CodeBlock:
@@ -215,7 +221,7 @@ func (r *reader) block(n ast.Node, indent int, quoted bool) {
 
 // item adds a list's item, which starts as p. Its text after a block of its own, such as code,
 // follows as a paragraph.
-func (r *reader) item(n ast.Node, p piece, indent int) {
+func (r *reader) item(n ast.Node, p piece, indent int, quoted bool) {
 	if status, ok := extension.TaskStatusOf(n); ok {
 		p.spans = typed("☐ ")
 		if status == extension.TaskStatusCompleted {
@@ -239,7 +245,7 @@ func (r *reader) item(n ast.Node, p piece, indent int) {
 	}
 	r.out = append(r.out, p)
 	for ; c != nil; c = c.NextSibling() {
-		r.block(c, indent+1, p.quoted)
+		r.block(c, indent+1, quoted)
 	}
 }
 
@@ -287,12 +293,13 @@ func (r *reader) table(n *east.Table, prose kind) {
 			if extra := r.dropped(line); extra != "" {
 				p.cells = append(p.cells, typed(extra))
 			}
-			if !blank(p.line()) {
+			// Under a header with no text, rows with none could fill a post that shows nothing.
+			if !p.blank() || !head.blank() {
 				rows = append(rows, p)
 			}
 		}
 	}
-	if len(rows) == 1 && blank(head.line()) {
+	if len(rows) == 1 && head.blank() {
 		return
 	}
 	width, longest := 0, 0
@@ -473,6 +480,11 @@ func plain(spans []span) string {
 	return out.String()
 }
 
+// blank says whether p shows nothing. An item shows its bullet, and a rule its line.
+func (p piece) blank() bool {
+	return p.kind != item && p.kind != rule && blank(p.spans) && blank(slices.Concat(p.cells...))
+}
+
 // line is a table's row as text.
 func (p piece) line() []span {
 	var out []span
@@ -494,9 +506,6 @@ func (p piece) text() string {
 		mark := "• "
 		if p.ordered {
 			mark = strconv.Itoa(p.number) + ". "
-		}
-		if p.quoted {
-			mark = "> " + mark
 		}
 		return strings.Repeat("    ", p.indent) + mark + plain(p.spans)
 	case codeBlock:
@@ -551,9 +560,6 @@ func (p piece) cut(room int) (head, rest piece) {
 	rest.spans = between(p.spans, next, len(all))
 	if p.kind == item {
 		rest.kind = paragraph
-		if p.quoted {
-			rest.kind = quote
-		}
 	}
 	return upTo(end), rest
 }
@@ -585,12 +591,15 @@ func between(spans []span, start, end int) []span {
 
 // split puts the pieces into posts. It cuts between top-level parts, and inside one only when
 // that part is too big for a post. A table that goes on in the next post has its header there
-// again. whole is false when there are more than maxParts posts.
+// again. It leaves out a post that would show nothing (TestSplit). whole is false when there are
+// more than maxParts posts.
 func split(nodes [][]piece) (parts [][]piece, whole bool) {
 	var part []piece
 	room, blocks, rows := maxPart, maxBlocks, 0
 	next := func() {
-		parts = append(parts, part)
+		if slices.ContainsFunc(part, func(p piece) bool { return !p.blank() }) {
+			parts = append(parts, part)
+		}
 		part, room, blocks, rows = nil, maxPart, maxBlocks, 0
 	}
 	put := func(p piece) {
@@ -643,7 +652,8 @@ func split(nodes [][]piece) (parts [][]piece, whole bool) {
 			}
 		}
 	}
-	return append(parts, part), true
+	next()
+	return parts, true
 }
 
 // opens says whether p starts a Slack block after the pieces in part.
@@ -735,9 +745,6 @@ func rendered(part []piece) []slack.Block {
 			if p.ordered {
 				list.Style, list.Offset = slack.RTEListOrdered, max(p.number-1, 0)
 			}
-			if p.quoted {
-				list.Border = 1
-			}
 			text.Elements = append(text.Elements, list)
 		default:
 			text.Elements = append(text.Elements, section)
@@ -748,5 +755,5 @@ func rendered(part []piece) []slack.Block {
 
 // follows says whether p goes in the same list as the item before it.
 func (p piece) follows(before piece) bool {
-	return before.kind == item && before.indent == p.indent && before.ordered == p.ordered && before.quoted == p.quoted && (!p.ordered || before.number+1 == p.number)
+	return before.kind == item && before.indent == p.indent && before.ordered == p.ordered && (!p.ordered || before.number+1 == p.number)
 }

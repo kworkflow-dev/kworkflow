@@ -223,7 +223,7 @@ The first reply in a thread says how to go on. What people see:
 | When | In Slack |
 |---|---|
 | The agent has the message | The reaction :eyes: on it, until the reply comes |
-| The turn finishes | The reply in the thread, with its [Markdown rendered](#markdown-in-a-reply). The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over about 3,500 characters, and cuts it after 10 posts |
+| The turn finishes | The reply in the thread, with its [Markdown rendered](#markdown-in-a-reply). The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over about 3,500 characters or 47 paragraphs, lists and other parts, and cuts it after 10 posts |
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestAFailedTurnHidesItsError`) |
@@ -252,9 +252,10 @@ never writes a mention (`FuzzAgentTextStaysHarmless`). What people see:
 - **Long replies.** The bridge cuts between paragraphs, lists and other top-level parts, and
   inside one only when it doesn't fit a post by itself. The rest of a code block is a code block in
   the next post, and a table has its header again (`TestSplit`).
-- **When Slack refuses the blocks,** or a post fails three times, that post has the same text
-  without formatting (`TestAReplySlackWontRender`). When Slack asks the bridge to wait, that
-  isn't a failure (`TestAReplyKeepsItsBlocks`).
+- **When Slack refuses a post,** the bridge posts the same text without formatting
+  (`TestAReplySlackWontRender`). When Slack asks it to wait, or may have stored the post, the
+  bridge tries again with the formatting (`TestAReplyKeepsItsBlocks`).
+- **Emoji codes.** A code such as `:tada:` shows as typed.
 - **Extreme replies.** A reply with hundreds of lists or quotes in one another shows as typed. So
   do the tables of a reply that has more cells than ten posts can show.
 

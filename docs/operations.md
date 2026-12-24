@@ -1097,6 +1097,12 @@ the run before it closes. Cancelling a run also cancels its agent steps and huma
 you cancel an approval, the agent must apply again. Let a conversation's running turn finish
 too.
 
+Do this too when you upgrade to the release where an agent step [asks for a lost
+reply](runtime.md#when-the-last-reply-is-lost), or roll back from it. While old and new workers
+run together, a new one can record a lost reply and an old one can then fail the step. The new
+code can't replay that step. After a rollback, the old code can't replay a step that has asked
+for its reply. Steps that lose no reply replay on both.
+
 Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
 about a day after its last event, once no run uses it.
@@ -1273,7 +1279,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
-| `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked for the reply again](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
+| `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |

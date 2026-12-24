@@ -305,7 +305,7 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 		return nil, err
 	case task.ReplyLost():
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("kworkflow.agent.reply_lost", true))
-		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("agent task ended in %s, and its reply may be lost", task.Status.State), ErrAgentFailed, nil, true)
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("agent task ended in %s, and its last reply may be lost", task.Status.State), ErrAgentFailed, nil, true)
 	case snap.Outcome == OutcomeEnded:
 		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
 	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:

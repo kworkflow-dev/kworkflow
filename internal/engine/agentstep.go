@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,10 +58,7 @@ var (
 // times that left keeps a tenth of it instead.
 const answerMargin = 5 * time.Minute
 
-// notFinished is what the agent answers resendReply with when it has no final reply to repeat.
-const notFinished = "KWORKFLOW_NOT_FINISHED"
-
-const resendReply = `Your final reply to the message before this one was lost on the way. Send that whole reply again, in exactly the form that message asked for, with nothing before or after it. Don't repeat any of the work, and don't call any tools. If you hadn't finished the work, don't continue it. Reply with only this instead: ` + notFinished
+const finishReply = `Your last reply was cut off before it arrived. Everything you did before that is saved and still counts, so don't do any of it again. If you had already done all the work that the message before this one asked for, call no tools. If some of it is left, do only that part now. Then send your complete final reply, in exactly the form that message asked for, with nothing before or after it.`
 
 // pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
 // earlier attempt created.
@@ -77,7 +73,7 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 }
 
 // AgentStep runs one attempt: one session, one task, any number of human questions. When the
-// task's reply was lost, it asks for the reply once more, in a second task.
+// task's last reply may be lost, it asks the agent once, in a second task, to finish.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
 	id := workflow.GetInfo(ctx).WorkflowExecution.ID
@@ -123,9 +119,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				outcome = "canceled"
 			case err != nil:
 				outcome = "failed"
-				// Keep the lost task's error type, which decides whether the step is retried
-				// (TestALostReplyThatStaysLostFailsTheStepAsBefore).
-				err = finalError(ErrAgentFailed, "the agent's runtime failed before its last reply arrived, and asking for the reply again failed: %s", failureText(err))
+				err = finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
 			}
 			count(ctx, "kw_agent_lost_replies_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})
 		}
@@ -225,22 +219,28 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if askedAgain || !replyLost(err) {
 				return nil, err
 			}
-			workflow.GetLogger(ctx).Warn("the agent's reply was lost, so the step asks for it again", "task", opened.TaskID, "session", opened.ContextID)
-			askedAgain = true
-			if openOptions, err = sendOptions(); err != nil {
-				return nil, err
+			next, noTime := sendOptions()
+			if noTime != nil {
+				return nil, finalError(ErrTimedOut, "step exceeded its %s timeout: %s", in.Timeout, failureText(err))
 			}
+			workflow.GetLogger(ctx).Warn("the agent's last reply may be lost, so the step asks the agent to finish", "task", opened.TaskID, "session", opened.ContextID)
+			askedAgain, openOptions = true, next
 			opening = SendOpeningInput{
 				Namespace: in.Namespace,
 				Agent:     in.Agent,
 				MessageID: deterministicID(id + "/open/reply"),
-				Text:      resendReply,
+				Text:      finishReply,
 				ContextID: opened.ContextID,
 				Tenant:    opened.Tenant,
 				Pinned:    true,
 			}
 			opened = TaskRef{}
 			if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+				// A conversation runs a turn again after ErrConversationLost, which would repeat the
+				// work (TestASessionLostBeforeTheFollowUpDoesNotRepeatTheTurn).
+				if ErrorType(err) == ErrConversationLost {
+					return nil, finalError(ErrSessionLost, "%s", failureText(err))
+				}
 				return nil, openingError(err)
 			}
 			continue
@@ -248,8 +248,8 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 
 		switch snap.Outcome {
 		case OutcomeCompleted:
-			if text := strings.TrimSpace(snap.Text); askedAgain && (text == "" || text == notFinished) {
-				return nil, finalError(ErrAgentFailed, "the agent had no finished reply to send")
+			if askedAgain && snap.Text == "" {
+				return nil, finalError(ErrAgentFailed, "the agent sent a blank reply")
 			}
 			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant}, nil
 		case OutcomeNeedsHuman:

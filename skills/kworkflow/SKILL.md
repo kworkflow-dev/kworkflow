@@ -417,8 +417,10 @@ Each rule prevents a failure that the schema alone does not catch.
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
     approval or `waitEvent` step is ignored, and the compiler refuses it on a `workflow` step.
     In a stage, the history budget counts each attempt as it counts a visit.
-    When kagent loses only the agent's last reply, the step first asks for it once more in the
-    same session, without `retry` and without repeating the work.
+    When kagent may have lost only the agent's last reply, the step first asks the agent, once
+    and in the same session, to do the work that is left and send its reply. It does so
+    without `retry` too, and the agent might repeat a side effect. Put a tool that must run only
+    once behind a tool approval.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB

@@ -63,8 +63,7 @@ func harm(blocks []slack.Block) string {
 		}
 		return ""
 	}
-	var rich func(e slack.RichTextElement) string
-	rich = func(e slack.RichTextElement) string {
+	rich := func(e slack.RichTextElement) string {
 		switch e := e.(type) {
 		case *slack.RichTextSection:
 			return spans(e.Elements)
@@ -523,7 +522,7 @@ func TestHintsMoveNoCut(t *testing.T) {
 }
 
 func TestAParserPanicShowsTheText(t *testing.T) {
-	_, _, b, _, logs := newTalkStub(t)
+	_, b, _, logs := newStub(t)
 	parts, _ := split(b.pieces(t.Context(), "**Hi** \u202e<!here>", func(string) [][]piece { panic("a bug") }))
 	require.Equal(t, `text **Hi** \u202e<!here>`, drawn(rendered(parts[0])))
 	require.Contains(t, logs.String(), "a bug")

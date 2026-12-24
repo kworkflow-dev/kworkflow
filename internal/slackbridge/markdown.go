@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -411,7 +410,8 @@ func (r *reader) inline(out *[]span, n ast.Node, style slack.RichTextSectionText
 }
 
 // linkTo is a link to address, or the address as text when it isn't a plain one to a website or
-// a mailbox. Every character in it that isn't plain ASCII shows as its bytes. A user name, as in https://bank.example@evil.example, makes an address misleading.
+// a mailbox. Every character in it that isn't plain ASCII shows as its bytes. A user name, as
+// in https://bank.example@evil.example, makes an address misleading.
 func linkTo(address string, style slack.RichTextSectionTextStyle) span {
 	var out strings.Builder
 	for _, c := range []byte(address) {
@@ -423,11 +423,13 @@ func linkTo(address string, style slack.RichTextSectionTextStyle) span {
 	}
 	escaped := out.String()
 	u, err := url.Parse(escaped)
-	if err != nil || len(escape(escaped)) > maxAddress ||
-		!((u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil || u.Scheme == "mailto" && u.Opaque != "") {
-		return span{text: visibly.Replace(address), style: style}
+	if err == nil && len(escape(escaped)) <= maxAddress {
+		website := (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.User == nil
+		if website || u.Scheme == "mailto" && u.Opaque != "" {
+			return span{text: escaped, link: true, style: style}
+		}
 	}
-	return span{text: escaped, link: true, style: style}
+	return span{text: visibly.Replace(address), style: style}
 }
 
 // reads says whether spans together say text.
@@ -522,7 +524,14 @@ func (p piece) cut(room int) (head, rest piece) {
 		head.spans = between(p.spans, 0, n)
 		return head
 	}
-	end := sort.Search(len(all), func(n int) bool { return upTo(n+1).size() > room })
+	end, tooFar := 0, len(all)+1
+	for end+1 < tooFar {
+		if n := (end + tooFar) / 2; upTo(n).size() <= room {
+			end = n
+		} else {
+			tooFar = n
+		}
+	}
 	next := end
 	if i := lastIndex(all[:end], '\n'); i > end/2 {
 		end, next = i, i+1

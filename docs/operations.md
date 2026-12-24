@@ -1305,7 +1305,8 @@ sum by (workflow, step, status, failure_type) (increase(kw_steps_total{status=~"
 `increase()` misses the first count of a new series. So these queries miss a Workflow's first
 failed run since its worker started, and a step's first failure of each type.
 `KworkflowRunsFailing` misses that run too. `KworkflowStepsFailing` and the dashboard's failure
-panels count the first failure.
+panels count the first failure. They miss it when the worker's container restarted in the same
+pod within a day of the same failure.
 
 A [called run](runtime.md#calling-another-workflow) counts in `kw_runs_total` under its own
 Workflow's name, and the step that called it counts in `kw_steps_total` under the calling
@@ -1929,7 +1930,8 @@ In Tempo, this query returns the trace and its failed spans:
 { span.temporalWorkflowID =~ "run/team-a/review/<hash>.*" && status = error }
 ```
 
-A failed span carries the error as its status message, and `step failed` spans the failure's type.
+A failed span carries the error as its status message. Open the trace to see its `step failed`
+spans, whose status message is the failure's type.
 The "kworkflow / Workflows" dashboard lists the recent failed steps with a link to each trace. Its
 other failure panels show the reasons over time, and the steps that failed most. To go from a
 log line to its trace, paste its `TraceID` into Tempo.

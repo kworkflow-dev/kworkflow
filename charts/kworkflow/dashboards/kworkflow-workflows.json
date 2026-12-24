@@ -316,6 +316,10 @@
           }
         },
         {
+          "id": "merge",
+          "options": {}
+        },
+        {
           "id": "organize",
           "options": {
             "excludeByName": {
@@ -356,6 +360,10 @@
           "options": {
             "mode": "columns"
           }
+        },
+        {
+          "id": "merge",
+          "options": {}
         },
         {
           "id": "organize",
@@ -495,6 +503,10 @@
           }
         },
         {
+          "id": "merge",
+          "options": {}
+        },
+        {
           "id": "organize",
           "options": {
             "excludeByName": {
@@ -531,7 +543,7 @@
           "spss": 10
         }
       ],
-      "description": "A step's trace ID opens its run's trace. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace."
+      "description": "A row's span ID opens the run's trace at the failed step. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace. A run that failed outside a step, such as in its output, isn't listed."
     }
   ]
 }

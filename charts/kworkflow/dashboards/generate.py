@@ -57,6 +57,7 @@ def series(title, x, y, w, h, targets, unit=None, desc=None):
 def table(title, x, y, w, h, expr, desc=None):
     return panel("table", title, x, y, w, h, [target(expr, instant=True)], None, desc,
                  transformations=[{"id": "labelsToFields", "options": {"mode": "columns"}},
+                                  {"id": "merge", "options": {}},
                                   {"id": "organize", "options": {"excludeByName": {"Time": True}}}])
 
 
@@ -207,7 +208,7 @@ workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
     traces("Recent failed steps", 0, 47, 24, 10,
            '{ name = "step failed" && span.kworkflow.workflow =~ "$workflow" }'
            ' | select(span.kworkflow.workflow, span.kworkflow.step, span.kworkflow.failure.type, span.kworkflow.visit, span.kworkflow.run)',
-           "A step's trace ID opens its run's trace. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace."),
+           "A row's span ID opens the run's trace at the failed step. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace. A run that failed outside a step, such as in its output, isn't listed."),
 ], [datasource_var("tempo", "Tempo", "tempo"), workflow_var])
 
 source_var = {

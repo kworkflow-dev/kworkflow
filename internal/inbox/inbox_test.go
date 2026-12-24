@@ -309,6 +309,8 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 		{http.MethodPost, "/v1/tasks/respond"},
 		{http.MethodPost, "/v1/runs/team-a/t/abc/messages"},
 		{http.MethodPost, "/v1/runs/team-a/wf"},
+		{http.MethodPost, "/v1/conversations/team-a/coder/k/messages"},
+		{http.MethodGet, "/v1/conversations/team-a/coder/k"},
 	} {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(target.method, target.path, nil))
@@ -390,7 +392,7 @@ func (f *fakeTemporal) DescribeWorkflow(_ context.Context, id, _ string) (*clien
 		return nil, f.describeErr
 	}
 	return &client.WorkflowExecutionDescription{
-		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}}, nil
+		WorkflowExecution: workflow.Execution{ID: id, RunID: "r-" + id}, WorkflowType: workflow.Type{Name: engine.HumanTaskWorkflowName}}, nil
 }
 
 type fakeHandle struct {

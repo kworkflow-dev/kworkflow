@@ -43,6 +43,11 @@ func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOpti
 	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
 }
 
+func (c onQueue) NewWithStartWorkflowOperation(o client.StartWorkflowOptions, wf any, args ...any) client.WithStartWorkflowOperation {
+	o.TaskQueue = c.queue
+	return c.Client.NewWithStartWorkflowOperation(o, wf, args...)
+}
+
 // startable is a Workflow with one approval stage for the maintainers, and spec
 // merged over it.
 func startable(t *testing.T, ns, name, spec string, annotations ...string) *v1alpha1.Workflow {

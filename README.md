@@ -4,7 +4,8 @@ Multi-step workflows for [kagent](https://github.com/kagent-dev/kagent), declare
 Kubernetes resources and run by Temporal. A run starts from an event, a schedule, a
 person's request to the inbox API, or an agent's `startRun` tool call. It runs agents in a
 list of steps or in stages that can loop back, asks people, and can wait for days. While it
-runs, people can send it messages for its next agent step and read which stage or step it is in.
+runs, people can send it messages for its next agent step and read which stage or step it is
+in. People can also hold a conversation with one agent through the inbox API.
 
 This is a proof of concept, and its APIs will change. It is tested against kagent 1.1.0;
 1.0.x is supported. Before you run it anywhere real, read

@@ -477,9 +477,9 @@ slack:
   channels: []
   # -- Which kagent Agent answers where: maps a Slack channel ID to {namespace, name}. The key
   # directMessages names the agent that answers direct messages to the bot. No agent answers
-  # anywhere else. In a channel, people mention the bot. Each person in people who talks to
-  # the agent needs the verbs create and get on conversations in inbox.kworkflow.dev, by the
-  # agent's name. Invite the bot to each channel. See docs/slack.md.
+  # anywhere else. In a channel, people mention the bot to start a conversation. Each person in
+  # people who talks to the agent needs the verbs create and get on conversations in
+  # inbox.kworkflow.dev, by the agent's name. Invite the bot to each channel. See docs/slack.md.
   agents: {}
   # -- The bridge's container resources.
   resources:

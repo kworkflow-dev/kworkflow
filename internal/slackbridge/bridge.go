@@ -51,6 +51,11 @@ type Bridge struct {
 	// lines holds the end of each thread's line of messages. It closes when the last message
 	// in line is handled.
 	lines map[string]chan struct{}
+	// asides says, by talkKey, why a reply in a thread that doesn't mention the bot isn't for
+	// the agent, or "" when it is. It holds at most maxAsides threads. The bridge reads no
+	// thread's first message before slackWait, when Slack last asked it to wait.
+	asides    map[string]string
+	slackWait time.Time
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -70,6 +75,9 @@ type Bridge struct {
 // thread is a run's thread. Its fields other than channel and ts are guarded by Bridge.mu.
 type thread struct {
 	run, channel, ts string
+	// called says whether the first message mentions the bot, as reuse last read it. Only the
+	// follow goroutine uses it.
+	called bool
 	// posted holds the keys of what the thread has posted, or is posting.
 	posted map[string]bool
 	// tasks holds the titles of the open tasks the thread may show, and notes the unposted
@@ -86,7 +94,7 @@ type thread struct {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
 }
 
 func newThread(run, channel, ts string) *thread {
@@ -432,11 +440,12 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, e
 	t := newThread(run, channel, ts)
 	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
 	defer span.End()
-	_, ours, err := b.readThread(ctx, channel, ts)
+	root, ours, err := b.readThread(ctx, channel, ts)
 	if err != nil {
 		fail(span, causeOf(err))
 		return nil, err
 	}
+	t.called = root != nil && calls(*root, b.me.Load().UserID)
 	for _, msg := range ours {
 		if r, key, title := b.ours(msg); r == run {
 			t.posted[key] = true
@@ -737,7 +746,7 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 		span.End()
 		return func() {}
 	}
-	ts := cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
+	ts := threadOf(msg)
 	span.SetAttributes(append(inThread(msg.Channel, ts), attribute.String("slack.message", msg.TimeStamp))...)
 	key := msg.Channel + "/" + ts
 	done := make(chan struct{})
@@ -764,10 +773,28 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 	}
 }
 
+// threadOf is the timestamp of the first message in msg's thread. An edit is in the thread of
+// the message it changes, and so is the deletion of a first message.
+func threadOf(msg *slackevents.MessageEvent) string {
+	switch msg.SubType {
+	case slack.MsgSubTypeMessageChanged:
+		return cmp.Or(msg.Message.ThreadTimestamp, msg.Message.Timestamp)
+	case slack.MsgSubTypeMessageDeleted:
+		return msg.DeletedTimeStamp
+	}
+	return cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
+}
+
+// byPerson says whether a person wrote a message with these fields. A reply also sent to the
+// channel, or one with a file, is still a reply. Other subtypes are edits, deletions and
+// messages from bots.
+func byPerson(botID, user, subtype string) bool {
+	return botID == "" && user != "" && slices.Contains([]string{"", slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, subtype)
+}
+
 func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent) {
-	// A reply also sent to the channel, or one with a file, is still a reply. Other subtypes
-	// are edits, deletions and messages from bots.
-	if msg.BotID != "" || msg.User == "" || msg.SubType != "" && msg.SubType != "thread_broadcast" && msg.SubType != "file_share" {
+	if !byPerson(msg.BotID, msg.User, msg.SubType) {
+		b.reconsider(msg)
 		conclude(ctx, ignored, "not_a_persons_message")
 		return
 	}

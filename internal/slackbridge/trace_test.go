@@ -381,6 +381,39 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				{"slack event", "slack.outcome=ignored", "slack.reason=no_agent"},
 			},
 		},
+		"replies that don't mention the bot": {
+			do: func(e *traced) {
+				root := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", mention+"hunter2")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UBOB", "hunter3")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UBOB", "<@UALICE> hunter3")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UEVE", "hunter3")
+				lunch := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
+				gone := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
+				unread := write(e.T, e.Bridge, e.slack, "C1", "", "UALICE", "hunter2")
+				write(e.T, e.Bridge, e.slack, "C1", lunch, "UBOB", "hunter3")
+				e.slack.add(post{channel: "C1", thread: gone, user: "UBOB", text: "hunter3", bot: human})
+				e.slack.remove(gone)
+				write(e.T, e.Bridge, e.slack, "C1", gone, "UBOB", "hunter3")
+				e.refuse("conversations.replies")
+				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
+				e.slack.limited = func(p post) bool { return p.method == "conversations.replies" }
+				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
+				write(e.T, e.Bridge, e.slack, "C1", unread, "UBOB", "hunter3")
+			},
+			want: [][]string{
+				{"slack event", "slack.outcome=accepted", "kworkflow.turn=2"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=mentions_others"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=unmapped_sender"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=not_mentioned"},
+				{"slack event", "slack.outcome=ignored", "slack.reason=no_first_message"},
+				{"slack event", "error=internal_error", "slack.outcome=failed", "slack.reason=internal_error"},
+				{"slack event", "error=ratelimited", "slack.outcome=failed", "slack.reason=ratelimited"},
+				{"slack event", "error=ratelimited", "slack.outcome=failed", "slack.reason=ratelimited"},
+			},
+		},
 		"Slack doesn't name the bot": {
 			do: func(e *traced) {
 				down := httptest.NewServer(http.NotFoundHandler())

@@ -52,7 +52,8 @@ import (
 
 const (
 	mention     = "<@" + fakeBotUser + "> "
-	channelHint = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
+	channelHint = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
+	mentionHint = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
 	directHint  = "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
 )
 
@@ -210,6 +211,26 @@ func write(t *testing.T, b *Bridge, fs *fakeSlack, channel, ts, user, text strin
 	return at
 }
 
+// edits is a person changing the first message at ts of a thread to text.
+func edits(t *testing.T, b *Bridge, fs *fakeSlack, ts, text string) {
+	t.Helper()
+	fs.mu.Lock()
+	i := slices.IndexFunc(fs.posts, func(p post) bool { return p.method == "chat.postMessage" && p.ts == ts })
+	before := fs.posts[i]
+	fs.posts[i].text = text
+	fs.mu.Unlock()
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_changed", "channel": before.channel, "ts": "1800000000.000001",
+		"message":          map[string]any{"type": "message", "user": before.user, "text": text, "ts": ts, "thread_ts": ts},
+		"previous_message": map[string]any{"type": "message", "user": before.user, "text": before.text, "ts": ts, "thread_ts": ts}}))
+}
+
+// reads counts the bridge's reads of threads.
+func (f *fakeSlack) reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls["/api/conversations.replies"]
+}
+
 func toldTo(fs *fakeSlack, user string) []post {
 	return fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" && p.user == user })
 }
@@ -252,7 +273,7 @@ func TestATalkInAChannel(t *testing.T) {
 	require.Equal(t, []string{"Which one?" + channelHint}, textsIn(fs, root))
 	require.Equal(t, []string{"eyes"}, reactions(fs, "reactions.remove", root))
 
-	write(t, b, fs, "C1", root, "UBOB", "I think she means the budget one")
+	write(t, b, fs, "C1", root, "UBOB", "<@UALICE> do you mean the budget one?")
 	write(t, b, fs, "C1", root, "UALICE", "<@UBOB> right")
 	write(t, b, fs, "C1", "", "UBOB", "lunch?")
 	require.Len(t, s.got(), 1, "side talk makes no model call")
@@ -262,8 +283,13 @@ func TestATalkInAChannel(t *testing.T) {
 	require.Equal(t, sentMessage{"bob", key, "C1/" + reply, "the budget one,"}, s.got()[1])
 	s.end(says("Done."))
 	settle(t, b)
+	reply = write(t, b, fs, "C1", root, "UALICE", "thanks, now the other")
+	require.Equal(t, sentMessage{"alice", key, "C1/" + reply, "thanks, now the other"}, s.got()[2])
+	require.Equal(t, []string{"eyes"}, reactions(fs, "reactions.add", reply))
+	s.end(says("Done too."))
+	settle(t, b)
 	b.followOnce(t.Context())
-	require.Equal(t, []string{"Which one?" + channelHint, "Done."}, textsIn(fs, root), "each reply once, and the hint only on the first")
+	require.Equal(t, []string{"Which one?" + channelHint, "Done.", "Done too."}, textsIn(fs, root), "each reply once, and the hint only on the first")
 	require.Empty(t, append(toldTo(fs, "UALICE"), toldTo(fs, "UBOB")...))
 }
 
@@ -1132,7 +1158,8 @@ func TestAMessageAndItsReplyAreOneTrace(t *testing.T) {
 }
 
 // TestATalkOnTheDevServer talks to an agent through the real inbox and engine, over Socket
-// Mode. Alice approves a tool, Bob can't, and the bridge restarts while Bob's turn runs.
+// Mode. Alice approves a tool, Bob can't, and the bridge restarts while the turn of Bob's
+// reply, which mentions nobody, runs.
 func TestATalkOnTheDevServer(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
@@ -1211,6 +1238,13 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	}
 	const root = "1700000000.000001"
 	writes := func(ts, user, text string) {
+		p := post{method: "chat.postMessage", channel: "C1", user: user, text: text, bot: human, ts: ts}
+		if ts != root {
+			p.thread = root
+		}
+		fs.mu.Lock()
+		fs.posts = append(fs.posts, p)
+		fs.mu.Unlock()
 		fields := map[string]any{"type": "message", "channel": "C1", "user": user, "text": text, "ts": ts}
 		if ts != root {
 			fields["thread_ts"] = root
@@ -1252,7 +1286,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	first := []string{task.text, "<@UALICE> approved.", "deleted &lt;!channel&gt;" + channelHint}
 	eventually("the reply", func(c *assert.CollectT) { assert.Equal(c, first, textsIn(fs, root)) })
 
-	writes("1700000001.000003", "UBOB", mention+"then tidy up")
+	writes("1700000001.000003", "UBOB", "then tidy up")
 	eventually("Bob's turn runs", func(c *assert.CollectT) { assert.Len(c, a2a.Opens(), 2) })
 	stop()
 	finish.Store(true)
@@ -1264,5 +1298,10 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	stop = start()
 	time.Sleep(time.Second)
 	require.Equal(t, append(first, "tidied"), textsIn(fs, root), "a third bridge posts nothing again")
-	require.Equal(t, "ctx-0", a2a.Opens()[1]["contextId"], "both turns share a session")
+	writes("1700000001.000004", "UBOB", "<@UALICE> lunch?")
+	writes("1700000001.000005", "UALICE", "tidy up again")
+	eventually("a reply without a mention after a restart", func(c *assert.CollectT) { assert.Equal(c, append(first, "tidied", "tidied"), textsIn(fs, root)) })
+	require.Len(t, a2a.Opens(), 3)
+	require.Equal(t, "ctx-0", a2a.Opens()[1]["contextId"], "the turns share a session")
+	require.Equal(t, "ctx-0", a2a.Opens()[2]["contextId"])
 }

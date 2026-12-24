@@ -1652,6 +1652,12 @@ The bridge's spans are:
   confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
   `not_mentioned`, `no_text`, `already_decided` or `inbox_403`. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
+- A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
+  thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message
+  (`no_first_message`), because it mentions someone else (`mentions_others`), or because its
+  sender isn't in `slack.people` (`unmapped_sender`). It is `failed` when Slack didn't let the
+  bridge read the thread's first message, with Slack's error as the reason, such as
+  `ratelimited`.
 - Slack answers a call it refuses with HTTP 200 and `ok: false`. The call's `POST` span has
   error status, and `error.type` is Slack's code, such as `channel_not_found`.
 - Each try of a call that Slack or the inbox fails is a span of its own.

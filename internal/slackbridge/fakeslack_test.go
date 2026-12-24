@@ -44,6 +44,10 @@ type fakeSlack struct {
 	pageCap int
 	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
 	scopes []string
+	// traceparents holds the header of each Web API call but the one that opens a socket, by
+	// path. openError, when set, is Slack's refusal of that one.
+	traceparents []string
+	openError    string
 }
 
 // manifestScopes are the bot scopes in the manifest docs/slack.md has people use.
@@ -98,6 +102,10 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
+		if f.openError != "" {
+			writeJSON(w, map[string]any{"ok": false, "error": f.openError})
+			return
+		}
 		writeJSON(w, map[string]any{"ok": true, "url": "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws"})
 	})
 	mux.HandleFunc("GET /ws", f.socket)
@@ -120,7 +128,14 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		f.mu.Unlock()
 		_, _ = w.Write([]byte("ok"))
 	})
-	f.server = httptest.NewServer(mux)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/apps.connections.open" {
+			f.mu.Lock()
+			f.traceparents = append(f.traceparents, r.URL.Path+" "+r.Header.Get("traceparent"))
+			f.mu.Unlock()
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(f.server.Close)
 	return f
 }

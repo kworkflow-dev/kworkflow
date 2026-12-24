@@ -224,6 +224,41 @@ An impersonated person has no GitHub or Kubernetes account, so a task that sets
 `excludeInitiator` refuses every answer through the bridge, unless the run was started
 through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
 
+## Find out why in Tempo
+
+With [tracing on](operations.md#traces), each thing the bridge does or refuses is in a trace. In
+Grafana, open Explore, pick the Tempo data source, and run the query for what you saw.
+
+To get a message's timestamp, copy its link in Slack. The link ends in `p` and 16 digits. Put a
+dot before the last six, so `p1700000000123456` is `1700000000.123456`. The part after
+`/archives/` is the channel. For a reply in a thread, `thread_ts` in the link is the thread's
+timestamp.
+
+| What you saw in Slack | Query |
+|---|---|
+| Any message, yours or the bridge's: what happened to it, or why it was posted | `{ span.slack.message = "<timestamp>" }` |
+| Everything in a thread | `{ span.slack.thread = "<timestamp>" }` |
+| No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
+| A run's thread lacks a stage, a task or its end | `{ name =~ "slack post\|slack give up" && span.kworkflow.run = "<run ID>" }` |
+| A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
+| A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
+| A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
+| No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
+| A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
+| `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
+| Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
+| The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
+| The bridge stopped trying something | `{ name = "slack give up" }` |
+
+In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.
+[Traces](operations.md#traces) lists the spans and what each value means. Three things leave no
+trace of their own:
+
+- A run that closed before the bridge started and has no thread. The bridge skips it at each
+  poll.
+- A run that no channel in `slack.channels` takes. The bridge never reads it.
+- An event, a click or a command that Slack didn't deliver.
+
 ## Limits
 
 - **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it

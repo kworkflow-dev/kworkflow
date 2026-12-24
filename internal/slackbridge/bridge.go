@@ -20,10 +20,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -54,6 +51,11 @@ type Bridge struct {
 	// lines holds the end of each thread's line of messages. It closes when the last message
 	// in line is handled.
 	lines map[string]chan struct{}
+	// asides says, by talkKey, why a reply in a thread that doesn't mention the bot isn't for
+	// the agent, or "" when it is. It holds at most maxAsides threads. The bridge reads no
+	// thread's first message before slackWait, when Slack last asked it to wait.
+	asides    map[string]string
+	slackWait time.Time
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -73,6 +75,9 @@ type Bridge struct {
 // thread is a run's thread. Its fields other than channel and ts are guarded by Bridge.mu.
 type thread struct {
 	run, channel, ts string
+	// called says whether the first message mentions the bot, as reuse last read it. Only the
+	// follow goroutine uses it.
+	called bool
 	// posted holds the keys of what the thread has posted, or is posting.
 	posted map[string]bool
 	// tasks holds the titles of the open tasks the thread may show, and notes the unposted
@@ -89,7 +94,7 @@ type thread struct {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
 }
 
 func newThread(run, channel, ts string) *thread {
@@ -124,7 +129,7 @@ const forgetAfter = inbox.ClosedRunsListed + time.Hour
 const maxMisses = 3
 
 func (b *Bridge) pollOnce(ctx context.Context) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack poll")
+	ctx, span := start(ctx, "slack poll")
 	defer span.End()
 	listed := map[string]bool{}
 	var failed []Channel
@@ -135,11 +140,14 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 		}
 		if err := b.inbox.call(ctx, http.MethodGet, "/v1/runs", ch.Reader, nil, &list); err != nil {
 			b.logger.ErrorContext(ctx, "list runs", "reader", ch.Reader.User, "error", err)
+			span.AddEvent("list runs failed", trace.WithAttributes(attribute.String("slack.channel", ch.Channel)))
+			fail(span, causeOf(err))
 			failed = append(failed, ch)
 			continue
 		}
 		if list.Truncated {
 			b.logger.WarnContext(ctx, "the inbox listed only some runs, so the bridge misses the others", "reader", ch.Reader.User)
+			span.AddEvent("runs cut short", trace.WithAttributes(attribute.String("slack.channel", ch.Channel)))
 		}
 		// The bridge opens no thread for a run until it has looked for one in the channel's
 		// history, so a restart doesn't open a second thread for a run, as
@@ -240,6 +248,9 @@ func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 	err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "read run", "run", run, "error", err)
+		span := trace.SpanFromContext(ctx)
+		span.AddEvent("read run failed", trace.WithAttributes(attribute.String("kworkflow.run", run)))
+		fail(span, causeOf(err))
 		if ie, ok := errors.AsType[*inboxError](err); ok && (ie.status == http.StatusNotFound || ie.status == http.StatusForbidden) {
 			if t == nil {
 				// A listed run keeps its found thread through a miss, as
@@ -251,6 +262,7 @@ func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 			}
 			b.mu.Lock()
 			if t.misses++; t.misses >= maxMisses {
+				mark(ctx, giveUp, causeOf(err), t.attributes()...)
 				b.forget(ctx, run, t)
 				// The bridge looks for a listed run's thread again, as
 				// TestPollFindsAForgottenThread shows.
@@ -272,6 +284,9 @@ func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	if len(t.notes) > 0 {
 		b.logger.ErrorContext(ctx, "gave up on notes", "run", run, "tasks", slices.Collect(maps.Keys(t.notes)))
+	}
+	for task := range t.notes {
+		mark(ctx, giveUp, "note_not_posted", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 	}
 	delete(b.threads, run)
 	delete(b.runs, t.channel+"/"+t.ts)
@@ -312,10 +327,10 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 	if !oldest.IsZero() {
 		from = strconv.FormatInt(oldest.Add(-clockSkew).Unix(), 10)
 	}
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack scan", trace.WithAttributes(attribute.String("slack.channel", ch.Channel), attribute.String("slack.oldest", from)))
+	ctx, span := start(ctx, "slack scan", attribute.String("slack.channel", ch.Channel), attribute.String("slack.oldest", from))
 	defer span.End()
 	if _, err := b.self(ctx); err != nil {
-		span.SetStatus(codes.Error, err.Error())
+		fail(span, causeOf(err))
 		return err
 	}
 	found := 0
@@ -323,7 +338,7 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 	for {
 		page, err := b.slack.GetConversationHistoryContext(ctx, &params)
 		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
+			fail(span, causeOf(err))
 			return err
 		}
 		// Slack lists the newest message first.
@@ -422,15 +437,15 @@ func (b *Bridge) readThread(ctx context.Context, channel, ts string) (root *slac
 
 // reuse rebuilds run's thread at ts in channel from the messages the bridge posted in it.
 func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, error) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack reuse thread", trace.WithAttributes(
-		attribute.String("kworkflow.run", run), attribute.String("slack.channel", channel), attribute.String("slack.thread", ts)))
-	defer span.End()
 	t := newThread(run, channel, ts)
-	_, ours, err := b.readThread(ctx, channel, ts)
+	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
+	defer span.End()
+	root, ours, err := b.readThread(ctx, channel, ts)
 	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
+		fail(span, causeOf(err))
 		return nil, err
 	}
+	t.called = root != nil && calls(*root, b.me.Load().UserID)
 	for _, msg := range ours {
 		if r, key, title := b.ours(msg); r == run {
 			t.posted[key] = true
@@ -467,12 +482,13 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			delete(b.found, run)
 		} else {
-			_, ts, err := b.slack.PostMessageContext(ctx, channel, noPreviews, slack.MsgOptionText(fmt.Sprintf("Run `%s` started.", escape(run)), false), meta(run, openKey, ""))
+			t = newThread(run, channel, "")
+			ts, err := b.send(ctx, t, openKey, "", slack.MsgOptionText(fmt.Sprintf("Run `%s` started.", escape(run)), false))
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 				return
 			}
-			t = newThread(run, channel, ts)
+			t.ts = ts
 		}
 		b.mu.Lock()
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
@@ -531,6 +547,27 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 	return threadPost{"task/" + task.ID, []slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(blocks...)}, cmp.Or(task.Title, task.Step)}
 }
 
+// send posts a message in t's thread, or in t's channel when t has no thread yet, and returns
+// its timestamp. key and title go in its metadata.
+func (b *Bridge) send(ctx context.Context, t *thread, key, title string, opts ...slack.MsgOption) (string, error) {
+	ctx, span := start(ctx, "slack post", append(t.attributes(), attribute.String("slack.post", key))...)
+	defer span.End()
+	if kind, task, _ := strings.Cut(key, "/"); kind == "task" || kind == "answer" {
+		span.SetAttributes(attribute.String("kworkflow.task", task))
+	}
+	opts = append(opts, noPreviews, meta(t.run, key, title))
+	if t.ts != "" {
+		opts = append(opts, slack.MsgOptionTS(t.ts))
+	}
+	_, ts, err := b.slack.PostMessageContext(ctx, t.channel, opts...)
+	if err != nil {
+		fail(span, causeOf(err))
+		return "", err
+	}
+	span.SetAttributes(attribute.String("slack.message", ts), attribute.String("slack.thread", cmp.Or(t.ts, ts)))
+	return ts, nil
+}
+
 // post posts each of posts that t hasn't posted, and returns the errors of those that failed.
 func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error {
 	var failed error
@@ -554,7 +591,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 		if skip {
 			continue
 		}
-		_, _, err := b.slack.PostMessageContext(ctx, t.channel, append(p.opts, noPreviews, slack.MsgOptionTS(t.ts), meta(t.run, p.key, truncate(p.title, maxTitle)))...)
+		_, err := b.send(ctx, t, p.key, truncate(p.title, maxTitle), p.opts...)
 		if err == nil {
 			continue
 		}
@@ -567,6 +604,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 			if t.closeTries >= maxCloseTries {
 				t.posted[closedKey] = true
 				b.logger.ErrorContext(ctx, "gave up on the closed note", "run", t.run, "error", err)
+				mark(ctx, giveUp, causeOf(err), append(t.attributes(), attribute.String("slack.post", closedKey))...)
 			}
 		}
 		b.mu.Unlock()
@@ -609,7 +647,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	}
 	t.posted[key] = true
 	b.mu.Unlock()
-	_, _, err := b.slack.PostMessageContext(ctx, t.channel, noPreviews, slack.MsgOptionText(text, false), slack.MsgOptionTS(t.ts), meta(t.run, key, ""))
+	_, err := b.send(ctx, t, key, "", slack.MsgOptionText(text, false))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err != nil {
@@ -701,17 +739,23 @@ func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEve
 // TestMessagesInAThreadKeepTheirOrder shows. Each call a message makes has a time limit, so
 // the line moves on.
 func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent) func() {
+	ctx, span := start(ctx, "slack event")
 	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
 	if !ok {
-		return func() { b.handleEvent(ctx, event) }
+		conclude(ctx, ignored, "not_a_message")
+		span.End()
+		return func() {}
 	}
-	key := msg.Channel + "/" + cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
+	ts := threadOf(msg)
+	span.SetAttributes(append(inThread(msg.Channel, ts), attribute.String("slack.message", msg.TimeStamp))...)
+	key := msg.Channel + "/" + ts
 	done := make(chan struct{})
 	b.mu.Lock()
 	before := b.lines[key]
 	b.lines[key] = done
 	b.mu.Unlock()
 	return func() {
+		defer span.End()
 		defer func() {
 			b.mu.Lock()
 			if b.lines[key] == done {
@@ -721,35 +765,56 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 			close(done)
 		}()
 		if before != nil {
+			_, wait := start(ctx, "slack wait")
 			<-before
+			wait.End()
 		}
-		b.handleEvent(ctx, event)
+		b.handleMessage(ctx, event.TeamID, msg)
 	}
 }
 
-func (b *Bridge) handleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack event")
-	defer span.End()
-	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
-	// A reply also sent to the channel, or one with a file, is still a reply. Other subtypes
-	// are edits, deletions and messages from bots.
-	if !ok || msg.BotID != "" || msg.User == "" || msg.SubType != "" && msg.SubType != "thread_broadcast" && msg.SubType != "file_share" {
+// threadOf is the timestamp of the first message in msg's thread. An edit is in the thread of
+// the message it changes, and so is the deletion of a first message.
+func threadOf(msg *slackevents.MessageEvent) string {
+	switch msg.SubType {
+	case slack.MsgSubTypeMessageChanged:
+		return cmp.Or(msg.Message.ThreadTimestamp, msg.Message.Timestamp)
+	case slack.MsgSubTypeMessageDeleted:
+		return msg.DeletedTimeStamp
+	}
+	return cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
+}
+
+// byPerson says whether a person wrote a message with these fields. A reply also sent to the
+// channel, or one with a file, is still a reply. Other subtypes are edits, deletions and
+// messages from bots.
+func byPerson(botID, user, subtype string) bool {
+	return botID == "" && user != "" && slices.Contains([]string{"", slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, subtype)
+}
+
+func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent) {
+	if !byPerson(msg.BotID, msg.User, msg.SubType) {
+		b.reconsider(msg)
+		conclude(ctx, ignored, "not_a_persons_message")
 		return
 	}
 	b.mu.Lock()
 	run := b.runs[msg.Channel+"/"+msg.ThreadTimeStamp]
 	b.mu.Unlock()
 	if run == "" {
-		b.converse(ctx, event.TeamID, msg)
+		b.converse(ctx, team, msg)
 		return
 	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", run))
 	// A Slack Connect user's own workspace is user_team.
-	person, ok := b.config.person(cmp.Or(msg.UserTeam, event.TeamID), msg.User)
+	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
 	if !ok {
-		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, unmapped)
+		conclude(ctx, unmapped, "")
+		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
 		return
 	}
 	if msg.Text == "" {
+		conclude(ctx, refused, "no_text")
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run takes only text, so it didn't get your file.")
 		return
 	}
@@ -758,34 +823,48 @@ func (b *Bridge) handleEvent(ctx context.Context, event slackevents.EventsAPIEve
 		b.refused(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run didn't take your message", err)
 		return
 	}
+	conclude(ctx, accepted, "")
 	if err := b.slack.AddReactionContext(ctx, "white_check_mark", slack.NewRefToMessage(msg.Channel, msg.TimeStamp)); err != nil {
 		b.logger.WarnContext(ctx, "react to a message", "run", run, "error", err)
 	}
 }
 
-// unconfirmed tells a person the inbox failed before it said whether it took their answer.
-const unconfirmed = "The inbox didn't confirm your answer, so it may or may not have taken it. Check the task in the inbox."
+// answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
+const answerUnconfirmed = "The inbox didn't confirm your answer, so it may or may not have taken it. Check the task in the inbox."
 
-const unmapped = "Your Slack account isn't mapped to a kworkflow person, so you can read this run but not act on it. Ask an operator to add you to the bridge's people."
+const runUnmapped = "Your Slack account isn't mapped to a kworkflow person, so you can read this run but not act on it. Ask an operator to add you to the bridge's people."
 
 // HandleInteraction answers a task from a click on one of its buttons, as the person who
 // clicked.
 func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCallback) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack interaction")
+	channel, thread := cmp.Or(cb.Container.ChannelID, cb.Channel.ID), cmp.Or(cb.Container.ThreadTs, cb.Message.ThreadTimestamp)
+	ctx, span := start(ctx, "slack interaction", append(inThread(channel, thread), attribute.String("slack.message", cmp.Or(cb.Container.MessageTs, cb.Message.Timestamp)))...)
 	defer span.End()
 	if cb.Type != slack.InteractionTypeBlockActions || len(cb.ActionCallback.BlockActions) == 0 {
+		conclude(ctx, ignored, "not_a_button")
 		return
 	}
-	channel, thread := cmp.Or(cb.Container.ChannelID, cb.Channel.ID), cmp.Or(cb.Container.ThreadTs, cb.Message.ThreadTimestamp)
+	b.mu.Lock()
+	run := b.runs[channel+"/"+thread]
+	b.mu.Unlock()
+	if run != "" {
+		span.SetAttributes(attribute.String("kworkflow.run", run))
+	}
+	var a answer
+	invalid := json.Unmarshal([]byte(cb.ActionCallback.BlockActions[0].Value), &a)
+	if a.ID != "" {
+		span.SetAttributes(attribute.String("kworkflow.task", a.ID))
+	}
 	// A Slack Connect user's own workspace is user.team_id.
 	person, ok := b.config.person(cmp.Or(cb.User.TeamID, cb.Team.ID), cb.User.ID)
 	if !ok {
-		b.tell(ctx, channel, thread, cb.User.ID, unmapped)
+		conclude(ctx, unmapped, "")
+		b.tell(ctx, channel, thread, cb.User.ID, runUnmapped)
 		return
 	}
-	var a answer
-	if err := json.Unmarshal([]byte(cb.ActionCallback.BlockActions[0].Value), &a); err != nil || a.ID == "" {
-		b.logger.WarnContext(ctx, "a button with no answer", "user", cb.User.ID, "error", err)
+	if invalid != nil || a.ID == "" {
+		conclude(ctx, ignored, "no_answer_in_button")
+		b.logger.WarnContext(ctx, "a button with no answer", "user", cb.User.ID, "error", invalid)
 		return
 	}
 	var decision engine.Decision
@@ -798,9 +877,10 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		b.mu.Lock()
 		b.answered(a.ID)
 		b.mu.Unlock()
-		if ie, ok := errors.AsType[*inboxError](err); !ok || ie.status >= 500 {
+		if unconfirmedBy(err) {
+			conclude(ctx, unconfirmed, causeOf(err))
 			b.logger.ErrorContext(ctx, "answer a task", "user", cb.User.ID, "task", a.ID, "error", err)
-			b.tell(ctx, channel, thread, cb.User.ID, unconfirmed)
+			b.tell(ctx, channel, thread, cb.User.ID, answerUnconfirmed)
 			return
 		}
 		b.refused(ctx, channel, thread, cb.User.ID, "The inbox didn't take your answer", err)
@@ -830,8 +910,10 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	}
 	b.answered(a.ID)
 	b.mu.Unlock()
+	conclude(ctx, accepted, "")
 	switch {
 	case repeat:
+		conclude(ctx, ignored, "already_decided")
 		b.tell(ctx, channel, thread, cb.User.ID, "This task is already decided.")
 	case t == nil:
 		b.tell(ctx, channel, thread, cb.User.ID, note)
@@ -873,21 +955,32 @@ func (b *Bridge) taskThread(task string) *thread {
 
 // HandleCommand runs /kw: runs lists the caller's runs, and start starts one.
 func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack command")
+	ctx, span := start(ctx, "slack command", attribute.String("slack.channel", cmd.ChannelID))
 	defer span.End()
 	reply := func(text string) {
+		ctx, post := start(ctx, "slack command reply")
+		defer post.End()
 		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral, UnfurlLinks: new(bool), UnfurlMedia: new(bool)}); err != nil {
+			// The URL is a credential, and an error from the HTTP client quotes it.
+			if e, ok := errors.AsType[*url.Error](err); ok {
+				err = e.Err
+			}
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
+			fail(post, causeOf(err))
+			fail(span, causeOf(err))
 		}
 	}
 	verb, rest, _ := strings.Cut(strings.TrimSpace(cmd.Text), " ")
 	if verb != "runs" && verb != "start" {
+		conclude(ctx, refused, "usage")
 		reply(fmt.Sprintf("Usage: `%[1]s runs`, or `%[1]s start <namespace>/<workflow> [JSON input]`.", cmd.Command))
 		return
 	}
+	span.SetAttributes(attribute.String("slack.command", verb))
 	person, ok := b.config.person(cmd.TeamID, cmd.UserID)
 	if !ok {
-		reply(unmapped)
+		conclude(ctx, unmapped, "")
+		reply(runUnmapped)
 		return
 	}
 	if verb == "runs" {
@@ -896,6 +989,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 			Truncated bool
 		}
 		if err := b.inbox.call(ctx, http.MethodGet, "/v1/runs", person, nil, &list); err != nil {
+			conclude(ctx, outcomeOf(err), causeOf(err))
 			reply(refusal("The inbox didn't list your runs", err))
 			return
 		}
@@ -903,6 +997,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		for _, r := range list.Runs[:min(len(list.Runs), 20)] {
 			lines = append(lines, fmt.Sprintf("`%s` %s, started %s", escape(r.ID), strings.ToLower(string(r.Status)), r.Start))
 		}
+		conclude(ctx, accepted, "")
 		reply(strings.Join(lines, "\n"))
 		return
 	}
@@ -910,6 +1005,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	ns, workflow, ok := strings.Cut(target, "/")
 	// A name of dots would leave the path; Kubernetes names have letters or digits.
 	if !ok || strings.Contains(workflow, "/") || strings.Trim(ns, ".") == "" || strings.Trim(workflow, ".") == "" {
+		conclude(ctx, refused, "usage")
 		reply(fmt.Sprintf("Usage: `%s start <namespace>/<workflow> [JSON input]`.", cmd.Command))
 		return
 	}
@@ -918,6 +1014,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	if input = strings.TrimSpace(unescape(input)); input != "" {
 		var in map[string]any
 		if err := json.Unmarshal([]byte(input), &in); err != nil {
+			conclude(ctx, refused, "invalid_input")
 			reply("The input must be one JSON object.")
 			return
 		}
@@ -925,14 +1022,18 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	}
 	var started struct{ ID string }
 	if err := b.inbox.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(ns)+"/"+url.PathEscape(workflow), person, body, &started); err != nil {
+		conclude(ctx, outcomeOf(err), causeOf(err))
 		reply(refusal("The inbox didn't start the run", err))
 		return
 	}
+	span.SetAttributes(attribute.String("kworkflow.run", started.ID))
+	conclude(ctx, accepted, "")
 	reply(fmt.Sprintf("Started run `%s`.", escape(started.ID)))
 }
 
 // refused tells user why the inbox refused them, or that it failed.
 func (b *Bridge) refused(ctx context.Context, channel, thread, user, what string, err error) {
+	conclude(ctx, outcomeOf(err), causeOf(err))
 	b.logger.InfoContext(ctx, "the inbox refused", "action", what, "user", user, "error", err)
 	b.tell(ctx, channel, thread, user, refusal(what, err))
 }
@@ -953,19 +1054,12 @@ func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
 	}
 	if _, err := b.slack.PostEphemeralContext(ctx, channel, user, opts...); err != nil {
 		b.logger.ErrorContext(ctx, "post to a person", "channel", channel, "error", err)
+		fail(trace.SpanFromContext(ctx), causeOf(err))
 	}
 }
 
-const scope = "github.com/kworkflow-dev/kworkflow/internal/slackbridge"
-
-// HTTPClient is the client the bridge calls Slack and the inbox with. It traces each call
-// and ends one that takes longer than timeout.
-func HTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(http.DefaultTransport)}
-}
-
-// webhook answers /kw. The bridge doesn't trace it, because otelhttp records the full URL
-// and a response URL is a credential, as TestCommandSpansHideTheResponseURL shows.
+// webhook answers /kw. It isn't an HTTPClient, because otelhttp records the full URL and a
+// response URL is a credential, as TestCommandSpansHideTheResponseURL shows.
 var webhook = &http.Client{Timeout: 30 * time.Second}
 
 // runPath is the inbox path of run, whose ID starts with run/.

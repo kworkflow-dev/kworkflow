@@ -1619,11 +1619,59 @@ belong to it too. One click is one trace:
 slack   slack interaction
 slack     POST
 server      POST /v1/tasks/respond
+server        UpdateWorkflow:respond
+worker          HandleUpdate:respond
+slack     slack post
+slack       POST
 ```
 
-The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies and `/kw`
-commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
-`internal/slackbridge`.
+The task's own span and the run's next step are in the run's trace, which has no link to the
+click's. The click's `kworkflow.task` is the `temporalWorkflowID` of the task's
+`RunWorkflow:HumanTask_v1` span, so search for that to go from one to the other. Tests:
+`TestAClickIsOneTrace` and `TestAClickReachesItsTask` in `internal/slackbridge`.
+
+The bridge's spans are:
+
+| Span | When | Attributes besides the channel and the thread |
+|---|---|---|
+| `slack poll` | Each `slack.pollInterval`, with a `GET` for each channel's list and each run it reads | Error status when the inbox fails or refuses a read. Its events name the channel or run |
+| `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn` |
+| `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
+| `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
+| `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |
+| `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `stage/review/1` or `closed`. `slack.message`, `kworkflow.run`, `kworkflow.task` |
+| `slack conversations` | Each round of reads, only while a conversation has something to post, and for a minute after a start | `slack.conversations` |
+| `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome` |
+| `slack retry`, `slack give up` | A conversation's failed read or post that the bridge tries again, and anything it stops trying to do | `slack.try`, `kworkflow.run`, `kworkflow.task`, the agent |
+| `slack connect` | Each try to open the Socket Mode connection. It has no channel, and neither do the next two | Error status when the try fails |
+| `slack disconnect` | Each loss of the connection. Slack asks for a new one every few hours, so it isn't an error | `slack.reason` |
+| `slack envelope` | A Socket Mode message the bridge couldn't read or acknowledge | `slack.reason`, `slack.envelope` |
+
+- `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
+  `unmapped` (the person isn't in `slack.people`), `unconfirmed` (the inbox failed before it
+  confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
+  `not_mentioned`, `no_text`, `already_decided` or `inbox_403`. On `slack reply`, the outcome
+  is `replied` or `failed_turn`.
+- A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
+  thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message
+  (`no_first_message`), because it mentions someone else (`mentions_others`), or because its
+  sender isn't in `slack.people` (`unmapped_sender`). It is `failed` when Slack didn't let the
+  bridge read the thread's first message, with Slack's error as the reason, such as
+  `ratelimited`.
+- Slack answers a call it refuses with HTTP 200 and `ok: false`. The call's `POST` span has
+  error status, and `error.type` is Slack's code, such as `channel_not_found`.
+- Each try of a call that Slack or the inbox fails is a span of its own.
+- `slack.thread` is the timestamp of the thread's first message, and `slack.message` the
+  timestamp of the message that the bridge got or posted.
+- The bridge calls `apps.connections.open` outside `slack connect`, so that `POST` has a trace of
+  its own.
+- An idle bridge exports a `slack poll` span and one `GET` span for each channel and each open
+  run at each poll. `TestAnIdlePollIsOneSpanAndItsReads` checks this.
+
+No span holds a message, a task's title, an answer, a tool's arguments, a token, a command's
+`response_url` or a person. `TestEveryPathIsTracedWithoutItsText` checks this, and that each
+path has its span. [What you see in Slack](slack.md#find-out-why-in-tempo) maps to these
+queries.
 
 A message to an agent and its reply are one trace, though minutes can pass between them. The
 turn runs under the inbox's span, as the conversation bullet above says:
@@ -1638,18 +1686,14 @@ slack       POST
 ```
 
 `slack event` and `slack reply` carry `slack.channel`, `slack.thread`,
-`kworkflow.agent.namespace`, `kworkflow.agent.name` and `kworkflow.turn`. To find a message in
-Tempo, search for `{ span.slack.thread = "<timestamp>" }` with the timestamp of the thread's
-first message. Only a reply posted after a bridge restart starts a trace of its own, and the
-same search finds it. The bridge logs `conversation message` with the channel, the thread, the
-turn and the Slack user. No span, log or metric holds what a message or a reply says. Each
-round of reads is a `slack conversations` trace, which the bridge starts only while a
-conversation has something to post. Test: `TestAMessageAndItsReplyAreOneTrace`.
+`kworkflow.agent.namespace`, `kworkflow.agent.name` and `kworkflow.turn`. Only a reply posted after a bridge restart starts a trace of its own. A search for
+the thread finds both. The bridge logs `conversation message` with the channel, the thread, the
+turn and the Slack user. No span, log or metric holds what a message or a reply says. Test: `TestAMessageAndItsReplyAreOneTrace`.
 
 A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
 `slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
 restart, the first poll has one for each channel. Each thread it reuses has a
-`slack reuse thread` span, with `kworkflow.run`, `slack.channel`, `slack.thread` and
+`slack reuse thread` span, with `kworkflow.run` for a run's thread, `slack.channel`, `slack.thread` and
 `slack.posts`, the number of its own messages it found in the thread. Both have error status
 when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.
 
@@ -1680,8 +1724,8 @@ the request. Test:
 `TestAToolCallIsASpanUnderItsRequest` in `cmd/kworkflow`.
 
 The worker's `Notify` call to `NOTIFY_WEBHOOK_URL` and the Slack bridge's replies to a
-command's `response_url` make no span. Their URL holds a secret, and an HTTP client span
-records the full URL. `RunActivity:Notify` still times the call.
+command's `response_url` make no HTTP client span. Their URL holds a secret, and an HTTP client
+span records the full URL. `RunActivity:Notify` and `slack command reply` time the calls.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,

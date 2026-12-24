@@ -132,10 +132,22 @@ Everyone in a channel can read the agent's replies, its questions, and the argum
 tools it asks to run. Don't name a Slack Connect channel in `slack.agents`, or a channel with
 people who shouldn't see those.
 
-- **In a channel,** mention the bot in a message. That message starts a conversation in its
-  thread. To go on, mention the bot again in the same thread. Anyone in the thread with the
-  grant can. The agent gets only the messages that mention the bot, so people can talk among
-  themselves in the thread without a model call. It doesn't get what the thread said before.
+- **In a channel,** mention the bot in a message outside a thread. That message starts a
+  conversation in its thread. To go on, reply in the thread. You don't need to mention the bot
+  again.
+  - The agent gets every reply from a person in `slack.people`, not only from the one who
+    started the conversation. Each sender needs their own grant. Each reply is a turn and costs
+    model time, even a "thanks" from one person to another.
+  - To keep a reply from the agent, mention someone else in it and not the bot. A mention of a
+    user group, `@here`, `@channel` or `@everyone` counts too.
+  - In a thread that started without a mention of the bot, the agent gets only the messages
+    that mention it. People can ask it something partway and keep talking without a model call.
+    The agent doesn't get what the thread said before.
+  - The thread's first message decides, as it reads now. Take the mention out of it, and the
+    agent gets only the replies that mention the bot. The same goes when you delete it. Add a
+    mention, and the agent gets the replies from then on, but not the edited message. A bot's
+    message never starts a conversation. Tests: `TestWhichRepliesReachTheAgent`,
+    `TestAChangedFirstMessage`.
 - **In direct messages,** write to the bot without a mention. Each message outside a thread
   starts a new conversation, and the agent answers in that message's thread. Reply in the
   thread to go on. So a person can keep two requests apart, or start afresh.
@@ -152,11 +164,12 @@ The first reply in a thread says how to go on. What people see:
 | The agent's session was gone | A line above the reply that says the agent no longer knows what was said before |
 
 When a message doesn't reach the agent, the bridge says why in a note that only its sender
-sees:
+sees. It says nothing about a reply that isn't for the agent, or when it can't read the
+thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 
 | When | The note says |
 |---|---|
-| The person isn't in `slack.people` | An operator must add them |
+| The person isn't in `slack.people`, and mentions the bot or writes to it directly | An operator must add them |
 | The message has no text besides the mention, or only a file | The agent takes only text |
 | The inbox answers 403 | They may not talk to this agent |
 | 404 | The agent doesn't exist, or they may not reach it |
@@ -224,6 +237,42 @@ An impersonated person has no GitHub or Kubernetes account, so a task that sets
 `excludeInitiator` refuses every answer through the bridge, unless the run was started
 through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) explains why.
 
+## Find out why in Tempo
+
+With [tracing on](operations.md#traces), each thing the bridge does or refuses is in a trace. In
+Grafana, open Explore, pick the Tempo data source, and run the query for what you saw.
+
+To get a message's timestamp, copy its link in Slack. The link ends in `p` and 16 digits. Put a
+dot before the last six, so `p1700000000123456` is `1700000000.123456`. The part after
+`/archives/` is the channel. For a reply in a thread, `thread_ts` in the link is the thread's
+timestamp.
+
+| What you saw in Slack | Query |
+|---|---|
+| Any message, yours or the bridge's: what happened to it, or why it was posted | `{ span.slack.message = "<timestamp>" }` |
+| Everything in a thread | `{ span.slack.thread = "<timestamp>" }` |
+| The agent didn't answer a reply that doesn't mention the bot | `{ span.slack.message = "<timestamp>" }`. `slack.reason` is one of those in [Traces](operations.md#traces) |
+| No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
+| A run's thread lacks a stage, a task or its end | `{ name =~ "slack post\|slack give up" && span.kworkflow.run = "<run ID>" }` |
+| A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
+| A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
+| A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
+| No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
+| A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
+| `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
+| Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
+| The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
+| The bridge stopped trying something | `{ name = "slack give up" }` |
+
+In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.
+[Traces](operations.md#traces) lists the spans and what each value means. Three things leave no
+trace of their own:
+
+- A run that closed before the bridge started and has no thread. The bridge skips it at each
+  poll.
+- A run that no channel in `slack.channels` takes. The bridge never reads it.
+- An event, a click or a command that Slack didn't deliver.
+
 ## Limits
 
 - **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it
@@ -282,6 +331,14 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
     hour, and then logs `follow a conversation` with `gave_up`. It tries again at the thread's
     next message or after a restart. When Slack answers 429, the bridge waits as long as
     `Retry-After` says.
+- **Reading a thread's first message.** For a reply that doesn't mention the bot, the
+  bridge reads the thread's first message from Slack, one call for one message. It remembers
+  the answer for up to 10,000 threads, so a busy thread that isn't the agent's costs one call
+  until a restart or a change to its first message (`TestABusyThreadIsReadOnce`). Past 10,000,
+  it forgets one at random and reads that one again at its next reply. It makes the call only for a
+  mapped person's reply that mentions nobody, in a channel in `slack.agents`. When the call
+  fails, the bridge drops the reply, and the thread's next reply tries again. After a 429, it
+  makes no such call for as long as Slack asks. Clicks and other threads don't wait for it.
 - **Plain text from agents.** The bridge shows the agent's Markdown as Slack's own markup reads
   it, so `**bold**` keeps its asterisks.
 - **Slack's agent view.** The app doesn't use the `agent_view` setting, and shows no native

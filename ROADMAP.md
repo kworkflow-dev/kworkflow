@@ -86,7 +86,7 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 ## Integrations and catalog
 
-**A catalog of workflow and agent templates.** Concrete integrations, such as a PR reviewer or alert triage, should live outside the framework as installable templates. Publish each as an OCI Helm chart built on a shared library chart, with Workflow bodies kept as static files because Helm templating breaks `${{ }}`, and index them on Artifact Hub once there are several.
+**A catalog of workflow and agent templates.** Concrete integrations, such as a PR reviewer or alert triage, should live outside the framework as installable templates. Publish each as an OCI Helm chart built on a shared library chart, with Workflow bodies kept as static files because Helm templating breaks `${{ }}`, and index them on Artifact Hub once there are several. [software-factory](https://github.com/kworkflow-dev/software-factory) is the repository for the software development templates. They are still designs, and it has no chart yet.
 
 **agentregistry integration.** agentregistry can't yet store a workflow template or deploy to kagent 1.x. Recheck when it supports kagent 1.x, and consider publishing the skill and MCP servers there for discovery.
 

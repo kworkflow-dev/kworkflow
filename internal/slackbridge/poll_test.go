@@ -356,7 +356,7 @@ func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
-	require.Equal(t, 1, toldAlice(fs, unconfirmed))
+	require.Equal(t, 1, toldAlice(fs, answerUnconfirmed))
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), "*One?* is no longer open."))
 }

@@ -16,9 +16,7 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
@@ -84,11 +82,6 @@ func (a Agent) path() string {
 
 func (t *talk) path() string { return t.agent.path() + "/" + url.PathEscape(t.run) }
 
-func (t *talk) attributes() trace.SpanStartEventOption {
-	return trace.WithAttributes(attribute.String("slack.channel", t.channel), attribute.String("slack.thread", t.ts),
-		attribute.String("kworkflow.agent.namespace", t.agent.Namespace), attribute.String("kworkflow.agent.name", t.agent.Name))
-}
-
 // working is the reaction on a message while the agent has it.
 const working = "eyes"
 
@@ -105,19 +98,97 @@ const (
 // sendTries is how many times the bridge sends a message the inbox doesn't confirm.
 const sendTries = 3
 
-var userMention = regexp.MustCompile(`<@([A-Z0-9]+)(?:\|[^>]*)?>`)
+var (
+	userMention = regexp.MustCompile(`<@([A-Z0-9]+)(?:\|[^>]*)?>`)
+	// anyMention also finds a mention of a group or of everyone in the channel.
+	anyMention = regexp.MustCompile(`<(?:@|!subteam\^|!here|!channel|!everyone)`)
+)
+
+// calls says whether msg is a person's message that mentions the bot whose user ID is bot.
+func calls(msg slack.Message, bot string) bool {
+	return byPerson(msg.BotID, msg.User, msg.SubType) && slices.ContainsFunc(userMention.FindAllStringSubmatch(msg.Text, -1), func(m []string) bool { return m[1] == bot })
+}
+
+// maxAsides bounds Bridge.asides. An entry takes about 100 bytes.
+const maxAsides = 10_000
+
+// aside says why msg, which doesn't mention the bot, isn't for the agent, or "" when it is: a
+// mapped person's reply that mentions nobody, in a thread whose first message calls the bot.
+// It reads that message from Slack once for each thread, as TestABusyThreadIsReadOnce shows.
+func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.MessageEvent, bot string) (string, error) {
+	if msg.ThreadTimeStamp == "" {
+		return "not_mentioned", nil
+	}
+	if anyMention.MatchString(msg.Text) {
+		return "mentions_others", nil
+	}
+	if _, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User); !ok {
+		return "unmapped_sender", nil
+	}
+	key := talkKey(msg.Channel, msg.ThreadTimeStamp)
+	b.mu.Lock()
+	reason, known := b.asides[key]
+	wait := time.Until(b.slackWait)
+	b.mu.Unlock()
+	if known {
+		return reason, nil
+	}
+	if wait > 0 {
+		return "", &slack.RateLimitedError{RetryAfter: wait}
+	}
+	msgs, _, _, err := b.slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: msg.Channel, Timestamp: msg.ThreadTimeStamp, Limit: 1})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err != nil {
+		if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+			b.slackWait = time.Now().Add(limited.RetryAfter)
+		}
+		return "", err
+	}
+	reason = "no_first_message"
+	if len(msgs) > 0 && msgs[0].Timestamp == msg.ThreadTimeStamp && msgs[0].SubType != "tombstone" {
+		reason = "not_mentioned"
+		if calls(msgs[0], bot) {
+			reason = ""
+		}
+	}
+	if len(b.asides) >= maxAsides {
+		for old := range b.asides {
+			delete(b.asides, old)
+			break
+		}
+	}
+	b.asides[key] = reason
+	return reason, nil
+}
+
+// reconsider forgets what aside kept about a thread when msg deletes the thread's first
+// message or changes its text. Slack also sends a change when it adds a link preview.
+func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
+	ts := threadOf(msg)
+	changed := msg.SubType == slack.MsgSubTypeMessageChanged && msg.Message.Timestamp == ts &&
+		(msg.PreviousMessage == nil || msg.PreviousMessage.Text != msg.Message.Text)
+	if changed || msg.SubType == slack.MsgSubTypeMessageDeleted {
+		b.mu.Lock()
+		delete(b.asides, talkKey(msg.Channel, ts))
+		b.mu.Unlock()
+	}
+}
 
 // converse sends msg to the agent that answers in its channel. In a channel that takes a
-// mention of the bot, each time. The conversation is the message's thread, by the channel
-// and timestamp in Slack's event.
+// mention of the bot, or a reply in a thread that a mention started. The conversation is the
+// message's thread, by the channel and timestamp in Slack's event.
 func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent) {
 	agent, ok := b.config.agent(msg.Channel)
 	if !ok {
+		conclude(ctx, ignored, "no_agent")
 		return
 	}
+	trace.SpanFromContext(ctx).SetAttributes(agent.attributes()...)
 	me, err := b.self(ctx)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "ask Slack who the bot is", "channel", msg.Channel, "error", err)
+		conclude(ctx, failed, causeOf(err))
 		return
 	}
 	mentioned := direct(msg.Channel)
@@ -129,20 +200,30 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		return ""
 	})
 	if !mentioned {
-		return
+		reason, err := b.aside(ctx, team, msg, me.UserID)
+		if err != nil {
+			b.logger.ErrorContext(ctx, "read a thread's first message", "channel", msg.Channel, "thread", msg.ThreadTimeStamp, "error", err)
+			conclude(ctx, failed, causeOf(err))
+			return
+		}
+		if reason != "" {
+			conclude(ctx, ignored, reason)
+			return
+		}
 	}
-	refuse := func(outcome, why string) {
+	refuse := func(outcome, reason, why string) {
+		conclude(ctx, outcome, reason)
 		countOutcome(ctx, talkMessages, outcome)
 		b.logger.InfoContext(ctx, "conversation message not sent", "outcome", outcome, "channel", msg.Channel, "user", msg.User)
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why)
 	}
 	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
 	if !ok {
-		refuse("unmapped", talkUnmapped)
+		refuse(unmapped, "", talkUnmapped)
 		return
 	}
 	if text = strings.TrimSpace(unescape(text)); text == "" {
-		refuse("refused", talkNoText)
+		refuse(refused, "no_text", talkNoText)
 		return
 	}
 	ts := cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
@@ -153,8 +234,8 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	if msg.ThreadTimeStamp != "" && !known {
 		// The bridge forgets a run's thread, and may not have found it since it started. What
 		// the thread holds still says whose it is.
-		if why := b.notATalk(ctx, msg.Channel, ts); why != "" {
-			refuse("refused", why)
+		if reason, why := b.notATalk(ctx, msg.Channel, ts); why != "" {
+			refuse(refused, reason, why)
 			return
 		}
 	}
@@ -167,8 +248,6 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	}
 	t.sending++
 	b.mu.Unlock()
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.channel", t.channel), attribute.String("slack.thread", t.ts),
-		attribute.String("kworkflow.agent.namespace", agent.Namespace), attribute.String("kworkflow.agent.name", agent.Name))
 	turn, err := b.say(ctx, t, person, text, msg.Channel+"/"+msg.TimeStamp)
 	if err == nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.turn", turn))
@@ -197,41 +276,43 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	switch {
 	case unsure:
 		b.logger.ErrorContext(ctx, "send a conversation message", "channel", msg.Channel, "thread", ts, "user", msg.User, "error", err)
-		refuse("unconfirmed", sendRefusal(err))
+		refuse(unconfirmed, causeOf(err), sendRefusal(err))
 	case err != nil:
 		b.logger.InfoContext(ctx, "the inbox refused a conversation message", "channel", msg.Channel, "thread", ts, "user", msg.User, "error", err)
-		refuse("refused", sendRefusal(err))
+		refuse(refused, causeOf(err), sendRefusal(err))
 	default:
-		countOutcome(ctx, talkMessages, "accepted")
+		conclude(ctx, accepted, "")
+		countOutcome(ctx, talkMessages, accepted)
 		b.logger.InfoContext(ctx, "conversation message", "channel", msg.Channel, "thread", ts, "turn", turn, "user", msg.User)
 	}
 }
 
-// notATalk says why the thread at ts in channel can't be a conversation, or "" when it can.
+// notATalk says why the thread at ts in channel can't be a conversation, for a span and for a
+// person, or "" when it can.
 // Only a run's thread starts with the bridge's own message, whether or not Slack returns its
 // metadata. When someone deleted that message, the bridge's other posts name the run. Tests:
 // TestARunsThreadIsNoConversation, TestAThreadWithoutItsFirstMessage.
-func (b *Bridge) notATalk(ctx context.Context, channel, ts string) string {
+func (b *Bridge) notATalk(ctx context.Context, channel, ts string) (reason, why string) {
 	root, ours, err := b.readThread(ctx, channel, ts)
 	if len(ours) > 0 && ours[0].Timestamp == ts {
-		return talkRun
+		return "thread_of_a_run", talkRun
 	}
 	if err != nil {
 		b.logger.ErrorContext(ctx, "read a thread", "channel", channel, "thread", ts, "error", err)
 		if errors.Is(err, errNoMetadata) {
-			return talkBlind
+			return causeOf(err), talkBlind
 		}
-		return talkUnread
+		return causeOf(err), talkUnread
 	}
 	for _, msg := range ours {
 		if run, _, _ := b.ours(msg); run != talkKey(channel, ts) {
-			return talkRun
+			return "thread_of_a_run", talkRun
 		}
 	}
 	if root == nil && len(ours) == 0 {
-		return talkGone
+		return "no_first_message", talkGone
 	}
-	return ""
+	return "", ""
 }
 
 // say sends text to t's conversation as person and returns its turn. Each try has the same
@@ -318,7 +399,7 @@ func (b *Bridge) followOnce(ctx context.Context) {
 	if len(b.config.Agents) == 0 || idle && b.relisted == nil {
 		return
 	}
-	ctx, span := otel.Tracer(scope).Start(ctx, "slack conversations")
+	ctx, span := start(ctx, "slack conversations")
 	defer span.End()
 	if b.relisted != nil {
 		b.relist(ctx)
@@ -350,6 +431,7 @@ func (b *Bridge) relist(ctx context.Context) {
 		items, err := b.list(ctx, agent)
 		if err != nil {
 			b.logger.ErrorContext(ctx, "list conversations", "namespace", agent.Namespace, "agent", agent.Name, "error", err)
+			fail(trace.SpanFromContext(ctx), causeOf(err))
 			settled = false
 			continue
 		}
@@ -362,6 +444,7 @@ func (b *Bridge) relist(ctx context.Context) {
 			sender, _, ok := b.config.named(item.From)
 			if !ok {
 				b.logger.WarnContext(ctx, "the bridge acts for nobody who may read a conversation's last turn", "channel", channel, "thread", ts, "sender", item.From)
+				mark(ctx, giveUp, "unmapped_sender", append(inThread(channel, ts), agent.attributes()...)...)
 				continue
 			}
 			b.mu.Lock()
@@ -398,6 +481,7 @@ func (b *Bridge) list(ctx context.Context, agent Agent) ([]inbox.ConversationIte
 		refused = err
 	}
 	b.logger.WarnContext(ctx, "nobody the bridge acts for may list the agent's conversations", "namespace", agent.Namespace, "agent", agent.Name, "error", refused)
+	fail(trace.SpanFromContext(ctx), causeOf(refused))
 	return nil, nil
 }
 
@@ -540,6 +624,7 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 			t.last = max(t.last, key)
 		}
 	}
+	t.called = had.called
 	t.loaded = true
 	return nil
 }
@@ -562,19 +647,26 @@ func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	}
 	t.retryAt = time.Now().Add(wait)
 	drop := (refused || t.fails >= maxTalkFails) && t.sent == sent && t.sending == 0
-	waiting, slackUser := len(t.asked), t.slackUser
+	asked, slackUser := slices.Collect(maps.Values(t.asked)), t.slackUser
 	if drop {
 		delete(b.talks, t.run)
 	}
 	b.mu.Unlock()
 	b.logger.ErrorContext(ctx, "follow a conversation", "channel", t.channel, "thread", t.ts, "gave_up", drop, "error", err)
+	tried := append(t.attributes(), attribute.Int("slack.try", t.fails))
 	if !drop {
+		mark(ctx, "slack retry", causeOf(err), tried...)
 		return
 	}
-	if mayNot(err) && waiting > 0 {
+	mark(ctx, giveUp, causeOf(err), tried...)
+	// The trace of each message that waits for a reply says why none comes.
+	for _, a := range asked {
+		mark(trace.ContextWithSpanContext(ctx, a.span), giveUp, causeOf(err), tried...)
+	}
+	if mayNot(err) && len(asked) > 0 {
 		b.tell(ctx, t.channel, t.ts, slackUser, talkNoReply)
 	}
-	if waiting > 0 || !mayNot(err) {
+	if len(asked) > 0 || !mayNot(err) {
 		countOutcome(ctx, talkReplies, "gave_up")
 	}
 }
@@ -593,29 +685,30 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := split(replyText(t.channel, turn))
+	parts := split(replyText(t, turn))
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
 		}
 		var span trace.Span
-		ctx, span = otel.Tracer(scope).Start(ctx, "slack reply", t.attributes(), trace.WithAttributes(attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts))))
+		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
 		for i, part := range parts {
 			key := replyKey(turn, i)
 			if key <= t.last {
 				continue
 			}
-			if _, _, err := b.slack.PostMessageContext(ctx, t.channel, noPreviews, slack.MsgOptionText(part, false), slack.MsgOptionTS(t.ts), meta(t.run, key, "")); err != nil {
-				span.SetStatus(codes.Error, err.Error())
+			if _, err := b.send(ctx, t.thread, key, "", slack.MsgOptionText(part, false)); err != nil {
+				fail(span, causeOf(err))
 				return err
 			}
 			t.last = key
 		}
-		outcome := "replied"
+		outcome, reason := "replied", ""
 		if turn.State == engine.TurnFailed {
-			outcome = "failed_turn"
+			outcome, reason = "failed_turn", turn.ErrorType
 		}
+		conclude(ctx, outcome, reason)
 		countOutcome(ctx, talkReplies, outcome)
 	}
 	if asked.ts != "" {
@@ -630,7 +723,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 }
 
 // replyText is a finished turn as its thread shows it, escaped for Slack.
-func replyText(channel string, turn engine.Turn) string {
+func replyText(t *talk, turn engine.Turn) string {
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
@@ -641,8 +734,10 @@ func replyText(channel string, turn engine.Turn) string {
 	}
 	switch {
 	case turn.N != 1:
-	case direct(channel):
+	case direct(t.channel):
 		text += "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
+	case t.called:
+		text += "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
 	default:
 		text += "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
 	}

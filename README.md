@@ -39,6 +39,26 @@ JetStream or Kafka message               agent: startRun on the authoring server
 
 [`examples/`](examples/) has one directory per scenario. Each README says what to fill in.
 
+## Software factory
+
+A software factory here is a set of Workflows and agents that turn a request into reviewed
+code. Agents plan, write and review the change, and people approve at the steps you choose.
+kworkflow runs the Workflows. You bring the agents.
+
+| Use case | Status | Where to look |
+|---|---|---|
+| **Issue to pull request.** A label on a GitHub issue starts a run. A planner writes a plan, a person approves it, and a coder opens a pull request. A CI failure or a reviewer's requested changes send the run back to the coder. | Works today. It has completed one real run, described below. | [`examples/review-loop`](examples/review-loop/) is the closest example. It has the CI and review loop, but no planner or plan approval, and you supply its agents. |
+| **Talk to an agent.** A person holds a conversation with one agent, in Slack or through the inbox API. | Works today, since 0.30.0. | [Slack](docs/slack.md#talk-to-an-agent), [inbox API](docs/runtime.md#conversations-with-an-agent) |
+| **Conversation to merged work (AI-DLC).** People agree on an intent with an agent and approve it. Agents split it into units and build each one. | Design only. It needs a step that starts another Workflow, which kworkflow doesn't have. | [Design under review](https://github.com/kworkflow-dev/software-factory/pull/1) in the software-factory repository |
+| **Refactor across an organization.** One change goes to many repositories in waves, with a run for each repository. | Design only. It needs the same missing step. | The same design, and the [proposal for the step](https://github.com/kworkflow-dev/kworkflow/pull/241) |
+
+The one real issue-to-pull-request run used 0.29.0. It took
+[an issue](https://github.com/kworkflow-dev/kworkflow/issues/238) to
+[a pull request](https://github.com/kworkflow-dev/kworkflow/pull/239) that a person merged.
+The run ended by asking a person to take over, because kworkflow couldn't read the reviewer's
+approval. 0.29.1 fixes that bug. No real run has gone back to the coder yet. The end-to-end
+tests cover that loop with fake agents.
+
 ## Quickstart
 
 To try kworkflow on a test cluster such as kind, first install kagent 1.1 with its CLI. The
@@ -132,12 +152,12 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations with an agent |
 | [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, and the limits |
-| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, flags |
+| [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, compiling Workflows in CI, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |
 | [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
-| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, approvals, `/kw`, and talking to an agent in a channel or a direct message. How to set up the Slack app |
+| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, approvals, `/kw`, and talking to an agent in a channel or a direct message. How to set up the Slack app, and how to find what happened in Tempo |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
 | [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |

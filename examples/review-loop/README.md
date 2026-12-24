@@ -6,7 +6,9 @@ reviews it. A maintainer approves the merge in the inbox. A CI run that fails or
 a review that asks for changes or a rejection sends the run back to `coder`, which continues
 the same kagent conversation and gets the feedback in its data. After five rounds, after a
 CI run that ends any other way, or when the reviewer's reply has no verdict, a maintainer
-decides whether to take the issue over.
+decides whether to take the issue over. The README's
+[issue to pull request](../../README.md#software-factory) use case adds a planner and a plan
+approval before `implement`.
 
 ```mermaid
 flowchart LR

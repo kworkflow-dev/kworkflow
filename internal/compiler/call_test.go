@@ -66,6 +66,8 @@ func TestADefinitionSaysThatAnAgentWroteIt(t *testing.T) {
 func TestLoad(t *testing.T) {
 	broken := valid()
 	broken.Name, broken.Spec.Output = "broken", map[string]string{"x": "${{ nope.a }}"}
+	broken.Labels = map[string]string{v1alpha1.AuthoredByLabel: "factory"}
+	broken.Spec.AllowedStarters = &v1alpha1.Starters{Agents: []string{"factory"}}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(valid(), broken).Build()
 	def, err := Load(t.Context(), kube, "team-a", "review", time.Hour)
 	require.NoError(t, err)
@@ -73,6 +75,8 @@ func TestLoad(t *testing.T) {
 	require.Equal(t, time.Hour, def.SessionIdleBudget)
 	_, err = Load(t.Context(), kube, "team-b", "review", 0)
 	require.True(t, apierrors.IsNotFound(err), err)
-	_, err = Load(t.Context(), kube, "team-a", "broken", 0)
+	def, err = Load(t.Context(), kube, "team-a", "broken", 0)
 	require.ErrorContains(t, err, `output "x"`)
+	// Enough to refuse a call before the compile error matters.
+	require.Equal(t, &ir.Definition{Namespace: "team-a", Name: "broken", AgentWritten: true, Starters: &ir.Senders{Agents: []string{"factory"}}}, def)
 }

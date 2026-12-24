@@ -221,7 +221,8 @@ type RunResult struct {
 	Digest string                `json:"digest"`
 	Steps  map[string]StepResult `json:"steps"`
 	Output map[string]any        `json:"output,omitempty"`
-	// OutputDropped says that a called run's output was over its caller's MaxOutput.
+	// OutputDropped says that the output was too large to keep, for a called run over its
+	// caller's MaxOutput. Only a run that is called or makes calls drops it.
 	OutputDropped bool `json:"outputDropped,omitempty"`
 }
 

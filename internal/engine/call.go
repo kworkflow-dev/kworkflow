@@ -25,9 +25,17 @@ const (
 	// a guarantee, because Temporal's visibility store lags behind starts.
 	maxTreeRuns = 5000
 	// maxCallOutput bounds the output of one call, and maxForkOutput the outputs of a
-	// fan-out's calls together. Both fit in maxValueBytes with the rest of the run's result.
+	// fan-out's calls together.
 	maxCallOutput = 256 << 10
 	maxForkOutput = 1 << 20
+	// callHistory is how large a run's history may be when it starts a call, and maxCallEvents
+	// how long. Each leaves a fifth of Temporal's limit for the rest of the run.
+	callHistory   = 40 << 20
+	maxCallEvents = 40_000
+	// callEvents is about how many events a call adds, with its render.
+	callEvents = 10
+	// minCallBytes is the smallest share worth a call, which adds 2 KB of its own.
+	minCallBytes = 1 << 10
 )
 
 var (
@@ -44,18 +52,16 @@ var (
 
 var loadRetry = &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute}
 
-var countOptions = workflow.LocalActivityOptions{
+var countOptions = workflow.ActivityOptions{
 	ScheduleToCloseTimeout: time.Minute,
 	StartToCloseTimeout:    10 * time.Second,
 	RetryPolicy:            &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 10 * time.Second},
 }
 
-// callScope is what the calls in one scope share. Calls that can start together put their
-// inputs in one request to Temporal, twice each. It refuses a request over 4 MiB, so they
-// share maxValueBytes (TestACallsInputIsBounded).
+// callScope is what each call of a step, or of a fan-out, may use.
 type callScope struct {
 	maxInput, maxOutput int
-	// refused fails every call of a forEach that would pass maxTreeRuns.
+	// refused fails every one of the calls before its input renders.
 	refused error
 }
 
@@ -69,11 +75,36 @@ func countCalls(step ir.Step) int {
 	return n
 }
 
-func parallelCalls(step ir.Step) callScope {
-	return callScope{
-		maxInput:  maxValueBytes / len(step.Parallel.Branches),
-		maxOutput: min(maxCallOutput, maxForkOutput/max(1, countCalls(step))),
+// callsOf divides what the run has left between n calls, of which together may start in one
+// request to Temporal.
+func (r *runner) callsOf(ctx workflow.Context, together, n int) callScope {
+	info := workflow.GetInfo(ctx)
+	return shareCalls(info.GetCurrentHistorySize(), info.GetCurrentHistoryLength(), together, n)
+}
+
+// shareCalls keeps two of Temporal's limits, and passing either one ends the parent with no
+// cleanup (TestWavesAtEveryLimit).
+//
+// A request may hold 4 MiB. A call's input is in it twice, in the render's marker and in the
+// start, so calls that start together share maxValueBytes.
+//
+// A history may hold 50 MiB and 51,200 events. The input's two copies and the output each get
+// at most a quarter of what is left of callHistory, so an early wave leaves room for later ones.
+func shareCalls(size, events, together, n int) callScope {
+	each := (callHistory - size) / 4 / n
+	if each < minCallBytes || events+n*callEvents > maxCallEvents {
+		return callScope{refused: finalError(ErrCallRefused,
+			"the run's history has %d bytes and %d events, too many for %d more calls; start a new run", size, events, n)}
 	}
+	return callScope{maxInput: min(maxValueBytes/together, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
+}
+
+func (r *runner) parallelCalls(ctx workflow.Context, step ir.Step) callScope {
+	n := countCalls(step)
+	if n == 0 {
+		return callScope{}
+	}
+	return r.callsOf(ctx, len(step.Parallel.Branches), n)
 }
 
 func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (callScope, error) {
@@ -81,13 +112,17 @@ func (r *runner) forEachCalls(ctx workflow.Context, step ir.Step, items int) (ca
 	if n == 0 {
 		return callScope{}, nil
 	}
-	refused, err := r.treeFull(ctx, n)
-	return callScope{maxInput: maxValueBytes / step.ForEach.Concurrency, maxOutput: maxForkOutput / n, refused: refused}, err
+	if refused, err := r.treeFull(ctx, n); refused != nil || err != nil {
+		return callScope{refused: refused}, err
+	}
+	return r.callsOf(ctx, min(step.ForEach.Concurrency, items), n), nil
 }
 
 // treeFull returns the refusal of n more calls that would take the run's tree past
 // maxTreeRuns. A count that fails for a minute refuses nothing
-// (TestCallsGoAheadWhenTheCountFails).
+// (TestCallsGoAheadWhenTheCountFails). It counts in an activity and not a local one, because
+// scheduling it sends the forEach's list to Temporal in a request before the inputs' own
+// (TestWavesAtEveryLimit).
 func (r *runner) treeFull(ctx workflow.Context, n int) (refused, err error) {
 	root := r.id
 	if e := workflow.GetInfo(ctx).RootWorkflowExecution; e != nil {
@@ -95,7 +130,7 @@ func (r *runner) treeFull(ctx workflow.Context, n int) (refused, err error) {
 	}
 	var a *Activities
 	var runs int
-	err = workflow.ExecuteLocalActivity(workflow.WithLocalActivityOptions(ctx, countOptions), a.CountTree, root).Get(ctx, &runs)
+	err = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, countOptions), a.CountTree, root).Get(ctx, &runs)
 	switch {
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
@@ -131,7 +166,7 @@ func emptyOutput(step ir.Step) map[string]any {
 // call starts a run of the step's Workflow and waits for it.
 func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[string]any) (StepResult, error) {
 	refused := sc.calls.refused
-	if sc.item == nil {
+	if refused == nil && sc.item == nil {
 		var err error
 		if refused, err = r.treeFull(ctx, 1); err != nil {
 			return StepResult{}, err
@@ -149,7 +184,6 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:               id,
 		ParentClosePolicy:        enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-		WaitForCancellation:      true,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionTimeout: step.Timeout + backstop,
 	})
@@ -185,7 +219,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 		}
 		return StepResult{Status: StatusSucceeded, Output: map[string]any{"run": id, "resultDropped": false, "result": res.Output}}, nil
 	case temporal.IsWorkflowExecutionAlreadyStartedError(err):
-		return StepResult{Output: map[string]any{"run": id}}, finalError(ErrCallConflict, "run %s already exists, as after a reset of this run; cancel this run and start a new one", id)
+		return StepResult{}, finalError(ErrCallConflict, "run %s already exists, as after a reset of this run; cancel this run and start a new one", id)
 	case ctx.Err() != nil && temporal.IsCanceledError(err):
 		return StepResult{Output: map[string]any{"run": id}}, err
 	}
@@ -232,8 +266,7 @@ func callFailure(err error) string {
 func (r *runner) loading() bool { return r.in.Definition.Version == 0 }
 
 // called loads the run's definition and runs it within the calling step's timeout, which
-// counts from the run's start. It returns no step outputs, because the caller keeps the
-// result in its own history.
+// counts from the run's start.
 func (r *runner) called(ctx workflow.Context) (*RunResult, error) {
 	call := r.in.Call
 	deadline := workflow.GetInfo(ctx).WorkflowStartTime.Add(call.Timeout)
@@ -256,12 +289,6 @@ func (r *runner) called(ctx workflow.Context) (*RunResult, error) {
 		return nil, finalError(ErrTimedOut, "the run exceeded the %s timeout of the step that called it", call.Timeout)
 	case err != nil:
 		return nil, err
-	}
-	for name, sr := range res.Steps {
-		res.Steps[name] = StepResult{Status: sr.Status, Visits: sr.Visits}
-	}
-	if _, over := tooLarge("", "", res.Output, call.MaxOutput); over {
-		res.Output, res.OutputDropped = nil, true
 	}
 	return res, nil
 }
@@ -324,12 +351,16 @@ func (a *Activities) LoadDefinition(ctx context.Context, in LoadInput) (*ir.Defi
 		return nil, temporal.NewApplicationError("the worker has no Kubernetes client, so it can't read Workflows", ErrWorkflowUnavailable)
 	}
 	def, err := a.LoadWorkflow(ctx, in.Namespace, in.Workflow, in.SessionIdleBudget)
-	if err != nil {
-		return nil, temporal.NewApplicationErrorWithCause(fmt.Sprintf("workflow %q: %v", in.Workflow, err), ErrWorkflowUnavailable, err)
+	if def != nil {
+		if reason := in.refusal(def); reason != "" {
+			activity.GetLogger(ctx).Warn("call refused", append(log, "reason", reason)...)
+			return nil, finalError(ErrCallRefused, "%s", reason)
+		}
 	}
-	if reason := in.refusal(def); reason != "" {
-		activity.GetLogger(ctx).Warn("call refused", append(log, "reason", reason)...)
-		return nil, finalError(ErrCallRefused, "%s", reason)
+	if err != nil {
+		// Only the log has the reason, because an agent may read the caller's failure.
+		activity.GetLogger(ctx).Warn("called workflow unavailable", append(log, "workflow", in.Workflow, "error", err)...)
+		return nil, temporal.NewApplicationError(fmt.Sprintf("workflow %q can't be read or doesn't compile", in.Workflow), ErrWorkflowUnavailable)
 	}
 	activity.GetLogger(ctx).Info("called run loaded", append(log, "digest", def.Digest)...)
 	return def, nil
@@ -338,6 +369,9 @@ func (a *Activities) LoadDefinition(ctx context.Context, in LoadInput) (*ir.Defi
 // refusal is why the call may not start def, or "".
 func (in LoadInput) refusal(def *ir.Definition) string {
 	above := in.Call.Ancestors
+	if len(above) == 0 {
+		return "the call names no caller"
+	}
 	caller := above[len(above)-1]
 	switch {
 	case in.Call.CallerAgentWritten:

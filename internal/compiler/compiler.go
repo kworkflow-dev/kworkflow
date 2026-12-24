@@ -63,7 +63,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	if s := wf.Spec.AllowedStarters; s != nil {
 		var err error
-		def.Starters, err = lowerPeople("allowedStarters", &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents}, s.Policies, policies)
+		def.Starters, err = lowerPeople("allowedStarters", starters(s), s.Policies, policies)
 		errs = append(errs, err)
 	}
 	// A step may read only the steps before it, so a misspelled or later step name
@@ -118,19 +118,36 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	sum := sha256.Sum256(canonical)
 	def.Digest = "sha256:" + hex.EncodeToString(sum[:])
 	// Set after the digest, which covers the spec and not who wrote it.
-	_, authored := wf.Labels[v1alpha1.AuthoredByLabel]
-	_, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]
-	def.AgentWritten = authored || gated
+	def.AgentWritten = agentWritten(wf)
 	return def, nil
 }
 
-// Load reads the Workflow ns/name and compiles it.
+func agentWritten(wf *v1alpha1.Workflow) bool {
+	_, authored := wf.Labels[v1alpha1.AuthoredByLabel]
+	_, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]
+	return authored || gated
+}
+
+// starters are the callers s names itself, without its policies.
+func starters(s *v1alpha1.Starters) *ir.Senders {
+	return &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents}
+}
+
+// Load reads the Workflow ns/name and compiles it. For one that doesn't compile, it returns
+// the error and a definition with only what decides who may call it.
 func Load(ctx context.Context, kube client.Reader, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {
 	var wf v1alpha1.Workflow
 	if err := kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
 		return nil, err
 	}
-	return Compile(&wf, idleBudget)
+	def, err := Compile(&wf, idleBudget)
+	if err != nil {
+		def = &ir.Definition{Namespace: ns, Name: name, AgentWritten: agentWritten(&wf)}
+		if s := wf.Spec.AllowedStarters; s != nil {
+			def.Starters = starters(s)
+		}
+	}
+	return def, err
 }
 
 func CompileRef(ctx context.Context, kube client.Reader, t *v1alpha1.WorkflowTrigger, idleBudget time.Duration) (*ir.Definition, error) {

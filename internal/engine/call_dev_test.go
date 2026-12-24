@@ -47,10 +47,10 @@ type callLab struct {
 	liveTemporal
 	queue string
 	fake  *fakea2a.Server
-	// load replaces the lookup in defs, and count the client's CountWorkflow.
+	// load replaces the lookup in defs, and count the client's answer to a count query.
 	defs  map[string]ir.Definition
 	load  func(name string) (*ir.Definition, error)
-	count func() (int64, error)
+	count func(query string) (int64, error)
 	// stuck is a Workflow whose runs fail every workflow task, as after a release that can't
 	// replay them.
 	stuck string
@@ -89,14 +89,14 @@ func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Defin
 
 type countingClient struct {
 	client.Client
-	count func() (int64, error)
+	count func(query string) (int64, error)
 }
 
 func (c countingClient) CountWorkflow(ctx context.Context, r *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error) {
 	if c.count == nil {
 		return c.Client.CountWorkflow(ctx, r)
 	}
-	n, err := c.count()
+	n, err := c.count(r.Query)
 	return &workflowservice.CountWorkflowExecutionsResponse{Count: n}, err
 }
 
@@ -424,6 +424,12 @@ func TestACallsRunIsAlwaysSet(t *testing.T) {
 		stage(callStep("pilot", "closed", true, in), 1, when("steps.never.output.run == '' && steps.pilot.output.failure.type == 'CallRefused'", ir.End), to("never")),
 		stage(callStep("never", "child", true, in), 1, to(ir.End))))
 	stages.Output = stepsOf("pilot", "never")
+	// The first stage reads a call in the parallel of a stage that never ran.
+	late := parallelStep(true, branch(callStep("inner", "child", true, in)))
+	forked := renamed("wave", graph("first",
+		stage(callStep("first", "child", true, in), 1, when("steps.inner.output.run == ''", ir.End), to(late.Name)),
+		stage(late, 1, to(ir.End))))
+	forked.Output = stepsOf("first", "inner")
 	l.defs["closed"] = renamed("closed", leaf())
 	for _, tt := range []struct {
 		def  ir.Definition
@@ -433,12 +439,15 @@ func TestACallsRunIsAlwaysSet(t *testing.T) {
 	}{
 		{linear, map[string]any{"skip": "skipped none", "inner": "skipped none", "broken": "failed none", "ok": "succeeded run"}, "workflow_run_calls_in_parallel_v1"},
 		{stages, map[string]any{"pilot": "failed run", "never": "pending none"}, "workflow_run_call_stage_v1"},
+		{forked, map[string]any{"first": "succeeded run", "inner": "pending none"}, ""},
 	} {
 		run := l.start(tt.def, map[string]any{})
 		if got := l.result(run).Output; !maps.Equal(got, tt.want) {
 			t.Errorf("calls = %v, want %v", got, tt.want)
 		}
-		l.record(run.GetID(), tt.record)
+		if tt.record != "" {
+			l.record(run.GetID(), tt.record)
+		}
 	}
 }
 
@@ -594,6 +603,9 @@ func TestAMissingTargetFails(t *testing.T) {
 				if a := e.GetActivityTaskScheduledEventAttributes(); a != nil {
 					if got, most := a.ScheduleToCloseTimeout.AsDuration(), min(timeout, labLoad); got > most || got < most/2 {
 						t.Errorf("the load may take %s, want at most %s", got, most)
+					}
+					if one := a.StartToCloseTimeout.AsDuration(); one > 30*time.Second {
+						t.Errorf("one try may take %s, so a stuck one spends the load's time", one)
 					}
 				}
 			}
@@ -864,13 +876,16 @@ func TestACallsLargeOutputIsDropped(t *testing.T) {
 	alone := one("child", true)
 	each := wave("child", 50)
 	each.Output = nil
-	const quotes = len(`{"x":""}`)
+	const quotes = len(`{"Values":{"x":""},"Err":""}`)
+	pair := twoCalls(50)
 	for name, tt := range map[string]struct {
 		def   ir.Definition
+		items int
 		limit int
 	}{
-		"alone":      {alone, engine.MaxCallOutput},
-		"one of 200": {each, 1 << 20 / 200},
+		"alone":                   {alone, 1, engine.MaxCallOutput},
+		"one of 100":              {each, 100, 1 << 20 / 100},
+		"one of 80, two per item": {pair, 40, 1 << 20 / 80},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := *l
@@ -879,12 +894,12 @@ func TestACallsLargeOutputIsDropped(t *testing.T) {
 				for leaf := range ir.Leaves(tt.def.Steps) {
 					leaf.Workflow.Input["pad"] = "${{ input.pad }}"
 				}
-				in := prs(200)
+				in := prs(tt.items)
 				in["pad"] = strings.Repeat("x", size)
 				res := l.result(l.start(tt.def, in))
 				output := res.Steps["change"].Output
 				if e, ok := res.Steps["each"]; ok {
-					output = inner(e.Output["items"].([]any)[199].(map[string]any), "change")["output"].(map[string]any)
+					output = inner(e.Output["items"].([]any)[tt.items-1].(map[string]any), "change")["output"].(map[string]any)
 				}
 				_, has := output["result"]
 				if output["resultDropped"] != dropped || has == dropped || output["run"] == "" {
@@ -898,22 +913,25 @@ func TestACallsLargeOutputIsDropped(t *testing.T) {
 func TestATreeOfRunsIsBounded(t *testing.T) {
 	t.Parallel()
 	const n = 4
+	pair := twoCalls(2)
 	for name, tt := range map[string]struct {
 		def     ir.Definition
 		calls   int
 		runs    int64
 		refused bool
 	}{
-		"a forEach at the limit":   {wave("child", 2), n, engine.MaxTreeRuns - n, false},
-		"a forEach over the limit": {wave("child", 2), n, engine.MaxTreeRuns - n + 1, true},
-		"a call at the limit":      {one("child", true), 1, engine.MaxTreeRuns - 1, false},
-		"a call over the limit":    {one("child", true), 1, engine.MaxTreeRuns, true},
+		"a forEach at the limit":            {wave("child", 2), n, engine.MaxTreeRuns - n, false},
+		"a forEach over the limit":          {wave("child", 2), n, engine.MaxTreeRuns - n + 1, true},
+		"two calls per item at the limit":   {pair, 2 * n, engine.MaxTreeRuns - 2*n, false},
+		"two calls per item over the limit": {pair, 2 * n, engine.MaxTreeRuns - 2*n + 1, true},
+		"a call at the limit":               {one("child", true), 1, engine.MaxTreeRuns - 1, false},
+		"a call over the limit":             {one("child", true), 1, engine.MaxTreeRuns, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
 			var counts atomic.Int64
-			l.count = func() (int64, error) { counts.Add(1); return tt.runs, nil }
+			l.count = func(string) (int64, error) { counts.Add(1); return tt.runs, nil }
 			l.worker()
 			run := l.start(tt.def, prs(n))
 			res := l.result(run)
@@ -969,13 +987,205 @@ func TestCountTreeCountsRunsOnly(t *testing.T) {
 	wantEqual(t, "the wave's root", roots, []string{run.GetID()})
 }
 
+// twoCalls is a wave whose items each make two calls.
+func twoCalls(concurrency int) ir.Definition {
+	d := wave("child", concurrency)
+	body := &d.Steps[0].ForEach.Steps
+	*body = append(*body, callStep("again", "child", true, map[string]string{"n": "${{ item.number }}"}))
+	d.Output = nil
+	return d
+}
+
+// The wave runs under refactor, so the runs it counts are refactor's. Each count waits for
+// the two runs that Temporal must know of by then, and adds them to a tree almost at its limit.
+func TestAWaveCountsItsRootsTree(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"), callable("wave", wave("child", 2), "refactor"))
+	l.count = func(query string) (int64, error) {
+		var runs int64
+		eventually(t, "refactor and wave in "+query, func() bool {
+			resp, err := l.CountWorkflow(context.Background(), &workflowservice.CountWorkflowExecutionsRequest{Query: query})
+			runs = resp.GetCount()
+			return err == nil && (runs >= 2 || !strings.Contains(query, "/wave/") && runs == 1)
+		})
+		return runs + engine.MaxTreeRuns - 6, nil
+	}
+	l.worker()
+	run := l.start(renamed("refactor", definition(callStep("swarm", "wave", true, map[string]string{"prs": "${{ input.prs }}"}))), prs(5))
+	l.result(run)
+	if n := len(l.calls(l.calls(run.GetID())[0])); n != 0 {
+		t.Errorf("the wave started %d calls over the limit", n)
+	}
+}
+
+// 200 inputs of 30 KB together pass the size of a request, so a refused wave renders none.
+func TestARefusedWaveRendersNoInput(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, succeeds)
+	l.count = func(string) (int64, error) { return engine.MaxTreeRuns, nil }
+	l.worker()
+	def := wave("child", 50)
+	def.Steps[0].ForEach.Steps[0].Workflow.Input["pad"] = "${{ input.pad }}"
+	in := prs(200)
+	in["pad"] = strings.Repeat("x", 30000)
+	for _, it := range items(t, l.result(l.start(def, in))) {
+		if got := failureType(inner(it, "change")["output"]); got != engine.ErrCallRefused {
+			t.Fatalf("a call ended %q, want CallRefused", got)
+		}
+	}
+}
+
+func TestShareCalls(t *testing.T) {
+	const mib = 1 << 20
+	for name, tt := range map[string]struct {
+		size, events, together, n int
+		input, output             int
+		refused                   bool
+	}{
+		"alone in a new run":         {0, 0, 1, 1, engine.MaxValueBytes, engine.MaxCallOutput, false},
+		"200 calls, 50 at once":      {0, 0, 50, 200, engine.MaxValueBytes / 50, mib / 200, false},
+		"200 calls, 10 at once":      {0, 0, 10, 200, 10 * mib / 200, mib / 200, false},
+		"half the history used":      {20 * mib, 0, 10, 200, 5 * mib / 200, mib / 200, false},
+		"little history left":        {39 * mib, 0, 10, 200, mib / 4 / 200, mib / 4 / 200, false},
+		"too little for 200 calls":   {40*mib - 200*4096 + 4, 0, 10, 200, 0, 0, true},
+		"enough of it for one":       {40*mib - 4096, 0, 1, 1, 1024, 1024, false},
+		"over the history limit":     {41 * mib, 0, 1, 1, 0, 0, true},
+		"the last events for 200":    {0, 38000, 50, 200, engine.MaxValueBytes / 50, mib / 200, false},
+		"one event too many for 200": {0, 38001, 50, 200, 0, 0, true},
+	} {
+		input, output, refused := engine.ShareCalls(tt.size, tt.events, tt.together, tt.n)
+		if input != tt.input || output != tt.output || (engine.ErrorType(refused) == engine.ErrCallRefused) != tt.refused {
+			t.Errorf("%s: input %d, output %d, %v; want %d, %d, refused %v", name, input, output, refused, tt.input, tt.output, tt.refused)
+		}
+	}
+}
+
+// Five waves in one run, each with the longest list, the most calls at once, and inputs just
+// under what the wave before left. The run ends with every result that it had room for.
+func TestWavesAtEveryLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs 800 agent tasks")
+	}
+	t.Parallel()
+	const n = 200
+	child := leaf()
+	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-60)}
+	l := newCallLab(t, succeeds, callable("child", child, "wave"))
+	l.worker()
+	in := prs(n)
+	for _, it := range in["prs"].([]any) {
+		it.(map[string]any)["body"] = strings.Repeat("b", engine.MaxValueBytes/n-40)
+	}
+	def := renamed("wave", definition())
+	def.Steps = nil
+	sizes := []int{31000, 27000, 10000, 1500, 1}
+	for i, size := range sizes {
+		name := fmt.Sprintf("w%d", i+1)
+		in[name] = strings.Repeat("i", size)
+		step := forEachStep(50, true, callStep("change", "child", true, map[string]string{"n": "${{ item.number }}", "pad": "${{ input." + name + " }}"}))
+		step.Name = name
+		def.Steps = append(def.Steps, step)
+	}
+	def.Output = map[string]string{
+		"why":   "${{ steps.w5.output.items[0].steps.change.output.failure.type }}",
+		"links": "${{ steps.w1.output.items.map(i, i.steps.change.output.result) }}",
+	}
+	begin := time.Now()
+	run := l.start(def, in)
+	res := l.result(run)
+	d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := d.RawResponse.WorkflowExecutionInfo.HistorySizeBytes
+	t.Logf("5 waves of %d: %d events, %.1f MiB, %s", n, d.HistoryLength, float64(size)/(1<<20), time.Since(begin).Round(time.Second))
+	// How many of each wave's calls ended with their output, and without it.
+	kept, dropped := make([]int, len(sizes)), make([]int, len(sizes))
+	started := l.calls(run.GetID())
+	for _, e := range l.history(run.GetID()).Events {
+		if a := e.GetChildWorkflowExecutionCompletedEventAttributes(); a != nil {
+			var called engine.RunResult
+			if err := engine.DataConverter().FromPayloads(a.Result, &called); err != nil {
+				t.Fatal(err)
+			}
+			wave := slices.Index(started, a.WorkflowExecution.WorkflowId) / n
+			if called.OutputDropped {
+				dropped[wave]++
+			} else {
+				kept[wave]++
+			}
+		}
+	}
+	wantEqual(t, "calls that kept their output", kept, []int{n, n, n, 0, 0})
+	wantEqual(t, "calls that dropped it", dropped, []int{0, 0, 0, n, 0})
+	if why, links := res.Output["why"], len(res.Output["links"].([]any)); why != engine.ErrCallRefused || links != n {
+		t.Errorf("the run returned %d links and why = %v", links, why)
+	}
+	if sr := res.Steps["w1"]; sr.Status != engine.StatusSucceeded || len(sr.Output) != 0 {
+		t.Errorf("w1 = %s with %d outputs, want its status only, because the outputs pass the result's limit", sr.Status, len(sr.Output))
+	}
+	if size > 45<<20 {
+		t.Errorf("the history has %d bytes, too near the 50 MiB that end a run", size)
+	}
+}
+
+// A run whose output is too large ends without it, because its calls are done.
+func TestARunWithCallsDropsAnOutputThatIsTooLarge(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
+	l.worker()
+	def := one("child", true)
+	def.Output = map[string]string{"a": "${{ input.pad }}", "b": "${{ input.pad }}"}
+	res := l.result(l.start(def, map[string]any{"pad": strings.Repeat("x", 1<<20)}))
+	if !res.OutputDropped || res.Output != nil || res.Steps["change"].Output["run"] == nil {
+		t.Errorf("dropped %v, %d outputs, change = %v", res.OutputDropped, len(res.Output), res.Steps["change"])
+	}
+}
+
+// The load outlasts the backstop, so only a timer that counts from the run's start ends the
+// run before Temporal does.
+func TestASlowLoadCountsTowardTheTimeout(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, hangs)
+	child := callable("child", leaf(), "wave")
+	l.load = func(string) (*ir.Definition, error) { time.Sleep(labStuck + 2*time.Second); return &child, nil }
+	l.worker()
+	def := one("child", true)
+	def.Steps[0].Timeout = labStuck + testutil.Scale(5*time.Second)
+	run := l.start(def, map[string]any{})
+	if got := l.result(run).Steps["change"]; got.Status != engine.StatusTimedOut {
+		t.Errorf("change = %+v, want timed_out", got)
+	}
+	if got := l.status(l.calls(run.GetID())[0]); got != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
+		t.Errorf("the called run is %s, want Failed, by its own timer", got)
+	}
+}
+
+// A called run reports its stages' visits, and a caller reads an empty result from a Workflow
+// with no output.
+func TestACalledRunsVisitsAndEmptyOutput(t *testing.T) {
+	t.Parallel()
+	child := callable("child", graph("work", stage(agentStep("work", "PR 1"), 2, when("steps.work.visits < 2", "work"), to(ir.End))), "wave")
+	l := newCallLab(t, succeeds, child)
+	l.worker()
+	run := l.start(one("child", true), map[string]any{})
+	out := l.result(run).Steps["change"].Output
+	if result, ok := out["result"].(map[string]any); !ok || len(result) != 0 || out["resultDropped"] != false {
+		t.Errorf("change = %v, want an empty result", out)
+	}
+	v, err := engine.ReadRun(t.Context(), l.Client, l.calls(run.GetID())[0], time.Time{})
+	if err != nil || v.Visits["work"] != 2 {
+		t.Errorf("visits = %v, %v, want 2", v.Visits, err)
+	}
+}
+
 func TestCallsGoAheadWhenTheCountFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits a minute for the count to give up")
 	}
 	t.Parallel()
 	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
-	l.count = func() (int64, error) { return 0, errors.New("visibility is down") }
+	l.count = func(string) (int64, error) { return 0, errors.New("visibility is down") }
 	l.worker()
 	begin := time.Now()
 	res := l.result(l.start(wave("child", 2), prs(2)))

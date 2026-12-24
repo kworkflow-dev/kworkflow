@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -69,6 +70,7 @@ func TestWhoMayCall(t *testing.T) {
 		{"listed", callable("child", open, "other", "wave"), same, ""},
 		{"three runs above", callable("child", open, "wave"), callers("a", "b", "wave"), ""},
 		{"four runs above", callable("child", open, "wave"), callers("a", "b", "c", "wave"), "more than the 3 allowed"},
+		{"no caller", callable("child", open, "wave"), callers(), "names no caller"},
 		{"itself", callable("child", open, "child"), callers("child"), "already running above"},
 		{"a cycle", callable("child", open, "wave"), callers("child", "wave"), "already running above"},
 		{"no allowedStarters", renamed("child", open), same, "doesn't list"},
@@ -144,6 +146,35 @@ func TestWhoMayCall(t *testing.T) {
 			}
 			if run, _ := line["run"].(string); run == "" {
 				t.Error("the log line names no run")
+			}
+		})
+	}
+}
+
+// A target that doesn't compile is still refused at once when it may not be called.
+func TestABrokenTargetIsRefusedFirst(t *testing.T) {
+	const secret = "undeclared reference to 'token'"
+	gated := callable("child", ir.Definition{}, "wave")
+	gated.AgentWritten = true
+	for name, tt := range map[string]struct {
+		target ir.Definition
+		want   string
+	}{
+		"unlisted": {callable("child", ir.Definition{}, "other"), engine.ErrCallRefused},
+		"gated":    {gated, engine.ErrCallRefused},
+		"listed":   {callable("child", ir.Definition{}, "wave"), engine.ErrWorkflowUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &engine.Activities{LoadWorkflow: func(context.Context, string, string, time.Duration) (*ir.Definition, error) {
+				return &tt.target, errors.New(secret)
+			}}
+			_, err := activityEnv(a).ExecuteActivity(a.LoadDefinition, engine.LoadInput{Namespace: "ns", Workflow: "child", Call: engine.Call{Ancestors: []string{"wave"}}})
+			app, ok := errors.AsType[*temporal.ApplicationError](err)
+			if !ok || app.Type() != tt.want || app.NonRetryable() != (tt.want == engine.ErrCallRefused) {
+				t.Errorf("error = %v, want %s", err, tt.want)
+			}
+			if strings.Contains(fmt.Sprintf("%+v %v", err, errors.Unwrap(app)), secret) {
+				t.Errorf("%v shows the compile error", err)
 			}
 		})
 	}

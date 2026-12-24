@@ -59,9 +59,10 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	p := step.Parallel
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(p.Branches))
+	calls := r.parallelCalls(ctx, step)
 	for i := range scopes {
 		scopes[i] = sc.fork(nil, deadline)
-		scopes[i].calls = parallelCalls(step)
+		scopes[i].calls = calls
 	}
 	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
 		return r.runSteps(ctx, scopes[i], p.Branches[i])
@@ -138,10 +139,13 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 }
 
 // itemSize is the JSON size of an item's value and its steps' outputs, as the run's result
-// keeps them.
+// keeps them. In a forEach that makes calls, the value counts nothing, as keptSize says.
 func itemSize(steps []ir.Step, value any, sc *scope) int {
-	b, _ := json.Marshal(value)
-	size := len(b)
+	size := 0
+	if !slices.ContainsFunc(steps, func(s ir.Step) bool { return s.Kind == ir.KindWorkflow }) {
+		b, _ := json.Marshal(value)
+		size = len(b)
+	}
 	for _, s := range steps {
 		size += keptSize(s.Kind, sc.result(s).Output)
 	}

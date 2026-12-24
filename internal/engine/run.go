@@ -435,7 +435,7 @@ func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner 
 	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
 		r.run["scheduledTime"] = at
 	}
-	r.top = &scope{steps: map[string]StepResult{}, calls: callScope{maxInput: maxValueBytes, maxOutput: maxCallOutput}}
+	r.top = &scope{steps: map[string]StepResult{}}
 	return r
 }
 
@@ -486,18 +486,36 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	}
 
 	result := &RunResult{Digest: def.Digest, Steps: top.steps}
+	// A result too large to keep doesn't fail a run whose calls are done, or a called run
+	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
+	drop, limit := r.in.Call != nil, r.limit
+	for leaf := range ir.Leaves(def.AllSteps()) {
+		drop = drop || leaf.Kind == ir.KindWorkflow
+	}
+	if r.in.Call != nil {
+		limit = r.in.Call.MaxOutput
+	}
 	if len(def.Output) > 0 {
-		out, err := evaluate(ctx, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top), Limit: r.limit})
-		if err != nil {
+		out, err := evaluate(ctx, evalOutput, outputInput{Templates: def.Output, Vars: r.vars(top), Limit: limit})
+		switch {
+		case err != nil:
 			return nil, expressionFailed("output", err)
-		}
-		if out.Err != "" {
+		case drop && out.ErrType == ErrResultTooLarge:
+			result.OutputDropped = true
+		case out.Err != "":
 			return nil, finalError(cmp.Or(out.ErrType, ErrExpression), "%s", out.Err)
 		}
 		result.Output = out.Values
 	}
 	dropReplyData(def, top.steps)
-	if f, ok := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit); ok {
+	f, over := tooLarge(ErrResultTooLarge, "the run's result", result, r.limit)
+	switch {
+	case r.in.Call != nil || over && drop:
+		result.Steps = map[string]StepResult{}
+		for name, sr := range top.steps {
+			result.Steps[name] = StepResult{Status: sr.Status, Visits: sr.Visits}
+		}
+	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
 	}
 	return result, nil
@@ -533,9 +551,14 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 }
 
 // keptSize is the JSON size of a step's output as the run's result keeps it, without an
-// agent's data.
+// agent's data. A call's counts nothing: shareCalls bounds it, and a run with calls can drop
+// its step outputs when it ends, so no wave fails a run whose earlier waves are done
+// (TestWavesAtEveryLimit).
 func keptSize(kind ir.StepKind, output map[string]any) int {
-	if kind == ir.KindAgent {
+	switch kind {
+	case ir.KindWorkflow:
+		return 0
+	case ir.KindAgent:
 		output = maps.Clone(output)
 		delete(output, "data")
 	}
@@ -616,7 +639,14 @@ func (r *runner) vars(sc *scope) map[string]any {
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
 	limit := r.limit
 	if step.Kind == ir.KindWorkflow {
+		if sc == r.top {
+			sc.calls = r.callsOf(ctx, 1, 1)
+		}
 		limit = sc.calls.maxInput
+		if sc.calls.refused != nil {
+			call := *step.Workflow
+			call.Input, step.Workflow = nil, &call
+		}
 	}
 	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit})
 	if err != nil {

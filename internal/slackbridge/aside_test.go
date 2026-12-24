@@ -240,6 +240,7 @@ func TestAnEditDuringTheRead(t *testing.T) {
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"hi")
 	s.end(says("Hi."))
 	settle(t, b)
+	reads := fs.reads()
 	edited := make(chan struct{})
 	var once sync.Once
 	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(&http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -259,6 +260,7 @@ func TestAnEditDuringTheRead(t *testing.T) {
 		return resp, err
 	})}))
 	write(t, b, fs, "C1", root, "UBOB", "go on")
+	require.Greater(t, fs.reads(), reads, "the bridge read the thread")
 	<-edited
 	sent := len(s.got())
 	write(t, b, fs, "C1", root, "UBOB", "go on")

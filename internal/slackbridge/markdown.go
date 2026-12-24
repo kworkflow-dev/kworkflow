@@ -7,7 +7,7 @@ import (
 )
 
 // apart is a zero-width space. Slack reads no mention or link across it.
-const apart = "​"
+const apart = "\u200b"
 
 // inCode finds what Slack might read as a mention or as a link with a hidden address, even in
 // code. apart goes between the two groups. The patterns fit little else, because apart stays

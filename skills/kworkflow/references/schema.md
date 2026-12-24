@@ -76,10 +76,12 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.allowedStarters.users` | list of strings | Optional | Users who may start a run, as the inbox names them |
 | `spec.allowedStarters.groups` | list of strings | Optional | Groups whose members may start a run, as the inbox names them |
 | `spec.allowedStarters.agents` | list of strings | Optional | Agents in the Workflow's namespace that may start a run with the direct-mode authoring server's `startRun` tool. Only this field matches an agent. The agent becomes `run.initiator`, with `run.initiatorSystem` `agent`. `startRun` refuses a workflow whose task policy sets `excludeInitiator` |
-| `spec.allowedStarters.workflows` | list of strings | Optional | Workflows in the same namespace that may call this one with a `workflow` step. Only this field matches a workflow. Naming one trusts everyone who can edit, start or steer it, and the same for each workflow that calls it. The called run keeps the calling run's `run.initiator`. A workflow whose task policy sets `excludeInitiator` refuses a call from a run that names no verified person. |
+| `spec.allowedStarters.workflows` | list of DNS names | Optional | Workflows in the same namespace that may call this one with a `workflow` step. Only this field matches a workflow. Naming one trusts everyone who can edit, start or steer it, and the same for each workflow that calls it. The called run keeps the calling run's `run.initiator`. A workflow whose task policy sets `excludeInitiator` refuses a call from a run that names no verified person. |
 
 The controller writes the status. `status.latestRevision` is the digest of the compiled
-definition, and the `Compiled` condition says whether it compiles.
+definition, and the `Compiled` condition says whether it compiles. `CallsBlocked` is `True`,
+with reason `NotCallable`, while a `workflow` step names a Workflow that doesn't exist or doesn't
+list this one. Its message names the steps. It is a warning. Runs still start.
 
 ## WorkflowTrigger
 

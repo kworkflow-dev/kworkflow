@@ -724,7 +724,15 @@ Later steps read these:
   of one wave can differ. When the Workflow can't be read or doesn't compile, the run
   tries again for up to an hour, or until the step's `timeout` when that comes first. Then it
   fails with `WorkflowUnavailable`, and only the worker's log has the reason. A misspelled
-  `workflowRef.name` ends the same way, so call one repository first before you call 200.
+  `workflowRef.name` ends the same way. Each call has an hour of its own, so a wave of 200 with
+  `concurrency: 10` fails ten calls an hour, for 20 hours or until the `forEach` step's
+  `timeout`. Call one repository first.
+- **A warning before the run.** The controller sets the condition `CallsBlocked` on a Workflow
+  that calls one that doesn't exist or doesn't list it, and the message names each such step.
+  The controller removes it once the called Workflow exists and lists the caller. `Compiled`
+  stays `True` and runs still start, so you can apply the two in either order. The called run
+  checks again when it starts.
+  Tests: `TestACallThatWouldFailIsReported`, `TestACalledWorkflowsEditReachesItsCallers`.
 - **Timeout.** The step's `timeout` bounds the called run, and is 6 days unless you set it.
   Give an outer step at least 2 hours more than the step it waits for, so the inner one ends
   first and its results get back. A run that a new release can't replay can't end itself, so

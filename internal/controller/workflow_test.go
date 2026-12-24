@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 )
@@ -161,6 +165,121 @@ func TestAnEventSourceEditRecompilesTheWorkflowsThatWaitOnIt(t *testing.T) {
 	unrelated.Name = "jira"
 	if reqs := r.waitersOf(t.Context(), unrelated); len(reqs) != 0 {
 		t.Errorf("requests = %v", reqs)
+	}
+}
+
+// calling calls the Workflow target in a step.
+func calling(name, target string) *v1alpha1.Workflow {
+	return &v1alpha1.Workflow{Namespace: "ns", Name: name, Generation: 3, Spec: v1alpha1.WorkflowSpec{Steps: []v1alpha1.Step{
+		{Name: "call", Workflow: &v1alpha1.WorkflowStep{WorkflowRef: v1alpha1.LocalRef{Name: target}}},
+	}}}
+}
+
+func calledBy(callers ...string) *v1alpha1.Workflow {
+	wf := workflow("p")
+	wf.Name, wf.Spec.AllowedStarters = "change", &v1alpha1.Starters{Workflows: callers}
+	return wf
+}
+
+func TestACallThatWouldFailIsReported(t *testing.T) {
+	const missing, unlisted = `step "call": Workflow "change" does not exist`, `step "call": Workflow "change" does not list "wave" in allowedStarters.workflows`
+	inForEach, inStage, twice := calling("wave", "change"), calling("wave", "change"), calling("wave", "chnage")
+	call := inForEach.Spec.Steps[0].LeafStep
+	inForEach.Spec.Steps = []v1alpha1.Step{{Name: "each", ForEach: &v1alpha1.ForEachStep{Items: "${{ input.prs }}", Steps: []v1alpha1.LeafStep{call}}}}
+	inStage.Spec.Start, inStage.Spec.Steps = "call", nil
+	inStage.Spec.Stages = map[string]v1alpha1.Stage{"call": {LeafBody: call.LeafBody, Next: []v1alpha1.Transition{{To: "end"}}}}
+	twice.Spec.Steps = append(twice.Spec.Steps, calling("wave", "change").Spec.Steps[0])
+	twice.Spec.Steps[1].Name = "again"
+	many := calling("wave", "change")
+	for i := range 11 {
+		many.Spec.Steps = append(many.Spec.Steps, many.Spec.Steps[0])
+		many.Spec.Steps[i+1].Name = fmt.Sprintf("call-%d", i)
+	}
+	wantMany := unlisted
+	for i := range 9 {
+		wantMany += "\n" + strings.Replace(unlisted, `"call"`, fmt.Sprintf(`"call-%d"`, i), 1)
+	}
+	elsewhere, closed, broken := calledBy("wave"), calledBy(), calledBy("other")
+	elsewhere.Namespace, closed.Spec.AllowedStarters = "other", nil
+	broken.Spec.AllowedStarters.Users, broken.Spec.AllowedStarters.Agents = []string{"wave"}, []string{"wave"}
+	for name, tt := range map[string]struct {
+		caller, target *v1alpha1.Workflow
+		want           string
+	}{
+		"listed":                 {calling("wave", "change"), calledBy("other", "wave"), ""},
+		"in another namespace":   {calling("wave", "change"), elsewhere, missing},
+		"no allowedStarters":     {calling("wave", "change"), closed, unlisted},
+		"only in other lists":    {calling("wave", "change"), broken, unlisted},
+		"in a forEach":           {inForEach, calledBy("other"), unlisted},
+		"in a stage":             {inStage, calledBy("other"), unlisted},
+		"two calls that fail":    {twice, calledBy("other"), `step "call": Workflow "chnage" does not exist` + "\n" + `step "again": Workflow "change" does not list "wave" in allowedStarters.workflows`},
+		"twelve calls that fail": {many, calledBy("other"), wantMany + "\nand 2 more"},
+		"a caller with no call":  {workflow("p"), calledBy(), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What an earlier reconcile left must go when the calls are fine.
+			tt.caller.Status.Conditions = []metav1.Condition{{Type: "CallsBlocked", Status: metav1.ConditionTrue, Reason: "NotCallable", Message: "stale"}}
+			got := reconcileWorkflow(t, tt.caller, tt.target)
+			if !meta.IsStatusConditionTrue(got.Status.Conditions, "Compiled") || got.Status.LatestRevision == "" {
+				t.Errorf("a call that would fail must not fail the compile: %+v", got.Status)
+			}
+			cond := meta.FindStatusCondition(got.Status.Conditions, "CallsBlocked")
+			switch {
+			case tt.want == "" && cond != nil:
+				t.Errorf("condition = %+v, want none", cond)
+			case tt.want != "" && (cond == nil || cond.Status != metav1.ConditionTrue || cond.Message != tt.want || cond.ObservedGeneration != 3):
+				t.Errorf("condition = %+v, want %q", cond, tt.want)
+			}
+		})
+	}
+}
+
+// Under a running manager, a caller applied before the Workflow it calls gets a condition that
+// follows the called Workflow.
+func TestACalledWorkflowsEditReachesItsCallers(t *testing.T) {
+	cfg, kube := startAPIServer(t)
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: v1alpha1.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: ctrlconfig.Controller{SkipNameValidation: new(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&WorkflowReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	blocked := func(want string) {
+		t.Helper()
+		waitFor(t, "CallsBlocked "+cmp.Or(want, "to go"), func() bool {
+			var wf v1alpha1.Workflow
+			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "wave"}, &wf); err != nil {
+				t.Fatal(err)
+			}
+			cond := meta.FindStatusCondition(wf.Status.Conditions, "CallsBlocked")
+			return meta.IsStatusConditionTrue(wf.Status.Conditions, "Compiled") &&
+				(want == "") == (cond == nil) && (cond == nil || strings.HasSuffix(cond.Message, want))
+		})
+	}
+	target := calledBy("other")
+	for _, step := range []struct {
+		do   func() error
+		want string
+	}{
+		{func() error { return kube.Create(t.Context(), calling("wave", "change")) }, "does not exist"},
+		{func() error { return kube.Create(t.Context(), target) }, `does not list "wave" in allowedStarters.workflows`},
+		{func() error {
+			old := target.DeepCopy()
+			target.Spec.AllowedStarters.Workflows = []string{"other", "wave"}
+			return kube.Patch(t.Context(), target, client.MergeFrom(old))
+		}, ""},
+		{func() error { return kube.Delete(t.Context(), target) }, "does not exist"},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatal(err)
+		}
+		blocked(step.want)
 	}
 }
 

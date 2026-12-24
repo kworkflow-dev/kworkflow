@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,6 +71,9 @@ func (r *WorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_
 		wf.Status.LatestRevision = def.Digest
 	}
 	meta.SetStatusCondition(&wf.Status.Conditions, condition("Compiled", wf.Generation, err, "CompileFailed", "compiled"))
+	if err := r.checkCalls(ctx, &wf); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, ignoreStale(r.Status().Update(ctx, &wf))
 }
 
@@ -100,20 +104,69 @@ func (r *WorkflowReconciler) checkWaits(ctx context.Context, def *ir.Definition)
 	return errors.Join(errs...), nil
 }
 
+// checkCalls sets CallsBlocked when a called Workflow doesn't exist or doesn't list wf. It leaves
+// Compiled alone, because the two may be applied in either order and the called run checks again.
+func (r *WorkflowReconciler) checkCalls(ctx context.Context, wf *v1alpha1.Workflow) error {
+	var blocked []string
+	for _, s := range wf.Spec.AllSteps() {
+		for _, l := range s.Leaves() {
+			if l.Workflow == nil {
+				continue
+			}
+			name := l.Workflow.WorkflowRef.Name
+			var target v1alpha1.Workflow
+			err := r.Get(ctx, client.ObjectKey{Namespace: wf.Namespace, Name: name}, &target)
+			switch {
+			case apierrors.IsNotFound(err):
+				blocked = append(blocked, fmt.Sprintf("step %q: Workflow %q does not exist", l.Name, name))
+			case err != nil:
+				return err
+			case target.Spec.AllowedStarters == nil || !slices.Contains(target.Spec.AllowedStarters.Workflows, wf.Name):
+				blocked = append(blocked, fmt.Sprintf("step %q: Workflow %q does not list %q in allowedStarters.workflows", l.Name, name, wf.Name))
+			}
+		}
+	}
+	if len(blocked) == 0 {
+		meta.RemoveStatusCondition(&wf.Status.Conditions, "CallsBlocked")
+		return nil
+	}
+	// The API server refuses a status whose message is over 32 KiB.
+	if n := len(blocked) - 10; n > 0 {
+		blocked = append(blocked[:10], fmt.Sprintf("and %d more", n))
+	}
+	meta.SetStatusCondition(&wf.Status.Conditions, metav1.Condition{
+		Type: "CallsBlocked", Status: metav1.ConditionTrue, ObservedGeneration: wf.Generation, Reason: "NotCallable", Message: strings.Join(blocked, "\n"),
+	})
+	return nil
+}
+
 // waitersOf enqueues the Workflows with a wait on an EventSource, so their Compiled
 // condition follows edits to it.
 func (r *WorkflowReconciler) waitersOf(ctx context.Context, src client.Object) []reconcile.Request {
+	return r.withStep(ctx, src.GetNamespace(), func(l v1alpha1.LeafStep) bool {
+		return l.WaitEvent != nil && l.WaitEvent.SourceRef.Name == src.GetName()
+	})
+}
+
+// callersOf enqueues the Workflows that call a Workflow, so their CallsBlocked condition
+// follows edits to it.
+func (r *WorkflowReconciler) callersOf(ctx context.Context, called client.Object) []reconcile.Request {
+	return r.withStep(ctx, called.GetNamespace(), func(l v1alpha1.LeafStep) bool {
+		return l.Workflow != nil && l.Workflow.WorkflowRef.Name == called.GetName()
+	})
+}
+
+// withStep names the Workflows in namespace with a step that matches.
+func (r *WorkflowReconciler) withStep(ctx context.Context, namespace string, match func(v1alpha1.LeafStep) bool) []reconcile.Request {
 	var workflows v1alpha1.WorkflowList
-	if err := r.List(ctx, &workflows, client.InNamespace(src.GetNamespace())); err != nil {
+	if err := r.List(ctx, &workflows, client.InNamespace(namespace)); err != nil {
 		return nil
 	}
 	var reqs []reconcile.Request
 	for i := range workflows.Items {
 		wf := &workflows.Items[i]
 		if slices.ContainsFunc(wf.Spec.AllSteps(), func(s v1alpha1.Step) bool {
-			return slices.ContainsFunc(s.Leaves(), func(l v1alpha1.LeafStep) bool {
-				return l.WaitEvent != nil && l.WaitEvent.SourceRef.Name == src.GetName()
-			})
+			return slices.ContainsFunc(s.Leaves(), match)
 		}) {
 			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(wf)})
 		}
@@ -127,5 +180,6 @@ func (r *WorkflowReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Workflow{}).
 		Watches(&v1alpha1.EventSource{}, handler.EnqueueRequestsFromMapFunc(r.waitersOf), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.Workflow{}, handler.EnqueueRequestsFromMapFunc(r.callersOf), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }

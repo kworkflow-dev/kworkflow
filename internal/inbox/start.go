@@ -22,7 +22,6 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
-	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // MaxStartInput bounds a started run's input in the JSON encoding Temporal stores, where
@@ -118,7 +117,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 	if !c.mayStart(def.Starters) {
 		return "", false, errStartRefused
 	}
-	if c.agent != "" && excludesInitiator(def) {
+	if c.agent != "" && def.ExcludesInitiator() {
 		return "", false, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
 	}
 	suffix := uuid.NewString()
@@ -153,15 +152,4 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 	}
 	b.Logger.InfoContext(ctx, "run started", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "new", created)
 	return id, created, nil
-}
-
-// excludesInitiator says whether a human task in def keeps the run's initiator from
-// answering.
-func excludesInitiator(def *ir.Definition) bool {
-	for leaf := range ir.Leaves(def.AllSteps()) {
-		if leaf.Approval != nil && leaf.Approval.Policy.ExcludeInitiator || leaf.Agent != nil && leaf.Agent.Policy != nil && leaf.Agent.Policy.ExcludeInitiator {
-			return true
-		}
-	}
-	return false
 }

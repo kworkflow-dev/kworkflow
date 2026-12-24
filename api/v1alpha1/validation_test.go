@@ -108,6 +108,13 @@ spec:
       agent: {agentRef: {name: a}, message: m}
       approval: {policy: p, title: t}
 `, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"a step that calls a workflow, which has no field yet", `
+kind: Workflow
+spec:
+  steps:
+    - name: call
+      workflow: {workflowRef: {name: child}}
+`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
 		{"two steps share a name", `
 kind: Workflow
 spec:

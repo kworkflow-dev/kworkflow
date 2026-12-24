@@ -329,7 +329,8 @@ matters to a graph that loops over a `forEach` of agent steps.
 Temporal ends a run that passes one of its limits, with no named error and no cleanup. A wave
 whose children are done must not be lost to a size limit either. So the parent refuses a call
 that is too large, or drops its output. With `onFailure: continue`, a refusal is a result, and
-the parent goes on.
+the parent goes on. Its other steps fill the same history, so the parent also ends itself, with a
+named error, before the history is full.
 
 | Limit | Value | What it protects | What the author sees |
 |---|---|---|---|
@@ -337,27 +338,36 @@ the parent goes on.
 | All the inputs of a fan-out | A quarter of the history left under 40 MiB, divided by its calls. That is about 50 KiB at 200 in a new run | Temporal's 50 MiB history, which holds each input twice | `InputTooLarge` on the call. No child starts |
 | Outputs of a fan-out | 1 MiB divided by its calls, about 5 KiB at 200, and at most 256 KiB each. Less when a quarter of the history left is less | The history | `succeeded` with `resultDropped: true` and no `result` |
 | History | Room for 4 KiB a call under 40 MiB, and for 10 events a call under 40,000 events | Temporal's 50 MiB and 51,200 events | `CallRefused` on each call of the fan-out. No input renders |
+| History, for any step of a run that makes calls | 45 MiB and 46,000 events | The same limits | The run fails with `CallRefused`. The message says to start a new run for the work that is left. The failure's details list each call that ended, with its step, item, run ID and status |
 | Runs in the tree | [5,000](#recursion-and-runaway-fan-out) | The cluster, from runaway fan-out | `CallRefused` on each call of the fan-out. In a `forEach`, no input renders |
-| The run's own result | 1.5 MiB | Temporal's 2 MiB payload | The run completes. Its record keeps each step's status without its output. A run whose `spec.output` alone is too large completes without it |
+| The run's own result | 1.5 MiB | Temporal's 2 MiB payload | The run completes, and the worker logs a warning. The record keeps each step's status without its output, and lists each call that ended. A run whose `spec.output` alone is too large completes without it |
 
 **A long parent.** A parent that runs many waves keeps every input and output in one history. The
 parent reads the history's size before each fan-out and offers it part of what is left, so an
 early wave leaves room for later ones. The shares shrink, and then the parent refuses calls with
 a message that says to start a new run. In a test, a parent ran four waves of 200 near these
-limits, refused the fifth, and completed with 42 MiB and 4,012 to 4,318 events over four runs.
-Small inputs last much longer. A wave of 200 that passes and returns a link adds about 0.4 MiB. Continue-as-new would
-remove the limit.
+limits, refused the fifth, and completed with 42 MiB and 4,012 to 6,136 events, more on a busy
+machine. With eight more waves, or with 200 agents that read 31 KB each and a last step, it failed
+at 45 to 46 MiB, and its failure listed all 800 calls. Small inputs last much longer. A wave of 200
+that passes and returns a link adds about 0.4 MiB. Continue-as-new would remove the limit.
 
 **The list and the inputs go in separate requests.** A `forEach` list may be 1.5 MiB, and it was
 in the same request as the first inputs, which ended the parent. The parent now counts the tree
 in an activity between the two, and that sends the list first.
 
 **The limits hold with external storage too**, because payloads under its threshold, up to 256
-KiB, stay in the request and in the history. They bound calls only.
-[#94](https://github.com/kworkflow-dev/kworkflow/issues/94) stays open for agent steps. An agent
-step's reply still counts toward the 1.5 MiB that fails a run with `ResultTooLarge`, and that
-can end a `forEach` whose items hold both an agent step and a call. Return links and a status
-from a child, not logs.
+KiB, stay in the request and in the history. Return links and a status from a child, not logs.
+
+**What can still end a parent.** Agent steps have no limit on what they send together, with calls
+or without them. [#94](https://github.com/kworkflow-dev/kworkflow/issues/94) stays open for that.
+
+- A request passes 4 MiB when agent messages start together and are large, because each message
+  is in the request twice. One 1.5 MiB message beside nine calls in a `parallel` did it. Two
+  agents with 1.2 MiB messages do it without any call.
+- Steps that are already running when the history reaches 45 MiB can add the last 5 MiB. That
+  takes 50 agents at once with over 100 KB of messages and reply each.
+- A called run that makes no calls of its own fails with `ResultTooLarge` when its step outputs
+  pass 1.5 MiB, as a run does today.
 
 The child returns only its `spec.output` and each step's status. Its step outputs stay in its
 own history.
@@ -433,7 +443,8 @@ one fails with `CallRefused`.
 
 The size limit is a brake and not a guarantee. Temporal's visibility store lags behind starts,
 two waves can check at once, and closed runs leave the count after the namespace's retention.
-If the count fails for a minute, the calls go ahead. It stops the accident that depth alone
+If the count fails six times, the calls go ahead. Time in the queue doesn't count as a failure, so
+when no worker is free, the parent waits. The limit stops the accident that depth alone
 allows, three levels of 200, which is 8 million runs. Someone who may write Workflows and
 triggers can already start any number of runs with a schedule.
 

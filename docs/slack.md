@@ -30,7 +30,8 @@ What the bridge does:
   says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
-- **`/kw runs`** lists the runs the person may read.
+- **`/kw runs`** lists up to 20 of the runs the person may read, newest first. Runs that another
+  run called come after the others, and the first line counts them.
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
 
@@ -472,9 +473,10 @@ trace of their own:
   the task is already decided. Any other click gets the inbox's refusal.
 - **One list of runs.** For each channel, the bridge reads one list of runs from the inbox,
   as [`GET /v1/runs`](auth.md#who-sees-run-data) describes. When the inbox says the list is
-  cut short, the bridge logs a warning and opens no thread for a run past the end of the
-  page. When a run that already has a thread drops off the page, the bridge reads that run
-  on its own, up to 20 such runs each poll, so its thread still gets its stages and its end.
+  cut short, the bridge opens no thread for a run past the end of the page. It logs a
+  warning when that starts, and not on each poll. When a run that already has a thread drops
+  off the page, the bridge reads that run on its own, up to 20 such runs
+  each poll, so its thread still gets its stages and its end.
 - **Many open tasks.** A run's page in the inbox lists at most 20 of the reader's open
   tasks. While a run has more, the bridge can't tell which tasks closed, so it posts no
   "no longer open" notes for that run.

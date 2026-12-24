@@ -737,7 +737,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if _, err := b.send(ctx, t.thread, key, title, slack.MsgOptionText(part, false)); err != nil {
+			if err := b.sendReply(ctx, t, key, title, part); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -761,6 +761,35 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	return nil
 }
 
+// maxMarkdown is how many failures in a row the bridge sends a reply as Markdown through.
+const maxMarkdown = 3
+
+// sendReply posts part of a reply as Markdown, with part as the text for notifications. When
+// Slack refuses the block, or keeps failing, it posts the text alone, as
+// TestAReplySlackWontRender shows.
+func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title, part string) error {
+	text := slack.MsgOptionText(part, false)
+	why := "slack_kept_failing"
+	if t.fails < maxMarkdown {
+		_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(slack.NewMarkdownBlock("", markdown(unescape(part)))))
+		if !refusesBlocks(err) {
+			return err
+		}
+		why = causeOf(err)
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", why))
+	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", why)
+	_, err := b.send(ctx, t.thread, key, title, text)
+	return err
+}
+
+// refusesBlocks says whether Slack refused a message for its blocks. Any other error can leave
+// the message in Slack.
+func refusesBlocks(err error) bool {
+	e, ok := errors.AsType[slack.SlackErrorResponse](err)
+	return ok && (strings.Contains(e.Err, "block") || slices.Contains([]string{"invalid_arguments", "markdown_text_conflict", "msg_too_long"}, e.Err))
+}
+
 // replyText is a finished turn as its thread shows it, escaped for Slack.
 func replyText(t *talk, turn engine.Turn) string {
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
@@ -768,6 +797,8 @@ func replyText(t *talk, turn engine.Turn) string {
 		text = turnFailure(turn.ErrorType)
 	}
 	text = escape(text)
+	shut, _ := unfinished(text)
+	text += shut
 	alone := t.agent.Context == contextNone
 	if turn.NewSession {
 		note := noteReread
@@ -807,6 +838,9 @@ const (
 func withoutHints(text string) string {
 	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone} {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
+		// Rich text has no underscores.
+		bare := strings.Trim(added, "_\n")
+		text = strings.TrimSuffix(strings.TrimPrefix(text, bare), bare)
 	}
 	return text
 }
@@ -820,17 +854,20 @@ const (
 )
 
 // split cuts escaped text into posts, at a line or a space where one is near the end, and
-// not inside an entity such as &amp;, as TestSplit shows.
+// not inside an entity such as &amp;, as TestSplit shows. A code block that a cut goes through
+// is closed and opened again, and a table gets its header again, as TestSplitKeepsStructure
+// shows.
 func split(text string) []string {
 	var parts []string
+	again := ""
 	for text != "" {
-		end, n := len(text), 0
+		end, room := len(text), maxPart-maxShut-utf8.RuneCountInString(again)
 		for i := range text {
-			if n == maxPart {
+			if room == 0 {
 				end = i
 				break
 			}
-			n++
+			room--
 		}
 		if end < len(text) {
 			head := text[:end]
@@ -842,15 +879,27 @@ func split(text string) []string {
 				end = i
 			}
 		}
-		part := strings.Trim(text[:end], "\n")
-		text = text[end:]
-		if strings.TrimSpace(part) == "" {
+		body := text[:end]
+		part := strings.Trim(again+body, "\n")
+		var shut string
+		shut, again = unfinished(again + body)
+		text = dedent(text[end:], shut)
+		// A code block or a table that ended at the cut isn't opened again.
+		if next, _, _ := strings.Cut(text, "\n"); shut == "" && !strings.Contains(next, "|") {
+			again = ""
+		}
+		if next, rest, _ := strings.Cut(strings.TrimLeft(text, "\n"), "\n"); shut != "" && fenceAfter(again, next) == "" {
+			again, text = "", rest
+		}
+		if strings.TrimSpace(body) == "" {
 			continue
 		}
 		if len(parts) == maxParts-1 && strings.TrimSpace(text) != "" {
-			return append(parts, truncate(part, maxPart-utf8.RuneCountInString(cutShort))+cutShort)
+			part = truncate(part, maxPart-maxShut-utf8.RuneCountInString(cutShort))
+			shut, _ = unfinished(part)
+			return append(parts, part+shut+cutShort)
 		}
-		parts = append(parts, part)
+		parts = append(parts, part+shut)
 	}
 	return parts
 }

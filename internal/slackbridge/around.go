@@ -248,7 +248,12 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 			if !strings.HasPrefix(key, replyPrefix) || title == noReply {
 				continue
 			}
-			m.Kind, m.Author, m.Text = engine.KindAgent, me.UserID, withoutHints(msg.Text)
+			m.Kind, m.Author = engine.KindAgent, me.UserID
+			if m.Text == "" {
+				m.Text, m.Cut = flatten(msg.Blocks)
+				m.Text = strings.ReplaceAll(m.Text, apart, "")
+			}
+			m.Text = withoutHints(m.Text)
 		case msg.BotID != "" && slices.Contains([]string{"", slack.MsgSubTypeBotMessage, slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, msg.SubType):
 			m.Kind, m.Author = engine.KindBot, msg.BotID
 			m.Text, m.Cut = shown(msg)

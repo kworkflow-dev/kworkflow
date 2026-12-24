@@ -503,7 +503,7 @@ func TestAHostileReplyIsOnlyText(t *testing.T) {
 	require.Equal(t, root, posts[0].thread)
 	require.NotContains(t, posts[0].text, "<", "Slack reads mentions and named links only in angle brackets")
 	require.Contains(t, posts[0].text, "&amp;lt;!channel&amp;gt;", "text that is already escaped stays text")
-	require.Empty(t, posts[0].blocks.BlockSet)
+	require.Empty(t, live(shownMarkdown(t, posts[0])))
 }
 
 func TestSplit(t *testing.T) {

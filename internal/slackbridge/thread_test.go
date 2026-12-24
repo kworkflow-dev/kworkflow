@@ -33,6 +33,8 @@ func visible(fs *fakeSlack) []string {
 			switch block := block.(type) {
 			case *slack.SectionBlock:
 				parts = append(parts, block.Text.Text)
+			case *slack.MarkdownBlock:
+				parts = append(parts, block.Text)
 			case *slack.ActionBlock:
 				for _, e := range block.Elements.ElementSet {
 					parts = append(parts, "["+e.(*slack.ButtonBlockElement).Text.Text+"]")

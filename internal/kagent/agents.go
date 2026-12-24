@@ -255,6 +255,12 @@ func (w *agentWalk) model(ctx context.Context, ref map[string]any, via string) e
 	return nil
 }
 
+// AgentExists says whether kagent has the Agent.
+func AgentExists(ctx context.Context, kube client.Reader, namespace, name string) (bool, error) {
+	obj, err := getKagent(ctx, kube, agentGVK, client.ObjectKey{Namespace: namespace, Name: name})
+	return obj != nil, err
+}
+
 // getKagent reads a kagent object, or returns nil with no error when it doesn't exist.
 func getKagent(ctx context.Context, kube client.Reader, gvk schema.GroupVersionKind, key client.ObjectKey) (*unstructured.Unstructured, error) {
 	obj := &unstructured.Unstructured{}

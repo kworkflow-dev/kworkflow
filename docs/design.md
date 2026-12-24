@@ -161,7 +161,8 @@ in with OIDC.
 The inbox also starts runs and serves open ones. It starts a run for a person whom the
 Workflow's `allowedStarters` names, takes messages that the run's next agent step receives
 in its data, and reports which stage or step a run is in and the open tasks assigned to
-the reader.
+the reader. It also carries a conversation between people and one agent, for a person whom
+RBAC lets talk to that agent.
 
 The sequence below follows one event through an agent step that asks a person a question.
 

@@ -3,7 +3,8 @@
 ---
 # The built-in role for asking the API server who a token belongs to and what it may do:
 # Kubernetes tokens sent to a direct source are checked with a TokenReview and a
-# SubjectAccessReview, and with tenancy on, so is a person's access to a namespace's runs.
+# SubjectAccessReview. SubjectAccessReviews also check who may impersonate whom, who may talk
+# to an agent, and with tenancy on, a person's access to a namespace's runs.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -56,6 +57,10 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get]
+  # Whether the agent a conversation names exists.
+  - apiGroups: [api.kagent.dev]
+    resources: [agents]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -87,6 +92,10 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [secrets]
+    verbs: [get]
+  # Whether the agent a conversation names exists.
+  - apiGroups: [api.kagent.dev]
+    resources: [agents]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

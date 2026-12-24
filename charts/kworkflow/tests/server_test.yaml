@@ -171,6 +171,9 @@ tests:
       - contains:
           path: rules
           content: {apiGroups: [kworkflow.dev], resources: [eventsources, workflows, workflowtriggers], verbs: [get, list, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [api.kagent.dev], resources: [agents], verbs: [get]}
 
   - it: grants no ClusterRole while it serves listed namespaces
     set:
@@ -197,6 +200,7 @@ tests:
           value:
             - {apiGroups: [kworkflow.dev], resources: [eventsources, workflows, workflowtriggers], verbs: [get, list, watch]}
             - {apiGroups: [""], resources: [secrets], verbs: [get]}
+            - {apiGroups: [api.kagent.dev], resources: [agents], verbs: [get]}
 
   - it: creates no Role when none are listed
     set:

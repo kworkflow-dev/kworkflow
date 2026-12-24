@@ -90,15 +90,8 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
 		return "", false, noWorkflow
 	}
-	if b.Access != nil {
-		readable, err := b.Access.readable(ctx, c.person)
-		if err != nil {
-			b.Logger.ErrorContext(ctx, "check namespace access", "user", c.person.User, "error", err)
-			return "", false, errUnavailable
-		}
-		if !readable[ns] {
-			return "", false, noWorkflow
-		}
+	if err := b.checkNamespace(ctx, c.person, ns, noWorkflow); err != nil {
+		return "", false, err
 	}
 	var wf v1alpha1.Workflow
 	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {

@@ -1256,6 +1256,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
+| `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
 
 The worker emits its series through Temporal's metrics handler, which adds the labels
@@ -1595,12 +1596,17 @@ kagent      the agent's spans
   span without error status for its 404, because the tool succeeds. Any other 4xx or 5xx
   still has error status. `TestGitOpsLookupsOfMissingFilesAreNotErrorSpans` checks this.
 - A message to a [conversation](runtime.md#conversations-with-an-agent) starts
-  `UpdateWithStartWorkflow:message` in the sender's trace, and its turn runs under it:
+  `UpdateWithStartWorkflow:message` under its request's server span,
+  `POST /v1/conversations/{namespace}/{agent}/{key}/messages`, and its turn runs under it:
   `HandleUpdate:message`, `StartChildWorkflow:AgentStep_v1`, `RunWorkflow:AgentStep_v1` and
   the agent step's activities. `TestTraceFromAConversationMessageToKagent` checks this for
   two messages sent from two traces. A turn that waits across continue-as-new runs in the
   trace of the message that started the conversation instead. Find it by its
   `temporalWorkflowID`, which ends in `t<turn>`.
+  The server spans of both conversation routes carry `kworkflow.agent.namespace`,
+  `kworkflow.agent.name` and `kworkflow.conversation`, the conversation's workflow ID. A
+  sent message's span adds `kworkflow.turn`. The server also logs `conversation message` with
+  the conversation, the turn, the sender and `via`.
 
 The Slack bridge starts a trace for each poll and for each event, click and command it
 takes from Slack. Its calls to the inbox and to Slack's Web API are client spans in that

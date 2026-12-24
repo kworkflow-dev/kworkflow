@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -22,13 +24,19 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	kubeinterceptor "sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -138,15 +146,27 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 	}
 }
 
-// TestTraceFromAConversationMessageToKagent sends one conversation two messages, each from
-// its own trace, and follows each from the send to its turn's kagent call.
+// TestTraceFromAConversationMessageToKagent posts one conversation two messages, and follows
+// each from its HTTP request to its turn's kagent call.
 func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 	rec, tc := traced(t)
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
-	key := engine.ConversationKey{Namespace: "ns", Agent: "agent", Key: fmt.Sprint("trace-", time.Now().UnixNano())}
-	in := engine.ConversationInput{ConversationKey: key, IdleTimeout: time.Minute}
-	t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), in.ID(), "", "test over") })
+	agent := &unstructured.Unstructured{}
+	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
+	agent.SetNamespace("ns")
+	agent.SetName("agent")
+	kube := fake.NewClientBuilder().WithObjects(agent).WithInterceptorFuncs(kubeinterceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = true
+			return nil
+		},
+	}).Build()
+	mux := http.NewServeMux()
+	(&inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"alice-token": {User: "alice"}}, Logger: slog.Default(),
+		Conversations: &inbox.Conversations{Temporal: tc, Agents: kube, Access: &inbox.Impersonators{Kube: kube}}}).Routes(mux)
+	path := fmt.Sprintf("/v1/conversations/ns/agent/trace-%d/messages", time.Now().UnixNano())
 	want := []string{
+		"POST /v1/conversations/{namespace}/{agent}/{key}/messages",
 		"UpdateWithStartWorkflow:message",
 		"HandleUpdate:message",
 		"StartChildWorkflow:AgentStep_v1",
@@ -154,12 +174,16 @@ func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 		"RunActivity:SendOpening",
 		"RunActivity:AwaitTask",
 	}
-	for _, text := range []string{"one", "two"} {
+	for i, text := range []string{"one", "two"} {
 		ctx, send := otel.Tracer("test").Start(t.Context(), "send "+text)
-		_, err := engine.SendConversationMessage(ctx, tc, in, engine.Message{From: "alice", System: engine.SystemInbox, Text: text}, text)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"text": %q}`, text)))
+		req.Header.Set("Authorization", "Bearer alice-token")
+		otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+		w := httptest.NewRecorder()
+		otelhttp.NewHandler(mux, "server").ServeHTTP(w, req)
 		send.End()
-		if err != nil {
-			t.Fatal(err)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("send %q: %d %s", text, w.Code, w.Body)
 		}
 		sent := send.SpanContext().TraceID()
 		var missing []string
@@ -177,6 +201,14 @@ func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 			missing = slices.DeleteFunc(slices.Clone(want), func(name string) bool { return index(name) >= 0 })
 			return len(missing) == 0
 		})
+		attrs := attribute.NewSet(ended[index(want[0])].Attributes()...)
+		conversation, _ := attrs.Value("kworkflow.conversation")
+		if i == 0 {
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), conversation.AsString(), "", "test over") })
+		}
+		if turn, _ := attrs.Value("kworkflow.turn"); !strings.HasPrefix(conversation.AsString(), "conv/ns/agent/") || turn.AsInt64() != int64(i+1) {
+			t.Errorf("message %q: its request's span has conversation %q and turn %d", text, conversation.AsString(), turn.AsInt64())
+		}
 		opening := ended[index("RunActivity:SendOpening")]
 		if !slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
 			return s.Name() == "kagent.SendMessage" && len(s.Links()) == 1 && s.Links()[0].SpanContext.SpanID() == opening.SpanContext().SpanID()

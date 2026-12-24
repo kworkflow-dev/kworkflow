@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -40,8 +39,8 @@ func TestWorkerReadsACalledWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &v1alpha1.Workflow{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "child"}, Spec: v1alpha1.WorkflowSpec{
-		Steps: []v1alpha1.Step{{LeafStep: v1alpha1.LeafStep{Name: "ask", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "go"}}}},
+	child := &v1alpha1.Workflow{Namespace: "default", Name: "child", Spec: v1alpha1.WorkflowSpec{
+		Steps: []v1alpha1.Step{{Name: "ask", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "coder"}, Message: "go"}}},
 	}}
 	if err := kube.Create(t.Context(), child); err != nil {
 		t.Fatal(err)

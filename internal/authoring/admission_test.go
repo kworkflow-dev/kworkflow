@@ -81,10 +81,10 @@ func TestAdmissionOfAuthoredObjects(t *testing.T) {
 		}
 	})
 
-	t.Run("a labelled Workflow calls no other, whoever writes it, label or not after the write", func(t *testing.T) {
+	t.Run("a labelled Workflow calls no other, whoever writes it", func(t *testing.T) {
 		const refused = "an authored Workflow may not call another Workflow"
-		call := v1alpha1.LeafStep{Name: "call", LeafBody: v1alpha1.LeafBody{Workflow: &v1alpha1.WorkflowStep{WorkflowRef: v1alpha1.LocalRef{Name: "deploy"}}}}
-		ask := v1alpha1.LeafStep{Name: "ask", LeafBody: v1alpha1.LeafBody{Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "assistant"}, Message: "hi"}}}
+		call := v1alpha1.LeafStep{Name: "call", Workflow: &v1alpha1.WorkflowStep{WorkflowRef: v1alpha1.LocalRef{Name: "deploy"}}}
+		ask := v1alpha1.LeafStep{Name: "ask", Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "assistant"}, Message: "hi"}}
 		bodies := map[string]v1alpha1.Step{
 			"on its own":    {LeafStep: call},
 			"in a parallel": {LeafStep: v1alpha1.LeafStep{Name: "both"}, Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{ask}}, {Steps: []v1alpha1.LeafStep{call}}}}},

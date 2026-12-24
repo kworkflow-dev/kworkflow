@@ -28,7 +28,7 @@ func TestARunsTitle(t *testing.T) {
 			def := definition(agentStep("a", "Go."))
 			def.Title = tt.template
 			_, err := run(t, env, def, map[string]any{
-				"n": 12, "lines": "c\r\nd", "hidden": "ok‮ gnp.exe zero​width⁦", "empty": "​\n",
+				"n": 12, "lines": "c\r\nd", "hidden": "ok\u202e gnp.exe zero\u200bwidth\u2066", "empty": "\u200b\n",
 				"long": strings.Repeat("é", 201), "fits": strings.Repeat("é", 200),
 			})
 			require.NoError(t, err)

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -362,6 +363,11 @@ func (f *fakeTemporal) ListWorkflow(_ context.Context, req *workflowservice.List
 	execs := f.executions
 	if strings.Contains(req.Query, "CloseTime > ") {
 		execs = slices.DeleteFunc(slices.Clone(execs), func(e *workflowpb.WorkflowExecutionInfo) bool { return e.CloseTime == nil })
+	}
+	if _, is, ok := strings.Cut(req.Query, "ParentWorkflowId IS "); ok {
+		execs = slices.DeleteFunc(slices.Clone(execs), func(e *workflowpb.WorkflowExecutionInfo) bool {
+			return (e.ParentExecution == nil) != strings.HasPrefix(is, "NULL")
+		})
 	}
 	if _, terms, ok := strings.Cut(req.Query, "WorkflowId STARTS_WITH '"); ok {
 		var prefixes []string
@@ -884,15 +890,41 @@ func TestListRunsReadsRunningAndRecentlyClosedRuns(t *testing.T) {
 	if !strings.HasSuffix(w.Body.String(), `],"truncated":true}`+"\n") {
 		t.Errorf("body = %s, want truncated, because more running runs are left than the page holds", w.Body)
 	}
-	if len(f.queries) != 2 || slices.Max(f.pageSizes) > 50 {
-		t.Fatalf("queries = %q, page sizes = %v, want two pages of at most 50", f.queries, f.pageSizes)
+	if len(f.queries) != 4 || slices.Max(f.pageSizes) > 50 {
+		t.Fatalf("queries = %q, page sizes = %v, want four pages of at most 50", f.queries, f.pageSizes)
 	}
-	if f.queries[0] != "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running'" {
+	if f.queries[0] != "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NULL" {
 		t.Errorf("query = %s, want running runs", f.queries[0])
 	}
-	bound, ok := strings.CutPrefix(f.queries[1], "WorkflowType = 'WorkflowRun_v1' AND CloseTime > '")
-	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(bound, "'"))
+	bound, ok := strings.CutPrefix(f.queries[2], "WorkflowType = 'WorkflowRun_v1' AND CloseTime > '")
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(bound, "' AND ParentWorkflowId IS NULL"))
 	if !ok || err != nil || at.Before(before) || at.After(time.Now().Add(-24*time.Hour)) {
-		t.Errorf("query = %s, want runs closed in the last 24 hours", f.queries[1])
+		t.Errorf("query = %s, want runs closed in the last 24 hours", f.queries[2])
+	}
+}
+
+func TestAWaveLeavesRoomForOtherRuns(t *testing.T) {
+	const wave = "run/team-a/wave/1"
+	var execs []*workflowpb.WorkflowExecutionInfo
+	for i := range 200 {
+		called := execution(fmt.Sprintf("run/team-a/change/call%d", i))
+		called.ParentExecution = &commonpb.WorkflowExecution{WorkflowId: wave}
+		execs = append(execs, called)
+	}
+	f := &fakeTemporal{executions: append(execs, execution(wave), execution("run/team-a/other/1"))}
+	w := call(newMux(f), http.MethodGet, "/v1/runs", "alice-token", "")
+	var got struct {
+		Runs      []RunItem
+		Truncated bool
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	parents := map[string]int{}
+	for _, r := range got.Runs {
+		parents[r.Parent]++
+	}
+	if parents[""] != 2 || parents[wave] != 50 || !got.Truncated {
+		t.Errorf("listed %v runs by parent, truncated %t, want both other runs, 50 called ones and truncated", parents, got.Truncated)
 	}
 }

@@ -132,7 +132,7 @@ async function refresh() {
 async function refreshRuns() {
   try {
     const runs = await api('/v1/runs');
-    $('runs').replaceChildren(...runs.runs.map(r => el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.id }))));
+    $('runs').replaceChildren(...runs.runs.map(r => el('tr', {}, el('td', { textContent: r.status }), el('td', { textContent: r.start }), el('td', { textContent: r.parent ? `${r.id}, called by ${r.parent}` : r.id }))));
     $('runs-cut').textContent = runs.truncated ? 'More runs exist than this list shows.' : '';
     $('runs-error').textContent = '';
   } catch (e) { $('runs-error').textContent = e.message; }

@@ -10,7 +10,7 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 | Kind | Declares |
 |---|---|
-| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval` or `waitEvent` step, or a `parallel` or `forEach` step that holds steps of those three kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says who may start a run without an event, and `conversation` who may send a run messages. |
+| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval`, `waitEvent` or `workflow` step, or a `parallel` or `forEach` step that holds steps of those four kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says which people, agents and workflows may start a run without an event, and `conversation` who may send a run messages. |
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -157,7 +157,7 @@ Each place may read these variables:
 | Place | Variables |
 |---|---|
 | Trigger `filter` and `input` | `event` only |
-| Step `if`, `message`, `title` and `data` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
+| Step `if`, `message`, `title`, `data` and `workflow.input` | `input`, `event`, `run`, and `steps.<name>` of earlier steps only |
 | `waitEvent` `correlation.value` | `input`, `run`, and `steps.<name>` of earlier steps only. Not `event`. |
 | `waitEvent` `filter` | `event` as the incoming event, `input`, `run`, and `steps.<name>` of earlier steps |
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
@@ -173,8 +173,8 @@ The variables hold these values:
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
-| `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -403,9 +403,9 @@ Each rule prevents a failure that the schema alone does not catch.
    the trigger starts no run for that event and the server logs `trigger skipped` at
    ERROR level. A filter with `has(event.data.field)` turns that into a quiet non-match.
 10. **Keep agents, sources and workflows in one namespace.** `agentRef`,
-    `eventSourceRef` and `workflowRef` take a name only, so cross-namespace references
-    are not possible. Put the `Workflow`, `WorkflowTrigger` and `EventSource` in the
-    namespace of the agents they use.
+    `eventSourceRef` and `workflowRef`, in a trigger or a step, take a name only, so
+    cross-namespace references are not possible. Put the `Workflow`, `WorkflowTrigger` and
+    `EventSource` in the namespace of the agents they use.
 11. **Give the trigger the workflow's name** when it is the workflow's only trigger. The
     authoring tools require it, and it keeps `kubectl get` output readable.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
@@ -415,8 +415,8 @@ Each rule prevents a failure that the schema alone does not catch.
     rejection, a missed question deadline and `onDeadline: fail` are never retried. A tool
     approval whose deadline runs into the step timeout fails as `StepTimedOut` and is
     retried, so the agent starts over and asks again. Rule 5 avoids that. `retry` on an
-    approval or `waitEvent` step is ignored. In a stage, the history budget counts each
-    attempt as it counts a visit.
+    approval or `waitEvent` step is ignored, and the compiler refuses it on a `workflow` step.
+    In a stage, the history budget counts each attempt as it counts a visit.
 13. **Keep replies and messages small.** Step outputs stay in Temporal's history. Without
     external storage, a reply or request for input over 256 KiB fails its step with
     `OutputTooLarge`, and a rendered message, title, `data` or item list over 1.5 MiB
@@ -427,7 +427,8 @@ Each rule prevents a failure that the schema alone does not catch.
 14. **Write durations as Go durations,** such as `90m`, `48h` or `144h`. There is no
     `d` unit.
 15. **Edit a Workflow freely while runs are open.** Each run keeps the compiled revision
-    it started with. Agents are not pinned, so an agent edit reaches the next session of
+    it started with. A `workflow` step's run compiles its Workflow when that run starts, so an
+    edit reaches later calls. Agents are not pinned, so an agent edit reaches the next session of
     an open run.
 16. **Use `remind` to chase a task that may sit unanswered.** `remind: {every: 48h,
     agentRef: {name: notifier}}` on a policy starts that agent every 48 hours while the
@@ -790,8 +791,8 @@ A `parallel` step runs 2 to 50 branches at the same time, and the steps inside a
 in order. A `forEach` step runs its steps once per element of the list `items` returns,
 with the element as `item` and its position as `index`. At most `concurrency` items run at
 once, 5 unless set and 50 at most. A list of more than 200 elements fails the step with
-`TooManyItems`. The steps inside either are `agent`, `approval` or `waitEvent` steps, so a
-`parallel` or `forEach` cannot hold another.
+`TooManyItems`. The steps inside either are `agent`, `approval`, `waitEvent` or `workflow`
+steps, so a `parallel` or `forEach` cannot hold another.
 
 This release review checks each pull request, asks for approval of the risky ones, and then
 writes notes from every result:
@@ -895,6 +896,101 @@ spec:
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
   outputs, so without external storage, 200 replies of 8 KB fail the run with
   `ResultTooLarge` at the item that passes 1.5 MiB.
+
+## Calling another workflow
+
+A `workflow` step runs another workflow in the same namespace, waits for it and reads its
+`output`. Use it when each item needs a loop, an approval history or a conversation of its own,
+which a `forEach` body can't have, or when two workflows share a sequence. This one releases a
+list of services, one run each:
+
+```yaml
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: release-all
+  namespace: team-a
+spec:
+  humanPolicies:
+    releasers:
+      groups: [release-managers]
+  allowedStarters:
+    policies: [releasers]
+  steps:
+    - name: services
+      timeout: 60h
+      forEach:
+        items: ${{ input.services }}
+        concurrency: 5
+        onFailure: continue
+        steps:
+          - name: release
+            timeout: 50h
+            workflow:
+              workflowRef:
+                name: release-one
+              input:
+                service: ${{ item }}
+              onFailure: continue
+  output:
+    failed: ${{ steps.services.output.items.filter(i, i.steps.release.status != 'succeeded').map(i, i.item) }}
+---
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: release-one
+  namespace: team-a
+spec:
+  humanPolicies:
+    releasers:
+      groups: [release-managers]
+      separationOfDuties: excludeInitiator
+  allowedStarters:
+    workflows: [release-all]
+  steps:
+    - name: approve
+      timeout: 48h
+      approval:
+        policy: releasers
+        title: Release ${{ input.service }}?
+  output:
+    approver: ${{ steps.approve.output.responder }}
+```
+
+- **List the caller on the called workflow.** `allowedStarters.workflows` names the workflows
+  that may call it. Without it the call fails at run time with `CallRefused`, and no other
+  field stands in for it. Listing a caller trusts everyone who can edit, start or steer that
+  caller.
+- **Check `CallsBlocked` after you apply both.** The caller's `Compiled` is `True` even when the
+  workflow it calls is missing or doesn't list it. `kubectl describe workflow <name>` then shows
+  the condition `CallsBlocked`, and its message names the step. A call to a missing workflow
+  fails after an hour, or at the step's `timeout` when that is shorter.
+- **Never call from a workflow you apply with the authoring tools.** The compiler and the
+  admission policy refuse the step in a workflow an agent wrote, and no workflow can call one.
+  Hand such workflows to a person to apply.
+- **Read the result by status.** `steps.<name>.output.result` holds the called workflow's
+  `output`. It is there only when the status is `succeeded` and `output.resultDropped` is
+  false, so test `has(steps.<name>.output.result)` when either can happen. `output.run` is the
+  called run's ID, or `''` when none started, and `output.failure.type` says why a call failed.
+  Don't leave out `result`. A called workflow's `pr` is `steps.call.output.result.pr`.
+  `steps.call.output.pr` compiles, and fails the run when it is read.
+- **Choose `onFailure` deliberately.** The default, `fail`, fails the step when the called run
+  fails, times out, is cancelled or is refused. `continue` makes each of these a result. In a
+  `forEach`, set `continue` on the `forEach` and on the step.
+- **Set `timeout` on both levels.** The step's `timeout` bounds the called run and defaults to
+  six days. Give an outer step at least two hours more than the step it waits for.
+- **Return little.** The outputs of a `forEach`'s calls share 1 MiB, about 5 KiB each for 200
+  calls. A larger one is dropped, and the step still succeeds. Return links and a status.
+- **Name the item in titles.** A called run's tasks show the called workflow's name, so put the
+  service or repository in each approval's `title`.
+- **Mind who approves.** The called run keeps the caller's `run.initiator`, so `excludeInitiator`
+  excludes the person who started the first run. A called workflow with `excludeInitiator`
+  refuses a call from a run that names no verified person, such as a schedule's or an agent's.
+- **Don't nest deeply.** A run may have three runs above it, and a workflow can't run below
+  itself. To repeat work, loop a stage that calls.
+- **To repeat a wave, call a workflow that holds the `forEach`.** A `forEach` stage can't loop,
+  because of the history budget. A `workflow` stage costs 40 events a visit.
+  [`examples/refactor`](../../examples/refactor/) loops over waves this way.
 
 ## Loops
 
@@ -1095,6 +1191,24 @@ explains each part.
 ## Mistakes the compiler rejects
 
 Each block below fails with the error in its comment.
+
+A `workflow` step with `retry`, which would run the called workflow's work twice:
+
+```yaml invalid
+# error: retry is not allowed on a workflow step
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: retried-call
+spec:
+  steps:
+    - name: ship
+      retry:
+        maxAttempts: 2
+      workflow:
+        workflowRef:
+          name: deploy
+```
 
 A condition wrapped in a template:
 

@@ -103,6 +103,8 @@ type RunView struct {
 	Status string     `json:"status"`
 	Start  time.Time  `json:"start"`
 	Close  *time.Time `json:"close,omitempty"`
+	// Parent is the ID of the run that called this one.
+	Parent string `json:"parent,omitempty"`
 	RunStatus
 	FailedStep  string `json:"failedStep,omitempty"`
 	FailureType string `json:"failureType,omitempty"`
@@ -134,6 +136,9 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	}
 	run := d.WorkflowExecution.RunID
 	v := RunView{ID: id, Status: string(StatusOf(d.Status)), Start: d.WorkflowStartTime, Close: d.WorkflowCloseTime}
+	if d.ParentWorkflowExecution != nil {
+		v.Parent = d.ParentWorkflowExecution.ID
+	}
 	switch d.Status {
 	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
 		q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)

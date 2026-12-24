@@ -18,7 +18,7 @@ Out of scope, because the code doesn't exist:
 
 - Per-person delegation of tool credentials.
 - Tool steps. A step is
-  `agent`, `approval` or `waitEvent` (`api/v1alpha1/types.go:LeafStep`).
+  `agent`, `approval`, `waitEvent` or `workflow` (`api/v1alpha1/types.go:LeafStep`).
 
 Other pages own the details that this page links to:
 
@@ -100,7 +100,7 @@ become live, which [authoring](#authoring) covers.
 
 ### Who can start a run
 
-Five kinds of caller can start a run in a namespace:
+Six kinds of caller can start a run in a namespace:
 
 - A sender whose event one of the namespace's sources accepts. [Event ingress](#event-ingress)
   lists what each kind of source checks.
@@ -122,6 +122,8 @@ Five kinds of caller can start a run in a namespace:
   may impersonate them. See [who may start a run in the inbox](#who-may-start-a-run-in-the-inbox).
 - An agent that `spec.allowedStarters.agents` names, through the authoring server's
   `startRun` tool. See [the run tools](#who-may-start-and-message-a-run-through-the-run-tools).
+- A run of a Workflow that `spec.allowedStarters.workflows` names. See
+  [who may call a Workflow](#who-may-call-a-workflow).
 
 ## The identities a run carries
 
@@ -609,6 +611,55 @@ Without one, every request starts a run and gets 201.
 | An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
 | A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
+### Who may call a Workflow
+
+A [`workflow` step](runtime.md#calling-another-workflow) starts a run of another Workflow. A
+call must not let anyone do what they couldn't do by starting the called Workflow themselves.
+The called run's first activity reads the Workflow, makes these checks and returns the
+definition it checked. An edit can't fall between the check and the run
+(`internal/engine/call.go:Activities.LoadDefinition`).
+
+| Rule | What it stops | Test |
+|---|---|---|
+| The called Workflow lists the caller in `allowedStarters.workflows`. A name in `users`, `groups` or `agents` doesn't count, and neither does the caller's own caller | Someone who may write Workflows calls one whose author allowed no starts | `TestWhoMayCall`, `TestWhoMayDoWhatThroughACall` |
+| The called Workflow is in the caller's namespace. The step takes a name, and no template | One team's Workflow uses another team's agents and credentials. An agent's output picks what runs | `TestCRDValidation`, `TestWhoMayDoWhatThroughACall` |
+| A Workflow with the `kworkflow.dev/authored-by` label or the `kworkflow.dev/approval-gated` annotation can't use the step. The compiler, the [admission policy](#the-admission-policy) and the called run each refuse it | An agent applies a Workflow that calls a person's, and so runs agents that the policy never checked | `TestTheCompilerRefusesACall`, `TestAdmissionOfAuthoredObjects`, `TestWhoMayCall` |
+| Such a Workflow can't be called | A person's Workflow runs one that an agent may change at any time, past its approval | `TestWhoMayCall`, `TestWhoMayDoWhatThroughACall` |
+| The called run takes `run.initiator`, `run.initiatorSystem` and whether the initiator is unmapped from the caller's run. No field sets them | Alice starts a deployment through a caller, and approves it herself past `excludeInitiator` | `TestACalledRunsGateExcludesTheRootsInitiator`, `TestWhoMayDoWhatThroughACall` |
+| A Workflow with a task policy that sets `excludeInitiator` refuses a call when the run can't name the person who caused it: a schedule's run, one whose sender chose the initiator, or one an agent started | The policy would exclude nobody, or the wrong name | `TestWhoMayCall`, `TestWhoMayDoWhatThroughACall` |
+| No Workflow runs below itself, and a run has at most 3 runs above it | Calls that never end | `TestCallsStopAtTheirDepthAndAtACycle` |
+
+A refused call fails with `CallRefused`. The called run's failure and the worker's log say
+which rule refused it. The caller reads only the type, because an agent may read the caller's
+failure.
+
+**What listing a caller trusts.** The called Workflow doesn't check its other `allowedStarters`
+against anyone, because a run from a webhook or a schedule may name no person. So
+`workflows: [refactor-wave]` trusts everyone who can shape what `refactor-wave` passes on:
+
+- those who may edit it or start it, and the agents in its `allowedStarters.agents`;
+- those who may answer its tasks or send it messages;
+- those who may send the events that start it or that it waits for;
+- the same people for each Workflow that calls `refactor-wave`.
+
+The list holds names. When someone deletes the caller, whoever may create Workflows in the
+namespace can take its name, so take a deleted caller off the list.
+
+**The called run's people and credentials.** Its own policies and `conversation` decide who
+answers its tasks and who sends it messages, with the inherited initiator as `starter`. An agent
+that started the calling run can't read or message the called run (`TestDirectMode`, its run
+tools subtest). Its agent steps call kagent as any run in the namespace does: as the
+namespace's invoker with [tenancy](tenancy.md#agent-identity) on, and as the worker without it
+(`TestACalledRunsAgentGetsTheSameCredentials`).
+
+**What this doesn't stop.** `excludeInitiator` excludes only the person who caused the run at the
+top. When Bob starts the calling run and Alice steers it with an answer or a message, Alice may
+approve in the called run. One person may also approve a gate in each of the two runs. Both are
+possible within one run too, and
+[#125](https://github.com/kworkflow-dev/kworkflow/issues/125) tracks them.
+`SeparationOfDutiesUnenforced` reads only the trigger's own Workflow, so it doesn't warn about
+a policy in a Workflow that one calls.
+
 ### Who may talk to an agent
 
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` sends an agent a message,
@@ -794,8 +845,8 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 | Where | What it shows | Who |
 |---|---|---|
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
-| `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
-| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs, and the same two pages again for runs that [another run called](runtime.md#calling-another-workflow), which carry its ID as `parent`. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestAWaveLeavesRoomForOtherRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time, and the ID of the run that called it, if one did. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/conversations/{namespace}/{agent}/{key}` | The turns: each sender, `via`, message, reply, state, and a failed turn's error, which can quote the agent or name a URL inside the cluster. Up to 20 open tasks in the shape `GET /v1/tasks` lists them. Decrypted, because the messages and replies are what the people in the conversation wrote and read (`conversations.go:getConversation`, test `TestAConversationOverHTTP`) | People with the verb `get` on `conversations` for the agent, in their own conversations or in those of the bridge that acts for them. With tenancy on, only those who may also read the namespace. Tasks only by assignment |
 | `GET /v1/conversations/{namespace}/{agent}` | The keys of open conversations that had a turn in the last 24 hours, and who sent the last turn's message. No message or state (`conversations.go:listConversations`) | As for the row above: the caller's own conversations, or those of the bridge that acts for them |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
@@ -951,6 +1002,8 @@ checks these rules:
   `allowedStarters` name is in `authoring.policy.assignees`. So with the default empty lists,
   an authored Workflow has no `humanPolicies`, and its `allowedSenders` and `allowedStarters`
   name no user or group.
+- No Workflow has a [`workflow` step](#who-may-call-a-workflow), at any depth. These rules check
+  the agents and people of the Workflow being written, not those of one it would call.
 - A `RemoteMCPServer` URL is on an allowed host, and the object sets none of the credential
   fields.
 - Without auto-approve, the direct-mode ServiceAccount writes triggers suspended, on CREATE
@@ -1111,7 +1164,7 @@ so the worker can't mint a token for a run in any other namespace
 |---|---|
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
-| `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A run that another Workflow's run starts reads its own Workflow with that grant, but no Workflow can start one yet. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
+| `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
 | `<release>-authoring-gitops` | None, and no token mounted (`templates/authoring-gitops.yaml`) |

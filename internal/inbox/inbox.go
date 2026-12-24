@@ -594,6 +594,8 @@ type RunItem struct {
 	ID     string                 `json:"id"`
 	Status engine.ExecutionStatus `json:"status"`
 	Start  string                 `json:"start"`
+	// Parent is the ID of the run that called this one.
+	Parent string `json:"parent,omitempty"`
 }
 
 const maxPrefixes = 50
@@ -604,7 +606,9 @@ const ClosedRunsListed = 24 * time.Hour
 
 // listRuns reads one page of running runs and one page of runs closed in the last day for each
 // group of up to maxPrefixes readable namespaces, however many runs Temporal retains, as
-// TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show.
+// TestListRunsReadsRunningAndRecentlyClosedRuns and TestListRunsPastPrefixLimit show. Runs that
+// another run called have pages of their own, so a wave of them can't push out the rest
+// (TestAWaveLeavesRoomForOtherRuns).
 func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
 	filters := []string{""}
 	var readable map[string]bool
@@ -631,7 +635,12 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 	byRun := map[string]*workflowpb.WorkflowExecutionInfo{}
 	truncated := false
 	for _, filter := range filters {
-		for _, query := range []string{all + " AND ExecutionStatus = 'Running'" + filter, all + " AND CloseTime > '" + closed + "'" + filter} {
+		for _, query := range []string{
+			all + " AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NULL" + filter,
+			all + " AND ExecutionStatus = 'Running' AND ParentWorkflowId IS NOT NULL" + filter,
+			all + " AND CloseTime > '" + closed + "' AND ParentWorkflowId IS NULL" + filter,
+			all + " AND CloseTime > '" + closed + "' AND ParentWorkflowId IS NOT NULL" + filter,
+		} {
 			resp, err := b.Temporal.ListWorkflow(r.Context(), &workflowservice.ListWorkflowExecutionsRequest{PageSize: 50, Query: query})
 			if err != nil {
 				b.Logger.ErrorContext(r.Context(), "list runs", "error", err)
@@ -657,6 +666,7 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 			ID:     e.Execution.WorkflowId,
 			Status: engine.StatusOf(e.Status),
 			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
+			Parent: e.GetParentExecution().GetWorkflowId(),
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})

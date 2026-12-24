@@ -78,7 +78,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1 set exactly one of agent, approval or waitEvent    <nil>\} <br />Required: \{\} <br /> |
+| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) == 1 set exactly one of agent, approval, waitEvent or workflow    <nil>\} <br />Required: \{\} <br /> |
 
 
 #### ConcurrencyPolicy
@@ -242,7 +242,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `items` _string_ | Items is a template that returns a list of at most 200 elements, evaluated when the step starts. |  | Required: \{\} <br /> |
 | `concurrency` _integer_ | Concurrency is how many items run at once. Defaults to 5. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1 set exactly one of agent, approval or waitEvent    <nil>\} <br />Required: \{\} <br /> |
+| `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) == 1 set exactly one of agent, approval, waitEvent or workflow    <nil>\} <br />Required: \{\} <br /> |
 | `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other items when one fails, and fails the step when<br />it times out. Set to continue, it lets the others finish, and a timeout ends the step<br />as timed_out with every item in its output. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
@@ -313,6 +313,7 @@ _Appears in:_
 | `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 
 
 #### LeafStep
@@ -320,8 +321,8 @@ _Appears in:_
 
 
 LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
-Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
-LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+Exactly one of agent, approval, waitEvent or workflow is set. The rule is on the lists that
+hold LeafSteps, because a rule on this type would also apply to Step, which embeds it.
 
 
 
@@ -339,6 +340,7 @@ _Appears in:_
 | `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 
 
 #### LocalRef
@@ -356,6 +358,7 @@ _Appears in:_
 - [Remind](#remind)
 - [TriggerSource](#triggersource)
 - [WaitEventStep](#waiteventstep)
+- [WorkflowStep](#workflowstep)
 - [WorkflowTriggerSpec](#workflowtriggerspec)
 
 | Field | Description | Default | Validation |
@@ -408,7 +411,7 @@ _Appears in:_
 
 _Underlying type:_ _string_
 
-OnFailure is what a failed branch or item does to the rest of a parallel or forEach.
+OnFailure is what a failed branch, item or called run does to the rest of the run.
 
 _Validation:_
 - Enum: [fail continue]
@@ -416,6 +419,7 @@ _Validation:_
 _Appears in:_
 - [ForEachStep](#foreachstep)
 - [ParallelStep](#parallelstep)
+- [WorkflowStep](#workflowstep)
 
 | Field | Description |
 | --- | --- |
@@ -654,8 +658,8 @@ _Appears in:_
 
 
 Stage is one step of a workflow that runs as a graph, and the transitions after it. Its
-name is its key in stages. Exactly one of agent, approval, waitEvent, parallel or forEach
-is set.
+name is its key in stages. Exactly one of agent, approval, waitEvent, workflow, parallel or
+forEach is set.
 
 
 
@@ -670,6 +674,7 @@ _Appears in:_
 | `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
@@ -680,10 +685,11 @@ _Appears in:_
 
 
 
-Starters are the people and agents who may start a run. A person may start one through
-the inbox when policies, users or groups name them. An agent may start one through the
-authoring server's startRun tool only when agents names it. The compiler refuses a
-Starters with no field set.
+Starters are the people, agents and Workflows that may start a run. A person may start one
+through the inbox when policies, users or groups name them. An agent may start one through
+the authoring server's startRun tool only when agents names it. A Workflow may start one with
+a workflow step only when workflows names it. The compiler refuses a Starters with no field
+set.
 
 
 
@@ -696,14 +702,15 @@ _Appears in:_
 | `users` _string array_ | Users who may start a run. |  | Optional: \{\} <br /> |
 | `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
 | `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
+| `workflows` _string array_ | Workflows in this Workflow's namespace that may call it with a workflow step. Naming one<br />trusts everyone who can edit it, start it, answer its tasks, send it messages or send the<br />events it reads, and the same for each Workflow that calls it. Such a call isn't checked<br />against policies, users, groups or agents. |  | items:Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 
 
 #### Step
 
 
 
-Step is one workflow step. Exactly one of agent, approval, waitEvent, parallel or forEach
-is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
+Step is one workflow step. Exactly one of agent, approval, waitEvent, workflow, parallel or
+forEach is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
 
 
 
@@ -719,6 +726,7 @@ _Appears in:_
 | `agent` _[AgentStep](#agentstep)_ |  |  | Optional: \{\} <br /> |
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
+| `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 
@@ -914,7 +922,7 @@ _Appears in:_
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
 | `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
-| `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,<br />expressions may read event only in a waitEvent's filter. |  | Optional: \{\} <br /> |
+| `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. Another Workflow starts one with a workflow step. When it is unset, nobody<br />may. Such a run has no event, so with this set, expressions may read event only in a<br />waitEvent's filter. |  | Optional: \{\} <br /> |
 
 
 #### WorkflowStatus
@@ -932,6 +940,30 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `latestRevision` _string_ | LatestRevision is the digest of the compiled definition. Runs carry their own copy. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+
+
+#### WorkflowStep
+
+
+
+WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
+ID, history, tasks and messages, and it keeps the calling run's initiator. The step's
+timeout bounds it. The step takes no retry, because a second run would repeat what the
+first one did.
+
+
+
+_Appears in:_
+- [LeafBody](#leafbody)
+- [LeafStep](#leafstep)
+- [Stage](#stage)
+- [Step](#step)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `workflowRef` _[LocalRef](#localref)_ | WorkflowRef names a Workflow in this Workflow's namespace. Its allowedStarters.workflows<br />must list this Workflow, and an agent may have written neither. The run reads it when the<br />run starts, so an edit reaches the calls that start after it. |  | Required: \{\} <br /> |
+| `input` _object (keys:string, values:string)_ | Input maps names to templates. The run reads them as input. |  | Optional: \{\} <br /> |
+| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail fails the step when the run fails, times out, is cancelled or is<br />refused. Set to continue, the step ends as failed or timed_out, with the reason in<br />output.failure.type, and the calling run goes on. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
 #### WorkflowTrigger

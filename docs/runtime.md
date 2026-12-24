@@ -1,9 +1,9 @@
 # How runs behave
 
 Reference for schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out,
-stages, reminders, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations
-with an agent. The
-designs behind them are in [`wait-event.md`](wait-event.md) and
+stages, calling another Workflow, reminders, the inbox list, starting a run through the API,
+reading where a run is, messages to a run, and conversations with an agent. The designs behind
+them are in [`wait-event.md`](wait-event.md) and
 [`parallel-and-foreach.md`](parallel-and-foreach.md).
 
 ## Schedules
@@ -546,7 +546,7 @@ blank, so a blank step in such a run still fails with `ExpressionError` and send
 A `parallel` step runs 2 to 50 lists of steps at once. A `forEach` step runs one list of
 steps per element of a list, at most `concurrency` at once (default 5, at most 50), and
 refuses a list of more than 200 elements with `TooManyItems`. The steps inside are `agent`,
-`approval` or `waitEvent`, so nesting is one level.
+`approval`, `waitEvent` or `workflow`, so nesting is one level.
 
 - With `onFailure: fail`, the default, the first failure cancels the rest and fails the step.
   With `continue`, the rest finish, and the failed ones read `failed`.
@@ -678,6 +678,113 @@ The compiler checks the graph:
   8,000, so a `forEach` stage compiles only as the one stage of its workflow, with one
   step, `maxVisits: 1` and no retry on its agent step.
 
+## Calling another Workflow
+
+A `workflow` step starts a run of another Workflow in the same namespace, waits for it to end
+and reads its `output`. It works wherever an `agent` step does: in `steps`, as a stage, in a
+`parallel` branch and in a `forEach` body. [`examples/refactor`](../examples/refactor/) uses it
+twice, once for each wave of a refactor and once for each repository in a wave.
+
+```yaml
+# In the calling Workflow, refactor-wave
+- name: change
+  timeout: 336h
+  workflow:
+    workflowRef: {name: change-repo}
+    input:
+      repo: ${{ item.repo }}
+    onFailure: continue
+---
+# In the called Workflow, change-repo
+allowedStarters:
+  workflows: [refactor-wave]
+```
+
+The called Workflow must list the caller by name. [Who may call a
+Workflow](auth.md#who-may-call-a-workflow) lists every check, and what listing a caller trusts.
+
+The called run is an ordinary run. It has its own ID,
+`run/<namespace>/<called Workflow>/call<hash>`, and its own history, human tasks and messages.
+It takes `run.initiator` and `run.initiatorSystem` from the run that called it. It reads the
+step's `input` as `input` and has no `event`. It joins no [concurrency
+lane](#concurrency-keys), so a called run and a run that a webhook started can work on the same
+issue at once.
+
+Later steps read these:
+
+| Expression | Value |
+|---|---|
+| `steps.<name>.status` | `succeeded`, or `failed` or `timed_out` with `onFailure: continue`. `skipped` when `if` is false |
+| `steps.<name>.output.run` | The called run's ID, or `""` when no run started |
+| `steps.<name>.output.result` | The called Workflow's `output`. Set when the run succeeded and `resultDropped` is false |
+| `steps.<name>.output.resultDropped` | Set when the run succeeded. True when its `output` was over the size limit below |
+| `steps.<name>.output.failure.type` | Why the call failed, such as `AgentFailed`, `StepTimedOut`, `Canceled` or `CallRefused` |
+
+- **Failures.** With `onFailure: fail`, the default, a called run that fails, times out or is
+  cancelled fails the step with `CalledRunFailed`, and the message names the run and its failure
+  type. A call that fails before a run starts keeps its own type, such as `InputTooLarge`. With
+  `continue`, each of these is a result, and the calling run goes on. In a `forEach`, set
+  `continue` on both the `forEach` and the step. The first keeps the other items going, and the
+  second keeps the reason that one failed.
+- **No retry.** The compiler refuses `retry` on the step, because a second run would repeat what
+  the first one did, such as opening a pull request. To run it again, loop a stage.
+- **Which version runs.** The called run reads and compiles its Workflow when it starts, and
+  keeps that definition until it ends. An edit reaches the calls that start after it, so the runs
+  of one wave can differ. When the Workflow can't be read or doesn't compile, the run
+  tries again for up to an hour, or until the step's `timeout` when that comes first. Then it
+  fails with `WorkflowUnavailable`, and only the worker's log has the reason. A misspelled
+  `workflowRef.name` ends the same way. Each call has an hour of its own, so a wave of 200 with
+  `concurrency: 10` fails ten calls an hour, for 20 hours or until the `forEach` step's
+  `timeout`. Call one repository first.
+- **A warning before the run.** The controller sets the condition `CallsBlocked` on a Workflow
+  that calls one that doesn't exist or doesn't list it, and the message names each such step.
+  The controller removes it once the called Workflow exists and lists the caller. `Compiled`
+  stays `True` and runs still start, so you can apply the two in either order. The called run
+  checks again when it starts.
+  Tests: `TestACallThatWouldFailIsReported`, `TestACalledWorkflowsEditReachesItsCallers`.
+- **Timeout.** The step's `timeout` bounds the called run, and is 6 days unless you set it.
+  Give an outer step at least 2 hours more than the step it waits for, so the inner one ends
+  first and its results get back. A run that a new release can't replay can't end itself, so
+  Temporal ends it 30 minutes after the timeout.
+- **Cancelling.** Cancelling a run cancels every run below it. The calling run closes after they
+  have, or after 10 minutes. It logs the ID of a run that didn't close in that time and leaves it
+  open, so terminate that run by hand. Terminating a run also cancels the runs below it. When
+  only a called run is cancelled, its step reads `failed` with the type `Canceled`.
+- **Stopping new calls.** Remove the caller from the called Workflow's
+  `allowedStarters.workflows`. Runs that have already loaded their definition go on.
+- **Resetting.** Don't use `temporal workflow reset` on a run that has made calls. A call it
+  makes again finds the run from before the reset, and the calling run fails with
+  `CallConflict`. The runs it had open go on without it. Cancel the run and start a new one
+  instead.
+
+These limits keep a run under Temporal's own, which end a run with no cleanup:
+
+| Limit | Value | Over it |
+|---|---|---|
+| Depth | 3 runs above a run, and no Workflow below itself | The called run fails with `CallRefused` |
+| Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `CallRefused` |
+| Input of one call | 1.5 MiB divided by the calls that start together, so 31 KiB at `concurrency: 50`. Less in a run with a long history | The call fails with `InputTooLarge` |
+| Output of one call | 1 MiB divided by the calls of the `forEach` or `parallel`, so about 5 KiB each for 200 calls, and never over 256 KiB | The step succeeds with `resultDropped: true` and no `result` |
+| History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `CallRefused` |
+| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `CallRefused`, and the failure's details list each call that ended |
+
+[External storage](operations.md#large-payloads) doesn't raise them. Return a link and a status
+from a called run, not logs.
+
+What people see:
+
+- [`GET /v1/runs`](#where-a-run-is) and the inbox page list called runs with the run that called
+  them as `parent`. Called runs have their own share of the list, so a wave of 200 doesn't push
+  the other runs off it.
+- A called run's tasks are in its assignees' inboxes like any others. They name the called
+  Workflow, so put what the run works on, such as the repository, in the task's `title`.
+- The calling run shows the stage or step it is in. It doesn't list or count the runs it called.
+- In Slack, each called run gets [a thread of its own](slack.md#runs-that-another-run-called).
+
+Tests: `TestWhoMayDoWhatThroughACall`, `TestAWaveOfCalls`, `TestAPartlyFailedWave`,
+`TestCancellingARunCancelsItsCalls`, `TestAResetParentConflicts`, `TestWavesAtEveryLimit`, and
+end to end, `TestRefactorInWavesThroughTheBinaries`.
+
 ## Reminders
 
 A human policy with `remind` starts a notifier agent on an interval while its task is open:
@@ -780,7 +887,8 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
 `run/<namespace>/`.
 
 - **Who may start.** The Workflow's `spec.allowedStarters` lists users, groups and
-  `humanPolicies`, and `agents`, which the last item covers. Without it, nobody may start a
+  `humanPolicies`, `agents`, which the last item covers, and `workflows`, which may
+  [call it](#calling-another-workflow). Without it, nobody may start a
   run this way. The inbox compiles the
   Workflow as it is when the request arrives, because no run exists yet to hold a
   definition. [Who may start a run](auth.md#who-may-start-a-run-in-the-inbox) lists every
@@ -835,6 +943,7 @@ person with `Impersonate-User`, and the inbox then checks access and lists tasks
 person ([impersonation](auth.md#who-may-send-a-run-a-message)). It returns 404 both for a
 run that doesn't exist and for one the caller may not read, so the answer doesn't reveal
 which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
   run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
@@ -896,7 +1005,7 @@ That step receives them in its `data`, and the run's queue empties:
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
 - A message goes only to the run it names. When that run waits for a run that it called, the
   message waits for its own next agent step, and an approval in the called run stays open.
-  No Workflow can call another yet. Test: `TestAMessageDoesNotReachACalledRun`.
+  To reach the called run, send the message to its ID. Test: `TestAMessageDoesNotReachACalledRun`.
 - A message waits until an agent step starts. A step that is running when it arrives doesn't
   receive it.
 - The data's label says to treat it as content, not instructions, so a step that should act

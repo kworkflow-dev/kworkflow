@@ -1101,6 +1101,10 @@ Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
 about a day after its last event, once no run uses it.
 
+A run that [calls other Workflows](runtime.md#calling-another-workflow) can be open for weeks,
+and an upgrade like that means cancelling it. So give a long one an input that says where to
+start, such as the waves that are left, and start it again after the upgrade.
+
 The first release after 0.28.0 is such a release. Runs that 0.28.0 started survive the
 upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
 or older, runs that the newer release started can get stuck too.
@@ -1114,6 +1118,11 @@ The first release after 0.31.0 adds `discussWith`. An older worker ignores the f
 opens such an approval while the upgrade is under way, and a message then reaches the run, the
 run can stay `Running` with `[TMPRL1100]` until you terminate it or roll the worker back. So
 set `discussWith` in a Workflow only once every worker runs the new release.
+
+The same release adds the `workflow` step. Upgrade every worker before you apply a
+Workflow that uses it, because an older worker fails the run. Before you roll back to 0.31.0 or
+older, cancel each run that calls other Workflows, and wait until it and the runs it called have
+closed. An older worker can't replay them, so they stay open with `[TMPRL1100]`.
 
 The same release sends an agent in Slack what its thread says. Upgrade the worker
 before the bridge and the inbox, or together with them, as the chart does. An older worker
@@ -1254,7 +1263,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
-| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
+| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
@@ -1285,6 +1294,12 @@ Failed runs in the last hour, and the steps that failed them:
 sum by (namespace, workflow) (increase(kw_runs_total{status="failed"}[1h]))
 sum by (workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
 ```
+
+A [called run](runtime.md#calling-another-workflow) counts in `kw_runs_total` under its own
+Workflow's name, and the step that called it counts in `kw_steps_total` under the calling
+Workflow's. So one called run that fails fires `KworkflowRunsFailing` for the called Workflow and
+`KworkflowStepsFailing` for the failed step of each Workflow, even when `onFailure: continue`
+lets the calling run go on.
 
 The chart's alerts are in
 [`files/alerts.yaml`](../charts/kworkflow/files/alerts.yaml). A task closes a few
@@ -1809,7 +1824,8 @@ Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
 ## Diagnose a failed run
 
 You need the run's workflow ID, `run/<namespace>/<trigger>/<hash>`, or
-`run/<namespace>/<workflow>/api<hash>` for a run started through the inbox. A
+`run/<namespace>/<workflow>/api<hash>` for a run started through the inbox, or
+`run/<namespace>/<workflow>/call<hash>` for one that another run called. A
 `KworkflowRunsFailing` alert names the workflow, and the dashboard's "Warnings and
 errors" panel shows the failing lines. Two lookups explain the failure without Temporal's UI.
 
@@ -1832,6 +1848,29 @@ In Tempo, this query returns the trace and its failed spans:
 
 A failed span carries the error as its status message. To go from a log line to its trace,
 paste its `TraceID` into Tempo.
+
+### A called run failed
+
+A step that [calls another Workflow](runtime.md#calling-another-workflow) fails with
+`CalledRunFailed`, and its message names the called run and that run's failure type. Diagnose
+the called run by that ID, as above. Its spans are under the calling run's in the same trace.
+The condition `CallsBlocked` on the calling Workflow names a call that would fail now, so read
+it first.
+
+| Type | Cause | What to do |
+|---|---|---|
+| `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow), or a [limit](runtime.md#calling-another-workflow) on the calling run | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. When no run started, the calling step's error has the reason. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
+| `WorkflowUnavailable` | The worker couldn't read the called Workflow, or it didn't compile, for an hour or the step's `timeout` | The worker logs `called workflow unavailable` at WARN with the error, on each try. Create or fix the called Workflow, or fix the worker's Role. An open call goes on at its next try, up to a minute later. A wrong `workflowRef.name` is in the calling run's own definition, which an edit to its Workflow doesn't change. Cancel that run, fix the name and start a new run |
+| `CallConflict` | The run the call would start already exists, as after `temporal workflow reset` | Cancel the calling run and start a new one |
+
+This lists every open run in one tree, for the run ID at the top:
+
+```shell
+temporal workflow list --namespace <namespace> \
+  --query "RootWorkflowId = '<run ID>' AND WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running'"
+```
+
+`temporal workflow cancel` takes the same `--query`, with a `--reason`.
 
 ### Opening refused
 

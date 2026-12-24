@@ -72,6 +72,8 @@ type Bridge struct {
 	// hasn't reused yet, by run ID.
 	searched map[string]bool
 	found    map[string]string
+	// cutShort marks the readers whose last list left runs out.
+	cutShort map[string]bool
 }
 
 // thread is a run's thread. Its fields other than channel and ts are guarded by Bridge.mu.
@@ -96,7 +98,7 @@ type thread struct {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]string{}}
 }
 
 func newThread(run, channel, ts string) *thread {
@@ -147,8 +149,11 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			failed = append(failed, ch)
 			continue
 		}
-		if list.Truncated {
+		if list.Truncated && !b.cutShort[ch.Reader.User] {
 			b.logger.WarnContext(ctx, "the inbox listed only some runs, so the bridge misses the others", "reader", ch.Reader.User)
+		}
+		b.cutShort[ch.Reader.User] = list.Truncated
+		if list.Truncated {
 			span.AddEvent("runs cut short", trace.WithAttributes(attribute.String("slack.channel", ch.Channel)))
 		}
 		// The bridge opens no thread for a run until it has looked for one in the channel's
@@ -1036,8 +1041,25 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 			reply(refusal("The inbox didn't list your runs", err))
 			return
 		}
-		lines := []string{fmt.Sprintf("%d runs, newest first:", len(list.Runs))}
-		for _, r := range list.Runs[:min(len(list.Runs), 20)] {
+		var runs, called []inbox.RunItem
+		for _, r := range list.Runs {
+			if r.Parent == "" {
+				runs = append(runs, r)
+			} else {
+				called = append(called, r)
+			}
+		}
+		atLeast, orMore := "", ""
+		if list.Truncated {
+			atLeast, orMore = "At least ", " or more"
+		}
+		title := fmt.Sprintf("%s%d runs, newest first", atLeast, len(list.Runs))
+		if len(called) > 0 {
+			title += fmt.Sprintf(", with the %d%s that another run called at the end", len(called), orMore)
+		}
+		lines := []string{title + ":"}
+		runs = append(runs, called...)
+		for _, r := range runs[:min(len(runs), 20)] {
 			lines = append(lines, fmt.Sprintf("`%s` %s, started %s", escape(r.ID), strings.ToLower(string(r.Status)), r.Start))
 		}
 		conclude(ctx, accepted, "")

@@ -1,0 +1,31 @@
+# Runs change-repo once for each repository in input.units, ten at a time. A repository that
+# fails doesn't stop the others.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: refactor-wave
+  namespace: kagent
+spec:
+  allowedStarters:
+    workflows: [refactor]
+  steps:
+    - name: units
+      timeout: 1344h
+      forEach:
+        items: ${{ input.units }}
+        concurrency: 10
+        onFailure: continue
+        steps:
+          - name: change
+            timeout: 336h
+            workflow:
+              workflowRef:
+                name: change-repo
+              input:
+                repo: ${{ item.repo }}
+                issue: ${{ item.issue }}
+              onFailure: continue
+  output:
+    open: >-
+      ${{ steps.units.output.items.filter(i, i.steps.change.status != 'succeeded')
+      .map(i, {'repo': i.item.repo, 'status': i.steps.change.status, 'run': i.steps.change.output.run}) }}

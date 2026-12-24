@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -571,4 +572,54 @@ func TestPollOpensARunThatStartedBeforeTheBridge(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	require.Contains(t, threadTexts(fs), "One?")
+}
+
+// TestPollWarnsWhenAListStartsToBeCutShort polls two readers whose runs go to one channel. Bob's
+// list is always cut short, and alice's is at times.
+func TestPollWarnsWhenAListStartsToBeCutShort(t *testing.T) {
+	s, b, _, logs := newStub(t)
+	bob := b.config.Channels[0]
+	bob.Reader.User = "bob"
+	s.hiddenFrom = "bob"
+	b.config.Channels = append(b.config.Channels, bob)
+	for _, step := range []struct {
+		truncated bool
+		warnings  int
+	}{{false, 1}, {true, 2}, {false, 2}, {true, 3}} {
+		s.update(func() { s.truncated = step.truncated })
+		for range 3 {
+			b.pollOnce(t.Context())
+		}
+		require.Equal(t, step.warnings, strings.Count(logs.String(), "listed only some runs"))
+	}
+}
+
+// TestRunsListsCalledRunsLast lists a wave's runs, the run that called them and another run,
+// as the inbox sends them, newest first.
+func TestRunsListsCalledRunsLast(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	runs := func(called int, truncated bool) []string {
+		s.update(func() {
+			s.list, s.truncated = nil, truncated
+			for i := range called {
+				s.list = append(s.list, inbox.RunItem{ID: fmt.Sprintf("run/team-a/change/call%d", i), Parent: "run/team-a/wave/1", Status: engine.ExecutionRunning, Start: "now"})
+			}
+			s.list = append(s.list, inbox.RunItem{ID: "run/team-a/wave/1", Status: engine.ExecutionRunning, Start: "now"}, inbox.RunItem{ID: "run/team-a/other/1", Status: engine.ExecutionRunning, Start: "now"})
+		})
+		var cmd slack.SlashCommand
+		cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", "runs", "/kw", fs.server.URL+"/response"
+		b.HandleCommand(t.Context(), cmd)
+		replies := fs.commandReplies()
+		return strings.Split(replies[len(replies)-1], "\n")
+	}
+	got := runs(50, false)
+	require.Len(t, got, 21)
+	require.Equal(t, []string{
+		"52 runs, newest first, with the 50 that another run called at the end:",
+		"`run/team-a/wave/1` running, started now",
+		"`run/team-a/other/1` running, started now",
+		"`run/team-a/change/call0` running, started now",
+	}, got[:4])
+	require.Equal(t, "2 runs, newest first:", runs(0, false)[0])
+	require.Equal(t, "At least 52 runs, newest first, with the 50 or more that another run called at the end:", runs(50, true)[0])
 }

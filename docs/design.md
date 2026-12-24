@@ -57,7 +57,7 @@ be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 | Resource | Holds |
 |---|---|
-| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
+| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
 | `EventSource` | A shared ingress: a signed webhook or an Alertmanager webhook with a bearer token, a CloudEvents endpoint (`direct`), a NATS JetStream stream or a Kafka topic, with correlation keys for `waitEvent`. |
 | `WorkflowTrigger` | Which sources or cron schedules start a workflow, with a CEL filter, an input mapping, and a concurrency key that queues, skips or replaces runs about the same thing. |
 
@@ -75,12 +75,14 @@ flowchart LR
 	schedule -- "starts" --> run
 	starters(["People and agents that allowedStarters names"]) -- "inbox API or startRun" --> run
 	run -- "carries its own copy" --> definition
+	run -- "workflow step" --> called["Run of another Workflow"]
 ```
 
 For an event, the server compiles the Workflow when the event arrives. For a schedule, the
 controller compiles it when it reconciles the trigger. For a run that a person starts in the
 inbox or an agent starts with `startRun`, the server that takes the request compiles it then.
-Each way, the run carries that copy.
+A run that [another run called](runtime.md#calling-another-workflow) compiles its own when it
+starts. Each way, the run carries that copy.
 
 ### Runtime
 
@@ -89,7 +91,7 @@ workflow. One image runs as five Deployments, split by what each may touch:
 
 | Component | Does | Holds |
 |---|---|---|
-| `controller` | Compiles resources, sets their `Compiled`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
+| `controller` | Compiles resources, sets their `Compiled`, `CallsBlocked`, `Scheduled` and `SeparationOfDutiesUnenforced` conditions, keeps one Temporal Schedule per schedule source. Controllers elect one leader through a Lease, and only it reconciles | Status writes, the Lease, Temporal |
 | `worker` | Runs workflows, calls kagent, and carries out direct-mode approvals | The kagent credential. Trusts the response public keys. Reads kagent Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, and may `get` Workflows in the served ones. Mints tenant tokens. With direct-mode authoring, patches WorkflowTriggers, and creates and patches RemoteMCPServers in the authoring namespace. No other Kubernetes API |
 | `server` | Event gateway, inbox API and UI, JetStream and Kafka consumers | Source Secrets and the response signing key. No kagent credential |
 | `authoring` | Lets agents apply Workflows and WorkflowTriggers, follow their runs, and start and message runs of a Workflow whose `allowedStarters.agents` names them. Off by default | Writes those two kinds and RemoteMCPServers in one namespace. Reads kagent Agents, AgentTemplates and Harnesses in that namespace, and ModelConfigs and RemoteMCPServers in every namespace |

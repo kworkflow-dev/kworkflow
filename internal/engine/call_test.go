@@ -55,6 +55,7 @@ func TestWhoMayCall(t *testing.T) {
 	alice := func(in *engine.LoadInput) { in.Initiator, in.InitiatorSystem = "alice", engine.SystemInbox }
 	nobody := map[string]func(*engine.LoadInput){
 		"no initiator":                  func(in *engine.LoadInput) { in.Initiator, in.InitiatorSystem = "", "" },
+		"a system but no initiator":     func(in *engine.LoadInput) { in.Initiator, in.InitiatorSystem = "", engine.SystemInbox },
 		"an unmapped initiator":         func(in *engine.LoadInput) { alice(in); in.InitiatorUnmapped = true },
 		"an initiator the sender chose": func(in *engine.LoadInput) { in.Initiator, in.InitiatorSystem = "alice", "" },
 		"an agent":                      func(in *engine.LoadInput) { in.Initiator, in.InitiatorSystem = "coder", engine.SystemAgent },

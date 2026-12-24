@@ -385,6 +385,10 @@ The approver sees only the `title`, so put the agent's answer there.
   visit, once for each item it may run. One visit of a one-step `forEach` stage is the
   whole 8,000, so a `forEach` stage compiles only as the one stage of its workflow, with
   one step, `maxVisits: 1` and no retry on its agent step.
+- **workflow stages.** A stage that [calls another Workflow](runtime.md#calling-another-workflow)
+  counts 40 events a visit, as other steps do, however much the called run does. So to run a
+  list of repositories on each visit, put the `forEach` in a Workflow of its own and call that.
+  [`examples/refactor`](../examples/refactor/) loops over its waves this way.
 - **Payload size.** A run's result holds each stage's latest output, so a loop doesn't grow
   it. A revisit of a `parallel` stage counts only that visit's outputs against the limit. One round's outputs still count against Temporal's 2 MB payload limit. Without
   external storage, a reply over 256 KiB fails its step with `OutputTooLarge`, and a run

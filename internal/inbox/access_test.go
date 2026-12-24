@@ -73,9 +73,9 @@ func TestListRunsShowsOnlyReadableNamespaces(t *testing.T) {
 	require.ElementsMatch(t, []string{"run/team-a/t/1", "run/team-a/t/3"}, runs("alice-token"))
 	require.Contains(t, f.queries[0], " AND (WorkflowId STARTS_WITH 'run/team-a/')")
 	require.ElementsMatch(t, []string{"run/team-a/t/1", "run/team-b/t/2", "run/team-a/t/3"}, runs("bob-token"))
-	require.Contains(t, f.queries[2], " AND (WorkflowId STARTS_WITH 'run/team-a/' OR WorkflowId STARTS_WITH 'run/team-b/')")
+	require.Contains(t, f.queries[4], " AND (WorkflowId STARTS_WITH 'run/team-a/' OR WorkflowId STARTS_WITH 'run/team-b/')")
 	require.Empty(t, runs("eve-token"))
-	require.Len(t, f.queries, 4, "a user who may read no namespace costs no list call")
+	require.Len(t, f.queries, 8, "a user who may read no namespace costs no list call")
 }
 
 // A bridge lists the runs of the namespaces the person it names may read.
@@ -126,7 +126,7 @@ func TestListRunsPastPrefixLimit(t *testing.T) {
 			w := call(mux, http.MethodGet, "/v1/runs", "alice-token", "")
 			require.Equal(t, http.StatusOK, w.Code)
 			require.JSONEq(t, `{"runs":[{"id":"`+mine+`","status":"Running","start":"2026-01-02 03:04:05Z"}],"truncated":false}`, w.Body.String())
-			require.Len(t, f.queries, 2*((n+maxPrefixes-1)/maxPrefixes))
+			require.Len(t, f.queries, 4*((n+maxPrefixes-1)/maxPrefixes))
 			for _, q := range f.queries {
 				require.LessOrEqual(t, strings.Count(q, "STARTS_WITH"), maxPrefixes)
 			}

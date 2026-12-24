@@ -94,6 +94,8 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-b", name, allowed),
 		startable(t, "team-a", name+"-agents", "  allowedStarters: {users: [alice], agents: [alice]}\n"),
 		startable(t, "team-a", name+"-only-agents", "  allowedStarters: {agents: [alice]}\n"),
+		startable(t, "team-a", name+"-only-workflows", "  allowedStarters: {workflows: [alice]}\n"),
+		startable(t, "team-a", name+"-only-workflows-broken", "  allowedStarters: {workflows: [alice]}\n"+broken),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		// client-go refuses a name with a / before it sends the request.
 		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
@@ -242,7 +244,7 @@ func TestStartRun(t *testing.T) {
 	t.Run("an agent learns nothing of a workflow that doesn't name it", func(t *testing.T) {
 		ib := *ib
 		ib.Access = nil
-		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "%2Fstatus"} {
+		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "-only-workflows", name + "-only-workflows-broken", name + "%2Fstatus"} {
 			_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", workflow, map[string]any{}, "")
 			require.Equal(t, errStartRefused, err, workflow)
 		}
@@ -309,6 +311,7 @@ spec:
 		{"a reader the workflow doesn't list", path, "eve-token", empty, "", http.StatusForbidden, ""},
 		{"a bridge for a person the workflow doesn't list", path, "bridge-token", empty, "eve", http.StatusForbidden, ""},
 		{"a person named only in agents", path + "-only-agents", "alice-token", empty, "", http.StatusForbidden, ""},
+		{"a person named only in workflows", path + "-only-workflows", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters", path + "-closed", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that doesn't compile", path + "-closed-broken", "alice-token", empty, "", http.StatusForbidden, ""},
 		{"a workflow without allowedStarters that an agent applied", path + "-closed-gated", "alice-token", empty, "", http.StatusForbidden, ""},

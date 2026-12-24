@@ -164,7 +164,11 @@ func (l *callLab) result(run client.WorkflowRun) *engine.RunResult {
 
 func (l *callLab) replay(id string) {
 	l.t.Helper()
-	r := worker.NewWorkflowReplayer()
+	// On a loaded machine, a 40 MiB history can take the replayer past the detector's 1s.
+	r, err := worker.NewWorkflowReplayerWithOptions(worker.WorkflowReplayerOptions{DisableDeadlockDetection: true})
+	if err != nil {
+		l.t.Fatal(err)
+	}
 	engine.Register(r, &engine.Activities{}, nil)
 	if err := r.ReplayWorkflowHistoryWithOptions(nil, l.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
 		l.t.Errorf("%s doesn't replay: %v", id, err)
@@ -746,8 +750,11 @@ func TestACalledRunsGateExcludesTheRootsInitiator(t *testing.T) {
 	} {
 		run := l.start(refactor, map[string]any{}, edit)
 		deploy := leafRun(run)
-		if err := l.GetWorkflow(t.Context(), deploy, "").Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrCallRefused {
-			t.Errorf("%s: deploy ended with %v, want CallRefused", who, err)
+		ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(30*time.Second))
+		err := l.GetWorkflow(ctx, deploy, "").Get(ctx, nil)
+		cancel()
+		if engine.ErrorType(err) != engine.ErrCallRefused {
+			t.Fatalf("%s: deploy ended with %v, want CallRefused", who, err)
 		}
 		l.result(run)
 	}

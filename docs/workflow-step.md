@@ -195,9 +195,10 @@ run different versions. Each run records its digest.
 
 | The target | Result |
 |---|---|
-| Can't be read, doesn't exist, or doesn't compile | The child retries, up to a minute apart, for 1 hour or the step's `timeout` if that is shorter. Then it fails with `WorkflowUnavailable` |
-| Carries `kworkflow.dev/approval-gated` | The child fails at once with `CallRefused` |
-| Doesn't list the caller, or fails another check below | The child fails at once with `CallRefused` |
+| Carries `kworkflow.dev/authored-by` or `kworkflow.dev/approval-gated` | The child fails at once with `CallRefused`, whether or not the target compiles |
+| Doesn't list the caller | The same |
+| Can't be read, doesn't exist, or doesn't compile | The child retries, up to a minute apart, for 1 hour or the step's `timeout` if that is shorter. Then it fails with `WorkflowUnavailable`. Only the worker's log has the compile error |
+| Fails another check below | The child fails at once with `CallRefused` |
 
 Without the retry, a target that didn't compile for 10 seconds cost a wave 190 of its 200
 units. With it, none was lost. The cost is that a misspelt name takes an hour to fail, for each
@@ -299,8 +300,8 @@ the issues that the parent works on, by a label.
 
 A call adds at most 10 events to its parent: one marker, three child events, and two workflow
 tasks of three events each. Calls in flight together share workflow tasks, so a large wave
-costs less. The [run limit](#recursion-and-runaway-fan-out) adds one marker for each `forEach`
-or single call.
+costs less. The [run limit](#recursion-and-runaway-fan-out) adds an activity, at most six
+events, for each `forEach` or single call. The table is from the prototype, which used one event.
 
 | Parent | Events | Size |
 |---|---|---|
@@ -311,7 +312,7 @@ or single call.
 | Graph whose stage calls a wave Workflow of 200, 3 visits | 38 | 0.03 MB |
 
 Temporal warns at 10,240 events or 10 MB. So 200 calls fit at any concurrency, at about 2,000
-events, and a graph that calls a wave Workflow pays about 11 events a wave.
+events, and a graph that calls a wave Workflow pays about 16 events a wave.
 
 **The stage budget doesn't change in the first version.** A call as a stage counts 40 events a
 visit, as other steps do, which is four times its cost. A graph can hold up to 200 such visits.
@@ -325,27 +326,38 @@ matters to a graph that loops over a `forEach` of agent steps.
 
 ### Payload sizes
 
-**Input.** A call's input is in the parent's history twice, in the render's marker and in the
-start. Calls that start together put both copies in one request, and Temporal refuses a request
-over 4 MiB. That is [#94](https://github.com/kworkflow-dev/kworkflow/issues/94). Fifty starts
-of 38 KiB passed. Fifty of 42 KiB got the parent terminated with no named error and no
-cleanup. So calls that can start together share 1.5 MiB:
+Temporal ends a run that passes one of its limits, with no named error and no cleanup. A wave
+whose children are done must not be lost to a size limit either. So the parent refuses a call
+that is too large, or drops its output. With `onFailure: continue`, a refusal is a result, and
+the parent goes on.
 
-- in a `forEach`, each input is at most 1.5 MiB divided by `concurrency`, which is 31 KiB at 50
-  and 157 KiB at 10;
-- in a `parallel`, it is 1.5 MiB divided by the number of branches;
-- elsewhere, it is 1.5 MiB.
+| Limit | Value | What it protects | What the author sees |
+|---|---|---|---|
+| Inputs that start together | 1.5 MiB, divided by `concurrency` (or by the items, when there are fewer) or by the number of branches. That is 31 KiB at 50 | Temporal's 4 MiB request. Each input is in it twice | `InputTooLarge` on the call. No child starts |
+| All the inputs of a fan-out | A quarter of the history left under 40 MiB, divided by its calls. That is about 50 KiB at 200 in a new run | Temporal's 50 MiB history, which holds each input twice | `InputTooLarge` on the call. No child starts |
+| Outputs of a fan-out | 1 MiB divided by its calls, about 5 KiB at 200, and at most 256 KiB each. Less when a quarter of the history left is less | The history | `succeeded` with `resultDropped: true` and no `result` |
+| History | Room for 4 KiB a call under 40 MiB, and for 10 events a call under 40,000 events | Temporal's 50 MiB and 51,200 events | `CallRefused` on each call of the fan-out. No input renders |
+| Runs in the tree | [5,000](#recursion-and-runaway-fan-out) | The cluster, from runaway fan-out | `CallRefused` on each call of the fan-out. In a `forEach`, no input renders |
+| The run's own result | 1.5 MiB | Temporal's 2 MiB payload | The run completes. Its record keeps each step's status without its output. A run whose `spec.output` alone is too large completes without it |
 
-A larger input fails that call with `InputTooLarge`, before a child starts. The limit holds
-with external storage too, because payloads under its threshold, up to 256 KiB, stay in the
-request. This bounds calls only. #94 stays open for agent steps.
+**A long parent.** A parent that runs many waves keeps every input and output in one history. The
+parent reads the history's size before each fan-out and offers it part of what is left, so an
+early wave leaves room for later ones. The shares shrink, and then the parent refuses calls with
+a message that says to start a new run. In a test, a parent ran four waves of 200 near these
+limits, refused the fifth, and completed with 42 MiB and 4,012 events. Small inputs last much
+longer: a wave of 200 that passes and returns a link adds about 0.4 MiB. Continue-as-new would
+remove the limit.
 
-**Output.** The parent's result holds every child's output, up to 1.5 MiB. With 200 children, 7
-KiB each passed. At 8 KiB each, the parent failed with `ResultTooLarge` after the children had
-done their work. So the parent gives each child a limit: 1 MiB divided by the number of items
-in a `forEach`, about 5 KB at 200, and 256 KiB elsewhere. A child whose `output` is larger
-still succeeds, because its work is done. It returns no `output`, and the step reads
-`resultDropped: true`. Return links and a status, not logs.
+**The list and the inputs go in separate requests.** A `forEach` list may be 1.5 MiB, and it was
+in the same request as the first inputs, which ended the parent. The parent now counts the tree
+in an activity between the two, and that sends the list first.
+
+**The limits hold with external storage too**, because payloads under its threshold, up to 256
+KiB, stay in the request and in the history. They bound calls only.
+[#94](https://github.com/kworkflow-dev/kworkflow/issues/94) stays open for agent steps. An agent
+step's reply still counts toward the 1.5 MiB that fails a run with `ResultTooLarge`, and that
+can end a `forEach` whose items hold both an agent step and a call. Return links and a status
+from a child, not logs.
 
 The child returns only its `spec.output` and each step's status. Its step outputs stay in its
 own history.
@@ -386,9 +398,11 @@ can take its name.
 here, because a call has none.
 
 **Where the checks run.** The child's first activity reads the Workflow, makes every check and
-returns the compiled definition, so there is no gap between the check and the use. The worker's
-ClusterRole gains `get` on `workflows.kworkflow.dev`. The activity logs the child, the parent
-and the initiator.
+returns the compiled definition, so there is no gap between the check and the use. The worker
+gains `get` on `workflows.kworkflow.dev`, in each namespace in the chart's `server.namespaces`,
+or in every namespace when that list is empty. A scheduled Workflow can run in a namespace
+outside the list, and its calls then fail with `WorkflowUnavailable`. The activity logs the
+child, the parent and the initiator.
 
 **What this doesn't fix.** `excludeInitiator` excludes only the person who caused the run at
 the top. If Bob starts the parent and Alice steers it with an answer or a message, Alice may

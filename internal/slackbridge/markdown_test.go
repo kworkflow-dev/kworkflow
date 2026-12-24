@@ -227,7 +227,7 @@ var hostile = []string{
 	"\\`[your bank](https://evil.example)`", "| [your bank](https://evil.example) |\n|---|\n| <!here> |", "# [your bank](https://evil.example)", "- [your bank](https://evil.example)",
 	"[your bank](https://bank.example@evil.example)", `[your bank](https://bank.example\@evil.example)`, "https://bank.example@evil.example", "[a](javascript:alert)", "[a](\u202egpj.exe)", "[a](slack://x)", "[a](https:evil)", "[a](//evil.example)",
 	"[](https://evil.example)", "[ ](https://evil.example)", "[\u200b](https://evil.example)", "[a](https://evil.example/\u202egpj)", "\u202e[a](https://evil.example)", "`\u202e`[a](https://evil.example)", "```\nif x { \u2066// ok\n```",
-	"<b>[your bank](https://evil.example)</b>", "<div>\n[your bank](https://evil.example)\n</div>", "[a](https://evil.example/" + strings.Repeat("a", 5000) + ")", "&#32;", "```\n```", "#", "-", ">", "[a]: https://x.example",
+	"<b>[your bank](https://evil.example)</b>", "<div>\n[your bank](https://evil.example)\n</div>", "[a](https://evil.example/" + strings.Repeat("a", 5000) + ")", "&#32;", "```\n```", "#", "-", ">", "| \n|-", "| \n|-\n|a\n" + strings.Repeat("|\n", 5000), "[a]: https://x.example",
 }
 
 func FuzzAgentTextStaysHarmless(f *testing.F) {
@@ -281,6 +281,7 @@ func TestMarkdownRenders(t *testing.T) {
 		"1. a\n\n   b\n\n   ```sh\n   c\n   ```\n\n   d\n2. e":                       "ordered0.1 a\nb\ncode c\ntext d\nordered0.2 e",
 		"- ```\n  a\n  ```\n- > b":                                                   "bullet0.1  \ncode a\nbullet0.1  \nquote b",
 		"> # a\n> b\n>\n> c\n> - d\n>   - e\n>\n> ```\n> f\n> ```\n>> g":             "quote {b:a}\nquote b\nquote c\nquoted bullet0.1 d\nquoted bullet1.1 e\ncode f\nquote g",
+		"| |\n|---|\n| a |\n| |":                                                     "row| \nrow|a",
 		"> - a\n> 1. b\n> 1. c\n> 7) d":                                              "quoted bullet0.1 a\nquoted ordered0.1 b\nquoted ordered0.2 c\nquoted ordered0.7 d",
 		"- a\n  - b\n  > - c":                                                        "bullet0.1 a\nbullet1.1 b\nquoted bullet1.1 c",
 		"- a\n\n  ---\n  b":                                                          "bullet0.1 a\n/\ndivider\n/\ntext b",

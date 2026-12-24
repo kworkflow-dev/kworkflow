@@ -164,10 +164,12 @@ var (
 
 // add keeps a piece that has something to show.
 func (r *reader) add(p piece) {
-	if strings.TrimSpace(plain(p.spans)) != "" {
+	if !blank(p.spans) {
 		r.out = append(r.out, p)
 	}
 }
+
+func blank(spans []span) bool { return strings.TrimSpace(plain(spans)) == "" }
 
 func typed(text string) []span {
 	if text == "" {
@@ -286,8 +288,13 @@ func (r *reader) table(n *east.Table, prose kind) {
 			if extra := r.dropped(line); extra != "" {
 				p.cells = append(p.cells, typed(extra))
 			}
-			rows = append(rows, p)
+			if !blank(p.line()) {
+				rows = append(rows, p)
+			}
 		}
+	}
+	if len(rows) == 1 && blank(head.line()) {
+		return
 	}
 	width, longest := 0, 0
 	for i, p := range rows {

@@ -244,6 +244,8 @@ func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunD
 		return RunDetail{}, err
 	}
 	v.Status = strings.ToLower(v.Status)
+	// The title can quote the run's input, which anyone who sends an event may have written.
+	v.Title = ""
 	d := RunDetail{RunView: v}
 	if v.Close == nil {
 		d.Tasks, err = engine.OpenTasks(ctx, s.runs, in.ID)

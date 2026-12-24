@@ -212,7 +212,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "Run completed.")
+	require.Contains(t, threadTexts(fs), "That was my last step, so I'm done.")
 	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: completed, Start: start}} })
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "the inbox may still list a run that closed a moment ago")
@@ -284,10 +284,10 @@ func TestFailedNoteIsPostedLater(t *testing.T) {
 	require.Zero(t, count(threadTexts(fs), note))
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, count(threadTexts(fs), note), "a retry click posts the note")
-	require.Zero(t, toldAlice(fs, "This task is already decided."))
+	require.Zero(t, toldAlice(fs, "This is already decided."))
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, count(threadTexts(fs), note))
-	require.Equal(t, 1, toldAlice(fs, "This task is already decided."))
+	require.Equal(t, 1, toldAlice(fs, "This is already decided."))
 
 	failOnce()
 	clickApprove(t, b, fs, "Two?")
@@ -327,10 +327,10 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = running("review", approval("task/2", "Two?")) })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	inboxNote := ended("One?", "No longer open.")
+	inboxNote := ended("One?", noLongerOpen)
 	require.Equal(t, 1, count(threadTexts(fs), inboxNote))
 	clickApprove(t, b, fs, "One?")
-	require.Equal(t, 1, toldAlice(fs, "This task is already decided."), "one note per decision")
+	require.Equal(t, 1, toldAlice(fs, "This is already decided."), "one note per decision")
 
 	// The task leaves the list while the click that decided it is still waiting on the inbox.
 	s.update(func() {
@@ -357,7 +357,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Working on *ship*.", ended("Three?", "No longer open. The run ended."), "Run completed."}, texts[len(texts)-3:],
+	require.Equal(t, []string{"Working on *ship*.", ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-3:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -383,17 +383,17 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
 	require.Equal(t, 1, count(texts, ended("Plan 1?", "Sent to the *plan* agent to answer.")), "%q", texts)
-	require.Zero(t, count(texts, ended("Plan 1?", "No longer open.")))
+	require.Zero(t, count(texts, ended("Plan 1?", noLongerOpen)))
 }
 
 // A plan can be thousands of characters long, and the thread has it already.
 func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 	long := strings.Repeat("é", 81)
 	for title, want := range map[string]string{
-		"Ship it?":                     ended("Ship it?", "No longer open."),
-		"## Fix the retry\n\n- a\n- b": ended("Fix the retry…", "No longer open."),
-		long:                           ended(long[:160]+"…", "No longer open."),
-		long[:160]:                     ended(long[:160], "No longer open."),
+		"Ship it?":                     ended("Ship it?", noLongerOpen),
+		"## Fix the retry\n\n- a\n- b": ended("Fix the retry…", noLongerOpen),
+		long:                           ended(long[:160]+"…", noLongerOpen),
+		long[:160]:                     ended(long[:160], noLongerOpen),
 	} {
 		s, b, fs, _ := newStub(t)
 		s.update(func() {
@@ -420,7 +420,7 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	d.Stage, d.Visits = "ok", map[string]int{"ok": 1}
 	s.update(func() { s.details[stubRun] = d })
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", endedWithRun)))
 }
 
 // A message that ends no approval isn't answered now, and its sender is told so.
@@ -436,7 +436,7 @@ func TestAMessageToAWaitingApproval(t *testing.T) {
 		root := fs.sent(func(p post) bool { return p.thread == "" })[0].ts
 		write(t, b, fs, "C1", root, "UALICE", "what is the plan?")
 		require.Len(t, fs.sent(func(p post) bool { return p.method == "reactions.add" }), 1)
-		require.Equal(t, told, toldAlice(fs, "The run has your message and waits for a decision at *approve*. An agent reads it after someone approves or rejects."))
+		require.Equal(t, told, toldAlice(fs, "I have your message. An agent can read it once someone has decided *approve*."))
 	}
 }
 
@@ -460,7 +460,7 @@ func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
 	require.Equal(t, 1, toldAlice(fs, answerUnconfirmed))
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open.")))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", noLongerOpen)))
 }
 
 // TestPollKeepsAThreadThroughAReadMiss keeps the thread of a run the reader can't read for
@@ -502,14 +502,14 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "Run completed.")
+	require.Contains(t, threadTexts(fs), "That was my last step, so I'm done.")
 	fs.mu.Lock()
 	fs.fail = nil
 	fs.mu.Unlock()
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "<@UALICE> approved.")))
-	require.Zero(t, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
+	require.Zero(t, count(threadTexts(fs), ended("One?", endedWithRun)))
 }
 
 // TestPollKeepsAClosedThreadPastTheListWindow keeps a closed run's thread while a bridge
@@ -633,4 +633,15 @@ func TestRunsListsCalledRunsLast(t *testing.T) {
 	}, got[:4])
 	require.Equal(t, "2 runs, newest first:", runs(0, false)[0])
 	require.Equal(t, "At least 52 runs, newest first, with the 50 or more that another run called at the end:", runs(50, true)[0])
+}
+
+// TestARunsRefusalOfAMessage is what the sender is told for each way a message to a run fails.
+func TestARunsRefusalOfAMessage(t *testing.T) {
+	for want, err := range map[string]error{
+		"I don't know whether I got your message. If nothing comes of it, send it again.":  &inboxError{status: http.StatusServiceUnavailable, message: "temporarily unavailable"},
+		"I couldn't take your message: this is long over, or you don't have access to it.": &inboxError{status: http.StatusNotFound, message: "no such run"},
+		"I couldn't take your message: this is already over.":                              &inboxError{status: http.StatusConflict, message: "this is already over"},
+	} {
+		require.Equal(t, want, messageRefusal(err))
+	}
 }

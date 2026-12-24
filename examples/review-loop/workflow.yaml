@@ -38,6 +38,8 @@ spec:
   allowedStarters:
     policies: [maintainers]
   conversation:
+    # The first line of the run's Slack thread.
+    title: 'issue #${{ input.issue }}: ${{ input.title }}'
     allowedSenders:
       starter: true
       policies: [maintainers]

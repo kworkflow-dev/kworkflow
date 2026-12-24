@@ -1878,7 +1878,8 @@ it first.
 
 | Type | Cause | What to do |
 |---|---|---|
-| `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow), or a [limit](runtime.md#calling-another-workflow) on the calling run | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. When no run started, the calling step's error has the reason. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
+| `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow) | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
+| `RunTooLarge` | The calling run's history, or the tree of runs it is in, is near a [limit](runtime.md#calling-another-workflow) | No called run started. The failure's message has the numbers. Start a new run for the work that is left |
 | `WorkflowUnavailable` | The worker couldn't read the called Workflow, or it didn't compile, for an hour or the step's `timeout` | The worker logs `called workflow unavailable` at WARN with the error, on each try. Create or fix the called Workflow, or fix the worker's Role. An open call goes on at its next try, up to a minute later. A wrong `workflowRef.name` is in the calling run's own definition, which an edit to its Workflow doesn't change. Cancel that run, fix the name and start a new run |
 | `CallConflict` | The run the call would start already exists, as after `temporal workflow reset` | Cancel the calling run and start a new one |
 

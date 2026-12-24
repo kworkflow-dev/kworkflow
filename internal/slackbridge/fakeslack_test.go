@@ -100,6 +100,8 @@ type post struct {
 	reaction                  string
 	metadata                  slack.SlackMetadata
 	bot                       string
+	// plain says that Slack shows text without formatting it.
+	plain bool
 	// more holds other fields of the message in Slack's JSON.
 	more map[string]any
 }
@@ -192,6 +194,7 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	}
 	p := post{method: r.PathValue("method"), channel: r.Form.Get("channel"), thread: r.Form.Get("thread_ts"),
 		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: cmp.Or(r.Form.Get("timestamp"), r.Form.Get("ts"))}
+	p.plain = r.Form.Get("mrkdwn") == "false"
 	changes := p.method == "chat.update"
 	if strings.HasPrefix(p.method, "chat.") && !changes && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
 		f.t.Errorf("%s lets Slack show link previews: %s", p.method, p.text)

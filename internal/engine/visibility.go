@@ -3,12 +3,16 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
 
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
@@ -50,6 +54,49 @@ const RunMemoField = "run"
 type RunMemo struct {
 	Initiator       string `json:"initiator"`
 	InitiatorSystem string `json:"initiatorSystem"`
+}
+
+// maxTitle is the most characters of a run's title.
+const maxTitle = 200
+
+type titleInput struct {
+	Template string
+	Vars     map[string]any
+}
+
+// evalTitle returns the title as one line of at most maxTitle characters. It drops Unicode's
+// format characters, which are invisible and can reverse the text around them.
+func evalTitle(ctx context.Context, in titleInput) (string, error) {
+	v, err := expr.NewBudget(ctx).Value(in.Template, in.Vars)
+	if err != nil {
+		return "", finalError(ErrExpression, "conversation.title: %v", err)
+	}
+	shown := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, expr.Format(v))
+	title := []rune(strings.Join(strings.Fields(shown), " "))
+	if len(title) > maxTitle {
+		title = append(title[:maxTitle-1], '…')
+	}
+	return string(title), nil
+}
+
+// setTitle evaluates the run's title for StatusQuery. A title that fails doesn't fail the run
+// (TestABadTitleDoesNotFailTheRun).
+func (r *runner) setTitle(ctx workflow.Context) error {
+	if r.in.Definition.Title == "" {
+		return nil
+	}
+	title, err := evaluate(ctx, evalTitle, titleInput{Template: r.in.Definition.Title, Vars: r.vars(r.top)})
+	if err != nil {
+		workflow.GetLogger(ctx).Warn("the run has no title", "error", err)
+		return ctx.Err()
+	}
+	r.title = title
+	return nil
 }
 
 // TaskSummary is what a responder sees of a task, in the inbox's wire order.

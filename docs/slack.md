@@ -7,18 +7,21 @@ by default.
 
 What the bridge does:
 
-- **Threads.** It opens one thread per run in the run's channel. In the thread it says what
-  the run works on, such as "Working on *plan*" or "Working on *plan* again (2nd time)", and
-  how the run ended. It reads runs by polling the inbox every `slack.pollInterval`, 5 seconds
-  by default. It misses a stage that starts and ends between two reads. See
+- **Threads.** It opens one thread per run in the run's channel. The first message says what
+  the run is about, and has the run's ID. The next ones say what the run works on, such as
+  "Working on *plan*" or "Working on *plan* again (2nd time)", and how the run ended. The
+  bridge reads runs by polling the inbox every `slack.pollInterval`, 5 seconds by default. It
+  misses a stage that starts and ends between two reads. See
   [what a run's thread says](#what-a-runs-thread-says).
 - **Replies.** A reply in a run's thread goes to the run as a
   [message](runtime.md#messages-to-a-run) from the person who wrote it. The bridge adds a
-  check mark to a reply the run accepted, and tells the person when the run refuses it. A
+  check mark to a reply the run accepted, and tells the person when the run refuses it. When the
+  inbox fails before it confirms the message, the bridge says that it doesn't know whether the
+  run got it. Test: `TestARunsRefusalOfAMessage`. A
   reply also sent to the channel counts, and so does the text of a reply with a file. The
   run takes only text, so the bridge tells the person when a reply has a file and no text.
   When the run waits at an approval that the reply doesn't close, the bridge also tells the
-  person that an agent reads it after someone approves or rejects. Test: `TestAMessageToAWaitingApproval`.
+  person that an agent can read it once someone has decided. Test: `TestAMessageToAWaitingApproval`.
 - **Discussions.** An approval with
   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
   thread asks the agent a question or requests changes. A reply takes the buttons away, even
@@ -31,8 +34,8 @@ What the bridge does:
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
   inbox. Once the task is over, the bridge changes the task's message. The title stays, and
   one line replaces the buttons and says how the task ended. When the inbox fails before it
-  confirms a click's answer, the bridge tells the person who clicked that the inbox may or
-  may not have taken it. A task that one click can't answer, such as a free-text question or
+  confirms a click's answer, the bridge tells the person who clicked that it doesn't know
+  whether the answer went through. A task that one click can't answer, such as a free-text question or
   several questions, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
@@ -46,12 +49,27 @@ What the bridge does:
 Here the first plan is rejected in the inbox and the second one in Slack. The thread reads:
 
 ```text
+I've started on issue #12: Fix the login page.
+Run ID: run/payments/release-review/github-7f3a
 Working on plan.
 Plan A                    Rejected in the inbox.
 Working on plan again (2nd time).
 Plan B                    @alice rejected.
-Run ended: @alice rejected approve_plan.
+@alice rejected approve_plan, so I've stopped.
 ```
+
+The first line shows the Workflow's
+[`conversation.title`](runtime.md#a-runs-title), here
+`'issue #${{ input.issue }}: ${{ input.title }}'`. A run without a title shows its
+Workflow's name. Everyone in the channel sees the title. The bridge sends it as plain text, so
+a mention, a link or a `*` in it does nothing. Test: `TestAThreadSaysWhatItIsAbout`.
+
+The bridge opens the thread once the run reaches its first step, because it has its title then.
+It waits at most a minute, since a called run can take longer to read its Workflow. After that
+the first line shows the Workflow's name and doesn't change. A run that closes before the
+bridge first reads it shows the name in its run ID instead of its title. That is its
+Workflow's name, or its trigger's name when an event started it. Test:
+`TestAThreadWaitsForItsTitle`.
 
 While an approval is open, its buttons are where that line goes later. The thread says
 nothing more about the approval's stage, unless the channel's reader can't see the task. Then
@@ -67,18 +85,34 @@ How a task ended is one of these lines (`TestHowATaskEnded`):
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
 | "Sent to the *plan* agent to answer." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
-| "No longer open. The run ended." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
-| "No longer open." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
+| "This is over, so it can't be answered any more." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
+| "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
 The last message says how the run ended (`TestHowARunEnded`):
 
 | Line | When |
 |---|---|
-| "Run completed." | The run did its last step |
-| "Run ended: @alice rejected *approve_plan*." or "Run ended: *approve_plan* was rejected." | The run completed, and the last thing it did was an approval that someone rejected. The line names only a person who clicked in the thread |
-| "Run ended: nobody answered *approve_plan* in time." | The same, for an approval whose deadline passed |
-| "Run failed: @alice rejected *review*.", "Run failed: *review* was rejected." or "Run failed: nobody answered *review* in time." | The rejection or the deadline failed the run. For a `forEach` item the line names nobody, because the inbox doesn't say which item failed the run |
-| "Run failed at step *build*.", "Run canceled.", "Run terminated." or "Run timed out." | Any other end |
+| "That was my last step, so I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
+| "@alice rejected *review*, so I've stopped." or "*review* was rejected, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
+| "Nobody answered *review* in time, so I've stopped." | The same, for an approval whose deadline passed |
+| "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
+| "I couldn't finish *build*: I didn't get the agent's full reply, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
+| "I've tried *fix* as many times as I'm allowed, so I've stopped. The run ID at the top has the details." | The run would have gone back to a stage that had used its `maxVisits` |
+| "This was canceled, so I've stopped." | Someone or something canceled the run |
+| "This was shut down before I could finish." | The run was terminated |
+| "I ran out of time before I could finish." | The run timed out as a whole |
+
+#### When a run fails
+
+The thread never shows the error itself, because it can quote the run's data or name
+something in the cluster. For a type of failure that the bridge has no sentence for, the
+thread says "something went wrong that I can't explain here." The inbox doesn't return the
+error either. An operator reads it in Temporal, under the run ID from the thread's first
+message. Tests: `TestAFailedRunHidesItsError` and `TestEveryFailureTypeHasAReason`.
+
+When the run failed, an agent it asked to stop can still be working, because kagent can
+refuse the cancel. So the thread says that the run stopped, and doesn't promise that nothing
+runs.
 
 A Slack user acts only through the person the bridge's config maps them to. Anyone else in
 the channel can read the threads, and the bridge tells them, only in the thread they used,
@@ -287,8 +321,8 @@ next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. In a run's thread
 every reply goes to the run, even one that mentions the bot. When someone mentions the bot in
-the thread of a run that the bridge no longer follows, the bridge says that nothing got the
-message. It knows such a thread by its own first message, or by its other posts when someone
+the thread of a run that the bridge no longer follows, the bridge says that the message
+went nowhere. It knows such a thread by its own first message, or by its other posts when someone
 deleted that one. The bridge can't yet link a run that the agent starts to the conversation it
 came from. The run opens its own thread when `slack.channels` takes it. Ask the agent to name
 the run in its reply.
@@ -499,6 +533,8 @@ trace of their own:
     answered task in place of the task's buttons, and leaves the old note where it is. It
     reads the threads of open runs and of runs that closed in the last 24 hours. Test:
     `TestAThreadFromAnOlderBridge`.
+  - **Threads with older wording.** The bridge knows its messages by their metadata, so it
+    repeats none of them in new words. Test: `TestARestartInAThreadWithTheOldWords`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
     Add the scope and reinstall the app. Slack documents the scope as the one that reads
     message metadata, but its pages on reading history don't say whether they need it. When
@@ -510,7 +546,7 @@ trace of their own:
     it again.
   - The thread shows the tasks of the channel's reader. When a config change gives the
     channel a reader who isn't assigned a task the thread shows, the thread says the task
-    is no longer open and drops its buttons. The people it's assigned to can still answer it
+    can't be answered there any more and drops its buttons. The people it's assigned to can still answer it
     in the inbox.
   - Slack's limits for reading history are 50 or more calls a minute and 999 messages a
     call for an app made from the [manifest](slack-app-manifest.yaml) for one workspace.

@@ -371,8 +371,8 @@ func TestAFailingOutputFailsACalledRun(t *testing.T) {
 				Call:  &engine.Call{Ancestors: []string{"above"}, Timeout: time.Hour, MaxOutput: limit},
 			})
 			app, ok := errors.AsType[*temporal.ApplicationError](env.GetWorkflowError())
-			if !ok || app.Type() != engine.ErrExpression {
-				t.Fatalf("the called run ended with %v, want ExpressionError", env.GetWorkflowError())
+			if !ok || app.Type() != engine.ErrExpression || !strings.Contains(app.Message(), "missing") {
+				t.Fatalf("the called run ended with %v, want an ExpressionError that names missing", env.GetWorkflowError())
 			}
 			var ended []engine.CallEnd
 			if app.HasDetails() {

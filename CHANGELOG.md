@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.30.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.29.1...v0.30.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** a parallel or forEach with onFailure: continue that times out no longer fails the run. A step after it now runs. Test for succeeded in expressions that read its results, because a test for failed misses the items that timed out or never started. A later step that needs every result can set if: steps.<name>.status == 'succeeded'. An alert on failed runs no longer fires for this timeout, but kw_steps_total still counts the step as timed_out.
+
+### Features
+
+* **engine:** keep the results of a fan-out that times out ([90329b8](https://github.com/kworkflow-dev/kworkflow/commit/90329b8afe3fafbf6399b6227ec682daba14a136))
+* **inbox:** add routes to talk to an agent ([70fdd91](https://github.com/kworkflow-dev/kworkflow/commit/70fdd917bc8c1187b9b4f5fbb8d9ca5e3f736fa3))
+* **inbox:** add routes to talk to an agent ([d4f962e](https://github.com/kworkflow-dev/kworkflow/commit/d4f962e73ef86404b94f810bbc778aa298bb37cf))
+* **slack:** let people talk to an agent in Slack ([f384fa1](https://github.com/kworkflow-dev/kworkflow/commit/f384fa1388e691cb63674d4c4299a6211f3fea01))
+* **slack:** talk to an agent in a channel or a direct message ([b5f402f](https://github.com/kworkflow-dev/kworkflow/commit/b5f402f32602f68aaf20fad69f7d900286f90483))
+
+
+### Bug Fixes
+
+* **engine:** keep a decision whose human task is cancelled ([76a3000](https://github.com/kworkflow-dev/kworkflow/commit/76a3000234f6af82650834fd9ee6176d46904075))
+* **inbox:** keep a person from forging another sender to an agent ([3d36d29](https://github.com/kworkflow-dev/kworkflow/commit/3d36d29572e88ddb81634738abe95d0359bba579))
+* **slack:** make tasks, ordering and restarts safe ([687b2d8](https://github.com/kworkflow-dev/kworkflow/commit/687b2d82820bad2ddaa5dce0a1e2d69191c7232a))
+
 ## [0.29.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.29.0...v0.29.1) (2026-12-23)
 
 

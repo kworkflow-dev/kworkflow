@@ -69,7 +69,7 @@ func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
 	b.pollOnce(t.Context())
 
 	texts := threadTexts(fs)
-	require.Zero(t, count(texts, ended("One?", "No longer open.")), "alice decided in Slack: %q", texts)
+	require.Zero(t, count(texts, ended("One?", "This can't be answered here any more.")), "alice decided in Slack: %q", texts)
 	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
 }
 
@@ -98,8 +98,8 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, ended("One?", "No longer open. The run ended."))+count(texts, ended("One?", "<@UALICE> approved.")),
+	require.Contains(t, texts, "I've finished.")
+	require.Equal(t, 1, count(texts, ended("One?", "I've stopped, so this can't be answered any more."))+count(texts, ended("One?", "<@UALICE> approved.")),
 		"the inbox applied alice's decision, so the thread says the task was decided: %q", texts)
 }
 
@@ -127,8 +127,8 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, ended("One?", "No longer open. The run ended.")), "%q", texts)
+	require.Contains(t, texts, "I've finished.")
+	require.Equal(t, 1, count(texts, ended("One?", "I've stopped, so this can't be answered any more.")), "%q", texts)
 }
 
 // TestClickOnATaskWhosePostErrored is a task post Slack stores while its call errors. Alice
@@ -168,7 +168,7 @@ func TestClickOnATaskWhosePostErrored(t *testing.T) {
 
 	texts := threadTexts(fs)
 	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
-	require.Zero(t, count(texts, ended("One?", "No longer open.")), "%q", texts)
+	require.Zero(t, count(texts, ended("One?", "This can't be answered here any more.")), "%q", texts)
 }
 
 // TestHungSlackPostIsCutShort is a task post Slack stores and never answers. The client
@@ -207,5 +207,5 @@ func TestHungSlackPostIsCutShort(t *testing.T) {
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
 	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
-	require.Zero(t, count(texts, ended("One?", "No longer open.")), "%q", texts)
+	require.Zero(t, count(texts, ended("One?", "This can't be answered here any more.")), "%q", texts)
 }

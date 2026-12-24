@@ -39,6 +39,8 @@ type Definition struct {
 	// are sorted by name.
 	Start  string  `json:",omitempty"`
 	Stages []Stage `json:",omitempty"`
+	// Title is a template that says what a run is about, or "".
+	Title string `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`

@@ -407,7 +407,7 @@ func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
 			if tt.refused != (out.rejected != nil) || tt.refused && rejectionType(t, out) != engine.ErrAlreadyDecided {
 				t.Errorf("the response was refused with %v, want refused %v", out.rejected, tt.refused)
 			}
-			if d.Replied && !strings.Contains(out.rejected.Error(), "a reply from bob closed the approval") {
+			if d.Replied && !strings.Contains(out.rejected.Error(), "bob replied, so this went back to the agent") {
 				t.Errorf("the late approver was told %v", out.rejected)
 			}
 		})

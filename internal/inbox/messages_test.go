@@ -530,13 +530,13 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 	}
 	r := call(mux, http.MethodPost, path, "alice-token", string(body))
 	require.Equal(t, http.StatusConflict, r.Code, r.Body.String())
-	require.Contains(t, r.Body.String(), "the run takes no more messages")
+	require.Contains(t, r.Body.String(), "this can't take any more messages")
 
 	limited := http.NewServeMux()
 	(&Inbox{Temporal: limitedUpdates{tc}, Tokens: inbox.Tokens, SigningKey: inboxkey.Key, Logger: inbox.Logger}).Routes(limited)
 	r = call(limited, http.MethodPost, path, "alice-token", `{"text": "hi"}`)
 	require.Equal(t, http.StatusConflict, r.Code, r.Body.String())
-	require.Contains(t, r.Body.String(), "the run takes no more messages")
+	require.Contains(t, r.Body.String(), "this can't take any more messages")
 
 	r = call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task))
 	require.Equal(t, http.StatusOK, r.Code, r.Body.String())

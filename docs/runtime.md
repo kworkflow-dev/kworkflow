@@ -943,10 +943,12 @@ person with `Impersonate-User`, and the inbox then checks access and lists tasks
 person ([impersonation](auth.md#who-may-send-a-run-a-message)). It returns 404 both for a
 run that doesn't exist and for one the caller may not read, so the answer doesn't reveal
 which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
+A run with a [title](#a-runs-title) has it as `title`, open or closed.
 A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
-  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports `stage`,
+  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). `workflow` is the name of the
+  run's Workflow. A graph run reports `stage`,
   `visits` for each stage it has visited, and its latest 20 `transitions`, each with `from`
   and `to`. One that a message to an open approval caused also has `repliedTask`, the ID of
   the task it closed. A linear run reports the top-level `step` it is in. `kind` is the kind
@@ -976,6 +978,24 @@ payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-
 
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
 who would see it in that list, and 404 to anyone else and once the task closes.
+
+### A run's title
+
+`spec.conversation.title` on a Workflow says what a run is about, such as
+`'issue #${{ input.issue }}: ${{ input.title }}'`. The run's Slack thread
+[opens with it](slack.md#what-a-runs-thread-says), and `GET /v1/runs/{namespace}/{id}`
+returns it. It is a template over `input`, `run` and `event`. Like other expressions, it
+can't read `event` when the Workflow sets `allowedStarters`.
+
+The engine evaluates it once, when the run starts. It folds line breaks and repeated spaces to
+one space and cuts the title to 200 characters (test `TestARunsTitle`). When the title fails to
+evaluate, the engine logs a warning and the run goes on without one (test
+`TestABadTitleDoesNotFailTheRun`). The title is in the run's `title` memo, so a closed run
+keeps it (test `TestReadRunReadsTheTitle`). A run that an older version of kworkflow started
+has no title.
+
+A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
+it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.
 
 ## Messages to a run
 

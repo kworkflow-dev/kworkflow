@@ -95,6 +95,23 @@ func TestCompileAllowedSenders(t *testing.T) {
 	}
 }
 
+func titled(title string) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{Title: title} }
+}
+
+func TestCompileTitle(t *testing.T) {
+	const title = "${{ input.repo }} ${{ event.data.pr }} by ${{ run.initiator }}"
+	wf := valid()
+	titled(title)(wf)
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Title != title || def.Senders != nil {
+		t.Errorf("title = %q, senders = %+v, want the template and the default senders", def.Title, def.Senders)
+	}
+}
+
 func TestCompileAllowedStarters(t *testing.T) {
 	def, err := Compile(valid(), 0)
 	if err != nil {
@@ -664,6 +681,12 @@ func TestCompileErrors(t *testing.T) {
 		{"allowedSenders names no one", func(w *v1alpha1.Workflow) {
 			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{}}
 		}, "conversation.allowedSenders: name at least one person"},
+		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
+		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
+		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {
+			titled("${{ event.data.pr }}")(w)
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `conversation.title: "event.data.pr": event is not available here: allowedStarters is set`},
 		{"allowedStarters names an unknown policy", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Policies: []string{"nope"}}
 		}, `allowedStarters: unknown policy "nope"`},

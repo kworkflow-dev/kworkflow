@@ -141,7 +141,7 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 
 // errNoMoreMessages answers a run that has taken all the messages it will take. It is 409,
 // like a closed run, because a retry gets the same answer.
-var errNoMoreMessages = httpx.Error(http.StatusConflict, "the run takes no more messages")
+var errNoMoreMessages = httpx.Error(http.StatusConflict, "this can't take any more messages")
 
 type messageRequest struct {
 	ID   string `json:"id"`
@@ -264,7 +264,7 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 		return SentMessage{}, errUnavailable
 	}
 	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return SentMessage{}, httpx.Error(http.StatusConflict, "the run is closed")
+		return SentMessage{}, httpx.Error(http.StatusConflict, "this is already over")
 	}
 	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
 	var may bool
@@ -276,7 +276,7 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 		return SentMessage{}, errUnavailable
 	}
 	if !may {
-		return SentMessage{}, httpx.Error(http.StatusForbidden, c.name()+" may not send this run messages")
+		return SentMessage{}, httpx.Error(http.StatusForbidden, c.name()+" may not send messages here")
 	}
 	id := updateID(c, key)
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{

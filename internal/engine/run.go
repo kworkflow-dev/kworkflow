@@ -500,6 +500,9 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		r.consumed = map[string]map[string]bool{}
 	}
 	defer r.unsubscribeAll(ctx)
+	if err := r.setTitle(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}

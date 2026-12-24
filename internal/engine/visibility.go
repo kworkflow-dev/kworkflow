@@ -3,12 +3,15 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
 
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
@@ -50,6 +53,48 @@ const RunMemoField = "run"
 type RunMemo struct {
 	Initiator       string `json:"initiator"`
 	InitiatorSystem string `json:"initiatorSystem"`
+}
+
+// TitleMemoField is the memo field that holds a run's title.
+const TitleMemoField = "title"
+
+// maxTitle is the most characters of a run's title.
+const maxTitle = 200
+
+type titleInput struct {
+	Template string
+	Vars     map[string]any
+}
+
+// evalTitle returns the title as one line of at most maxTitle characters.
+func evalTitle(ctx context.Context, in titleInput) (string, error) {
+	v, err := expr.NewBudget(ctx).Value(in.Template, in.Vars)
+	if err != nil {
+		return "", finalError(ErrExpression, "conversation.title: %v", err)
+	}
+	title := []rune(strings.Join(strings.Fields(expr.Format(v)), " "))
+	if len(title) > maxTitle {
+		title = append(title[:maxTitle-1], '…')
+	}
+	return string(title), nil
+}
+
+// setTitle puts the run's title in its memo, where a closed run keeps it. A title that fails
+// doesn't fail the run (TestABadTitleDoesNotFailTheRun). The version keeps a run that an older
+// worker began without a title from adding one on replay (TestARunAnOlderWorkerBeganSetsNoTitle).
+func (r *runner) setTitle(ctx workflow.Context) error {
+	if r.in.Definition.Title == "" || workflow.GetVersion(ctx, "title", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return nil
+	}
+	title, err := evaluate(ctx, evalTitle, titleInput{Template: r.in.Definition.Title, Vars: r.vars(r.top)})
+	if err != nil {
+		workflow.GetLogger(ctx).Warn("the run has no title", "error", err)
+		return ctx.Err()
+	}
+	if title == "" {
+		return nil
+	}
+	return workflow.UpsertMemo(ctx, map[string]any{TitleMemoField: title})
 }
 
 // TaskSummary is what a responder sees of a task, in the inbox's wire order.

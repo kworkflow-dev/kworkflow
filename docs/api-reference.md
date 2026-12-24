@@ -105,7 +105,7 @@ _Appears in:_
 
 
 
-Conversation configures the messages people send to a run.
+Conversation configures a run's thread and the messages people send to the run.
 
 
 
@@ -114,6 +114,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine folds it to one line and cuts it to 200 characters.<br />Everyone who may read the run sees it. When it fails to evaluate, the run goes on without<br />a title. |  | Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
 
 
@@ -921,7 +922,7 @@ _Appears in:_
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
-| `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
+| `conversation` _[Conversation](#conversation)_ | Conversation says what a run is about and who may send it messages, which its next agent<br />step receives in its data. |  | Optional: \{\} <br /> |
 | `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. Another Workflow starts one with a workflow step. When it is unset, nobody<br />may. Such a run has no event, so with this set, expressions may read event only in a<br />waitEvent's filter. |  | Optional: \{\} <br /> |
 
 

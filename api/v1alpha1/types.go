@@ -392,8 +392,8 @@ type WorkflowSpec struct {
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
-	// Conversation says who may send a run messages, which its next agent step receives in
-	// its data.
+	// Conversation says what a run is about and who may send it messages, which its next agent
+	// step receives in its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run. People start one through the inbox, with
@@ -405,8 +405,15 @@ type WorkflowSpec struct {
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }
 
-// Conversation configures the messages people send to a run.
+// Conversation configures a run's thread and the messages people send to the run.
 type Conversation struct {
+	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
+	// thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
+	// once when the run starts. The engine folds it to one line and cuts it to 200 characters.
+	// Everyone who may read the run sees it. When it fails to evaluate, the run goes on without
+	// a title.
+	// +optional
+	Title string `json:"title,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional

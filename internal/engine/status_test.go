@@ -69,9 +69,10 @@ func TestTheStatusQueryNamesTheStageItsVisitsAndTransitions(t *testing.T) {
 	)
 	got := statusWhileApproving(t, env, def)
 	want := engine.RunStatus{
-		Stage:  "ok",
-		Kind:   ir.KindApproval,
-		Visits: map[string]int{"implement": 2, "review": 2, "ok": 1},
+		Workflow: def.Name,
+		Stage:    "ok",
+		Kind:     ir.KindApproval,
+		Visits:   map[string]int{"implement": 2, "review": 2, "ok": 1},
 		Transitions: []engine.Transition{
 			{From: "implement", To: "review"}, {From: "review", To: "implement"},
 			{From: "implement", To: "review"}, {From: "review", To: "ok"},
@@ -97,8 +98,9 @@ func TestTheStatusQueryKeepsTheLatestTransitions(t *testing.T) {
 
 func TestTheStatusQueryNamesALinearRunsStep(t *testing.T) {
 	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
-	got := statusWhileApproving(t, env, definition(agentStep("a", "Go."), approvalStep(false)))
-	if want := (engine.RunStatus{Step: "ok", Kind: ir.KindApproval}); !reflect.DeepEqual(got, want) {
+	def := definition(agentStep("a", "Go."), approvalStep(false))
+	got := statusWhileApproving(t, env, def)
+	if want := (engine.RunStatus{Workflow: def.Name, Step: "ok", Kind: ir.KindApproval}); !reflect.DeepEqual(got, want) {
 		t.Errorf("status = %+v, want %+v", got, want)
 	}
 }
@@ -149,7 +151,7 @@ func TestTheStatusQueryAddsNoHistoryEvents(t *testing.T) {
 		if err := v.Get(&got); err != nil {
 			t.Fatal(err)
 		}
-		if want := (engine.RunStatus{Stage: "ok", Kind: ir.KindApproval, Visits: map[string]int{"ok": 1}}); !reflect.DeepEqual(got, want) {
+		if want := (engine.RunStatus{Workflow: def.Name, Stage: "ok", Kind: ir.KindApproval, Visits: map[string]int{"ok": 1}}); !reflect.DeepEqual(got, want) {
 			t.Errorf("status = %+v, want %+v", got, want)
 		}
 	}

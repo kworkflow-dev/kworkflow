@@ -87,6 +87,7 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 	require.NoError(t, err)
 	def, err := compiler.Compile(&b.Workflow, 0)
 	require.NoError(t, err)
+	def.Title = "${{ input.items }}"
 	run := func(suffix string, items []any) {
 		r, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: engine.RunID(testNS, name, suffix), TaskQueue: queue},
 			engine.RunWorkflowName, engine.RunInput{Definition: *def, Input: map[string]any{"items": items}})

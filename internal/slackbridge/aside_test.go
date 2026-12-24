@@ -136,7 +136,7 @@ func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", thread, "UALICE", "skip the docs")
-	require.Contains(t, toldTo(fs, "UALICE")[0].text, "The run didn't take your message", "the run gets it once the bridge has the thread")
+	require.Contains(t, toldTo(fs, "UALICE")[0].text, "I couldn't take your message", "the run gets it once the bridge has the thread")
 	require.Empty(t, s.got())
 }
 

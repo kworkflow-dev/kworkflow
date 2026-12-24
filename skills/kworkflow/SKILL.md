@@ -10,7 +10,7 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
 
 | Kind | Declares |
 |---|---|
-| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval`, `waitEvent` or `workflow` step, or a `parallel` or `forEach` step that holds steps of those four kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says which people, agents and workflows may start a run without an event, and `conversation` who may send a run messages. |
+| `Workflow` | Human policies, the steps, and the run's output. A step is an `agent`, `approval`, `waitEvent` or `workflow` step, or a `parallel` or `forEach` step that holds steps of those four kinds. The steps run in order, or as `stages` from `start` when the run must go back to an earlier step. `allowedStarters` says which people, agents and workflows may start a run without an event, and `conversation` what a run is about and who may send it messages. |
 | `EventSource` | One shared ingress: a `webhook` in a sender's own format, a `direct` CloudEvents endpoint, a `nats` JetStream stream, or a `kafka` topic. Its `correlation` keys route events to waiting runs. |
 | `WorkflowTrigger` | Which sources start which workflow, a filter over the event, the run's inputs, and a `concurrency` key that keeps runs about one thing from overlapping. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -163,6 +163,7 @@ Each place may read these variables:
 | A step inside a `parallel` branch | The same as a step, where earlier steps are the steps before the `parallel` and the earlier steps of its own branch. Never another branch's steps. |
 | A step inside a `forEach` | The same, plus `item` and `index`. Earlier steps are the steps before the `forEach` and the earlier steps of its own item. |
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
+| `conversation.title` | `input`, `event` and `run`. No steps. |
 | Workflow `output` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
 
 The variables hold these values:
@@ -338,8 +339,11 @@ Each rule prevents a failure that the schema alone does not catch.
    person the bridge maps the Slack user to, so that person must be allowed to send. A gate
    shows Approve and Reject buttons, or a button per choice of a one-answer question, only
    when the channel's reader is assigned the task, so assign gates to a group the reader is
-   in. The thread names each stage, as in "Working on *plan*" and "Run ended:
-   *approve_plan* was rejected", so give stages names that people understand there. A gate
+   in. The thread opens with `spec.conversation.title`, so set one that says what the run is
+   about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
+   because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
+   input. The thread names each stage, as in "Working on *plan*" and "*approve_plan* was
+   rejected, so I've stopped", so give stages names that people understand there. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
@@ -1528,7 +1532,7 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has `stage` (or `step` in a linear workflow), its `kind`, `visits` per stage, the latest 20 `transitions` (`from`, `to`), how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected` or `timed_out`, and `bridged: true` when a bridge such as Slack answered for the person) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits` and `decisions`, with `declined: true` when the run ended because nobody approved the last one. A failed run has `decisions`, `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has its `workflow` name, `stage` (or `step` in a linear workflow), its `kind`, `visits` per stage, the latest 20 `transitions` (`from`, `to`), how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected` or `timed_out`, and `bridged: true` when a bridge such as Slack answered for the person) and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits` and `decisions`, with `declined: true` when the run ended because nobody approved the last one. A failed run has `decisions`, `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, and past the run's 200 messages. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |

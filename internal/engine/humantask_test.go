@@ -184,7 +184,7 @@ func TestEligibleRespondersDecide(t *testing.T) {
 }
 
 func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
-	const refused = "the run's initiator may not respond"
+	const refused = "whoever started this may not answer it"
 	github := func(account string) map[string]string { return map[string]string{"github": account} }
 	tests := []struct {
 		name              string

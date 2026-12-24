@@ -38,6 +38,8 @@ const ReadTimeout = 10 * time.Second
 
 // RunStatus is where an open run is.
 type RunStatus struct {
+	// Workflow is the name of the run's Workflow.
+	Workflow string `json:"workflow,omitempty"`
 	// Stage is the stage a graph run is in, and Step the top-level step a linear run is in.
 	Stage string `json:"stage,omitempty"`
 	Step  string `json:"step,omitempty"`
@@ -83,13 +85,13 @@ type Transition struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		if len(r.in.Definition.Stages) == 0 {
-			s := RunStatus{Step: r.at, Decisions: slices.Clone(r.decisions)}
+			s := RunStatus{Workflow: r.in.Definition.Name, Step: r.at, Decisions: slices.Clone(r.decisions)}
 			if i := slices.IndexFunc(r.in.Definition.Steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
 				s.Kind = r.in.Definition.Steps[i].Kind
 			}
 			return s, nil
 		}
-		s := RunStatus{Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions), Decisions: slices.Clone(r.decisions)}
+		s := RunStatus{Workflow: r.in.Definition.Name, Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions), Decisions: slices.Clone(r.decisions)}
 		if i := slices.IndexFunc(r.in.Definition.Stages, func(st ir.Stage) bool { return st.Name == r.at }); i >= 0 {
 			s.Kind = r.in.Definition.Stages[i].Kind
 		}
@@ -150,7 +152,8 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
 // RunView is where a run stands: an open run's RunStatus, a completed run's visits and
-// decisions, or how a failed run failed and its decisions. It holds no step input or output.
+// decisions, or how a failed run failed and its decisions. It holds no step input or output,
+// except what the Workflow's author puts in Title.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
@@ -158,6 +161,8 @@ type RunView struct {
 	Close  *time.Time `json:"close,omitempty"`
 	// Parent is the ID of the run that called this one.
 	Parent string `json:"parent,omitempty"`
+	// Title says what the run is about, from its Workflow's conversation.title.
+	Title string `json:"title,omitempty"`
 	RunStatus
 	// Declined says that a completed run ended because nobody approved its last decision.
 	Declined    bool   `json:"declined,omitempty"`
@@ -194,6 +199,8 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	if d.ParentWorkflowExecution != nil {
 		v.Parent = d.ParentWorkflowExecution.ID
 	}
+	// Most runs have no title, and one that can't be decoded hides nothing else about the run.
+	_ = d.GetMemoValue(TitleMemoField, &v.Title)
 	switch d.Status {
 	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
 		q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)

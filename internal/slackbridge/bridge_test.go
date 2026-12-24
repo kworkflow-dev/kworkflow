@@ -254,9 +254,9 @@ spec:
 	listed := command(alice, "runs")
 	require.Contains(t, listed, first)
 	require.Contains(t, listed, second)
-	require.Contains(t, command(eve, "runs"), "isn't mapped")
+	require.Contains(t, command(eve, "runs"), "can't match your Slack account")
 	// Only the workspace's own users can run a command, so team_id is the user's workspace.
-	require.Contains(t, commandIn("T9", alice, "runs", "runs-T9"), "isn't mapped")
+	require.Contains(t, commandIn("T9", alice, "runs", "runs-T9"), "can't match your Slack account")
 	require.Contains(t, command(alice, "start team-a/"+name+"/runs"), "Usage")
 	require.Contains(t, command(alice, "start ../runs"), "Usage")
 
@@ -273,25 +273,25 @@ spec:
 		{From: "alice", Via: bridgeUser, Text: "with a file"},
 	}, messages(t, tc, first))
 	reply(team, alice, firstTS, "", "file_share")
-	toldOnly(firstTS, alice, "only text")
+	toldOnly(firstTS, alice, "only read text")
 
 	reply(team, eve, secondTS, "let me in", "")
-	toldOnly(secondTS, eve, "isn't mapped")
+	toldOnly(secondTS, eve, "can't match your Slack account")
 	// Alice's user ID, but in another workspace.
 	reply("T9", alice, secondTS, "let me in", "")
-	toldOnly(secondTS, alice, "isn't mapped")
+	toldOnly(secondTS, alice, "can't match your Slack account")
 	require.Empty(t, messages(t, tc, second))
 
 	approve := task(firstTS, "Review one?")[0]
 	click(team, eve, firstTS, approve)
-	toldOnly(firstTS, eve, "isn't mapped")
+	toldOnly(firstTS, eve, "can't match your Slack account")
 	click(team, bob, firstTS, approve)
-	toldOnly(firstTS, bob, "The inbox didn't take your answer")
+	toldOnly(firstTS, bob, "I couldn't take your answer")
 	click(team, mallory, firstTS, approve)
 	toldOnly(firstTS, mallory, "not allowed to impersonate mallory")
 	// Alice's user ID, but in another workspace, through Slack Connect.
 	click("T9", alice, firstTS, approve)
-	toldOnly(firstTS, alice, "isn't mapped")
+	toldOnly(firstTS, alice, "can't match your Slack account")
 	require.NotContains(t, strings.Join(texts(firstTS), "\n"), "approved")
 
 	// The container names the other run's thread, but the answer goes to the task's own.
@@ -309,7 +309,7 @@ spec:
 
 	click(team, alice, secondTS, task(secondTS, "Review two?")[1])
 	eventually("the end of the run", func(c *assert.CollectT) {
-		assert.Contains(c, texts(secondTS), "Run failed: <@UALICE> rejected *review*.")
+		assert.Contains(c, texts(secondTS), "<@UALICE> rejected *review*, so I've stopped.")
 	})
 
 	time.Sleep(10 * bridge.interval)
@@ -324,7 +324,7 @@ spec:
 		}
 	}
 	require.Len(t, slackFake.sent(func(p post) bool { return p.thread == "" && p.method == "chat.postMessage" }), 2, "one thread per run")
-	require.ElementsMatch(t, []string{ended("Review two?", "<@UALICE> rejected."), "Run failed: <@UALICE> rejected *review*."}, texts(secondTS))
+	require.ElementsMatch(t, []string{ended("Review two?", "<@UALICE> rejected."), "<@UALICE> rejected *review*, so I've stopped."}, texts(secondTS))
 }
 
 // messages are the messages run accepted, from its history.
@@ -453,7 +453,8 @@ func TestBridgeRestart(t *testing.T) {
 	}, testutil.Scale(30*time.Second), 100*time.Millisecond, "the task reaches Slack")
 	parents := fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" })
 	require.Len(t, parents, 1)
-	run := strings.Trim(strings.TrimSuffix(strings.TrimPrefix(parents[0].text, "Run "), " started."), "`")
+	_, id, _ := strings.Cut(parents[0].text, "\nRun ID: ")
+	run := strings.Trim(id, "`")
 
 	fs.mu.Lock()
 	fs.calls = map[string]int{}
@@ -483,12 +484,12 @@ func TestBridgeRestart(t *testing.T) {
 		"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": "answer-0",
 			"value": tasks[0].blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement).Value}}})
 	require.Eventually(t, func() bool {
-		return slices.Contains(threadTexts(fs), "Run completed.")
+		return slices.Contains(threadTexts(fs), "I've finished.")
 	}, testutil.Scale(30*time.Second), 50*time.Millisecond, "the run ends in its old thread")
 
 	time.Sleep(5 * restarted.interval)
 	got := threadTexts(fs)
-	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "Run completed."}, got)
+	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "I've finished."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -529,8 +530,8 @@ func TestADiscussionInTheThread(t *testing.T) {
 	b.HandleInteraction(t.Context(), approveOn(first))
 	told := fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" })
 	require.Len(t, told, 1)
-	require.Contains(t, told[0].text, "task is closed or does not exist")
+	require.Contains(t, told[0].text, "this is already over, or it doesn't exist")
 	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
-	seen("Run completed.")
+	seen("I've finished.")
 	require.Equal(t, 1, count(threadTexts(fs), ended("plan 2", "<@UALICE> approved.")))
 }

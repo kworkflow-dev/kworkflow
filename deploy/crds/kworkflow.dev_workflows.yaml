@@ -98,8 +98,8 @@ spec:
                 type: object
               conversation:
                 description: |-
-                  Conversation says who may send a run messages, which its next agent step receives in
-                  its data.
+                  Conversation says what a run is about and who may send it messages, which its next agent
+                  step receives in its data.
                 properties:
                   allowedSenders:
                     description: |-
@@ -132,6 +132,14 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                     type: object
+                  title:
+                    description: |-
+                      Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
+                      thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
+                      once when the run starts. The engine folds it to one line and cuts it to 200 characters.
+                      Everyone who may read the run sees it. When it fails to evaluate, the run goes on without
+                      a title.
+                    type: string
                 type: object
               humanPolicies:
                 additionalProperties:

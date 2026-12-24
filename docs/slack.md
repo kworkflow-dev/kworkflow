@@ -86,7 +86,7 @@ is at the bottom of its **About** tab.
 
 ### Update an app you already have
 
-An app made from the manifest of 0.29.0 needs no change for runs, and none for mentions in
+An app made from the manifest of 0.29.1 needs no change for runs, and none for mentions in
 channels, because both use the scopes and events it has. Direct messages need more:
 
 1. In Slack's app settings, open **App Manifest** and paste the new

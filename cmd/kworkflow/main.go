@@ -929,10 +929,10 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.metricsAddr, "metrics-addr", ":9090", "Address for /metrics, /healthz and /readyz")
 	fs.StringVar(&f.inboxURL, "inbox-url", "", "Base URL of the inbox API the bridge calls, such as http://kworkflow-server:8080")
 	fs.StringVar(&f.inboxToken, "inbox-token", "", "File holding the bridge's inbox bearer token, such as a projected ServiceAccount token. Read on every call")
-	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people and runs to channels")
+	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people, runs to channels and channels to agents")
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
-	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs from the inbox")
+	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs, and the conversations it follows, from the inbox")
 }
 
 func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
@@ -952,7 +952,7 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 		tokens[i] = strings.TrimSpace(string(data))
 	}
 	httpClient := slackbridge.HTTPClient(30 * time.Second)
-	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient))
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient), slack.OptionRetry(1))
 	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)

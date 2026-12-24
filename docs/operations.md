@@ -1257,6 +1257,8 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
+| `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
+| `kw_slack_conversation_replies_total` | counter | `outcome` | Turns the bridge answered in Slack. `outcome` is `replied`, `failed_turn` (the turn failed, and the thread says so) or `gave_up` (the bridge stopped trying to read or post a conversation, and logged why). |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
 
 The worker emits its series through Temporal's metrics handler, which adds the labels
@@ -1622,6 +1624,27 @@ server      POST /v1/tasks/respond
 The poll's trace is `slack poll`, with a `GET` for each run it reads. Replies and `/kw`
 commands start `slack event` and `slack command`. Test: `TestAClickIsOneTrace` in
 `internal/slackbridge`.
+
+A message to an agent and its reply are one trace, though minutes can pass between them. The
+turn runs under the inbox's span, as the conversation bullet above says:
+
+```text
+slack   slack event
+slack     POST
+server      POST /v1/conversations/{namespace}/{agent}/{key}/messages
+worker        RunWorkflow:AgentStep_v1
+slack     slack reply
+slack       POST
+```
+
+`slack event` and `slack reply` carry `slack.channel`, `slack.thread`,
+`kworkflow.agent.namespace`, `kworkflow.agent.name` and `kworkflow.turn`. To find a message in
+Tempo, search for `{ span.slack.thread = "<timestamp>" }` with the timestamp of the thread's
+first message. Only a reply posted after a bridge restart starts a trace of its own, and the
+same search finds it. The bridge logs `conversation message` with the channel, the thread, the
+turn and the Slack user. No span, log or metric holds what a message or a reply says. Each
+round of reads is a `slack conversations` trace, which the bridge starts only while a
+conversation has something to post. Test: `TestAMessageAndItsReplyAreOneTrace`.
 
 A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
 `slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
@@ -2213,13 +2236,13 @@ generates the table from the code. After you change a flag, run
 | `--oidc-username-claim` | `OIDC_USERNAME_CLAIM` | `email` | server | ID token claim that names the person |
 | `--oidc-username-prefix` | `OIDC_USERNAME_PREFIX` |  | server | Prefix added to the username, as the Kubernetes API server's --oidc-username-prefix. Empty adds the issuer and # unless the claim is email, and - adds none |
 | `--payload-keys-dir` | `PAYLOAD_KEYS_DIR` |  | controller, worker, server, authoring, authoring-gitops | Directory holding the payload encryption key ring, such as a mounted Secret. Empty leaves payloads unencrypted |
-| `--poll-interval` | `POLL_INTERVAL` | `5s` | slack | How often the bridge reads each channel's runs from the inbox |
+| `--poll-interval` | `POLL_INTERVAL` | `5s` | slack | How often the bridge reads each channel's runs, and the conversations it follows, from the inbox |
 | `--response-keys-dir` | `RESPONSE_KEYS_DIR` |  | worker | Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start |
 | `--response-signing-key` | `RESPONSE_SIGNING_KEY_FILE` |  | server | PEM PKCS #8 Ed25519 private key the inbox signs each response with, such as a mounted Secret. Read at start |
 | `--session-idle-budget` | `SESSION_IDLE_BUDGET` | `0s` | controller, server, authoring, authoring-gitops, compile | Longest an agent step waits for a person. Keep it under kagent's sessions.idleTtl. 0 means 144h, under kagent's 7-day default |
 | `--slack-app-token` | `SLACK_APP_TOKEN_FILE` |  | slack | File holding the Slack app's app-level token with connections:write, xapp- |
 | `--slack-bot-token` | `SLACK_BOT_TOKEN_FILE` |  | slack | File holding the Slack app's bot token, xoxb- |
-| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people and runs to channels |
+| `--slack-config` | `SLACK_CONFIG_FILE` |  | slack | JSON file mapping Slack users to people, runs to channels and channels to agents |
 | `--sticky-cache-size` | `STICKY_CACHE_SIZE` | `0` | worker | Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000 |
 | `--temporal-address` | `TEMPORAL_ADDRESS` | `localhost:7233` | controller, worker, server, authoring, authoring-gitops | Temporal frontend address |
 | `--temporal-namespace` | `TEMPORAL_NAMESPACE` | `kworkflow` | controller, worker, server, authoring, authoring-gitops | Temporal namespace |

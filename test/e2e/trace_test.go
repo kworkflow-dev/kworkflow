@@ -24,19 +24,13 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	kubeinterceptor "sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
-	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -151,19 +145,7 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 func TestTraceFromAConversationMessageToKagent(t *testing.T) {
 	rec, tc := traced(t)
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
-	agent := &unstructured.Unstructured{}
-	agent.SetGroupVersionKind(schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "Agent"})
-	agent.SetNamespace("ns")
-	agent.SetName("agent")
-	kube := fake.NewClientBuilder().WithObjects(agent).WithInterceptorFuncs(kubeinterceptor.Funcs{
-		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
-			obj.(*authorizationv1.SubjectAccessReview).Status.Allowed = true
-			return nil
-		},
-	}).Build()
-	mux := http.NewServeMux()
-	(&inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"alice-token": {User: "alice"}}, Logger: slog.Default(),
-		Conversations: &inbox.Conversations{Temporal: tc, Agents: kube, Access: &inbox.Impersonators{Kube: kube}}}).Routes(mux)
+	mux := conversationRoutes(tc)
 	path := fmt.Sprintf("/v1/conversations/ns/agent/trace-%d/messages", time.Now().UnixNano())
 	want := []string{
 		"POST /v1/conversations/{namespace}/{agent}/{key}/messages",

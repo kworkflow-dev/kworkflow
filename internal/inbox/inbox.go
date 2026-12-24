@@ -237,6 +237,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
 	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
+	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor(b.listConversations)))
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor(b.getConversation)))
 }
 
@@ -459,7 +460,8 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 	}
 	items := []TaskItem{}
 	for _, exec := range running {
-		m, err := b.memo(ctx, exec)
+		var m engine.TaskMemo
+		err := b.memo(ctx, exec, engine.TaskMemoField, &m)
 		if ctx.Err() != nil {
 			return nil, errUnavailable
 		}
@@ -475,19 +477,18 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 	return items, nil
 }
 
-// memo decodes a task's memo. A memo over the external storage threshold is listed as a
-// reference to the bucket, and only DescribeWorkflow resolves it.
-func (b *Inbox) memo(ctx context.Context, exec *workflowpb.WorkflowExecutionInfo) (engine.TaskMemo, error) {
-	var m engine.TaskMemo
+// memo decodes one field of a workflow's memo into out. A memo over the external storage
+// threshold is listed as a reference to the bucket, and only DescribeWorkflow resolves it.
+func (b *Inbox) memo(ctx context.Context, exec *workflowpb.WorkflowExecutionInfo, field string, out any) error {
 	dc := cmp.Or(b.DataConverter, converter.GetDefaultDataConverter())
-	if dc.FromPayload(exec.GetMemo().GetFields()[engine.TaskMemoField], &m) == nil {
-		return m, nil
+	if dc.FromPayload(exec.GetMemo().GetFields()[field], out) == nil {
+		return nil
 	}
 	d, err := b.Temporal.DescribeWorkflow(ctx, exec.Execution.WorkflowId, exec.Execution.RunId)
 	if err != nil {
-		return m, err
+		return err
 	}
-	return m, d.GetMemoValue(engine.TaskMemoField, &m)
+	return d.GetMemoValue(field, out)
 }
 
 type respondRequest struct {

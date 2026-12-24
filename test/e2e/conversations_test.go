@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kubeinterceptor "sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
@@ -49,6 +50,9 @@ func conversationRoutes(tc client.Client) http.Handler {
 // and lists the conversation as alice and as bob.
 func TestAConversationIsListedToItsCaller(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: temporalNS})
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
 	mux := conversationRoutes(tc)
 	call := func(method, path, user, body string, want int, out any) {

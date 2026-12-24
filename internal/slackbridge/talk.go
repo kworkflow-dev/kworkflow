@@ -98,11 +98,86 @@ const (
 // sendTries is how many times the bridge sends a message the inbox doesn't confirm.
 const sendTries = 3
 
-var userMention = regexp.MustCompile(`<@([A-Z0-9]+)(?:\|[^>]*)?>`)
+var (
+	userMention = regexp.MustCompile(`<@([A-Z0-9]+)(?:\|[^>]*)?>`)
+	// anyMention also finds a mention of a group or of everyone in the channel.
+	anyMention = regexp.MustCompile(`<(?:@|!subteam\^|!here|!channel|!everyone)`)
+)
+
+// calls says whether msg is a person's message that mentions the bot whose user ID is bot.
+func calls(msg slack.Message, bot string) bool {
+	return byPerson(msg.BotID, msg.User, msg.SubType) && slices.ContainsFunc(userMention.FindAllStringSubmatch(msg.Text, -1), func(m []string) bool { return m[1] == bot })
+}
+
+// maxAsides bounds Bridge.asides. An entry takes about 100 bytes.
+const maxAsides = 10_000
+
+// aside says why msg, which doesn't mention the bot, isn't for the agent, or "" when it is: a
+// mapped person's reply that mentions nobody, in a thread whose first message calls the bot.
+// It reads that message from Slack once for each thread, as TestABusyThreadIsReadOnce shows.
+func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.MessageEvent, bot string) (string, error) {
+	if msg.ThreadTimeStamp == "" {
+		return "not_mentioned", nil
+	}
+	if anyMention.MatchString(msg.Text) {
+		return "mentions_others", nil
+	}
+	if _, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User); !ok {
+		return "unmapped_sender", nil
+	}
+	key := talkKey(msg.Channel, msg.ThreadTimeStamp)
+	b.mu.Lock()
+	reason, known := b.asides[key]
+	wait := time.Until(b.slackWait)
+	b.mu.Unlock()
+	if known {
+		return reason, nil
+	}
+	if wait > 0 {
+		return "", &slack.RateLimitedError{RetryAfter: wait}
+	}
+	msgs, _, _, err := b.slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: msg.Channel, Timestamp: msg.ThreadTimeStamp, Limit: 1})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err != nil {
+		if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+			b.slackWait = time.Now().Add(limited.RetryAfter)
+		}
+		return "", err
+	}
+	reason = "no_first_message"
+	if len(msgs) > 0 && msgs[0].Timestamp == msg.ThreadTimeStamp && msgs[0].SubType != "tombstone" {
+		reason = "not_mentioned"
+		if calls(msgs[0], bot) {
+			reason = ""
+		}
+	}
+	if len(b.asides) >= maxAsides {
+		for old := range b.asides {
+			delete(b.asides, old)
+			break
+		}
+	}
+	b.asides[key] = reason
+	return reason, nil
+}
+
+// reconsider forgets what aside kept about a thread when msg deletes the thread's first
+// message or changes its text. Slack also sends a change when it adds a link preview.
+func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
+	ts := threadOf(msg)
+	changed := msg.SubType == slack.MsgSubTypeMessageChanged && msg.Message.Timestamp == ts &&
+		(msg.PreviousMessage == nil || msg.PreviousMessage.Text != msg.Message.Text)
+	if changed || msg.SubType == slack.MsgSubTypeMessageDeleted {
+		b.mu.Lock()
+		delete(b.asides, talkKey(msg.Channel, ts))
+		b.mu.Unlock()
+	}
+}
 
 // converse sends msg to the agent that answers in its channel. In a channel that takes a
-// mention of the bot, each time. The conversation is the message's thread, by the channel
-// and timestamp in Slack's event.
+// mention of the bot, or a reply in a thread that a mention started. The conversation is the
+// message's thread, by the channel and timestamp in Slack's event.
 func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent) {
 	agent, ok := b.config.agent(msg.Channel)
 	if !ok {
@@ -125,8 +200,16 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		return ""
 	})
 	if !mentioned {
-		conclude(ctx, ignored, "not_mentioned")
-		return
+		reason, err := b.aside(ctx, team, msg, me.UserID)
+		if err != nil {
+			b.logger.ErrorContext(ctx, "read a thread's first message", "channel", msg.Channel, "thread", msg.ThreadTimeStamp, "error", err)
+			conclude(ctx, failed, causeOf(err))
+			return
+		}
+		if reason != "" {
+			conclude(ctx, ignored, reason)
+			return
+		}
 	}
 	refuse := func(outcome, reason, why string) {
 		conclude(ctx, outcome, reason)
@@ -541,6 +624,7 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 			t.last = max(t.last, key)
 		}
 	}
+	t.called = had.called
 	t.loaded = true
 	return nil
 }
@@ -601,7 +685,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := split(replyText(t.channel, turn))
+	parts := split(replyText(t, turn))
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
@@ -639,7 +723,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 }
 
 // replyText is a finished turn as its thread shows it, escaped for Slack.
-func replyText(channel string, turn engine.Turn) string {
+func replyText(t *talk, turn engine.Turn) string {
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
@@ -650,8 +734,10 @@ func replyText(channel string, turn engine.Turn) string {
 	}
 	switch {
 	case turn.N != 1:
-	case direct(channel):
+	case direct(t.channel):
 		text += "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
+	case t.called:
+		text += "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
 	default:
 		text += "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
 	}

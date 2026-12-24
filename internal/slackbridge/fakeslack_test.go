@@ -39,6 +39,8 @@ type fakeSlack struct {
 	// limited, when set, makes each Web API call it returns true for answer 429 with a
 	// Retry-After of one second.
 	limited func(post) bool
+	// stuck, when set, runs before the answer to each read of the thread at ts.
+	stuck func(ts string)
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
@@ -319,6 +321,9 @@ func (f *fakeSlack) threadReplies(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
 	ts := r.Form.Get("ts")
+	if f.stuck != nil {
+		f.stuck(ts)
+	}
 	f.listed(w, r, func(p post) bool {
 		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts)
 	}, false)

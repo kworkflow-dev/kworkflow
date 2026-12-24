@@ -22,7 +22,7 @@ oauth_config:
     bot:
       # Post to run threads, and post refusals only the person sees.
       - chat:write
-      # Receive replies in run threads and mentions of the bot, in public and private channels,
+      # Receive replies in run threads and messages for an agent, in public and private channels,
       # and read history to find each run's thread and what a thread already has.
       - channels:history
       - groups:history

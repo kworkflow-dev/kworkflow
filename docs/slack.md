@@ -221,7 +221,7 @@ The first reply in a thread says how to go on. What people see:
 | When | In Slack |
 |---|---|
 | The agent has the message | The reaction :eyes: on it, until the reply comes |
-| The turn finishes | The reply in the thread, with its [Markdown rendered](#markdown-in-a-reply). The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over about 3,900 characters, and cuts it after 10 posts |
+| The turn finishes | The reply in the thread, with its [Markdown rendered](#markdown-in-a-reply). The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over about 3,500 characters, and cuts it after 10 posts |
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestAFailedTurnHidesItsError`) |
@@ -230,27 +230,34 @@ The first reply in a thread says how to go on. What people see:
 
 ### Markdown in a reply
 
-The bridge posts a reply in Slack's
-[`markdown` block](https://docs.slack.dev/reference/block-kit/blocks/markdown-block), and
-Slack renders its headings, lists, tables, links and code. The bridge changes this much of what
-the agent wrote (`TestMarkdownStaysAsWritten`, `TestAgentTextStaysHarmless`):
+The bridge reads the agent's Markdown and builds Slack's
+[rich text](https://docs.slack.dev/reference/block-kit/blocks/rich-text-block) and
+[table](https://docs.slack.dev/reference/block-kit/blocks/table-block) blocks from it. The
+agent's text goes only into text elements, so `<!here>` and `@channel` stay text. The bridge
+never writes a mention (`FuzzAgentTextStaysHarmless`). What people see:
 
-- **Links show their address.** `[the docs](https://example.com)` reads "the docs
-  (https://example.com)", so nobody clicks a link without seeing where it goes. An image does
-  the same.
-- **Mentions stay text.** The bridge puts an invisible zero-width space into anything Slack
-  could read as a mention, such as `<!channel>` or `@here`. Outside code, that is every
-  `@name` and `<tag>`. In code it is only `@channel`, `@here`, `@everyone`, `@group`, Slack
-  IDs such as `<@U0456EFGH>`, the start of numeric HTML entities such as `&#39;`, and links to
-  a URL. The character stays in text that someone copies from Slack.
-- **Long replies.** A code block that is cut between two posts is closed in the first one and
-  opened again in the next. A table gets its header again (`TestSplitKeepsStructure`).
-- **When Slack refuses the block,** or fails three times in a row, the bridge posts the reply as
-  plain text. The Markdown then shows as the agent wrote it (`TestAReplySlackWontRender`).
+| In Markdown | In Slack |
+|---|---|
+| A heading | A bold line. All levels look the same |
+| Bold, italic, struck out, `code`, quotes, lists, task lists, code blocks, rules | The same. A list goes six levels deep, and deeper ones stay at the sixth |
+| A link or an image | Its text, then its address as the link, such as "the docs (https://example.com)". Only `http`, `https` and `mailto` addresses become links. One with a user name in it, such as `https://bank.example@evil.example`, shows as text (`TestLinksShowTheirAddress`) |
+| Code | Each character as the agent wrote it, so it is safe to copy (`TestCodeStaysAsWritten`). The language after the opening fence doesn't show |
+| A table | A Slack table, up to 20 columns. A wider one, or one with a row too long for a post, becomes lines with " \| " between the cells |
+| HTML | As typed, except that `<br>` starts a new line |
 
-Notifications show the reply's Markdown as plain text. So do the tasks an agent or a run opens:
-an approval has to show all of its text, and a rendered block can leave some out, such as extra
-cells in a table's row.
+- **Direction marks.** The Unicode characters that reverse the text after them could make an
+  address or a line of code read as another. They show as `\u202e` and the like, in code too.
+- **Long replies.** The bridge cuts between paragraphs, lists and other top-level parts, and
+  inside one only when it doesn't fit a post by itself. The rest of a code block is a code block in
+  the next post, and a table has its header again (`TestSplit`).
+- **When Slack refuses the blocks,** or a post fails three times, that post has the same text
+  without formatting (`TestAReplySlackWontRender`). When Slack asks the bridge to wait, that
+  isn't a failure (`TestAReplyKeepsItsBlocks`).
+- **Extreme replies.** A reply with hundreds of lists or quotes in one another shows as typed. So
+  do the tables of a reply that has more cells than ten posts can show.
+
+Notifications have the text without formatting. The bridge doesn't render tasks, because an
+approver has to see exactly what the tool gets.
 
 When a message doesn't reach the agent, the bridge says why in a note that only its sender
 sees. It says nothing about a reply that isn't for the agent, or when it can't read the
@@ -430,7 +437,7 @@ timestamp.
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |
 | A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
 | No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
-| A reply shows raw Markdown | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
+| A reply has no formatting | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |

@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/url"
@@ -34,12 +35,12 @@ const (
 	maxColumns = 20
 	// maxIndent is the deepest list. Slack documents no limit, so this is a cautious one.
 	maxIndent = 5
-	// maxAddress is the longest address that becomes a link. A cut can't go through a link.
+	// maxAddress is the longest address that becomes a link. A link stays in one post
+	// (TestSplit), so it has to be short enough for one.
 	maxAddress = 1000
 )
 
-// span is text in one style. In a link, the text is the address, so nothing else can be in its
-// place.
+// span is text in one style. The text of a link is its address.
 type span struct {
 	text  string
 	link  bool
@@ -92,10 +93,14 @@ func (b *Bridge) pieces(ctx context.Context, text string, read func(string) [][]
 	return nodes
 }
 
-// markdown turns Markdown into pieces, one list for each top-level part.
+// markdown turns Markdown into pieces, one list for each top-level part. It has none for text
+// that is only fit to show as typed.
 func markdown(text string) [][]piece {
+	if tooDeep.MatchString(text) {
+		return nil
+	}
 	extensions := []parser.Extension{extension.NewStrikethroughParser(), extension.NewTaskListItemParser(), extension.NewLinkifyParser()}
-	if !tooWide(text) {
+	if !tooManyCells(text) {
 		extensions = append(extensions, extension.NewTableParser())
 	}
 	r := reader{src: []byte(text), used: map[string]bool{}}
@@ -121,16 +126,18 @@ func markdown(text string) [][]piece {
 	return nodes
 }
 
-// tooWide says whether text has the line under a table's header with more columns than Slack
-// shows. The parser fills each short row up to that width, so a wide table with many empty
-// rows would take gigabytes (TestHostileMarkdownIsCheap).
-func tooWide(text string) bool {
+// tooManyCells says whether a table in text could have more cells than the posts have
+// characters. The parser fills each short row up to the width of the line under the header, so
+// a few bytes a row can take gigabytes (TestHostileMarkdownIsCheap).
+func tooManyCells(text string) bool {
+	columns, lines := 0, 0
 	for line := range strings.Lines(text) {
-		if strings.Count(line, "|") > maxColumns+1 && strings.Trim(line, "|:- \t\r\n>*+.)0123456789") == "" {
-			return true
+		lines++
+		if strings.Trim(line, "|:- \t\r\n>*+.)0123456789") == "" {
+			columns = max(columns, strings.Count(line, "|")+1)
 		}
 	}
-	return false
+	return columns*lines > maxParts*maxPart
 }
 
 // reader collects the pieces of one top-level part. used has the address and the
@@ -142,6 +149,9 @@ type reader struct {
 }
 
 var (
+	// tooDeep finds hundreds of lists or quotes in one another, which take more stack than the
+	// bridge's memory limit leaves.
+	tooDeep = regexp.MustCompile(`(?m)^[-*+>.)0-9 \t]{1000}`)
 	// language is all that the first line of a code block usually says. Slack has no place for
 	// it, so the bridge leaves it out.
 	language  = regexp.MustCompile(`^[\w+#.-]+$`)
@@ -300,7 +310,7 @@ func (r *reader) table(n *east.Table, prose kind) {
 		}
 		lines = append(lines, p.line()...)
 	}
-	r.add(piece{kind: prose, spans: merged(lines)})
+	r.add(piece{kind: prose, spans: lines})
 }
 
 // dropped is what a table's row has after its last column, which the parser leaves out.
@@ -309,8 +319,8 @@ func (r *reader) dropped(line ast.Node) string {
 	if !ok || len(last.Source()) == 0 {
 		return ""
 	}
-	rest, _, _ := strings.Cut(string(r.src[last.Source()[0].Stop:]), "\n")
-	return strings.Trim(rest, "| \t\r")
+	rest, _, _ := bytes.Cut(r.src[last.Source()[0].Stop:], []byte("\n"))
+	return strings.Trim(string(rest), "| \t\r")
 }
 
 func (r *reader) spans(n ast.Node, style slack.RichTextSectionTextStyle) []span {
@@ -332,7 +342,7 @@ func (r *reader) inline(out *[]span, n ast.Node, style slack.RichTextSectionText
 		target := linkTo(address, style)
 		label := (*out)[start:]
 		switch {
-		case reads(label, target.text) || reads(label, address):
+		case reads(label, address):
 			*out = (*out)[:start]
 		case len(label) > 0:
 			say(" ")
@@ -417,7 +427,7 @@ func linkTo(address string, style slack.RichTextSectionTextStyle) span {
 func reads(spans []span, text string) bool {
 	for _, s := range spans {
 		rest, ok := strings.CutPrefix(text, s.text)
-		if !ok || s.link {
+		if !ok {
 			return false
 		}
 		text = rest
@@ -522,7 +532,7 @@ func (p piece) cut(room int) (head, rest piece) {
 		}
 	}
 	rest = p
-	rest.spans, rest.first = between(p.spans, next, len(all)), false
+	rest.spans = between(p.spans, next, len(all))
 	if p.kind == item {
 		rest.kind = paragraph
 		if p.quoted {
@@ -644,8 +654,8 @@ func written(part []piece) string {
 	return escape(out.String())
 }
 
-// elements are the only parts of a rich text block that an agent's text goes into: text, which
-// Slack shows as it is, and links that show their address.
+// elements puts an agent's text into Slack's text and link elements, and into no other kind
+// (FuzzAgentTextStaysHarmless).
 func elements(spans []span) []slack.RichTextSectionElement {
 	out := make([]slack.RichTextSectionElement, len(spans))
 	for i, s := range spans {

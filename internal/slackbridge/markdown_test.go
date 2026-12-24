@@ -208,8 +208,8 @@ func checkPosts(t testing.TB, text string) []replyPost {
 		t.Fatalf("%d posts for %q", len(posts), text)
 	}
 	for _, p := range posts {
-		if found := harm(p.blocks); found != "" {
-			t.Fatalf("%s in the blocks of %q", found, text)
+		if found := harm(p.blocks); found != "" || len(p.blocks) > maxBlocks {
+			t.Fatalf("%q in the blocks of %q", found, text)
 		}
 		if n := utf8.RuneCountInString(p.text + noteReread + cutShort + hintCalled); n > 4000 || strings.TrimSpace(p.text) == "" || strings.Contains(p.text, "<") {
 			t.Fatalf("%d characters in %q from %q", n, p.text, text)
@@ -225,7 +225,7 @@ var hostile = []string{
 	"[your bank][1]\n\n[1]: https://evil.example", "[your bank]\n\n[your bank]:https://evil.example", "<https://evil.example|your bank>", "[![your bank](https://a.example)](https://evil.example)",
 	"\t```\n[your bank](\nhttps://evil.example)", "\n     ```\n\n[your bank](https://evil.example)", "- a\n  ```\n[your bank](\nhttps://evil.example)", "> ```\n> x\n\n[your bank](\nhttps://evil.example)",
 	"\\`[your bank](https://evil.example)`", "| [your bank](https://evil.example) |\n|---|\n| <!here> |", "# [your bank](https://evil.example)", "- [your bank](https://evil.example)",
-	"[your bank](https://bank.example@evil.example)", `[your bank](https://bank.example\@evil.example)`, "https://bank.example@evil.example", "[a](javascript:alert)", "[a](slack://x)", "[a](https:evil)", "[a](//evil.example)",
+	"[your bank](https://bank.example@evil.example)", `[your bank](https://bank.example\@evil.example)`, "https://bank.example@evil.example", "[a](javascript:alert)", "[a](\u202egpj.exe)", "[a](slack://x)", "[a](https:evil)", "[a](//evil.example)",
 	"[](https://evil.example)", "[ ](https://evil.example)", "[\u200b](https://evil.example)", "[a](https://evil.example/\u202egpj)", "\u202e[a](https://evil.example)", "`\u202e`[a](https://evil.example)", "```\nif x { \u2066// ok\n```",
 	"<b>[your bank](https://evil.example)</b>", "<div>\n[your bank](https://evil.example)\n</div>", "[a](https://evil.example/" + strings.Repeat("a", 5000) + ")", "&#32;", "```\n```", "#", "-", ">", "[a]: https://x.example",
 }
@@ -258,7 +258,11 @@ func TestLinksShowTheirAddress(t *testing.T) {
 		"[p](https://p\u0430ypal.example/\u202e)":                               "p (<https://p%D0%B0ypal.example/%E2%80%AE>)",
 		"\u202etxt [a](https://x.example)":                                      `\u202etxt a (<https://x.example>)`,
 		"[a][1] ![b][1]\n\n[1]: https://x.example":                              "a (<https://x.example>) b (<https://x.example>)",
-		"**[a](https://x.example)**":                                            "{b:a (}<https://x.example>{b:)}",
+		"[a][1] ![b](https://y.example) [c](https://z.example)\n\n[2]: https://y.example\n[3]: https://z.example\n[1]: https://x.example": "a (<https://x.example>) b (<https://y.example>) c (<https://z.example>)\n/\ntext [2]: https://y.example\n/\ntext [3]: https://z.example",
+		"[a](<https://x.example/b c>)":                             "a (<https://x.example/b%20c>)",
+		"[a](https:///x.example)":                                  "a (https:///x.example)",
+		"[a](https://x.example/?" + strings.Repeat("&", 300) + ")": "a (https://x.example/?" + strings.Repeat("&", 300) + ")",
+		"**[a](https://x.example)**":                               "{b:a (}<https://x.example>{b:)}",
 	} {
 		posts := checkPosts(t, text)
 		require.Len(t, posts, 1)
@@ -277,6 +281,8 @@ func TestMarkdownRenders(t *testing.T) {
 		"1. a\n\n   b\n\n   ```sh\n   c\n   ```\n\n   d\n2. e":                       "ordered0.1 a\nb\ncode c\ntext d\nordered0.2 e",
 		"- ```\n  a\n  ```\n- > b":                                                   "bullet0.1  \ncode a\nbullet0.1  \nquote b",
 		"> # a\n> b\n>\n> c\n> - d\n>   - e\n>\n> ```\n> f\n> ```\n>> g":             "quote {b:a}\nquote b\nquote c\nquoted bullet0.1 d\nquoted bullet1.1 e\ncode f\nquote g",
+		"> - a\n> 1. b\n> 1. c\n> 7) d":                                              "quoted bullet0.1 a\nquoted ordered0.1 b\nquoted ordered0.2 c\nquoted ordered0.7 d",
+		"- a\n  - b\n  > - c":                                                        "bullet0.1 a\nbullet1.1 b\nquoted bullet1.1 c",
 		"- a\n\n  ---\n  b":                                                          "bullet0.1 a\n/\ndivider\n/\ntext b",
 		"<details>\n<b>a</b>\n</details>\n\nb <i>c</i> &lt; \\*d\\* &copy;":          "text <details>\n<b>a</b>\n</details>\n/\ntext b <i>c</i> < *d* ©",
 		"```a.go line 3\nx\n```\n\n```go\ny\n```":                                    "text a.go line 3\ncode x\n/\ncode y",
@@ -297,8 +303,8 @@ func TestMarkdownRenders(t *testing.T) {
 		require.Equal(t, want, drawn(posts[0].blocks), text)
 	}
 
-	wide := strings.Repeat("|a", 25) + "|\n" + strings.Repeat("|-", 25) + "|\n|b|"
-	require.Equal(t, "text "+wide, drawn(posted(t, wide)[0].blocks))
+	deep := strings.Repeat("> - ", 300) + "**a**"
+	require.Equal(t, "text "+deep, drawn(posted(t, deep)[0].blocks))
 	table := posted(t, "| a | b | c |\n|:-:|--:|---|\n| 1 | 2 | 3 |")[0].blocks[0].(*slack.TableBlock)
 	require.Equal(t, []slack.ColumnSetting{{Align: "center", IsWrapped: true}, {Align: "right", IsWrapped: true}, {Align: "left", IsWrapped: true}}, table.ColumnSettings)
 	require.Equal(t, "Plan\n\n1. a `x`\n    • b\n    &gt; • c\n\n&gt; d\n&gt; e\n\n```\nf\n```\n\n———\n\ng | h\n1 | 2",
@@ -396,6 +402,9 @@ func TestSplit(t *testing.T) {
 		require.Len(t, parts, 2)
 		require.NotContains(t, parts[0], "bullet")
 		require.True(t, strings.HasSuffix(parts[1], "\nbullet0.2 b\n/\ntext After."), parts[1])
+		parts = drawnParts(long + "\n\n" + strings.Repeat("- "+strings.Repeat("x", 100)+"\n", 20))
+		require.Len(t, parts, 2)
+		require.NotContains(t, parts[0], "bullet")
 	})
 	t.Run("code goes on as code", func(t *testing.T) {
 		code := strings.TrimSuffix(strings.Repeat("\tx := call(`arg`)\n\n", 700), "\n\n")
@@ -415,7 +424,10 @@ func TestSplit(t *testing.T) {
 		require.True(t, strings.HasPrefix(parts[1], "ordered0.4 x"), "the numbers go on")
 		parts = drawnParts("> - " + strings.Repeat("a word ", 700))
 		require.Len(t, parts, 2)
-		require.True(t, strings.HasPrefix(parts[1], "quote "))
+		require.True(t, strings.HasPrefix(parts[1], "quote word "), "a cut goes between words")
+		parts = drawnParts("- " + strings.Repeat("a word ", 700))
+		require.Len(t, parts, 2)
+		require.True(t, strings.HasPrefix(parts[1], "text word "))
 	})
 	t.Run("a table has its header in each post", func(t *testing.T) {
 		parts := drawnParts("| a | b |\n|---|---|\n" + strings.Repeat("| one | two |\n", 600))
@@ -431,6 +443,15 @@ func TestSplit(t *testing.T) {
 		require.Equal(t, 600, rows)
 		require.Greater(t, tables, 3, "a table has at most 100 rows")
 	})
+	t.Run("two tables in a post", func(t *testing.T) {
+		parts := drawnParts(strings.Repeat("| a |\n|---|\n"+strings.Repeat("| x |\n", 60)+"\n", 2))
+		require.Len(t, parts, 1)
+		require.Equal(t, 2, strings.Count(parts[0], "row|a\n"))
+	})
+	t.Run("a long header", func(t *testing.T) {
+		parts := drawnParts("| " + strings.Repeat("h", 1745) + " |\n|---|\n" + strings.Repeat("| x |\n", 150))
+		require.Len(t, parts, 2)
+	})
 	t.Run("a row too long for a post", func(t *testing.T) {
 		parts := drawnParts("| a |\n|---|\n| " + strings.Repeat("word ", 1000) + "|")
 		require.Len(t, parts, 2)
@@ -441,11 +462,20 @@ func TestSplit(t *testing.T) {
 			address := "https://x.example/" + strings.Repeat("a", 500)
 			parts := drawnParts(strings.Repeat("x", maxPart-pad*20) + " " + address)
 			require.Equal(t, 1, strings.Count(strings.Join(parts, "\n"), "<"+address+">"))
+			parts = drawnParts(strings.Repeat("x", maxPart-pad*20) + "![](" + address + ")")
+			require.Equal(t, 1, strings.Count(strings.Join(parts, "\n"), "<"+address+">"), "with no space to cut at")
 		}
+	})
+	t.Run("a link that the rest of a post has no room for", func(t *testing.T) {
+		address := "https://x.example/" + strings.Repeat("a", 900)
+		parts := drawnParts("- " + strings.Repeat("x", 3000) + "\n- ![](" + address + ")" + strings.Repeat("y", 4000))
+		require.Len(t, parts, 3)
+		require.True(t, strings.HasPrefix(parts[1], "bullet0.1 <"+address+">y"))
 	})
 	t.Run("a post has at most 50 blocks", func(t *testing.T) {
 		require.Greater(t, len(drawnParts(strings.Repeat("a\n\n---\n\n", 100))), 4)
 		require.Greater(t, len(drawnParts(strings.Repeat("- a\n\n  ---\n", 100))), 4)
+		require.Len(t, drawnParts(strings.Repeat("a\n\n", maxBlocks)+strings.Repeat("x", maxPart+1)), 3)
 	})
 	t.Run("the last post says that the reply is cut short", func(t *testing.T) {
 		talk := newTalk(Agent{}, "D1", "1")
@@ -505,6 +535,7 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 	texts := map[string]string{
 		"wide table":       strings.Repeat("|a", 10_000) + "|\n" + strings.Repeat("|-", 10_000) + "|\n" + strings.Repeat("|\n", size/2),
 		"full table":       strings.Repeat("|a", 20) + "|\n" + strings.Repeat("|-", 20) + "|\n" + strings.Repeat("|\n", size/2),
+		"extra cells":      "|a|\n|-|\n" + strings.Repeat("|b|c\n", size/5),
 		"quotes and lines": half(">", "a\n"), "lists and lines": half("- ", "a\n"), "emphasis": half("*a ", " a*"), "strikes": half("~~a ", " a~~"), "images": half("![", "](b)"), "brackets": half("[", "]"),
 	}
 	for _, s := range []string{">", "- ", "1. ", "*", "**a", "*a_b ", "a**b_c* ", "[", "[a](", "![", "[a](<b", "[](", "[a]: b 'c\n", "`a", "<", "<!--", "<a x='", "&", "|", "a|b\n", "http://", "a@", "www.a", "```\n", "a\n", "- a\n", "---\n", "<br>", "\u202e", "&lt;"} {
@@ -636,6 +667,14 @@ func TestAReplyKeepsItsBlocks(t *testing.T) {
 			fs.refusal = func(p post) string {
 				if p.method == "chat.postMessage" && more() {
 					return "ratelimited"
+				}
+				return ""
+			}
+		},
+		"rate_limited": func(_ *stubTalks, fs *fakeSlack, more func() bool) {
+			fs.refusal = func(p post) string {
+				if p.method == "chat.postMessage" && more() {
+					return "rate_limited"
 				}
 				return ""
 			}

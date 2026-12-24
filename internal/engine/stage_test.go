@@ -752,9 +752,10 @@ func TestWaitsInTwoStagesTakeTheSameEvent(t *testing.T) {
 	}
 }
 
-// Each visit subscribes once, so w2, and w1 or w3, read a feed another wait subscribed,
-// from its start. On the second visit, that feed holds e1 again, and neither w1 nor w2
-// takes it.
+// w1 and w2 can read a feed that another wait subscribed, from its start. On the second
+// visit, that feed holds e1 again, and neither w1 nor w2 takes it. The branches race, so a
+// wait that ends before the next one starts closes the feed, and a visit can subscribe more
+// than once.
 func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	env := newEnv(t, nil)
 	mb := newMailbox(env)
@@ -770,11 +771,8 @@ func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mb.paths) != 2 {
-		t.Fatalf("subscribers = %v, want one per visit", mb.paths)
-	}
 	if eventID(res, "w1") != "e2" || eventID(res, "w2") != "e2" {
-		t.Errorf("on the second visit w1 took %v and w2 %v, want e2 for both", eventID(res, "w1"), eventID(res, "w2"))
+		t.Errorf("on the second visit w1 took %v and w2 %v, want e2 for both, with subscribers %v", eventID(res, "w1"), eventID(res, "w2"), mb.paths)
 	}
 }
 

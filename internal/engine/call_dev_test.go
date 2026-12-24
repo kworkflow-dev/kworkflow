@@ -604,9 +604,6 @@ func TestAMissingTargetFails(t *testing.T) {
 					if got, most := a.ScheduleToCloseTimeout.AsDuration(), min(timeout, labLoad); got > most || got < most/2 {
 						t.Errorf("the load may take %s, want at most %s", got, most)
 					}
-					if one := a.StartToCloseTimeout.AsDuration(); one > 30*time.Second {
-						t.Errorf("one try may take %s, so a stuck one spends the load's time", one)
-					}
 				}
 			}
 		})
@@ -1158,6 +1155,29 @@ func TestASlowLoadCountsTowardTheTimeout(t *testing.T) {
 	}
 	if got := l.status(l.calls(run.GetID())[0]); got != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 		t.Errorf("the called run is %s, want Failed, by its own timer", got)
+	}
+}
+
+// The timeout counts from the run's start, as the backstop does, and not from when a worker
+// first takes the run.
+func TestACalledRunThatWaitedForAWorkerKeepsItsDeadline(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, hangs, callable("child", leaf(), "wave"))
+	timeout := testutil.Scale(8 * time.Second)
+	run := l.start(ir.Definition{Namespace: "ns", Name: "child"}, map[string]any{"n": 1}, func(in *engine.RunInput) {
+		in.Call = &engine.Call{Ancestors: []string{"wave"}, Timeout: timeout}
+	})
+	time.Sleep(timeout / 2)
+	l.worker()
+	if err := run.Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrTimedOut {
+		t.Fatalf("the run ended with %v, want StepTimedOut", err)
+	}
+	d, err := l.DescribeWorkflow(t.Context(), run.GetID(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := d.WorkflowCloseTime.Sub(d.WorkflowStartTime); took > timeout*5/4 {
+		t.Errorf("the run ended %s after its start, want %s", took, timeout)
 	}
 }
 

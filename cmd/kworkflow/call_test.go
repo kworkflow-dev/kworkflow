@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,7 +70,7 @@ func TestWorkerReadsACalledWorkflow(t *testing.T) {
 	t.Cleanup(func() { terminateTree(tc, id) })
 	called, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{
 		Definition: ir.Definition{Namespace: "default", Name: "child"},
-		Call:       &engine.Call{Ancestors: []string{"parent"}, Timeout: testutil.Scale(30 * time.Second)},
+		Call:       &engine.Call{Ancestors: []string{"parent"}, Timeout: 10 * time.Minute},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,5 +78,14 @@ func TestWorkerReadsACalledWorkflow(t *testing.T) {
 	err = called.Get(t.Context(), nil)
 	if engine.ErrorType(err) != engine.ErrCallRefused || !strings.Contains(err.Error(), `doesn't list "parent"`) {
 		t.Errorf("the run ended with %v, want CallRefused, because child lists no caller", err)
+	}
+	for events := tc.GetWorkflowHistory(t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT); events.HasNext(); {
+		e, err := events.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := e.GetActivityTaskScheduledEventAttributes(); a != nil && a.StartToCloseTimeout.AsDuration() > time.Minute {
+			t.Errorf("one read may take %s, so a stuck one leaves no time for another", a.StartToCloseTimeout.AsDuration())
+		}
 	}
 }

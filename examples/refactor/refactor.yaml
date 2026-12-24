@@ -1,0 +1,42 @@
+# Works through a list of waves. Each wave is one run of refactor-wave, and a platform lead
+# approves going on after each wave but the last.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: refactor
+  namespace: kagent
+spec:
+  humanPolicies:
+    leads:
+      users: [alice, bob]
+      deadline: 336h
+      onDeadline: fail
+  allowedStarters:
+    policies: [leads]
+  start: wave
+  stages:
+    wave:
+      timeout: 1368h
+      maxVisits: 8
+      workflow:
+        workflowRef:
+          name: refactor-wave
+        input:
+          units: ${{ input.waves[steps.wave.visits - 1] }}
+        onFailure: continue
+      next:
+        - when: steps.wave.visits < size(input.waves)
+          to: gate
+        - to: end
+    gate:
+      timeout: 336h
+      maxVisits: 7
+      approval:
+        policy: leads
+        title: >-
+          Wave ${{ steps.wave.visits }} of ${{ size(input.waves) }}
+          ${{ has(steps.wave.output.result) ?
+          'left ' + string(size(steps.wave.output.result.open)) + ' repositories open' :
+          'returned no list and is ' + steps.wave.status }}. Start the next wave?
+      next:
+        - to: wave

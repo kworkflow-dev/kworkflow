@@ -69,9 +69,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
 	// name. After a forEach, only the forEach is, because its steps ran once per item.
-	l := &lowerer{policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
+	l := &lowerer{workflow: wf.Name, agentWritten: agentWritten(wf), policies: policies, names: map[string]bool{}, idleBudget: cmp.Or(idleBudget, ir.DefaultSessionIdleBudget)}
 	if wf.Spec.AllowedStarters != nil {
-		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox has no event; read input instead, or read event only in a waitEvent filter"}
+		l.hidden = map[string]string{"event": "allowedStarters is set, and a run started through the inbox or by another Workflow has no event; read input instead, or read event only in a waitEvent filter"}
 	}
 	seen := map[string]bool{}
 	if len(wf.Spec.Steps) == 0 && len(wf.Spec.Stages) == 0 && wf.Spec.Start == "" {
@@ -130,7 +130,7 @@ func agentWritten(wf *v1alpha1.Workflow) bool {
 
 // starters are the callers s names itself, without its policies.
 func starters(s *v1alpha1.Starters) *ir.Senders {
-	return &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents}
+	return &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents, Workflows: s.Workflows}
 }
 
 // Load reads the Workflow ns/name and compiles it. For one that doesn't compile, it returns
@@ -352,10 +352,10 @@ func lowerSenders(s *v1alpha1.Senders, policies map[string]ir.Policy) (*ir.Sende
 
 // lowerPeople adds the users and groups of each named policy to people, the field at path.
 func lowerPeople(path string, people *ir.Senders, names []string, policies map[string]ir.Policy) (*ir.Senders, error) {
-	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 && len(people.Agents) == 0 {
+	if !people.Starter && len(names) == 0 && len(people.Users) == 0 && len(people.Groups) == 0 && len(people.Agents) == 0 && len(people.Workflows) == 0 {
 		return nil, fmt.Errorf("%s: name at least one person, or leave it out", path)
 	}
-	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups), Agents: slices.Clone(people.Agents)}
+	out := &ir.Senders{Starter: people.Starter, Users: slices.Clone(people.Users), Groups: slices.Clone(people.Groups), Agents: slices.Clone(people.Agents), Workflows: slices.Clone(people.Workflows)}
 	var errs []error
 	for _, name := range names {
 		pol, ok := policies[name]
@@ -370,9 +370,12 @@ func lowerPeople(path string, people *ir.Senders, names []string, policies map[s
 // lowerer lowers steps and checks that each step name is used once in the workflow, which
 // the CRD checks only within one list.
 type lowerer struct {
-	policies   map[string]ir.Policy
-	names      map[string]bool
-	idleBudget time.Duration
+	// workflow is the Workflow's name, and agentWritten its definition's AgentWritten.
+	workflow     string
+	agentWritten bool
+	policies     map[string]ir.Policy
+	names        map[string]bool
+	idleBudget   time.Duration
 	// hidden is the scope's Hidden for every expression but a waitEvent's filter.
 	hidden map[string]string
 }
@@ -391,8 +394,8 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
-	if s.Agent != nil || s.Approval != nil || s.WaitEvent != nil || (s.Parallel != nil && s.ForEach != nil) {
-		errs = append(errs, errors.New("set exactly one of agent, approval, waitEvent, parallel or forEach"))
+	if s.Agent != nil || s.Approval != nil || s.WaitEvent != nil || s.Workflow != nil || (s.Parallel != nil && s.ForEach != nil) {
+		errs = append(errs, errors.New("set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"))
 	}
 	var err error
 	switch {
@@ -467,8 +470,8 @@ func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []erro
 	return step, errs
 }
 
-// leaf lowers an agent, approval or waitEvent step. body holds the earlier steps of the
-// forEach body it is in, and is nil outside one.
+// leaf lowers an agent, approval, waitEvent or workflow step. body holds the earlier steps of
+// the forEach body it is in, and is nil outside one.
 func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bool) (ir.Step, error) {
 	step, errs := l.common(s, scope)
 	if s.Retry != nil && s.Retry.MaxAttempts > 0 {
@@ -485,10 +488,37 @@ func (l *lowerer) leaf(s v1alpha1.LeafStep, scope expr.Scope, body map[string]bo
 	case s.WaitEvent != nil:
 		step.Kind = ir.KindWaitEvent
 		step.WaitEvent, err = lowerWaitEvent(s.WaitEvent, scope, body)
+	case s.Workflow != nil:
+		step.Kind = ir.KindWorkflow
+		if s.Retry != nil {
+			errs = append(errs, errors.New("retry is not allowed on a workflow step, because a second run would repeat what the first one did; loop a stage instead"))
+		}
+		step.Workflow, err = l.lowerCall(s.Workflow, scope)
 	default:
-		err = errors.New("set exactly one of agent, approval or waitEvent")
+		err = errors.New("set exactly one of agent, approval, waitEvent or workflow")
 	}
 	return step, errors.Join(append(errs, err)...)
+}
+
+// lowerCall doesn't read the called Workflow, which can change before the call. The called run
+// checks that it may run when it starts (TestWhoMayCall).
+func (l *lowerer) lowerCall(w *v1alpha1.WorkflowStep, scope expr.Scope) (*ir.WorkflowStep, error) {
+	var errs []error
+	if l.agentWritten {
+		errs = append(errs, fmt.Errorf("an agent wrote this Workflow, so it can't call another; remove the step, or a person can take the Workflow over by removing its %s label and %s annotation", v1alpha1.AuthoredByLabel, v1alpha1.ApprovalGatedAnnotation))
+	}
+	if w.WorkflowRef.Name == l.workflow {
+		errs = append(errs, errors.New("workflowRef.name is this Workflow, and a Workflow can't run below itself; loop a stage instead"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(w.Input)) {
+		if err := expr.CheckTemplate(w.Input[name], scope); err != nil {
+			errs = append(errs, fmt.Errorf("input.%s: %w", name, err))
+		}
+	}
+	out := &ir.WorkflowStep{Workflow: w.WorkflowRef.Name, Input: maps.Clone(w.Input)}
+	var err error
+	out.ContinueOnFailure, err = switchSetting("onFailure", w.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
+	return out, errors.Join(append(errs, err)...)
 }
 
 // switchSetting reads a setting with two values. The empty string means off.

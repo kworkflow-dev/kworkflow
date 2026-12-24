@@ -1,0 +1,34 @@
+# Changes one repository. The coder agent opens a pull request, and an owner who didn't start
+# the refactor approves it.
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: change-repo
+  namespace: kagent
+spec:
+  humanPolicies:
+    owners:
+      users: [alice, bob]
+      separationOfDuties: excludeInitiator
+  allowedStarters:
+    workflows: [refactor-wave]
+  conversation:
+    allowedSenders:
+      starter: true
+      policies: [owners]
+  steps:
+    - name: change
+      timeout: 24h
+      agent:
+        agentRef:
+          name: coder
+        message: >-
+          Make the change that issue ${{ input.issue }} in ${{ input.repo }} asks for. Push it
+          to a branch and open a pull request. Reply with JSON: {"pr": "<the pull request's URL>"}.
+    - name: merge
+      timeout: 240h
+      approval:
+        policy: owners
+        title: Merge ${{ steps.change.output.data.pr }} in ${{ input.repo }}?
+  output:
+    pr: ${{ steps.change.output.data.pr }}

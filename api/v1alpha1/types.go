@@ -176,6 +176,26 @@ type WaitEventStep struct {
 	OnTimeout OnTimeout `json:"onTimeout,omitempty"`
 }
 
+// WorkflowStep starts a run of another Workflow and waits for it to end. The run has its own
+// ID, history, tasks and messages, and it keeps the calling run's initiator. The step's
+// timeout bounds it. The step takes no retry, because a second run would repeat what the
+// first one did.
+type WorkflowStep struct {
+	// WorkflowRef names a Workflow in this Workflow's namespace. Its allowedStarters.workflows
+	// must list this Workflow, and an agent may have written neither. The run reads it when the
+	// run starts, so an edit reaches the calls that start after it.
+	// +required
+	WorkflowRef LocalRef `json:"workflowRef"`
+	// Input maps names to templates. The run reads them as input.
+	// +optional
+	Input map[string]string `json:"input,omitempty"`
+	// OnFailure set to fail fails the step when the run fails, times out, is cancelled or is
+	// refused. Set to continue, the step ends as failed or timed_out, with the reason in
+	// output.failure.type, and the calling run goes on. Defaults to fail.
+	// +optional
+	OnFailure OnFailure `json:"onFailure,omitempty"`
+}
+
 // RetryPolicy retries a failed agent step in a new session.
 type RetryPolicy struct {
 	// +kubebuilder:validation:Minimum=1
@@ -184,8 +204,8 @@ type RetryPolicy struct {
 }
 
 // LeafStep is a step that holds no other steps, the only kind inside a parallel or forEach.
-// Exactly one of agent, approval or waitEvent is set. The rule is on the lists that hold
-// LeafSteps, because a rule on this type would also apply to Step, which embeds it.
+// Exactly one of agent, approval, waitEvent or workflow is set. The rule is on the lists that
+// hold LeafSteps, because a rule on this type would also apply to Step, which embeds it.
 type LeafStep struct {
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
 	// +required
@@ -210,9 +230,11 @@ type LeafBody struct {
 	Approval *ApprovalStep `json:"approval,omitempty"`
 	// +optional
 	WaitEvent *WaitEventStep `json:"waitEvent,omitempty"`
+	// +optional
+	Workflow *WorkflowStep `json:"workflow,omitempty"`
 }
 
-// OnFailure is what a failed branch or item does to the rest of a parallel or forEach.
+// OnFailure is what a failed branch, item or called run does to the rest of the run.
 // +kubebuilder:validation:Enum=fail;continue
 type OnFailure string
 
@@ -226,7 +248,7 @@ type Branch struct {
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1",message="set exactly one of agent, approval or waitEvent"
+	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent or workflow"
 	// +required
 	Steps []LeafStep `json:"steps"`
 }
@@ -257,7 +279,7 @@ type ForEachStep struct {
 	// +kubebuilder:validation:MinItems=1
 	// +listType=map
 	// +listMapKey=name
-	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1",message="set exactly one of agent, approval or waitEvent"
+	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent or workflow"
 	// +required
 	Steps []LeafStep `json:"steps"`
 	// OnFailure set to fail cancels the other items when one fails, and fails the step when
@@ -267,9 +289,9 @@ type ForEachStep struct {
 	OnFailure OnFailure `json:"onFailure,omitempty"`
 }
 
-// Step is one workflow step. Exactly one of agent, approval, waitEvent, parallel or forEach
-// is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
-// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, parallel or forEach"
+// Step is one workflow step. Exactly one of agent, approval, waitEvent, workflow, parallel or
+// forEach is set. Steps inside a parallel or forEach are LeafSteps, so nesting is one level.
+// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Step struct {
 	LeafStep `json:",inline"`
 	// +optional
@@ -307,9 +329,9 @@ type Transition struct {
 }
 
 // Stage is one step of a workflow that runs as a graph, and the transitions after it. Its
-// name is its key in stages. Exactly one of agent, approval, waitEvent, parallel or forEach
-// is set.
-// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, parallel or forEach"
+// name is its key in stages. Exactly one of agent, approval, waitEvent, workflow, parallel or
+// forEach is set.
+// +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Stage struct {
 	LeafBody `json:",inline"`
 	// +optional
@@ -367,8 +389,9 @@ type WorkflowSpec struct {
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run. People start one through the inbox, with
 	// POST /v1/runs/{namespace}/{workflow}, and agents through the authoring server's
-	// startRun tool. When it is unset, nobody may. Such a run has no event, so with this set,
-	// expressions may read event only in a waitEvent's filter.
+	// startRun tool. Another Workflow starts one with a workflow step. When it is unset, nobody
+	// may. Such a run has no event, so with this set, expressions may read event only in a
+	// waitEvent's filter.
 	// +optional
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }
@@ -403,10 +426,11 @@ type Senders struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// Starters are the people and agents who may start a run. A person may start one through
-// the inbox when policies, users or groups name them. An agent may start one through the
-// authoring server's startRun tool only when agents names it. The compiler refuses a
-// Starters with no field set.
+// Starters are the people, agents and Workflows that may start a run. A person may start one
+// through the inbox when policies, users or groups name them. An agent may start one through
+// the authoring server's startRun tool only when agents names it. A Workflow may start one with
+// a workflow step only when workflows names it. The compiler refuses a Starters with no field
+// set.
 type Starters struct {
 	// Policies names humanPolicies whose users and groups may start a run.
 	// +listType=set
@@ -425,6 +449,13 @@ type Starters struct {
 	// +listType=set
 	// +optional
 	Agents []string `json:"agents,omitempty"`
+	// Workflows in this Workflow's namespace that may call it with a workflow step. Naming one
+	// trusts everyone who can edit it, start it, answer its tasks, send it messages or send the
+	// events it reads, and the same for each Workflow that calls it. Such a call isn't checked
+	// against policies, users, groups or agents.
+	// +listType=set
+	// +optional
+	Workflows []string `json:"workflows,omitempty"`
 }
 
 // AllSteps returns the steps, then each stage as a step, sorted by name.

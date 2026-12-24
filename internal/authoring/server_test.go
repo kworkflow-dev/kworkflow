@@ -297,6 +297,10 @@ func TestDirectMode(t *testing.T) {
 			require.Contains(t, msg, c.refusal, name)
 		}
 	})
+	t.Run("compile refuses a call to another workflow and says who can add one", func(t *testing.T) {
+		_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": strings.Replace(watch, "  steps:\n", "  steps:\n    - {name: ship, workflow: {workflowRef: {name: deploy}}}\n", 1)})
+		require.Contains(t, msg, `step "ship": an agent wrote this Workflow, so it can't call another; remove the step`)
+	})
 	t.Run("the policy checks a human policy's notifier agent", func(t *testing.T) {
 		notifier := func(agent string) string {
 			return strings.Replace(watch, "spec:\n  steps:", "spec:\n  humanPolicies:\n    reviewers: {users: [alice], remind: {every: 1h, agentRef: {name: "+agent+"}}}\n  steps:", 1)

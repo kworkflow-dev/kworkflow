@@ -78,7 +78,7 @@ spec:
       agent: {agentRef: {name: a}, message: m}
       approval: {policy: p, title: t}
       next: [{to: end}]
-`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+`, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
 		{"stage whose last transition has a when", `
 kind: Workflow
 spec:
@@ -107,14 +107,52 @@ spec:
     - name: both
       agent: {agentRef: {name: a}, message: m}
       approval: {policy: p, title: t}
-`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
-		{"a step that calls a workflow, which has no field yet", `
+`, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
+		{"step is both a waitEvent and a call", `
+kind: Workflow
+spec:
+  steps:
+    - name: both
+      waitEvent: {sourceRef: {name: s}, correlation: {key: k, value: v}}
+      workflow: {workflowRef: {name: child}}
+`, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
+		{"forEach body step is both an agent and a call", `
+kind: Workflow
+spec:
+  steps:
+    - name: each
+      forEach:
+        items: "${{ input.prs }}"
+        steps: [{name: a, agent: {agentRef: {name: a}, message: m}, workflow: {workflowRef: {name: child}}}]
+`, "set exactly one of agent, approval, waitEvent or workflow"},
+		{"a call names no workflow", `
 kind: Workflow
 spec:
   steps:
     - name: call
-      workflow: {workflowRef: {name: child}}
-`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+      workflow: {input: {n: "1"}}
+`, "spec.steps[0].workflow.workflowRef: Required value"},
+		{"a call to another namespace", `
+kind: Workflow
+spec:
+  steps:
+    - name: call
+      workflow: {workflowRef: {name: team-b/child}}
+`, "spec.steps[0].workflow.workflowRef.name: Invalid value"},
+		{"a call to a workflow an expression names", `
+kind: Workflow
+spec:
+  steps:
+    - name: call
+      workflow: {workflowRef: {name: "${{ input.workflow }}"}}
+`, "spec.steps[0].workflow.workflowRef.name: Invalid value"},
+		{"a failed call goes on with a word the CRD lacks", `
+kind: Workflow
+spec:
+  steps:
+    - name: call
+      workflow: {workflowRef: {name: child}, onFailure: ignore}
+`, `Unsupported value: "ignore"`},
 		{"two steps share a name", `
 kind: Workflow
 spec:
@@ -138,7 +176,7 @@ spec:
     - name: both
       approval: {policy: p, title: t}
       waitEvent: {sourceRef: {name: s}, correlation: {key: k, value: v}}
-`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+`, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
 		{"step is both an agent and a forEach", `
 kind: Workflow
 spec:
@@ -146,7 +184,7 @@ spec:
     - name: both
       agent: {agentRef: {name: a}, message: m}
       forEach: {items: "${{ input.prs }}", steps: [{name: a, approval: {policy: p, title: t}}]}
-`, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+`, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
 		{"forEach inside a parallel", `
 kind: Workflow
 spec:
@@ -158,7 +196,7 @@ spec:
           - steps:
               - name: nested
                 forEach: {items: "${{ input.prs }}", steps: [{name: b, approval: {policy: p, title: t}}]}
-`, "set exactly one of agent, approval or waitEvent"},
+`, "set exactly one of agent, approval, waitEvent or workflow"},
 		{"forEach body step is both an agent and an approval", `
 kind: Workflow
 spec:
@@ -167,7 +205,7 @@ spec:
       forEach:
         items: "${{ input.prs }}"
         steps: [{name: a, agent: {agentRef: {name: a}, message: m}, approval: {policy: p, title: t}}]
-`, "set exactly one of agent, approval or waitEvent"},
+`, "set exactly one of agent, approval, waitEvent or workflow"},
 		{"forEach runs 51 items at once", `
 kind: Workflow
 spec:
@@ -357,6 +395,21 @@ spec:
 		causes := status.Status().Details.Causes
 		require.Len(t, causes, 1, "%v", causes)
 		require.Contains(t, causes[0].Message, "should have at least 1 items")
+	})
+
+	t.Run("a call as a step, a stage, and in a parallel and a forEach", func(t *testing.T) {
+		const call = `workflow: {workflowRef: {name: child}, input: {n: "1"}, onFailure: continue}`
+		for _, spec := range []string{
+			`{allowedStarters: {workflows: [parent]}, steps: [{name: a, ` + call + `}, {name: b, parallel: {branches: [{steps: [{name: c, ` + call + `}]}, {steps: [{name: d, ` + call + `}]}]}}, {name: e, forEach: {items: "${{ [1] }}", steps: [{name: f, ` + call + `}]}}]}`,
+			`{start: a, stages: {a: {` + call + `, next: [{to: end}]}}}`,
+		} {
+			var u unstructured.Unstructured
+			require.NoError(t, yaml.Unmarshal([]byte("kind: Workflow\nspec: "+spec), &u.Object))
+			u.SetAPIVersion("kworkflow.dev/v1alpha1")
+			u.SetNamespace("default")
+			u.SetName("calls")
+			require.NoError(t, c.Create(t.Context(), &u, client.DryRunAll, client.FieldValidation("Strict")))
+		}
 	})
 
 	t.Run("a review loop of stages", func(t *testing.T) {

@@ -595,7 +595,7 @@ func TestCompileFanOutErrors(t *testing.T) {
 		{"unknown onFailure", func(s []v1alpha1.Step) { s[3].ForEach.OnFailure = "wait" }, `unknown onFailure "wait"`},
 		{"a negative concurrency", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = -1 }, "concurrency is -1, must be from 1 to 50"},
 		{"a concurrency over the CRD's maximum", func(s []v1alpha1.Step) { s[3].ForEach.Concurrency = 51 }, "concurrency is 51"},
-		{"a fan-out that is also an agent", func(s []v1alpha1.Step) { s[2].Agent = &v1alpha1.AgentStep{Message: "x"} }, "set exactly one of agent, approval, waitEvent, parallel or forEach"},
+		{"a fan-out that is also an agent", func(s []v1alpha1.Step) { s[2].Agent = &v1alpha1.AgentStep{Message: "x"} }, "set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -671,7 +671,7 @@ func TestCompileErrors(t *testing.T) {
 		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
 			w.Spec.Steps[0].Agent.Message = "Review ${{ event.data.pr }}"
-		}, `step "analyze": message: "event.data.pr": event is not available here: allowedStarters is set, and a run started through the inbox has no event`},
+		}, `step "analyze": message: "event.data.pr": event is not available here: allowedStarters is set, and a run started through the inbox or by another Workflow has no event`},
 		{"allowedStarters with an output that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
 			w.Spec.Output = map[string]string{"pr": "${{ has(event.data) ? event.data.pr : input.pr }}"}

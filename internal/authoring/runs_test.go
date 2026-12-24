@@ -332,13 +332,14 @@ spec:
 		require.NoError(t, admin.Create(t.Context(), wf))
 	}
 	// Runs of another Workflow, started before this one exists. One has the inbox's ID prefix,
-	// one a trigger's event ID and one a trigger's schedule ID.
+	// one a trigger's event ID,
+	// one a trigger's schedule ID and one a call's.
 	other := engine.RunInput{Definition: ir.Definition{Version: ir.GraphVersion, Namespace: testNS, Name: "other", Digest: "sha256:test", Start: "s",
 		Stages: []ir.Stage{{Name: "s", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
 			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice"}}, Title: "t"}, Next: []ir.Transition{{To: ir.End}}}}}}
-	byEarlierHolder, byEvent, bySchedule := engine.RunID(testNS, name, inbox.RunIDPrefix+"earlier"), engine.EventRunID(testNS, name, "source", "event"), engine.RunID(testNS, name, "sched1")
+	byEarlierHolder, byEvent, bySchedule, byCall := engine.RunID(testNS, name, inbox.RunIDPrefix+"earlier"), engine.EventRunID(testNS, name, "source", "event"), engine.RunID(testNS, name, "sched1"), engine.RunID(testNS, name, "call1")
 	byFactory := map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: "factory", InitiatorSystem: engine.SystemAgent}}
-	for _, id := range []string{byEarlierHolder, byEvent, bySchedule} {
+	for _, id := range []string{byEarlierHolder, byEvent, bySchedule, byCall} {
 		_, err := tc.ExecuteWorkflow(t.Context(), temporalclient.StartWorkflowOptions{ID: id, TaskQueue: queue, Memo: byFactory}, engine.RunWorkflowName, other)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
@@ -537,6 +538,8 @@ spec:
 		{"runs of a workflow an agent applied", factory, "listRuns", map[string]any{"name": name + "-gated"}, refused},
 		{"a run of a workflow an agent applied", factory, "runStatus", map[string]any{"id": engine.RunID(testNS, name+"-gated", "api1")}, refused},
 		{"a message to a run of a workflow an agent applied", factory, "sendToRun", map[string]any{"run": engine.RunID(testNS, name+"-gated", "api1"), "text": "hi"}, refused},
+		{"a message to a run another workflow called", factory, "sendToRun", map[string]any{"run": byCall, "text": "hi"}, "no run " + byCall},
+		{"a run another workflow called", factory, "runStatus", map[string]any{"id": byCall}, "no run " + byCall},
 		{"a run a trigger's event started", factory, "runStatus", map[string]any{"id": byEvent}, "no run " + byEvent},
 		{"a run a trigger's schedule started", factory, "runStatus", map[string]any{"id": bySchedule}, "no run " + bySchedule},
 		{"a run from before the workflow", factory, "runStatus", map[string]any{"id": byEarlierHolder}, "no run " + byEarlierHolder},

@@ -20,6 +20,7 @@ flowchart LR
   review -- approve --> approve
   review -- no verdict --> stuck
   approve -- rejected --> implement
+  approve -- a message --> review
   approve -- approved --> done([end])
   implement -- 6th visit, skipped --> stuck
   stuck --> done
@@ -38,8 +39,15 @@ run's verified initiator, through `starter`, and the `maintainers` send. The nex
 start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
-`message` tells the coder to follow them. `review`'s doesn't, so the reviewer only reads
-them.
+`message` tells the coder to follow them.
+
+At the merge approval, a maintainer can ask the reviewer about the change with the same call,
+or with a reply in the run's Slack thread. `discussWith: review` closes the approval and sends
+the message to the reviewer, which continues its conversation. The approval opens again as a
+new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
+change, the reviewer's verdict is `changes` and the run goes back to `coder`. `review` and
+`approve` each run at most 10 times, so on the tenth the approval waits for a decision, as
+[discuss an approval](../../docs/stages.md#discuss-an-approval-with-an-agent) describes.
 
 [Stages](../../docs/stages.md) explains each part of this workflow.
 `TestReviewLoopThroughTheBinaries` in `test/e2e` applies `workflow.yaml` unchanged and runs
@@ -64,7 +72,8 @@ the workflow. They must do the following:
   covers its credentials.
 - `reviewer` reads the commit and replies with JSON such as
   `{"verdict": "approve", "findings": []}` or
-  `{"verdict": "changes", "findings": ["<what to change>"]}`. A reply without one of those
+  `{"verdict": "changes", "findings": ["<what to change>"]}`, plus an `answer` string when
+  a maintainer sent it messages. A reply without one of those
   verdicts sends the run to `stuck`. The `pr-reviewer` agent in
   [`pr-review`](../pr-review/) can read a commit but replies with a different shape, so
   change its system prompt.

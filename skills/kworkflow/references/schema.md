@@ -36,6 +36,7 @@ The tables list every CRD field, and a test fails when one is missing.
 | `spec.steps[].approval.policy` | policy name | Required | Who may decide |
 | `spec.steps[].approval.title` | template | Required | What the approver sees |
 | `spec.steps[].approval.onReject` | `fail` or `continue` | Default `fail` | `continue` records status `rejected` and runs the remaining steps |
+| `spec.steps[].approval.discussWith` | stage name | Optional, only on a stage's own `approval` | Names an agent stage with a path to this one. A message to the run closes the approval with status `replied` and sends the run to that stage. Both stages need a `maxVisits` of at least 2. On the last visit of either, a message leaves the approval open. |
 | `spec.steps[].waitEvent` | object | Exactly one of `agent`, `approval`, `waitEvent`, `parallel` or `forEach` | Pauses the run until a correlated event arrives. The step's `timeout` bounds the wait. |
 | `spec.steps[].waitEvent.sourceRef` | object | Required | The source the event comes from |
 | `spec.steps[].waitEvent.sourceRef.name` | DNS name | Required | An `EventSource` in the workflow's namespace with `spec.correlation` |

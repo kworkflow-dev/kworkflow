@@ -48,6 +48,10 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 			edges[name] = append(edges[name], t.To)
 			reverse[t.To] = append(reverse[t.To], name)
 		}
+		if a := spec.Stages[name].Approval; a != nil && a.DiscussWith != "" {
+			edges[name] = append(edges[name], a.DiscussWith)
+			reverse[a.DiscussWith] = append(reverse[a.DiscussWith], name)
+		}
 	}
 	reached := reach([]string{spec.Start}, edges)
 	ending := reach([]string{ir.End}, reverse)
@@ -80,6 +84,15 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 				errs = append(errs, fmt.Errorf("stage %q: continueFrom %q is not an agent stage with a path to this one", name, a.ContinueFrom))
 			case from.AgentRef.Name != a.AgentRef.Name:
 				errs = append(errs, fmt.Errorf("stage %q: continueFrom %q runs agent %s, and a conversation continues only on the agent that began it, here %s", name, a.ContinueFrom, from.AgentRef.Name, a.AgentRef.Name))
+			}
+		}
+		if a := st.Approval; a != nil && a.DiscussWith != "" {
+			with := spec.Stages[a.DiscussWith]
+			switch {
+			case with.Agent == nil || !before[a.DiscussWith]:
+				errs = append(errs, fmt.Errorf("stage %q: discussWith %q is not an agent stage with a path to this one", name, a.DiscussWith))
+			case st.MaxVisits == 1 || with.MaxVisits == 1:
+				errs = append(errs, fmt.Errorf("stage %q: discussWith needs a maxVisits of at least 2 on this stage and on %q, because each answer is a visit to both", name, a.DiscussWith))
 			}
 		}
 		switch {
@@ -163,6 +176,9 @@ func (l *lowerer) stage(name string, st v1alpha1.Stage, before map[string]bool, 
 		}
 		if leaf.Agent != nil && leaf.Agent.ContinueFrom != "" && leaf.Name != name {
 			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
+		}
+		if leaf.Approval != nil && leaf.Approval.DiscussWith != "" && leaf.Name != name {
+			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
 		}
 	}
 	stage := ir.Stage{Step: step, MaxVisits: cmp.Or(st.MaxVisits, ir.DefaultMaxVisits)}

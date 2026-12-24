@@ -208,6 +208,37 @@ func TestCompileGraphErrors(t *testing.T) {
 			w.Spec.Stages["notify"] = notify
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "notify"
 		}, `continueFrom "notify" is not an agent stage with a path to this one`},
+		{"discussWith names a stage that is no agent", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "ci"
+		}, `stage "approve": discussWith "ci" is not an agent stage with a path to this one`},
+		{"discussWith names a stage with no path to this one", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "notify"
+			w.Spec.Stages["notify"] = notify
+		}, `stage "approve": discussWith "notify" is not an agent stage with a path to this one`},
+		{"discussWith names no stage", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "planner"
+		}, `stage "approve": discussWith "planner" is not an agent stage`},
+		{"discussWith an agent stage that runs once", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "review"
+			r := w.Spec.Stages["review"]
+			r.MaxVisits = 1
+			w.Spec.Stages["review"] = r
+		}, `stage "approve": discussWith needs a maxVisits of at least 2 on this stage and on "review"`},
+		{"discussWith on an approval that opens once", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			a.MaxVisits, a.Approval.DiscussWith = 1, "review"
+			w.Spec.Stages["approve"] = a
+		}, `stage "approve": discussWith needs a maxVisits of at least 2 on this stage and on "review"`},
+		{"discussWith inside a stage's parallel", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			with := *a.Approval
+			with.DiscussWith = "review"
+			a.Approval, a.Parallel = nil, &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{
+				{Steps: []v1alpha1.LeafStep{{Name: "lead", Approval: &with}}},
+				{Steps: []v1alpha1.LeafStep{{Name: "tell", Agent: notify.Agent}}},
+			}}
+			w.Spec.Stages["approve"] = a
+		}, `step "lead": discussWith is allowed only on a stage's approval step`},
 		{"onMissing without continueFrom", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["review"].Agent.OnMissing = v1alpha1.OnMissingFail
 		}, `onMissing applies only to a step with continueFrom`},
@@ -454,6 +485,32 @@ func TestContinueFromOnALinearStepDoesNotCompile(t *testing.T) {
 	_, err := Compile(wf, 0)
 	if err == nil || !strings.Contains(err.Error(), `step "analyze": continueFrom is allowed only on a stage's agent step`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDiscussWithOnALinearStepDoesNotCompile(t *testing.T) {
+	wf := valid()
+	wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "gate", Approval: &v1alpha1.ApprovalStep{Policy: "reviewers", Title: "OK?", DiscussWith: "analyze"}})
+	_, err := Compile(wf, 0)
+	if err == nil || !strings.Contains(err.Error(), `step "gate": discussWith is allowed only on a stage's approval step`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A stage that only answers questions is reached through discussWith and no next.
+func TestAnApprovalCanBeDiscussedWithAStageNoNextReaches(t *testing.T) {
+	wf := loop(t)
+	wf.Spec.Stages["approve"].Approval.DiscussWith = "answer"
+	answer := v1alpha1.Stage{Next: []v1alpha1.Transition{{To: "approve"}},
+		Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Answer."}}
+	wf.Spec.Stages["answer"] = answer
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(def.Stages, func(s ir.Stage) bool { return s.Name == "approve" })
+	if got := def.Stages[i].Approval.DiscussWith; got != "answer" {
+		t.Errorf("discussWith = %q", got)
 	}
 }
 

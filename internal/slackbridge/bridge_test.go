@@ -35,7 +35,9 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -343,9 +345,9 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 }
 
 // onInbox starts a bridge on the real inbox handler, with alice of T1 mapped and watcher
-// reading channel C1 for the Workflow name, and a run of a one-approval graph assigned to
-// alice and watcher. The worker runs acts.
-func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client.Client) {
+// reading channel C1 for the Workflow name, and a run of stages from the first, or of a
+// one-approval graph assigned to alice and watcher. The worker runs acts.
+func onInbox(t *testing.T, acts *engine.Activities, stages ...ir.Stage) (*Bridge, *fakeSlack, client.Client) {
 	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
 	require.NoError(t, err)
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter(), Interceptors: []temporalinterceptor.ClientInterceptor{tracer}})
@@ -373,10 +375,12 @@ func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client
 			Channels: []Channel{{Namespace: "team-a", Name: name, Channel: "C1", Reader: Person{User: "watcher"}}}},
 		time.Second, slog.New(slog.DiscardHandler))
 
-	review := ir.Stage{Name: "review", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
-		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "One?"},
-		Next:     []ir.Transition{{To: ir.End}}}
-	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", Start: "review", Stages: []ir.Stage{review}}
+	if len(stages) == 0 {
+		stages = []ir.Stage{{Name: "review", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "One?"},
+			Next:     []ir.Transition{{To: ir.End}}}}
+	}
+	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", Start: stages[0].Name, Stages: stages}
 	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
 		engine.RunWorkflowName, engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
 	require.NoError(t, err)
@@ -498,4 +502,44 @@ func TestBridgeRestart(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	require.Equal(t, map[string]int{"/api/conversations.history": 1, "/api/conversations.replies": 1}, fs.calls, "a restart reads Slack once per channel and once per thread")
+}
+
+// TestADiscussionInTheThread asks about a plan in the run's thread and approves the plan
+// that comes back. The worker's agent replies "plan 1", then "plan 2".
+func TestADiscussionInTheThread(t *testing.T) {
+	agent := fakea2a.New(func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: fmt.Sprintf("plan %d", i+1)}}
+	})
+	t.Cleanup(agent.Close)
+	step := ir.Stage{Name: "plan", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5,
+		Agent: &ir.AgentStep{Agent: "planner", Message: "Plan.", ContinueFrom: "plan"}, Next: []ir.Transition{{To: "ok"}}}
+	gate := ir.Stage{Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 5,
+		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "${{ steps.plan.output.text }}", DiscussWith: "plan"},
+		Next:     []ir.Transition{{To: ir.End}}}
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}}, step, gate)
+	seen := func(want string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			b.pollOnce(t.Context())
+			return slices.Contains(threadTexts(fs), want)
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, want)
+	}
+	seen("plan 1")
+	first := fs.sent(func(p post) bool { return p.text == "plan 1" })[0]
+	root := first.thread
+	hint := first.blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
+	require.Equal(t, "Reply in this thread to discuss this with *plan*. A reply closes this approval, and it opens again after the answer.", hint.Text)
+
+	write(t, b, fs, "C1", root, "UALICE", "why?")
+	seen("A reply closed *plan 1*. *plan* answers it, and then the run asks again.")
+	seen("plan 2")
+	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
+
+	b.HandleInteraction(t.Context(), approveOn(first))
+	told := fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" })
+	require.Len(t, told, 1)
+	require.Contains(t, told[0].text, "task is closed or does not exist")
+	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
+	seen("Run completed.")
+	require.Equal(t, 1, count(threadTexts(fs), "<@UALICE> approved."))
 }

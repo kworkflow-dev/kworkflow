@@ -472,7 +472,12 @@ run in this order. Test: `TestSendMessage`.
    `inbox` system the account is the sender's inbox user name
    (`internal/engine/humantask.go:verifiedInitiator`). An initiator with no system is a
    name from the event's body, so `starter` never matches it. Anyone else gets 403. Test:
-   `TestAllowedSendersFollowTheRunsDefinition`.
+   `TestAllowedSendersFollowTheRunsDefinition`. A message to an open approval with
+   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) closes it without a
+   decision, so a sender can delay an approval, up to the stage's `maxVisits`, but can't
+   approve or reject. Without `allowedSenders`, the approval's own responders may send. With
+   it, they may only when it lists them, because text for an agent can do more than a
+   decision.
 6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past
    Temporal's own limit on a run's updates, the inbox answers 409 with "the run takes no
    more messages". A retry gets the same answer. 503 means a failure that a retry may

@@ -199,6 +199,8 @@ type ApprovalStep struct {
 	Policy           Policy
 	Title            string
 	ContinueOnReject bool
+	// DiscussWith is the agent stage that answers a message sent while the approval waits.
+	DiscussWith string `json:",omitempty"`
 }
 
 // WaitEventStep waits for an event in one correlation key's mailbox. Early means Value

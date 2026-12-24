@@ -39,7 +39,8 @@ import (
 // timed-out CI run, review changes and a rejection in the inbox each send the run back to
 // implement, which continues one kagent session. Implement's visit cap, an unreadable review
 // and any other CI conclusion each route to stuck. A message sent to the run in the inbox
-// reaches implement's next visit. A bridge signed in with its ServiceAccount token answers
+// reaches implement's next visit, and one sent at the merge approval goes to the reviewer,
+// whose answer the next approval shows. A bridge signed in with its ServiceAccount token answers
 // a gate for a maintainer. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -102,6 +103,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			switch {
 			case strings.Contains(text, sha(1, 2)), strings.Contains(text, sha(4, 2)), strings.Contains(text, "for issue 2."):
 				reply = `{"verdict": "changes", "findings": ["add a test"]}`
+			case strings.Contains(text, "is it safe?"):
+				reply = `{"verdict": "approve", "findings": [], "answer": "It only adds a test."}`
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
@@ -358,6 +361,42 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		if !strings.Contains(text(1), `"from": "alice"`) || !strings.Contains(text(1), `"text": "`+message+`"`) {
 			t.Errorf("implement's second visit sent %q, want alice's message in its data", text(1))
+		}
+	})
+
+	t.Run("a message at the merge approval goes to the reviewer, and the approval opens again with its answer", func(t *testing.T) {
+		run := labelled(t, 7)
+		ci(t, "YOUR-CI-WORKFLOW", sha(7, 1), "completed", "success")
+		title := "Merge the fix for issue 7 at " + sha(7, 1) + "?"
+		var asked string
+		waitFor(t, time.Minute, "the merge approval", func() bool {
+			v, status := alice.Run(run.GetID())
+			if status != http.StatusOK || len(v.Tasks) != 1 || v.Tasks[0].Title != title || v.Tasks[0].DiscussWith != "review" {
+				return false
+			}
+			asked = v.Tasks[0].ID
+			return true
+		})
+		if status, body := alice.Message(run.GetID(), "is it safe?"); status != http.StatusAccepted || strings.Contains(body, "waitsAt") {
+			t.Fatalf("send a message: %d %s, want 202 without waitsAt", status, body)
+		}
+		answered := title + " It only adds a test."
+		waitFor(t, time.Minute, "the approval with the answer", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && len(v.Tasks) == 1 && v.Tasks[0].Title == answered &&
+				slices.Contains(v.Transitions, engine.Transition{From: "approve", To: "review", RepliedTask: asked})
+		})
+		if status, body := alice.Respond(asked, map[string]any{"approved": true}); status != http.StatusConflict {
+			t.Errorf("approve the closed task: %d %s, want 409", status, body)
+		}
+		decide(t, answered, map[string]any{"approved": true})
+		res := finish(t, run)
+		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 2, "approve": 2}; !maps.Equal(got, want) {
+			t.Errorf("visits = %v, want %v", got, want)
+		}
+		review := opens("Review commit " + sha(7, 1))
+		if len(review) != 2 || review[0]["contextId"] != "" || review[1]["contextId"] == "" {
+			t.Errorf("the reviewer got %v, want two turns of one session", review)
 		}
 	})
 

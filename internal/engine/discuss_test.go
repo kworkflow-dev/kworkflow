@@ -1,0 +1,506 @@
+package engine_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
+)
+
+// planned is a run whose approval of a plan is discussed with the planner before code runs.
+func planned(maxVisits int) ir.Definition {
+	plan := agentStep("plan", "Plan it.")
+	plan.Agent.ContinueFrom = "plan"
+	gate := approvalStep(true)
+	gate.Timeout = 24 * time.Hour
+	gate.Approval.Title = "${{ steps.plan.output.text }}"
+	gate.Approval.DiscussWith = "plan"
+	return graph("plan",
+		stage(plan, maxVisits, to("ok")),
+		stage(gate, maxVisits, when("steps.ok.output.approved", "code"), to(ir.End)),
+		stage(agentStep("code", "Code it."), 1, to(ir.End)),
+	)
+}
+
+// planner replies "plan 1" to the first task it gets, "plan 2" to the second, and so on.
+func planner() *fakea2a.Server {
+	return fakea2a.New(func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: completed, Text: fmt.Sprintf("plan %d", i+1)}}
+	})
+}
+
+// gates records the tasks a run opens in the test environment and answers them.
+type gates struct {
+	env *testsuite.TestWorkflowEnvironment
+	mu  sync.Mutex
+	// opened holds each task's input, by its ID.
+	opened map[string]engine.TaskInput
+	runs   map[string]workflow.Execution
+}
+
+func watchGates(env *testsuite.TestWorkflowEnvironment) *gates {
+	g := &gates{env: env, opened: map[string]engine.TaskInput{}, runs: map[string]workflow.Execution{}}
+	env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, args converter.EncodedValues) {
+		var in engine.TaskInput
+		if info.WorkflowType.Name != engine.HumanTaskWorkflowName || args.Get(&in) != nil {
+			return
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.opened[info.WorkflowExecution.ID], g.runs[info.WorkflowExecution.ID] = in, info.WorkflowExecution
+	})
+	return g
+}
+
+func gateID(visit int) string { return fmt.Sprintf("%s/s/ok/v%d/h", testTask.ID, visit) }
+
+// answer sends r to the approval's task of a visit, at d after the run starts.
+func (g *gates) answer(d time.Duration, visit int, r engine.Response) *outcome {
+	out := &outcome{}
+	g.env.RegisterDelayedCallback(func() {
+		g.mu.Lock()
+		task := g.runs[gateID(visit)]
+		g.mu.Unlock()
+		if err := g.env.UpdateWorkflowByID(task.ID, engine.RespondUpdate, "r", capture{out}, inboxkey.Sign(task, r)); err != nil {
+			out.rejected = err
+		}
+	}, d)
+	return out
+}
+
+func texts(t *testing.T, opening map[string]any) []string {
+	t.Helper()
+	var out []string
+	data := openingData(t, opening)
+	got, _ := data["messages"].([]any)
+	for _, m := range got {
+		out = append(out, m.(map[string]any)["text"].(string))
+	}
+	return out
+}
+
+func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
+	fake := planner()
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	first := send(env, time.Minute, engine.Message{From: "bob", Via: "slack-bridge", Text: "approved, but what is the plan?"})
+	send(env, time.Minute, engine.Message{From: "alice", Text: "and use pkg/foo"})
+	stale := g.answer(2*time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
+	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+	var moved engine.RunStatus
+	env.RegisterDelayedCallback(func() {
+		v, err := env.QueryWorkflow(engine.StatusQuery)
+		if err == nil {
+			err = v.Get(&moved)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}, 90*time.Minute)
+	replied := growth(t, "kw_human_tasks_total", map[string]string{"step": "ok", "kind": "approval", "decision": "replied"})
+	steps := growth(t, "kw_steps_total", map[string]string{"step": "ok", "status": "replied"})
+
+	res, err := run(t, env, planned(10), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opens := fake.Opens()
+	if len(opens) != 3 {
+		t.Fatalf("%d agent tasks, want plan, plan again and code", len(opens))
+	}
+	if got, want := texts(t, opens[1]), []string{"approved, but what is the plan?", "and use pkg/foo"}; !slices.Equal(got, want) {
+		t.Errorf("the planner received %q, want %q", got, want)
+	}
+	if got := texts(t, opens[2]); got != nil {
+		t.Errorf("the coder received %q, which the planner already had", got)
+	}
+	if got, want := continued(fake), []any{"", "ctx-0", ""}; !slices.Equal(got, want) {
+		t.Errorf("sessions = %v, want %v", got, want)
+	}
+	if got := []string{g.opened[gateID(1)].Title, g.opened[gateID(2)].Title}; !slices.Equal(got, []string{"plan 1", "plan 2"}) {
+		t.Errorf("approval titles = %q", got)
+	}
+	if first.rejected != nil || stale.rejected == nil {
+		t.Errorf("message refused with %v, late approval of the closed task refused with %v", first.rejected, stale.rejected)
+	}
+	want := []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: gateID(1)}, {From: "plan", To: "ok"}}
+	if !slices.Equal(moved.Transitions, want) {
+		t.Errorf("transitions = %+v, want %+v", moved.Transitions, want)
+	}
+	if ok := res.Steps["ok"]; ok.Status != engine.StatusSucceeded || ok.Visits != 2 {
+		t.Errorf("ok = %+v, want alice's approval on the second visit", ok)
+	}
+	if replied() != 1 || steps() != 1 {
+		t.Errorf("counted %v replied tasks and %v replied steps, want 1 of each", replied(), steps())
+	}
+}
+
+// The agent stage reads how the approval ended.
+func TestARepliedApprovalIsNoDecision(t *testing.T) {
+	for _, continueOnReject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("onReject continue %v", continueOnReject), func(t *testing.T) {
+			fake := planner()
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			def := planned(10)
+			def.Stages[0].Agent.Message = "${{ steps.plan.visits == 1 ? 'first' : steps.ok.status + ' ' + json.encode(steps.ok.output) }}"
+			def.Stages[1].Approval.ContinueOnReject = continueOnReject
+			send(env, time.Minute, engine.Message{From: "bob", Text: "approve"})
+			g.answer(time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+			if _, err := run(t, env, def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			want := `replied {"approved":false,"reason":"","responder":"bob","timedOut":false}`
+			if got := messages(fake)[1]; !strings.HasPrefix(got, want) {
+				t.Errorf("the planner was told %q, want %s", got, want)
+			}
+		})
+	}
+}
+
+// A message that no agent has read ends the next approval before anyone sees it.
+func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return []fakea2a.Stage{{State: working, Polls: 3}, {State: completed, Text: "plan 1"}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: fmt.Sprintf("plan %d", i+1)}}
+	})
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	send(env, 3*time.Second, engine.Message{From: "bob", Text: "skip the docs"})
+	g.answer(time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
+	if _, err := run(t, env, planned(10), map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(t, fake.Opens()[1]); !slices.Equal(got, []string{"skip the docs"}) {
+		t.Errorf("the planner received %q", got)
+	}
+	if _, opened := g.opened[gateID(1)]; opened || len(g.opened) != 1 {
+		t.Errorf("tasks = %v, want only the second visit's", g.opened)
+	}
+}
+
+// receipt is what the run says of a message it accepts.
+type receipt struct {
+	capture
+	got *engine.MessageReceipt
+}
+
+func (r receipt) Complete(v any, err error) {
+	if m, ok := v.(engine.MessageReceipt); ok {
+		*r.got = m
+	}
+	r.capture.Complete(v, err)
+}
+
+// On the last visit, and without discussWith, a message leaves the approval open.
+func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
+	plain := planned(10)
+	plain.Stages[1].Approval.DiscussWith = ""
+	agentAtItsCap := planned(10)
+	agentAtItsCap.Stages[0].MaxVisits = 2
+	gateAtItsCap := planned(10)
+	gateAtItsCap.Stages[1].MaxVisits = 2
+	for _, tt := range []struct {
+		name  string
+		def   ir.Definition
+		visit int
+	}{
+		{"without discussWith", plain, 1},
+		{"on the agent stage's last visit", agentAtItsCap, 2},
+		{"on the approval's last visit", gateAtItsCap, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := planner()
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			got := make([]engine.MessageReceipt, tt.visit)
+			for i := range got {
+				env.RegisterDelayedCallback(func() {
+					env.UpdateWorkflow(engine.MessageUpdate, fmt.Sprint(i), receipt{capture{&outcome{}}, &got[i]}, engine.Message{From: "bob", Text: fmt.Sprint(i)})
+				}, time.Duration(i+1)*time.Hour)
+			}
+			g.answer(10*time.Hour, tt.visit, engine.Response{Responder: "alice", Approved: true})
+			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			want := make([]engine.MessageReceipt, tt.visit)
+			want[tt.visit-1].WaitsAt = "ok"
+			if !slices.Equal(got, want) {
+				t.Errorf("receipts = %+v, want %+v", got, want)
+			}
+			if with := g.opened[gateID(tt.visit)].DiscussWith; with != "" {
+				t.Errorf("the task says a reply goes to %q", with)
+			}
+			opens := fake.Opens()
+			if got := texts(t, opens[len(opens)-1]); !slices.Equal(got, []string{fmt.Sprint(tt.visit - 1)}) {
+				t.Errorf("the coder received %q, want the last message", got)
+			}
+		})
+	}
+}
+
+// Each visit's task has the policy's whole deadline, so maxVisits bounds how long a
+// discussion can take, and no reply comes after a deadline.
+func TestADiscussedApprovalKeepsItsDeadline(t *testing.T) {
+	fake := planner()
+	env := newEnv(t, fake)
+	g := watchGates(env)
+	start := env.Now()
+	def := planned(3)
+	def.Stages[1].Approval.Policy.Deadline = time.Hour
+	send(env, 50*time.Minute, engine.Message{From: "bob", Text: "why?"})
+	send(env, 100*time.Minute, engine.Message{From: "bob", Text: "and then?"})
+	send(env, 150*time.Minute, engine.Message{From: "bob", Text: "one more"})
+	res, err := run(t, env, def, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok := res.Steps["ok"]; ok.Status != engine.StatusRejected || ok.Output["timedOut"] != true || ok.Visits != 3 {
+		t.Errorf("ok = %+v, want a timeout on the third visit", ok)
+	}
+	for visit, latest := range []time.Duration{61 * time.Minute, 111 * time.Minute, 161 * time.Minute} {
+		if at := g.opened[gateID(visit+1)].DeadlineAt.Sub(start); at > latest || at < latest-time.Minute-time.Second {
+			t.Errorf("visit %d times out %s after the start, want about %s", visit+1, at, latest-time.Minute)
+		}
+	}
+}
+
+func discussedTask() engine.TaskInput {
+	in := approvalTask(time.Hour)
+	in.DiscussWith = "plan"
+	return in
+}
+
+func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
+	plain := discussedTask()
+	plain.DiscussWith = ""
+	alice := engine.Decision{Responder: "alice", Approved: true}
+	bob := engine.Decision{Responder: "bob", Via: "slack-bridge", Replied: true}
+	for _, tt := range []struct {
+		name            string
+		in              engine.TaskInput
+		reply, response time.Duration
+		want            engine.Decision
+		refused         bool
+	}{
+		{"a reply first", discussedTask(), time.Minute, 2 * time.Minute, bob, true},
+		{"a decision first", discussedTask(), 2 * time.Minute, time.Minute, alice, false},
+		{"after the deadline", discussedTask(), 61 * time.Minute, 62 * time.Minute, engine.Decision{TimedOut: true, Reason: "deadline exceeded"}, true},
+		{"a task without discussWith", plain, time.Minute, 2 * time.Minute, alice, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			holdOpenAfterDecision(env, 10*time.Minute)
+			env.RegisterDelayedCallback(func() {
+				env.SignalWorkflow(engine.RepliedSignal, engine.Message{From: "bob", Via: "slack-bridge"})
+			}, tt.reply)
+			out := respond(env, tt.response, engine.Response{Responder: "alice", Approved: true})
+			env.ExecuteWorkflow(engine.HumanTaskWorkflowName, tt.in)
+			var d engine.Decision
+			if err := env.GetWorkflowResult(&d); err != nil {
+				t.Fatal(err)
+			}
+			d.DecidedAt = time.Time{}
+			if !reflect.DeepEqual(d, tt.want) {
+				t.Errorf("decision = %+v, want %+v", d, tt.want)
+			}
+			if tt.refused != (out.rejected != nil) || tt.refused && rejectionType(t, out) != engine.ErrAlreadyDecided {
+				t.Errorf("the response was refused with %v, want refused %v", out.rejected, tt.refused)
+			}
+			if d.Replied && !strings.Contains(out.rejected.Error(), "a reply from bob closed the approval") {
+				t.Errorf("the late approver was told %v", out.rejected)
+			}
+		})
+	}
+}
+
+func TestAReplyStopsTheReminders(t *testing.T) {
+	env, fake := remindEnv(t)
+	holdOpenAfterDecision(env, 5*time.Hour)
+	in := remindedTask()
+	in.Kind, in.Questions, in.DiscussWith = engine.KindApproval, nil, "plan"
+	env.RegisterDelayedCallback(func() { env.SignalWorkflow(engine.RepliedSignal, engine.Message{From: "bob"}) }, 3*time.Hour)
+	env.ExecuteWorkflow(engine.HumanTaskWorkflowName, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fake.Opens()); n != 1 {
+		t.Errorf("%d reminders, want the one at 2h", n)
+	}
+}
+
+func (c liveTemporal) startWorkerFor(queue string, fake *fakea2a.Server) worker.Worker {
+	c.t.Helper()
+	w := worker.New(c.Client, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		c.t.Fatal(err)
+	}
+	return w
+}
+
+// message sends text to a run as the inbox does, with key as its update ID.
+func (c liveTemporal) message(id, key, text string) error {
+	h, err := c.UpdateWorkflow(c.t.Context(), client.UpdateWorkflowOptions{
+		WorkflowID: id, UpdateID: key, UpdateName: engine.MessageUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
+		Args: []any{engine.Message{From: "bob", Text: text}},
+	})
+	if err == nil {
+		err = h.Get(c.t.Context(), nil)
+	}
+	return err
+}
+
+func (c liveTemporal) running(id string) bool {
+	d, err := c.DescribeWorkflow(c.t.Context(), id, "")
+	return err == nil && d.WorkflowCloseTime == nil
+}
+
+func (c liveTemporal) replays(id string) {
+	c.t.Helper()
+	r := worker.NewWorkflowReplayer()
+	engine.Register(r, &engine.Activities{}, nil)
+	if err := r.ReplayWorkflowHistoryWithOptions(nil, c.history(id), worker.ReplayWorkflowHistoryOptions{OriginalExecution: workflow.Execution{ID: id, RunID: "replay"}}); err != nil {
+		c.t.Fatalf("%s can't replay: %v", id, err)
+	}
+}
+
+// The worker restarts while the approval waits, and the message is sent twice with one ID.
+func TestADiscussionOnTheDevServer(t *testing.T) {
+	t.Parallel()
+	c := dialTemporal(t)
+	queue := testutil.Queue(t)
+	fake := planner()
+	t.Cleanup(fake.Close)
+	id := "run/" + queue
+	w := c.startWorkerFor(queue, fake)
+	run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: planned(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := func(visit int) string { return fmt.Sprintf("%s/s/ok/v%d/h", id, visit) }
+	eventually(t, "the first approval", func() bool { return c.running(gate(1)) })
+	w.Stop()
+	worker.PurgeStickyWorkflowCache()
+	defer c.startWorkerFor(queue, fake).Stop()
+	for range 2 {
+		if err := c.message(id, "m1", "why?"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, "the second approval", func() bool { return c.running(gate(2)) })
+	if c.running(gate(1)) {
+		t.Error("the first approval is still open")
+	}
+	if err := <-c.respond(gate(2), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var res engine.RunResult
+	if err := run.Get(t.Context(), &res); err != nil {
+		t.Fatal(err)
+	}
+	opens := fake.Opens()
+	if len(opens) != 3 || !slices.Equal(texts(t, opens[1]), []string{"why?"}) || texts(t, opens[2]) != nil {
+		t.Errorf("%d agent tasks, want the planner to get the message once and the coder never", len(opens))
+	}
+	c.replays(id)
+	c.replays(gate(1))
+	c.record(id, "workflow_run_discussed_v1")
+	c.record(gate(1), "human_task_replied_v1")
+}
+
+// A message and an approval race. Whoever the approver is told won is what the run did, and
+// the message reaches one agent, once.
+func TestAMessageRacesADecision(t *testing.T) {
+	t.Parallel()
+	c := dialTemporal(t)
+	queue := testutil.Queue(t)
+	fake := planner()
+	t.Cleanup(fake.Close)
+	defer c.startWorkerFor(queue, fake).Stop()
+	won := map[bool]int{}
+	for i := range 16 {
+		id := fmt.Sprintf("run/%s/%d", queue, i)
+		run, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: id, TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: planned(10)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := func(visit int) string { return fmt.Sprintf("%s/s/ok/v%d/h", id, visit) }
+		eventually(t, "the first approval", func() bool { return c.running(gate(1)) })
+		sent := make(chan error, 1)
+		// The message takes a signal more to reach the task, so the approval starts later in
+		// most rounds.
+		go func() { sent <- c.message(id, "m", "wait") }()
+		time.Sleep(time.Duration(i%8) * 3 * time.Millisecond)
+		approved := <-c.respond(gate(1), time.Now()) == nil
+		if err := <-sent; err != nil && !approved {
+			t.Fatal(err)
+		} else if err != nil {
+			continue
+		}
+		won[approved]++
+		if !approved {
+			eventually(t, "the second approval", func() bool { return c.running(gate(2)) })
+			if err := <-c.respond(gate(2), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var res engine.RunResult
+		ctx, cancel := context.WithTimeout(t.Context(), testutil.Scale(time.Minute))
+		err = run.Get(ctx, &res)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		visits := map[bool]int{true: 1, false: 2}[approved]
+		if ok := res.Steps["ok"]; ok.Status != engine.StatusSucceeded || ok.Visits != visits {
+			t.Errorf("round %d: approved at once is %v, and the approval ended %+v", i, approved, ok)
+		}
+		c.replays(id)
+		c.replays(gate(1))
+	}
+	carried := 0
+	for _, o := range fake.Opens() {
+		carried += len(texts(t, o))
+	}
+	t.Logf("the approval won %d rounds, the message %d", won[true], won[false])
+	if won[true] == 0 || won[false] == 0 {
+		t.Skipf("one side won every round, so nothing raced: %v", won)
+	}
+	if carried > won[true]+won[false] || carried < won[false] {
+		t.Errorf("agents received %d messages, want each of the %d at most once", carried, won[true]+won[false])
+	}
+}
+
+// Cancelling the run cancels a discussed approval as it does any other.
+func TestCancellingADiscussedRunIsNotAReply(t *testing.T) {
+	env := newEnv(t, planner())
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Hour)
+	send(env, time.Hour, engine.Message{From: "bob", Text: "stop"})
+	var a *engine.Activities
+	env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	if _, err := run(t, env, planned(10), map[string]any{}); err == nil || !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("the run ended with %v, want canceled", err)
+	}
+}

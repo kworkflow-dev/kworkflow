@@ -16,6 +16,15 @@ What the bridge does:
   check mark to a reply the run accepted, and tells the person when the run refuses it. A
   reply also sent to the channel counts, and so does the text of a reply with a file. The
   run takes only text, so the bridge tells the person when a reply has a file and no text.
+  When the run waits at an approval that the reply doesn't close, the bridge also tells the
+  person that no agent answers until someone decides. Test: `TestAMessageToAWaitingApproval`.
+- **Discussions.** An approval with
+  [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
+  thread discusses it with the agent. After a reply, the thread says that the reply closed
+  the approval and which stage answers it. The answer comes in the title of the next
+  approval, which has its own buttons. The old buttons stay, but a click on them decides
+  nothing, and the bridge tells the person that the task is closed. Test:
+  `TestADiscussionInTheThread`.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the

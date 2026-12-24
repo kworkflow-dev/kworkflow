@@ -42,6 +42,11 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if err != nil {
 			return err
 		}
+		if done.Status == StatusReplied {
+			name = st.Approval.DiscussWith
+			r.moved(Transition{From: st.Name, To: name, RepliedTask: r.repliedTask})
+			continue
+		}
 		next, err := evaluate(ctx, evalNext, nextInput{Next: st.Next, Vars: r.vars(top)})
 		if err != nil {
 			return expressionFailed("step "+name, err)
@@ -49,7 +54,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if next.Err != "" {
 			return finalError(ErrExpression, "step %s: %s", name, next.Err)
 		}
-		r.moved(name, next.To)
+		r.moved(Transition{From: name, To: next.To})
 		name = next.To
 	}
 	return nil

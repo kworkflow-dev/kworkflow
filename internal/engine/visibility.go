@@ -64,6 +64,8 @@ type TaskSummary struct {
 	Tools      []kagent.Tool     `json:"tools,omitempty"`
 	CreatedAt  time.Time         `json:"createdAt"`
 	DeadlineAt *time.Time        `json:"deadlineAt,omitempty"`
+	// DiscussWith is the agent stage that answers a message to the run, which closes the task.
+	DiscussWith string `json:"discussWith,omitempty"`
 }
 
 // Assignees are the KwAssignees terms for users and groups.
@@ -82,7 +84,7 @@ func Assignees(users, groups []string) []string {
 func humanTaskVisibility(in TaskInput, now time.Time) (map[string]any, temporal.SearchAttributes) {
 	memo := TaskMemo{
 		Namespace: in.Namespace, Workflow: in.Workflow, Step: in.Step, Item: in.Item, Kind: in.Kind, Title: in.Title,
-		Questions: in.Questions, Tools: in.Tools, CreatedAt: now,
+		Questions: in.Questions, Tools: in.Tools, CreatedAt: now, DiscussWith: in.DiscussWith,
 		Initiator: in.Initiator, InitiatorSystem: in.InitiatorSystem, ExcludeInitiator: in.Policy.ExcludeInitiator,
 	}
 	attrs := []temporal.SearchAttributeUpdate{

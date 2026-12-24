@@ -307,6 +307,60 @@ data:
 With a policy `deadline` and `onDeadline: reject`, a task that times out also counts as a
 rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
+## Discuss an approval with an agent
+
+By default, a [message](runtime.md#messages-to-a-run) sent while an approval waits stays
+queued until an agent step starts. After a plan's approval, that step is the coder. To let
+people ask the planner about the plan, and change it, name the planner's stage in
+`discussWith`:
+
+```yaml
+plan:
+  agent:
+    agentRef: {name: planner}
+    message: >-
+      Plan a fix for issue ${{ input.issue }} in under 2,500 characters. When the data has
+      messages, answer them first, and then give the whole plan, changed as they ask.
+    continueFrom: plan
+  maxVisits: 15
+  next: [{to: approvePlan}]
+approvePlan:
+  approval:
+    policy: maintainers
+    title: ${{ steps.plan.output.text }}
+    discussWith: plan
+  maxVisits: 15
+  next: [{to: implement}]
+```
+
+A message to the run closes the open approval and sends the run to `plan`, whatever the
+approval's `next` says. The planner gets the message in `data.messages`, and the approval
+opens again as a new task with the new plan.
+
+- **Decisions.** A message is never a decision, even one that says "approved". When a
+  message and a decision arrive together, the task takes the first. If that is the
+  decision, it stands, and the message waits for the next agent step. If it is the message,
+  the inbox refuses the decision. So a decision on an old plan never counts for a new one.
+  Test: `TestAMessageRacesADecision`.
+- **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
+  can close the approval this way.
+- **Several messages.** The planner gets every message that arrived before its step starts,
+  in order. A message sent while it works closes the next approval before it opens, and
+  goes to the planner, so no one is asked about a plan that is about to change. Test:
+  `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+- **Result.** The closed approval reads as `replied`, with `output.approved` false and the
+  sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
+- **The end of a discussion.** Each answer is a visit to both stages. On the last visit that
+  either stage's `maxVisits` allows, the approval stays open and a message waits for the
+  next agent step, so a discussion never fails the run. Test:
+  `TestAMessageLeavesTheApprovalOpen`.
+- **Deadlines.** Each new approval has the whole `deadline`, so the approvals together wait
+  at most `maxVisits` times the deadline. Test: `TestADiscussedApprovalKeepsItsDeadline`.
+
+The approver sees only the `title`, so put the agent's answer there.
+[Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
+`approve` names `review`, and its title ends with the reviewer's `answer`.
+
 ## Limits
 
 - **History events.** Temporal warns at 10,240 events in a run's history. The compiler
@@ -381,6 +435,15 @@ implement:
   agent: {agentRef: {name: coder}, message: Fix it., continueFrom: review}
   next: [{to: review}]
 # stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder
+```
+
+`discussWith` on a stage that is no agent, or that has no path to the approval:
+
+```yaml
+approve:
+  approval: {policy: maintainers, title: "Merge?", discussWith: ci}
+  next: [{to: end}]
+# stage "approve": discussWith "ci" is not an agent stage with a path to this one
 ```
 
 Stages that could add too many history events, such as five stages at `maxVisits: 50`, an

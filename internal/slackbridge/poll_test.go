@@ -33,6 +33,8 @@ type stubInbox struct {
 	// hiddenFrom is a reader whose list is empty.
 	hiddenFrom string
 	details    map[string]inbox.RunDetail
+	// sent answers POST /v1/runs/{ns}/{id}/messages, or 404 when it has no ID.
+	sent inbox.SentMessage
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
 }
@@ -70,6 +72,16 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			return
 		}
 		writeJSON(w, d)
+	})
+	mux.HandleFunc("POST /v1/runs/{rest...}", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.sent.ID == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		writeJSON(w, s.sent)
 	})
 	mux.HandleFunc("POST /v1/tasks/respond", func(w http.ResponseWriter, r *http.Request) {
 		var a answer
@@ -337,6 +349,63 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	texts := threadTexts(fs)
 	require.Equal(t, []string{"Stage *ship*, visit 1.", "Three?", "Run completed.", "*Three?* is no longer open."}, texts[len(texts)-4:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
+}
+
+// A reply closes the approval of a stage the run is still in when the inbox reads it, so
+// the thread waits for the run's next move to say why it closed.
+func TestAReplyClosesATaskInTheThread(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	item := approval(stubRun+"/s/ok/v1/h", "Plan 1?")
+	item.DiscussWith = "plan"
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("ok", item)
+	})
+	b.pollOnce(t.Context())
+	s.update(func() { s.details[stubRun] = running("ok") })
+	b.pollOnce(t.Context())
+	require.Equal(t, []string{"Stage *ok*, visit 1.", "Plan 1?"}, threadTexts(fs))
+
+	d := running("plan")
+	d.Transitions = []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: item.ID}}
+	s.update(func() { s.details[stubRun] = d })
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	texts := threadTexts(fs)
+	require.Equal(t, 1, count(texts, "A reply closed *Plan 1?*. *plan* answers it, and then the run asks again."), "%q", texts)
+	require.Zero(t, count(texts, "*Plan 1?* is no longer open."))
+}
+
+// A run that ends in its approval's stage still notes that the approval closed.
+func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
+		s.details[stubRun] = running("ok", approval(stubRun+"/s/ok/v1/h", "One?"))
+	})
+	b.pollOnce(t.Context())
+	d := closedAt(time.Now())
+	d.Stage, d.Visits = "ok", map[string]int{"ok": 1}
+	s.update(func() { s.details[stubRun] = d })
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, count(threadTexts(fs), "*One?* is no longer open."))
+}
+
+// A message that ends no approval isn't answered now, and its sender is told so.
+func TestAMessageToAWaitingApproval(t *testing.T) {
+	for waitsAt, told := range map[string]int{"approve": 1, "": 0} {
+		s, b, fs, _ := newStub(t)
+		s.update(func() {
+			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
+			s.details[stubRun] = running("approve", approval("task/1", "One?"))
+			s.sent.ID, s.sent.WaitsAt = "m", waitsAt
+		})
+		b.pollOnce(t.Context())
+		root := fs.sent(func(p post) bool { return p.thread == "" })[0].ts
+		write(t, b, fs, "C1", root, "UALICE", "what is the plan?")
+		require.Len(t, fs.sent(func(p post) bool { return p.method == "reactions.add" }), 1)
+		require.Equal(t, told, toldAlice(fs, "The run has your message, but it waits for a decision at *approve*, so no agent answers now. The next agent step to start reads it."))
+	}
 }
 
 // TestTaskAnswerTheInboxDidNotConfirm tells the person who clicked that the inbox may have

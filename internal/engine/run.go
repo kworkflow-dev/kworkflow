@@ -391,6 +391,10 @@ type runner struct {
 	at          string
 	transitions []Transition
 	messages    queue
+	// gates are the open approval steps that a message leaves open. repliedTask is the task
+	// the last reply closed, or "" when the reply came before its approval opened one.
+	gates       []string
+	repliedTask string
 	waits
 }
 
@@ -724,11 +728,12 @@ func retryable(err error) bool {
 
 func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	policy := step.Approval.Policy
-	d, err := ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
+	opts := workflow.ChildWorkflowOptions{
 		WorkflowID:          r.childID(sc, step.Name) + "/h",
 		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WaitForCancellation: true,
-	}, TaskInput{
+	}
+	task := TaskInput{
 		Namespace:         r.in.Definition.Namespace,
 		Workflow:          r.in.Definition.Name,
 		Step:              step.Name,
@@ -740,7 +745,18 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Item:              sc.index(),
-	})
+	}
+	var d Decision
+	var err error
+	if with := step.Approval.DiscussWith; with != "" && r.visitsLeft(step.Name) && r.visitsLeft(with) {
+		task.DiscussWith = with
+		d, err = r.discuss(ctx, opts, task)
+	} else {
+		r.gates = append(r.gates, step.Name)
+		d, err = ExecuteHumanTask(ctx, opts, task)
+		i := slices.Index(r.gates, step.Name)
+		r.gates = slices.Delete(r.gates, i, i+1)
+	}
 	if err != nil {
 		return StepResult{}, err
 	}
@@ -748,7 +764,10 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
 	}
 	status := StatusSucceeded
-	if !d.Approved {
+	switch {
+	case d.Replied:
+		status = StatusReplied
+	case !d.Approved:
 		if !step.Approval.ContinueOnReject {
 			return StepResult{}, finalError(ErrRejected, "rejected by %s", d.Responder)
 		}
@@ -760,6 +779,41 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		"reason":    d.Reason,
 		"timedOut":  d.TimedOut,
 	}}, nil
+}
+
+// discuss runs an approval that a message to the run ends, so an agent can answer it. A
+// message that already waits ends it before a task opens, because no agent has read it. The
+// task picks between a decision and a message that arrive together, and its answer stands
+// (TestAMessageRacesADecision).
+func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
+	waiting := func() bool { return len(r.messages.queued) > 0 }
+	r.repliedTask = ""
+	if waiting() {
+		m := r.messages.queued[0]
+		return Decision{Responder: m.From, Via: m.Via, Replied: true}, nil
+	}
+	task, err := startHumanTask(ctx, opts, in)
+	if err != nil {
+		return Decision{}, err
+	}
+	if workflow.Await(ctx, func() bool { return task.IsReady() || waiting() }) == nil && !task.IsReady() {
+		m := r.messages.queued[0]
+		if err := task.SignalChildWorkflow(ctx, RepliedSignal, Message{From: m.From, Via: m.Via}).Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Info("a reply did not reach its approval", "task", opts.WorkflowID, "error", err)
+		}
+	}
+	var d Decision
+	err = task.Get(ctx, &d)
+	if d.Replied {
+		r.repliedTask = opts.WorkflowID
+	}
+	return d, err
+}
+
+// visitsLeft says whether the run may enter the stage again.
+func (r *runner) visitsLeft(stage string) bool {
+	i := slices.IndexFunc(r.in.Definition.Stages, func(st ir.Stage) bool { return st.Name == stage })
+	return r.top.steps[stage].Visits < r.in.Definition.Stages[i].MaxVisits
 }
 
 func minPositive(values ...time.Duration) time.Duration {

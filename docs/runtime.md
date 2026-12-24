@@ -458,7 +458,8 @@ a `queue` event that follows waits for that cancel. Cancellation under `replace`
 as `temporal workflow cancel` on the run. An agent step cancels its kagent task, a human
 task closes, a `waitEvent` step unsubscribes, and the run ends as `canceled`. A human task
 that the cancel closes before a person decides writes no audit line. A task that times out
-writes its line with `timedOut=true`. A person's decision that the inbox accepted before the
+writes its line with `timedOut=true`, and one that a message closed writes `replied=true`
+with the sender as `responder`. A person's decision that the inbox accepted before the
 cancel stands. It gets its audit line, and the task returns it, but a cancelled run starts
 nothing because of it and still ends `canceled`. The task waits up to 5 minutes for the line,
 then closes without it and logs an error. The cancelled run waits for the task. So during an
@@ -617,6 +618,13 @@ A stage's expressions can read `steps.<stage>.visits`. In a stage's own `if`, te
 the number of visits that have started. [Visits and loop caps](stages.md#visits-and-loop-caps)
 shows where to put a transition on `visits` so that a loop ends before `maxVisits` fails
 the run.
+
+An approval stage may set `discussWith` to an agent stage with a path to it. A message to
+the run then ends the approval with the status `replied`, and the run goes to that stage
+without evaluating `next`. The human task decides between a message and a decision that
+race. The compiler rejects `discussWith` in `steps`, inside a `parallel` or `forEach`, and
+when either stage has `maxVisits: 1`.
+[Discuss an approval with an agent](stages.md#discuss-an-approval-with-an-agent) has the rest.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
 same `agentRef`, to continue that stage's conversation. The step sends its message to the
@@ -830,7 +838,9 @@ which runs exist. Each response has `id`, `status`, `start` and, once the run cl
 - **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
   run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
   `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
-  with `from` and `to`. A linear run reports the top-level `step` it is in. `tasks` lists up
+  with `from` and `to`. One that a message to an open approval caused also has
+  `repliedTask`, the ID of the task it closed. A linear run reports the top-level `step` it
+  is in. `tasks` lists up
   to 20 of the run's open human tasks, from approval steps and agents' questions, in the
   shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
   caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
@@ -858,7 +868,10 @@ wrote it.
 was already used on the same run, the inbox returns 202 with the same response as the first
 message, even if the text differs, and the run does not receive the new text. Use a new `id`
 for each new message, and the same `id` only to retry one. The answer is 202 once the run
-has queued the message. [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
+has queued the message, with the body `{"id": "..."}`. When the run waits at an approval
+that the message doesn't close, the body also has `waitsAt`, the approval's step name,
+because no agent reads the message until someone decides.
+[Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
 
 The run holds the messages until an agent step starts, in a stage or in a list of steps.
@@ -876,7 +889,9 @@ That step receives them in its `data`, and the run's queue empties:
 
 - `from` is the sender, and `via` the caller that sent the message for them, when there was
   one. `at` is when the run accepted the message.
-- Only agent steps take messages. Approval and `waitEvent` steps leave them waiting. When
+- Only agent steps take messages. Approval and `waitEvent` steps leave them waiting, except
+  that a message closes an approval stage with `discussWith` and sends the run to the agent
+  stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
 - A message waits until an agent step starts. A step that is running when it arrives doesn't
   receive it.

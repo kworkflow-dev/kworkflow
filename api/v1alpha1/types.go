@@ -140,6 +140,14 @@ type ApprovalStep struct {
 	// OnReject decides whether a rejection fails the run or lets it continue.
 	// +optional
 	OnReject OnReject `json:"onReject,omitempty"`
+	// DiscussWith names an agent stage with a path to this one. A message to the run then
+	// closes the approval without a decision and sends the run to that stage, whatever next
+	// says, so the agent can answer before the approval opens again. Only a stage's own
+	// approval step may set it. On the last visit that either stage's maxVisits allows, the
+	// approval stays open and messages wait for the next agent step.
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z][a-zA-Z0-9_]*$`
+	// +optional
+	DiscussWith string `json:"discussWith,omitempty"`
 }
 
 // OnTimeout is what a timed-out wait does to the run.

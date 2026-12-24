@@ -376,7 +376,7 @@ spec:
 		if res.IsError {
 			return "", res.Content[0].(*mcp.TextContent).Text
 		}
-		var out authoring.SentMessage
+		var out inbox.SentMessage
 		data, _ := json.Marshal(res.StructuredContent)
 		require.NoError(t, json.Unmarshal(data, &out))
 		return out.ID, ""

@@ -551,12 +551,12 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 	}
 	b.mu.Lock()
 	if tasksKnown {
-		b.decidedElsewhere(t.thread, detail.Tasks)
+		b.decidedElsewhere(t.thread, inbox.RunDetail{Tasks: detail.Tasks})
 	}
 	for task := range t.tasks {
 		// A finished turn has no open task.
 		if b.answering[task] == 0 && slices.ContainsFunc(finished, func(turn engine.Turn) bool { return ofTurn(task, turn) }) {
-			gone(t.thread, task)
+			gone(t.thread, task, noLongerOpen)
 		}
 	}
 	notes := slices.Collect(maps.Keys(t.notes))

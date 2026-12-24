@@ -147,6 +147,8 @@ func decisionLabel(in TaskInput, d Decision) string {
 	switch {
 	case d.TimedOut:
 		return "timed_out"
+	case d.Replied:
+		return "replied"
 	case in.Kind == KindQuestion:
 		return "answered"
 	case d.Approved:
@@ -195,26 +197,34 @@ func remind(ctx workflow.Context, in TaskInput, decided func() bool) {
 	}
 }
 
-// ExecuteHumanTask starts a HumanTask child with its memo and search attributes and waits
-// for its decision. A policy that excludes an initiator the inbox can't map fails instead.
+// ExecuteHumanTask starts a human task and waits for its decision.
 func ExecuteHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
+	var d Decision
+	task, err := startHumanTask(ctx, opts, in)
+	if err == nil {
+		err = task.Get(ctx, &d)
+	}
+	return d, err
+}
+
+// startHumanTask starts a HumanTask child with its memo and search attributes. A policy that
+// excludes an initiator the inbox can't map fails instead.
+func startHumanTask(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (workflow.ChildWorkflowFuture, error) {
 	if in.Policy.ExcludeInitiator && in.initiatorUnmapped() {
 		switch {
 		case in.InitiatorSystem != "":
-			return Decision{}, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, %s user %q, but the inbox maps no one's %s account", in.InitiatorSystem, in.Initiator, in.InitiatorSystem)
+			return nil, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, %s user %q, but the inbox maps no one's %s account", in.InitiatorSystem, in.Initiator, in.InitiatorSystem)
 		case !in.InitiatorUnmapped:
-			return Decision{}, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, but the run started before the gateway recorded which system an initiator is in")
+			return nil, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, but the run started before the gateway recorded which system an initiator is in")
 		}
-		return Decision{}, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, but the event's source doesn't verify who sent it")
+		return nil, finalError(ErrInitiatorUnmapped, "the policy excludes the run's initiator, but the event's source doesn't verify who sent it")
 	}
 	now := workflow.Now(ctx)
 	if in.Deadline > 0 {
 		in.DeadlineAt = now.Add(in.Deadline)
 	}
 	opts.Memo, opts.TypedSearchAttributes = humanTaskVisibility(in, now)
-	var d Decision
-	err := workflow.ExecuteChildWorkflow(workflow.WithChildOptions(ctx, opts), HumanTaskWorkflowName, in).Get(ctx, &d)
-	return d, err
+	return workflow.ExecuteChildWorkflow(workflow.WithChildOptions(ctx, opts), HumanTaskWorkflowName, in), nil
 }
 
 // humanTask holds one question or approval until it is decided or its deadline passes.
@@ -253,6 +263,9 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 			if decision != nil && decision.TimedOut {
 				return rejection(ErrAlreadyDecided, "the deadline passed")
 			}
+			if decision != nil && decision.Replied {
+				return rejection(ErrAlreadyDecided, "a reply from %s closed the approval", decision.Responder)
+			}
 			if decision != nil {
 				return rejection(ErrAlreadyDecided, "already decided by %s", decision.Responder)
 			}
@@ -268,6 +281,16 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 		}})
 	if err != nil {
 		return nil, err
+	}
+
+	if in.DiscussWith != "" {
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			var m Message
+			workflow.GetSignalChannel(ctx, RepliedSignal).Receive(ctx, &m)
+			if decision == nil {
+				decision = &Decision{Responder: m.From, Via: m.Via, Replied: true, DecidedAt: workflow.Now(ctx)}
+			}
+		})
 	}
 
 	notify := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, notifyOptions), a.Notify, in, workflow.GetInfo(ctx).WorkflowExecution.ID)

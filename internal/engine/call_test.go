@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,6 +210,7 @@ func TestAWorkflowThatCantBeLoadedIsRetried(t *testing.T) {
 type callEnv struct {
 	*testsuite.TestWorkflowEnvironment
 	logs    bytes.Buffer
+	mu      sync.Mutex
 	started []engine.RunInput
 }
 
@@ -224,9 +226,16 @@ func newCallEnv() *callEnv {
 	}, workflow.RegisterOptions{Name: "parent"})
 	env.OnActivity("CountTree", mock.Anything, mock.Anything).Return(1, nil)
 	env.OnWorkflow(engine.RunWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
+		// The environment runs each mock in a goroutine of its own.
+		env.mu.Lock()
 		env.started = append(env.started, in)
+		env.mu.Unlock()
 		switch in.Input["n"] {
 		case "fails":
+			// The clock moves once every other call has started.
+			if err := workflow.Sleep(ctx, time.Minute); err != nil {
+				return nil, err
+			}
 			return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrStepFailed, nil)
 		case "hangs":
 			if err := workflow.Sleep(ctx, time.Hour); err != nil {

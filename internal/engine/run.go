@@ -725,8 +725,9 @@ func retryable(err error) bool {
 func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {
 	policy := step.Approval.Policy
 	d, err := ExecuteHumanTask(ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:        r.childID(sc, step.Name) + "/h",
-		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		WorkflowID:          r.childID(sc, step.Name) + "/h",
+		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		WaitForCancellation: true,
 	}, TaskInput{
 		Namespace:         r.in.Definition.Namespace,
 		Workflow:          r.in.Definition.Name,

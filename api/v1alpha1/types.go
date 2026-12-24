@@ -237,7 +237,9 @@ type ParallelStep struct {
 	// +kubebuilder:validation:MaxItems=50
 	// +required
 	Branches []Branch `json:"branches"`
-	// OnFailure set to fail cancels the other branches when one fails.
+	// OnFailure set to fail cancels the other branches when one fails, and fails the step
+	// when it times out. Set to continue, it lets the others finish, and a timeout ends the
+	// step as timed_out with the results so far. Defaults to fail.
 	// +optional
 	OnFailure OnFailure `json:"onFailure,omitempty"`
 }
@@ -258,7 +260,9 @@ type ForEachStep struct {
 	// +kubebuilder:validation:items:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1",message="set exactly one of agent, approval or waitEvent"
 	// +required
 	Steps []LeafStep `json:"steps"`
-	// OnFailure set to fail cancels the other items when one fails.
+	// OnFailure set to fail cancels the other items when one fails, and fails the step when
+	// it times out. Set to continue, it lets the others finish, and a timeout ends the step
+	// as timed_out with every item in its output. Defaults to fail.
 	// +optional
 	OnFailure OnFailure `json:"onFailure,omitempty"`
 }

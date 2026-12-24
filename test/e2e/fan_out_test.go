@@ -130,6 +130,31 @@ func TestFanOutRespectsLimits(t *testing.T) {
 		recordHistory(t, ctx, f.tc, run.GetID(), "for_each_v1")
 	})
 
+	t.Run("a timeout with onFailure continue", func(t *testing.T) {
+		f := newFanOut(t, ctx, nil)
+		f.fake.PlanText = func(text string) []fakea2a.Stage {
+			if text == "PR 1" {
+				return []fakea2a.Stage{{State: "TASK_STATE_WORKING"}}
+			}
+			return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "ok"}}
+		}
+		def := fanOutDefinition("timeout", 1, review("PR ${{ item.number }}"))
+		def.Steps[0].Timeout, def.Steps[0].ForEach.ContinueOnFailure = 15*time.Second, true
+		def.Steps = append(def.Steps, review("${{ steps.each.output.items.map(i, i.status) }}"))
+		var res engine.RunResult
+		if err := f.start(t, def, pullRequests(3, "timeout")).Get(ctx, &res); err != nil {
+			t.Fatal(err)
+		}
+		opens := f.fake.Opens()
+		text := opens[len(opens)-1]["parts"].([]map[string]any)[0]["text"]
+		if res.Steps["each"].Status != engine.StatusTimedOut || text != `["succeeded","timed_out","skipped"]` {
+			t.Errorf("each = %s, and the next step read %q", res.Steps["each"].Status, text)
+		}
+		if state := f.fake.TaskState("task-1"); state == "TASK_STATE_WORKING" {
+			t.Errorf("item 1's kagent task is %s after the run ended", state)
+		}
+	})
+
 	t.Run("50 items waiting on one commit", func(t *testing.T) {
 		// The mailbox forwards its whole buffer to each subscriber, so the run must subscribe
 		// once and receive the three buffered events once, not once per item.

@@ -25,7 +25,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			return finalError(ErrMaxVisits, "step %s: the stage has run %d times, its maxVisits", name, st.MaxVisits)
 		}
 		if !ran {
-			sr = pending()
+			sr = pending(st.Step)
 		}
 		sr.Visits++
 		top.steps[name], top.visit = sr, sr.Visits
@@ -55,8 +55,8 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 	return nil
 }
 
-func pending() StepResult {
-	return StepResult{Status: StatusPending, Output: map[string]any{}}
+func pending(step ir.Step) StepResult {
+	return StepResult{Status: StatusPending, Output: emptyOutput(step)}
 }
 
 // stageVars adds a graph run's stage variables. A stage, or a step in a stage's parallel,
@@ -65,12 +65,12 @@ func (r *runner) stageVars(sc *scope, steps map[string]any) {
 	for _, st := range r.in.Definition.Stages {
 		for leaf := range ir.Leaves([]ir.Step{st.Step}) {
 			if _, ok := steps[leaf.Name]; !ok {
-				steps[leaf.Name] = map[string]any{"status": string(StatusPending), "output": map[string]any{}}
+				steps[leaf.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(leaf)}
 			}
 		}
 		sr, ok := sc.steps[st.Name]
 		if !ok {
-			sr = pending()
+			sr = pending(st.Step)
 		}
 		steps[st.Name] = map[string]any{"status": string(sr.Status), "output": sr.Output, "visits": sr.Visits}
 	}

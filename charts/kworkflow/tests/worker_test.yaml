@@ -23,6 +23,35 @@ tests:
           content: {name: INVOKER_SERVICE_ACCOUNT}
           any: true
 
+  - it: may read Workflows only in the served namespaces
+    set:
+      server.namespaces: [team-a, team-b]
+    documentSelector:
+      path: kind
+      value: Role
+      matchMany: true
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [kworkflow.dev]
+              resources: [workflows]
+              verbs: [get]
+
+  - it: binds its Role in each served namespace
+    set:
+      server.namespaces: [team-a, team-b]
+    documentSelector:
+      path: metadata.namespace
+      value: team-b
+      matchMany: true
+    asserts:
+      - containsDocument:
+          kind: RoleBinding
+          apiVersion: rbac.authorization.k8s.io/v1
+          name: kw-worker
+          any: true
+
   - it: may only read the kagent objects that say whether an agent forwards its token
     documentSelector:
       path: kind
@@ -33,6 +62,23 @@ tests:
           value:
             - apiGroups: [api.kagent.dev]
               resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
+              verbs: [get]
+
+  - it: may also read every Workflow when no namespaces are listed
+    set:
+      server.namespaces: []
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [api.kagent.dev]
+              resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
+              verbs: [get]
+            - apiGroups: [kworkflow.dev]
+              resources: [workflows]
               verbs: [get]
 
   - it: trusts every listed public key and restarts when the list changes
@@ -104,7 +150,7 @@ tests:
       temporal.address: temporal:7233
     asserts:
       - hasDocuments:
-          count: 6
+          count: 8
       - equal:
           path: spec.hostPort
           value: temporal:7233

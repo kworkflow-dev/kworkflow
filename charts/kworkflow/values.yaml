@@ -313,6 +313,7 @@ server:
   # EventSources. Each gets a Role and RoleBinding.
   # The controller watches every namespace, so a trigger outside these still compiles and
   # its schedules run, but its webhooks answer 503 because the server may not read them.
+  # The worker may read Workflows only in these.
   # Empty serves every namespace through a ClusterRole that may get every EventSource and
   # Secret, and consumes no nats or kafka EventSource. Tenancy needs a list, so the chart
   # refuses to render an empty one with tenancy.invokerServiceAccount set.

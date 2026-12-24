@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -25,7 +26,7 @@ const StatusQuery = "kw-status"
 // MaxTransitions is how many of a graph run's latest transitions RunStatus holds.
 const MaxTransitions = 20
 
-// MaxDecisions is how many of a run's latest approval decisions RunStatus holds.
+// MaxDecisions is how many of a run's latest approval decisions it keeps.
 const MaxDecisions = 20
 
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
@@ -148,8 +149,8 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 // ExecutionRunning is an open run's ExecutionStatus.
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
-// RunView is where a run stands: an open run's RunStatus, a completed run's visits and last
-// decision, or how a failed run failed. It holds no step input or output.
+// RunView is where a run stands: an open run's RunStatus, a completed run's visits and
+// decisions, or how a failed run failed and its decisions. It holds no step input or output.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
@@ -207,9 +208,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
 			return RunView{}, err
 		}
-		if res.Decision != nil {
-			v.Decisions, v.Declined = []TaskDecision{*res.Decision}, res.Declined
-		}
+		v.Decisions, v.Declined = res.Decisions, res.Declined
 		v.Visits = map[string]int{}
 		for name, sr := range res.Steps {
 			if sr.Visits > 0 {
@@ -222,6 +221,17 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 			return RunView{}, err
 		}
 		v.FailedStep, v.FailureType, v.Failure = FailedStep(f), f.GetApplicationFailureInfo().GetType(), FailureMessage(f)
+		// The client decodes the details that withRecord adds.
+		err = c.GetWorkflow(ctx, id, run).Get(ctx, nil)
+		if _, ended := errors.AsType[*temporal.WorkflowExecutionError](err); !ended {
+			return RunView{}, err
+		}
+		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.HasDetails() {
+			var calls []CallEnd
+			if app.Details(&calls, &v.Decisions) != nil {
+				v.Decisions = nil
+			}
+		}
 	}
 	return v, nil
 }

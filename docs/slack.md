@@ -21,9 +21,11 @@ What the bridge does:
   person that an agent reads it after someone approves or rejects. Test: `TestAMessageToAWaitingApproval`.
 - **Discussions.** An approval with
   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
-  thread discusses it with the agent. After a reply, a line in place of the buttons says that
-  the reply closed the approval and which stage answers it. The answer comes in the title of
-  the next approval, which has its own buttons. Test: `TestADiscussionInTheThread`.
+  thread asks the agent a question or requests changes. A reply takes the buttons away, even
+  one that says "approved", and a line in their place says which agent got it. When the run
+  comes back to the approval, the thread shows it as a new task with its own buttons. The
+  agent's answer shows there if the Workflow puts it in the approval's `title`. Test:
+  `TestADiscussionInTheThread`.
 - **Tasks.** It posts an open human task with Approve and Reject buttons, or with a button
   for each choice of a question that takes one answer. A click answers the task as the
   person who clicked, so the task's policy and `excludeInitiator` decide as they do in the
@@ -62,11 +64,11 @@ How a task ended is one of these lines (`TestHowATaskEnded`):
 |---|---|
 | "@alice approved.", "@alice rejected." or "@alice answered blue." | Alice clicked in the thread |
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
-| "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click. "Rejected." also when a rejection in the inbox fails the run |
+| "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "A reply closed this. The *plan* agent answers it." | A reply in the thread closed an approval that has `discussWith` |
-| "No longer open, because the run ended." | The run was cancelled, or ended in another way with the task open. Also when a `forEach` item's rejection or deadline fails the run, because the inbox doesn't say which item it was |
-| "No longer open." | The bridge can't tell. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
+| "Sent to the *plan* agent to answer." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
+| "No longer open. The run ended." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
+| "No longer open." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
 The last message says how the run ended (`TestHowARunEnded`):
 
@@ -557,11 +559,14 @@ trace of their own:
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
   `chat:write` scope the app has. Slack allows at least 50 changes a minute, and the bridge
   makes one for each task that ends.
-  - After a 429, the bridge changes no message for as long as Slack asks, and still posts.
+  - After a 429, the bridge changes no message for as long as Slack asks. It still posts, and
+    an agent's reply doesn't wait for the change. Test: `TestALimitedChangeHoldsUpNoReply`.
   - When Slack refuses the change 3 times, such as for a deleted message, the bridge posts the
     line as a message of its own, with the task's title. If Slack refuses that too, the bridge
     tries again at each poll, even after the run ends. The old buttons then stay until the
     bridge restarts and Slack takes the change. Test: `TestAnUpdateSlackRefuses`.
+  - When the thread shows a task twice and Slack takes the change to one of the messages, the
+    bridge posts no message of its own (`TestADeletedCopyOfATask`).
   - Someone can still click a button that their Slack hasn't replaced yet. A second click on
     the same button by the same person gets a note, which only they see, that the task is
     already decided. Any other click gets the inbox's refusal. Test: `TestTwoPeopleClick`.

@@ -357,7 +357,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Working on *ship*.", ended("Three?", "No longer open, because the run ended."), "Run completed."}, texts[len(texts)-3:],
+	require.Equal(t, []string{"Working on *ship*.", ended("Three?", "No longer open. The run ended."), "Run completed."}, texts[len(texts)-3:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -382,7 +382,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, ended("Plan 1?", "A reply closed this. The *plan* agent answers it.")), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("Plan 1?", "Sent to the *plan* agent to answer.")), "%q", texts)
 	require.Zero(t, count(texts, ended("Plan 1?", "No longer open.")))
 }
 
@@ -403,6 +403,7 @@ func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 		b.pollOnce(t.Context())
 		s.update(func() { s.details[stubRun] = running("review") })
 		b.pollOnce(t.Context())
+		b.pollOnce(t.Context())
 		require.Equal(t, 1, count(threadTexts(fs), want), "%q", threadTexts(fs))
 	}
 }
@@ -419,7 +420,7 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	d.Stage, d.Visits = "ok", map[string]int{"ok": 1}
 	s.update(func() { s.details[stubRun] = d })
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open, because the run ended.")))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
 }
 
 // A message that ends no approval isn't answered now, and its sender is told so.
@@ -457,6 +458,7 @@ func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, toldAlice(fs, answerUnconfirmed))
+	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open.")))
 }
@@ -507,7 +509,7 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "<@UALICE> approved.")))
-	require.Zero(t, count(threadTexts(fs), ended("One?", "No longer open, because the run ended.")))
+	require.Zero(t, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
 }
 
 // TestPollKeepsAClosedThreadPastTheListWindow keeps a closed run's thread while a bridge

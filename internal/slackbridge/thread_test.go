@@ -325,6 +325,81 @@ func TestALostAnswerToATaskPost(t *testing.T) {
 	require.Equal(t, 2, count(visible(fs), "*One?* <@UALICE> approved."), "%q", visible(fs))
 }
 
+// TestADeletedCopyOfATask deletes one of a task's two messages. The other says who decided,
+// so the thread doesn't say it again.
+func TestADeletedCopyOfATask(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	d := atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = d
+	})
+	stored := false
+	fs.refuse(func(p post) bool {
+		if stored || p.text != "One?" {
+			return false
+		}
+		fs.posts = append(fs.posts, p)
+		stored = true
+		return true
+	})
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	first := fs.sent(func(p post) bool { return p.text == "One?" })[0]
+	b = restart(b)
+	b.pollOnce(t.Context())
+	fs.remove(first.ts)
+	clickApprove(t, b, fs, "One?")
+	s.update(func() { s.details[stubRun] = atStage("ship", ir.KindAgent, 1) })
+	for range maxUpdates + 2 {
+		b.pollOnce(t.Context())
+	}
+	require.Equal(t, []string{"Working on *review*.", "*One?* <@UALICE> approved.", "Working on *ship*."}, visible(fs))
+	require.Empty(t, b.threads[stubRun].notes)
+}
+
+// TestADecisionAPollLate has a poll read the run before a decision and its tasks after it. The
+// thread waits for the next poll, which says how the task ended.
+func TestADecisionAPollLate(t *testing.T) {
+	linear := func(step string, kind ir.StepKind, tasks ...inbox.TaskItem) inbox.RunDetail {
+		var d inbox.RunDetail
+		d.Status, d.Step, d.Kind, d.Tasks = string(engine.ExecutionRunning), step, kind, tasks
+		return d
+	}
+	graph := func(step string, kind ir.StepKind, tasks ...inbox.TaskItem) inbox.RunDetail {
+		return atStage(step, kind, 1, tasks...)
+	}
+	for name, tt := range map[string]struct {
+		at   func(string, ir.StepKind, ...inbox.TaskItem) inbox.RunDetail
+		kind ir.StepKind
+		task string
+	}{
+		"linear":   {linear, ir.KindApproval, "/s/ok/h"},
+		"graph":    {graph, ir.KindApproval, "/s/ok/v1/h"},
+		"for each": {graph, ir.KindForEach, "/s/ok/0/s/gate/v1/h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, _ := newStub(t)
+			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
+			see := func(d inbox.RunDetail) {
+				s.update(func() { s.details[stubRun] = d })
+				b.pollOnce(t.Context())
+			}
+			task := stubRun + tt.task
+			// A list that leaves the task out once doesn't end it.
+			for range 2 {
+				see(tt.at("ok", tt.kind, approval(task, "Plan A")))
+				see(tt.at("ok", tt.kind))
+			}
+			require.Contains(t, visible(fs), "*Plan A* [Approve] [Reject]")
+			decided := tt.at("ok", tt.kind)
+			decided.Decisions = []engine.TaskDecision{{Task: task, Step: "ok", Outcome: engine.OutcomeApproved}}
+			see(decided)
+			require.Contains(t, visible(fs), "*Plan A* Approved in the inbox.")
+		})
+	}
+}
+
 // TestHowATaskEnded is the line in place of the buttons for each way a task ends outside the
 // thread.
 func TestHowATaskEnded(t *testing.T) {
@@ -334,29 +409,29 @@ func TestHowATaskEnded(t *testing.T) {
 		d.Decisions = []engine.TaskDecision{{Task: "other", Outcome: engine.OutcomeApproved}, {Task: task, Step: "ok", Outcome: outcome, Bridged: bridged}}
 		return d
 	}
-	failed := func(kind, step string) inbox.RunDetail {
-		d := closedAt(time.Now())
-		d.ID, d.Status, d.FailureType, d.FailedStep = stubRun, "Failed", kind, step
-		return d
-	}
+	// The approval of the second visit failed the run, and only the first visit's task is open.
+	failed := closedAt(time.Now())
+	failed.ID, failed.Status, failed.FailureType, failed.FailedStep = stubRun, "Failed", engine.ErrRejected, "ok"
+	failed.Decisions = []engine.TaskDecision{{Task: stubRun + "/s/ok/v2/h", Step: "ok", Outcome: engine.OutcomeRejected}}
 	replied := atStage("plan", ir.KindAgent, 2)
 	replied.Transitions = []engine.Transition{{From: "ok", To: "plan", RepliedTask: task}}
 	cancelled := closedAt(time.Now())
 	cancelled.Status = "Canceled"
 	for want, d := range map[string]inbox.RunDetail{
-		"Approved in the inbox.":   by(engine.OutcomeApproved, false),
-		"Rejected in the inbox.":   by(engine.OutcomeRejected, false),
-		"Approved.":                by(engine.OutcomeApproved, true),
-		"Nobody answered in time.": by(engine.OutcomeTimedOut, false),
-		"A reply closed this. The *plan* agent answers it.": replied,
-		"No longer open.":                        atStage("next", ir.KindAgent, 1),
-		"No longer open, because the run ended.": cancelled,
-		"Rejected.":                              failed(engine.ErrRejected, "ok"),
+		"Approved in the inbox.":              by(engine.OutcomeApproved, false),
+		"Rejected in the inbox.":              by(engine.OutcomeRejected, false),
+		"Approved.":                           by(engine.OutcomeApproved, true),
+		"Rejected.":                           by(engine.OutcomeRejected, true),
+		"Nobody answered in time.":            by(engine.OutcomeTimedOut, false),
+		"Sent to the *plan* agent to answer.": replied,
+		"No longer open.":                     atStage("next", ir.KindAgent, 1),
+		"No longer open. The run ended.":      cancelled,
 	} {
 		require.Equal(t, want, howItEnded(task, d))
 	}
-	require.Equal(t, "Nobody answered in time.", howItEnded(task, failed(engine.ErrHumanDeadline, "ok")))
-	require.Equal(t, "No longer open, because the run ended.", howItEnded(task, failed(engine.ErrRejected, "o")))
+	require.Equal(t, "No longer open. The run ended.", howItEnded(task, failed))
+	failed.FailureType, failed.Decisions = engine.ErrHumanDeadline, nil
+	require.Equal(t, "No longer open. The run ended.", howItEnded(task, failed))
 }
 
 func TestHowARunEnded(t *testing.T) {
@@ -597,5 +672,5 @@ func TestAFailedItemNamesNobody(t *testing.T) {
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"Working on *each*.", "*One?* <@UALICE> rejected.",
-		"*Two?* No longer open, because the run ended.", "Run failed: *ok* was rejected."}, visible(fs))
+		"*Two?* No longer open. The run ended.", "Run failed: *ok* was rejected."}, visible(fs))
 }

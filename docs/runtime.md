@@ -960,11 +960,15 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
   reading the run and its tasks takes over 10 seconds, for example when no worker answers
   the query (test `TestGetRun`).
-- **A completed run.** It adds each stage's `visits` and, in `decisions`, how its last
-  approval ended. `declined` is true when nobody approved that one and the run did nothing
-  after it, so the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run that
-  completed on a worker older than this field has neither.
-- **A failed run.** It adds `failedStep` and `failureType`.
+- **A completed run.** It adds each stage's `visits` and the same `decisions` as an open run.
+  `declined` is true when nobody approved the last one and the run did nothing after it, so
+  the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
+  room for `decisions` leaves them out (test `TestDecisionsNeverFailARun`).
+- **A failed run.** It adds `failedStep`, `failureType` and `decisions` (test
+  `TestAFailedRunKeepsItsDecisions`).
+
+A cancelled, terminated or timed-out run has no `decisions`, and neither has a run that
+closed on a worker older than that field.
 
 The response never holds a run's output, a step's input or output, or a failure message,
 because any of them can carry step data. Only the users in `server.codecAccess` read

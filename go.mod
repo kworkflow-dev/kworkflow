@@ -31,6 +31,7 @@ require (
 	github.com/twmb/franz-go v1.22.5
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
 	github.com/twmb/franz-go/pkg/kmsg v1.15.3
+	github.com/yuin/goldmark/v2 v2.2.1
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.73.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0

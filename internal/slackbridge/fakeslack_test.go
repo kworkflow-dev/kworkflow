@@ -36,6 +36,10 @@ type fakeSlack struct {
 	next    int
 	// fail, when set, makes each Web API call it returns true for answer ok:false.
 	fail func(post) bool
+	// refusal, when set, is the error each Web API call gets, or "" to take it.
+	refusal func(post) string
+	// shows, when set, changes the bridge's own messages as the thread's read returns them.
+	shows func(map[string]any)
 	// limited, when set, makes each Web API call it returns true for answer 429 with a
 	// Retry-After of one second.
 	limited func(post) bool
@@ -217,6 +221,11 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("metadata: %v", err)
 		}
 	}
+	if key, _ := p.metadata.EventPayload["key"].(string); strings.HasPrefix(key, replyPrefix) && len(p.blocks.BlockSet) > 0 {
+		if found := harm(p.blocks.BlockSet); found != "" {
+			f.t.Errorf("a reply has %s: %q", found, p.text)
+		}
+	}
 	f.mu.Lock()
 	f.next++
 	if p.ts == "" {
@@ -231,6 +240,13 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
 		return
+	}
+	if f.refusal != nil {
+		if refusal := f.refusal(p); refusal != "" {
+			f.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": refusal})
+			return
+		}
 	}
 	if !f.allowed(p.method, p.channel) {
 		f.mu.Unlock()
@@ -390,7 +406,11 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	var all []map[string]any
 	for _, p := range f.posts {
 		if p.method == "chat.postMessage" && keep(p) {
-			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read")))
+			m := message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read"))
+			if f.shows != nil && p.bot == "" {
+				f.shows(m)
+			}
+			all = append(all, m)
 		}
 	}
 	f.mu.Unlock()

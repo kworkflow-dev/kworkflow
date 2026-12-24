@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -724,7 +724,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := split(replyText(t, turn))
+	parts := b.replyPosts(ctx, t, turn)
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
@@ -741,7 +741,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if _, err := b.send(ctx, t.thread, key, title, slack.MsgOptionText(part, false)); err != nil {
+			if err := b.sendReply(ctx, t, key, title, part); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -765,35 +765,83 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	return nil
 }
 
-// replyText is a finished turn as its thread shows it, escaped for Slack.
-func replyText(t *talk, turn engine.Turn) string {
+// replyPost is a post with a part of a reply. text is what the blocks say, for notifications
+// and for when Slack refuses the blocks.
+type replyPost struct {
+	text   string
+	blocks []slack.Block
+}
+
+// sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
+// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
+// after which Slack may have stored the post, because a second post would repeat the text
+// (TestAReplyKeepsItsBlocks).
+func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
+	text := slack.MsgOptionText(part.text, false)
+	_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(part.blocks...))
+	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
+	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
+		return err
+	}
+	if _, err := b.send(ctx, t.thread, key, title, text); err != nil {
+		return err
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
+	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
+	return nil
+}
+
+// rendering lets one reply render at a time. A hostile one can take most of the bridge's memory
+// limit, so several at once could pass it.
+var rendering sync.Mutex
+
+// replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
+// its own.
+func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
+	rendering.Lock()
+	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	text = escape(text)
+	read := truncate(text, maxSource)
+	parts, whole := split(b.pieces(ctx, read, markdown))
+	posts := make([]replyPost, len(parts))
+	for i, part := range parts {
+		posts[i] = replyPost{written(part), rendered(part)}
+	}
+	hint := func(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
 	alone := t.agent.Context == contextNone
 	if turn.NewSession {
 		note := noteReread
 		if alone {
 			note = noteReset
 		}
-		text = note + text
+		posts[0].text = note + posts[0].text
+		posts[0].blocks = append([]slack.Block{hint(note)}, posts[0].blocks...)
+	}
+	last := &posts[len(posts)-1]
+	add := func(text string) {
+		last.text += text
+		last.blocks = append(last.blocks, hint(text))
+	}
+	if !whole || read != text {
+		add(cutShort)
 	}
 	switch {
 	case turn.N != 1:
 	case direct(t.channel):
-		text += hintDirect
+		add(hintDirect)
 	case t.called && alone:
-		text += hintCalledAlone
+		add(hintCalledAlone)
 	case t.called:
-		text += hintCalled
+		add(hintCalled)
 	case alone:
-		text += hintPartwayAlone
+		add(hintPartwayAlone)
 	default:
-		text += hintPartway
+		add(hintPartway)
 	}
-	return text
+	return posts
 }
 
 // What the bridge adds to a reply. The ones for an agent that gets no context say alone.
@@ -805,6 +853,7 @@ const (
 	hintCalledAlone  = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
 	hintPartway      = "\n\n_Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them._"
 	hintPartwayAlone = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
+	cutShort         = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
 )
 
 // withoutHints is a reply the bridge posted without what the bridge added.
@@ -813,48 +862,4 @@ func withoutHints(text string) string {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
 	}
 	return text
-}
-
-const (
-	// maxPart keeps a post under the 4,000 characters past which Slack may split it.
-	maxPart = 3900
-	// maxParts keeps one reply from filling a channel. The agent can write 256 KiB.
-	maxParts = 10
-	cutShort = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
-)
-
-// split cuts escaped text into posts, at a line or a space where one is near the end, and
-// not inside an entity such as &amp;, as TestSplit shows.
-func split(text string) []string {
-	var parts []string
-	for text != "" {
-		end, n := len(text), 0
-		for i := range text {
-			if n == maxPart {
-				end = i
-				break
-			}
-			n++
-		}
-		if end < len(text) {
-			head := text[:end]
-			if i := strings.LastIndexByte(head, '\n'); i > end/2 {
-				end = i + 1
-			} else if i := strings.LastIndexByte(head, ' '); i > end/2 {
-				end = i + 1
-			} else if i := strings.LastIndexByte(head, '&'); i > end-len("&amp;") && !strings.Contains(head[i:], ";") {
-				end = i
-			}
-		}
-		part := strings.Trim(text[:end], "\n")
-		text = text[end:]
-		if strings.TrimSpace(part) == "" {
-			continue
-		}
-		if len(parts) == maxParts-1 && strings.TrimSpace(text) != "" {
-			return append(parts, truncate(part, maxPart-utf8.RuneCountInString(cutShort))+cutShort)
-		}
-		parts = append(parts, part)
-	}
-	return parts
 }

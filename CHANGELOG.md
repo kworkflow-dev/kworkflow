@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.33.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.32.0...v0.33.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slack:** a run whose history or tree of runs is near its limit fails with RunTooLarge instead of CallRefused.
+* **engine:** Before you upgrade to this release or roll back from it, let open runs finish or cancel them. While old and new workers run together, an agent step that loses its reply can stop replaying.
+
+### Features
+
+* **engine:** keep the decisions of a closed run ([bb5d0b2](https://github.com/kworkflow-dev/kworkflow/commit/bb5d0b20e998d628c2c6034ea9227ecad716dc7d))
+* let a Workflow step run another Workflow ([1271828](https://github.com/kworkflow-dev/kworkflow/commit/1271828d23d1956463d3cebc3e0da1030d2497fe))
+* **slack:** build rich text from an agent's Markdown ([b7299b7](https://github.com/kworkflow-dev/kworkflow/commit/b7299b7841fb2ddd0b9746aa2d82673c88319044))
+* **slack:** render the Markdown of an agent's reply ([d646512](https://github.com/kworkflow-dev/kworkflow/commit/d646512f2eb66f65cfbadf4960023a621bc77fcf))
+* **slack:** render the Markdown of an agent's reply as rich text ([a85120f](https://github.com/kworkflow-dev/kworkflow/commit/a85120f89563ac7d96d604f44a611c28b2beacd0))
+* **slack:** say in the thread how each task and the run ended ([3dfba63](https://github.com/kworkflow-dev/kworkflow/commit/3dfba63e15b9841a494b72ef808bfa0dfce9f295))
+* **slack:** say in the thread how each task and the run ended ([5ef6776](https://github.com/kworkflow-dev/kworkflow/commit/5ef67767782a46a226a2b75c8f2930a919e359f6))
+* **slack:** write a run's thread in plain words ([bfa6433](https://github.com/kworkflow-dev/kworkflow/commit/bfa643357c552a14edfdf2f51e2e4782aabe8939))
+
+
+### Bug Fixes
+
+* **engine:** ask an agent with a lost reply to finish its work ([417376e](https://github.com/kworkflow-dev/kworkflow/commit/417376eadacfa5ae0849cb3e1ef04d081a6be8e6))
+* **engine:** ask once more for an agent reply that kagent lost ([261ce04](https://github.com/kworkflow-dev/kworkflow/commit/261ce043167c1ec2ed24b6ed5ea6258566c23226))
+* **slack:** bound what a hostile reply costs the bridge ([72aea93](https://github.com/kworkflow-dev/kworkflow/commit/72aea930bbb4c6c407935e0fb3fa44f7c842c690))
+* **slack:** close the second review of rich text replies ([75865d8](https://github.com/kworkflow-dev/kworkflow/commit/75865d81d2df509387cb17cf04e21101a36b6fc5))
+* **slack:** leave out table rows that have no text ([bebda70](https://github.com/kworkflow-dev/kworkflow/commit/bebda7055b3a4d7e443fb32ab589a0fff3e1b647))
+* **slack:** make every line of a run's thread true ([324b126](https://github.com/kworkflow-dev/kworkflow/commit/324b1268f8e75b9212b07d1fe5ff2d49621d086e))
+* **slack:** name a rejecter only when one task can have failed the run ([321e646](https://github.com/kworkflow-dev/kworkflow/commit/321e6460c274d5942bbcfd8c608b44f6963219a9))
+* **slack:** say only what the run knows about a task's end ([4dadc2c](https://github.com/kworkflow-dev/kworkflow/commit/4dadc2c066e607db0f3d79602b261fc49bea8419))
+
 ## [0.32.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.31.0...v0.32.0) (2026-12-24)
 
 

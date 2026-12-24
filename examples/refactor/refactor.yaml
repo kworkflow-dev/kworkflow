@@ -1,5 +1,5 @@
 # Works through a list of waves. Each wave is one run of refactor-wave, and a platform lead
-# approves going on after each wave but the last.
+# reads how each wave went before the next one starts or the refactor ends.
 apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata:
@@ -25,18 +25,22 @@ spec:
           units: ${{ input.waves[steps.wave.visits - 1] }}
         onFailure: continue
       next:
-        - when: steps.wave.visits < size(input.waves)
-          to: gate
-        - to: end
+        - to: gate
     gate:
       timeout: 336h
-      maxVisits: 7
+      maxVisits: 8
       approval:
         policy: leads
         title: >-
-          Wave ${{ steps.wave.visits }} of ${{ size(input.waves) }}
-          ${{ has(steps.wave.output.result) ?
-          'left ' + string(size(steps.wave.output.result.open)) + ' repositories open' :
-          'returned no list and is ' + steps.wave.status }}. Start the next wave?
+          ${{ size(input.waves) == 0 ? 'The input lists no waves' :
+          'Wave ' + string(steps.wave.visits) + ' of ' + string(size(input.waves)) +
+          (!has(steps.wave.output.result) ? ' ' + steps.wave.status + ' and returned no list' :
+          cel.bind(open, steps.wave.output.result.open.map(o, o.repo),
+          ' left ' + string(size(open)) + ' repositories open' + (size(open) == 0 ? '' : ': ') +
+          open.slice(0, math.least(10, size(open))).join(', ') +
+          (size(open) > 10 ? ', and more' : ''))) }}.
+          ${{ steps.wave.visits < size(input.waves) ? 'Start the next wave?' : 'End the refactor?' }}
       next:
-        - to: wave
+        - when: steps.wave.visits < size(input.waves)
+          to: wave
+        - to: end

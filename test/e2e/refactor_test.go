@@ -26,7 +26,8 @@ import (
 
 // TestRefactorInWavesThroughTheBinaries applies examples/refactor unchanged and runs two waves
 // through the server and worker binaries. Alice starts the refactor, bob approves each merge,
-// the coder fails on one repository, and alice starts the second wave.
+// the coder fails on one repository, and alice starts the second wave and reads which repository
+// it left open.
 func TestRefactorInWavesThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -122,6 +123,7 @@ func TestRefactorInWavesThroughTheBinaries(t *testing.T) {
 	}
 	approve(alice, "Wave 1 of 2 left 0 repositories open. Start the next wave?")
 	merge("acme/orders", 41)
+	approve(alice, "Wave 2 of 2 left 1 repositories open: acme/billing. End the refactor?")
 
 	var res struct {
 		Steps map[string]struct {

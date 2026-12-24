@@ -2,17 +2,17 @@
 
 A platform lead starts one refactor of many repositories. It goes wave by wave. In each wave,
 every repository gets a run of its own, in which an agent opens a pull request and an owner
-approves the merge. A lead sees how many repositories the wave left open, and approves the next
-wave.
+approves the merge. After each wave, a lead reads which repositories it left open and decides
+whether to go on.
 
 ```mermaid
 flowchart LR
   lead([A lead]) -- "inbox" --> wave
   subgraph refactor["refactor"]
-    wave -- more waves --> gate
-    gate -- approved --> wave
+    wave --> gate
+    gate -- "approved, more waves" --> wave
   end
-  wave -- last wave --> done([end])
+  gate -- "approved, last wave" --> done([end])
   wave -. "calls, once a wave" .-> units
   subgraph refactorWave["refactor-wave"]
     units["units, ten at a time"]
@@ -24,7 +24,11 @@ flowchart LR
 ```
 
 - `refactor.yaml` loops over the waves. It calls `refactor-wave` and not `change-repo`, because a
-  `forEach` stage can't sit in a loop. [Limits](../../docs/stages.md#limits) says why.
+  `forEach` stage can't sit in a loop. [Limits](../../docs/stages.md#limits) says why. The gate
+  comes after every wave, the last one too, so a refactor can't complete until a lead approves
+  how that wave went. Its title names the first ten repositories left open, or says that the wave
+  returned no list or that the input had no waves. When there is no list, open the wave's run for
+  the reason.
 - `refactor-wave.yaml` calls `change-repo` for each repository. With `onFailure: continue`, a
   repository that fails doesn't stop the others, and the wave returns it in `open` with its
   status and its run's ID.
@@ -41,6 +45,7 @@ a Workflow](../../docs/auth.md#who-may-call-a-workflow) the checks.
 [`review-loop`](../review-loop/) example does for CI, or have `coder` merge in a step after
 `merge`. `TestRefactorInWavesThroughTheBinaries` in `test/e2e` applies the three files
 unchanged and runs two waves through the worker and server binaries, with a fake agent.
+`TestTheRefactorExampleAsksALeadHowItWent` in `internal/inbox` runs the waves that go wrong.
 
 ## Fill in
 
@@ -68,5 +73,5 @@ curl -sS -X POST "$SERVER/v1/runs/kagent/refactor" \
 
 A refactor takes at most 8 waves, `maxVisits` of the `wave` stage, and a wave at most 200
 repositories. The input holds at most 64 KiB. When one owner rejects a merge, that repository's
-run fails and the wave lists it as open. When a lead rejects the next wave, the refactor fails
-there. Start a new one with the waves that are left.
+run fails and the wave lists it as open. When a lead rejects the gate, the refactor fails
+there. Start a new one with the repositories that are left.

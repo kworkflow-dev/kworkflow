@@ -19,8 +19,11 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/contrib/opentelemetry"
+	temporalinterceptor "go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -343,7 +346,9 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 // reading channel C1 for the Workflow name, and a run of a one-approval graph assigned to
 // alice and watcher. The worker runs acts.
 func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client.Client) {
-	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter()})
+	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
+	require.NoError(t, err)
+	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter(), Interceptors: []temporalinterceptor.ClientInterceptor{tracer}})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
@@ -357,7 +362,7 @@ func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client
 		SigningKey:    inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}
 	mux := http.NewServeMux()
 	ib.Routes(mux)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(otelhttp.NewHandler(mux, "inbox"))
 	t.Cleanup(srv.Close)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte("bridge-token"), 0o600))
@@ -372,7 +377,7 @@ func onInbox(t *testing.T, acts *engine.Activities) (*Bridge, *fakeSlack, client
 		Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "One?"},
 		Next:     []ir.Transition{{To: ir.End}}}
 	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: name, Digest: "sha256:test", Start: "review", Stages: []ir.Stage{review}}
-	_, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
+	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue},
 		engine.RunWorkflowName, engine.RunInput{Definition: def, Initiator: "dave", InitiatorSystem: engine.SystemKubernetes})
 	require.NoError(t, err)
 	return b, fs, tc

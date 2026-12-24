@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -50,6 +51,9 @@ type Bridge struct {
 	// talks are the conversations with a turn, a task or a note the thread hasn't had yet,
 	// by key.
 	talks map[string]*talk
+	// lines holds the end of each thread's line of messages. It closes when the last message
+	// in line is handled.
+	lines map[string]chan struct{}
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -85,7 +89,7 @@ type thread struct {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
-		talks: map[string]*talk{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, relisted: map[string]bool{}, searched: map[string]bool{}, found: map[string]string{}}
 }
 
 func newThread(run, channel, ts string) *thread {
@@ -219,7 +223,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	}
 	b.mu.Unlock()
 	for _, n := range notes {
-		b.postNote(ctx, n.t, n.task)
+		_ = b.postNote(ctx, n.t, n.task)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -378,31 +382,62 @@ func (b *Bridge) ours(msg slack.Message) (run, key, title string) {
 	return run, key, title
 }
 
+// errNoMetadata means the bridge can't tell what a thread already has.
+var errNoMetadata = errors.New("slack returned the bridge's own message without its metadata, which can mean the app lacks the metadata.message:read scope")
+
+// readThread reads the thread at ts in channel. root is its first message, or nil when Slack
+// no longer has it, and ours are the messages the bridge posted. It returns both along with
+// errNoMetadata.
+func (b *Bridge) readThread(ctx context.Context, channel, ts string) (root *slack.Message, ours []slack.Message, err error) {
+	me, err := b.self(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var bare error
+	params := slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1000, IncludeAllMetadata: true}
+	for {
+		msgs, more, cursor, err := b.slack.GetConversationRepliesContext(ctx, &params)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, msg := range msgs {
+			// Slack shows a deleted message that has replies as a tombstone.
+			if msg.Timestamp == ts && msg.SubType != "tombstone" {
+				root = &msg
+			}
+			if msg.BotID == "" || msg.BotID != me.BotID {
+				continue
+			}
+			if msg.Metadata.EventType != metaType {
+				bare = errNoMetadata
+			}
+			ours = append(ours, msg)
+		}
+		if !more {
+			return root, ours, bare
+		}
+		params.Cursor = cursor
+	}
+}
+
 // reuse rebuilds run's thread at ts in channel from the messages the bridge posted in it.
 func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, error) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack reuse thread", trace.WithAttributes(
 		attribute.String("kworkflow.run", run), attribute.String("slack.channel", channel), attribute.String("slack.thread", ts)))
 	defer span.End()
 	t := newThread(run, channel, ts)
-	params := slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1000, IncludeAllMetadata: true}
-	for {
-		msgs, more, cursor, err := b.slack.GetConversationRepliesContext(ctx, &params)
-		if err != nil {
-			span.SetStatus(codes.Error, err.Error())
-			return nil, err
-		}
-		for _, msg := range msgs {
-			if r, key, title := b.ours(msg); r == run {
-				t.posted[key] = true
-				if task, ok := strings.CutPrefix(key, "task/"); ok {
-					t.tasks[task] = title
-				}
+	_, ours, err := b.readThread(ctx, channel, ts)
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	for _, msg := range ours {
+		if r, key, title := b.ours(msg); r == run {
+			t.posted[key] = true
+			if task, ok := strings.CutPrefix(key, "task/"); ok {
+				t.tasks[task] = title
 			}
 		}
-		if !more {
-			break
-		}
-		params.Cursor = cursor
 	}
 	for key := range t.posted {
 		if task, ok := strings.CutPrefix(key, "answer/"); ok {
@@ -432,7 +467,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			delete(b.found, run)
 		} else {
-			_, ts, err := b.slack.PostMessageContext(ctx, channel, slack.MsgOptionText(fmt.Sprintf("Run `%s` started.", escape(run)), false), meta(run, openKey, ""))
+			_, ts, err := b.slack.PostMessageContext(ctx, channel, noPreviews, slack.MsgOptionText(fmt.Sprintf("Run `%s` started.", escape(run)), false), meta(run, openKey, ""))
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 				return
@@ -472,7 +507,16 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		}
 		posts = append(posts, threadPost{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}, ""})
 	}
-	b.post(ctx, t, posts)
+	_ = b.post(ctx, t, posts)
+}
+
+// noPreviews keeps Slack from fetching a URL in a post's text or blocks to show a preview.
+// An agent can put data in the URL.
+var noPreviews = slack.MsgOptionCompose(slack.MsgOptionDisableLinkUnfurl(), slack.MsgOptionDisableMediaUnfurl())
+
+// mrkdwn is text for a block. Slack doesn't look in it for names such as @channel.
+func mrkdwn(text string) *slack.TextBlockObject {
+	return slack.NewTextBlockObject(slack.MarkdownType, text, false, true)
 }
 
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
@@ -487,8 +531,9 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 	return threadPost{"task/" + task.ID, []slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(blocks...)}, cmp.Or(task.Title, task.Step)}
 }
 
-// post posts each of posts that t hasn't posted.
-func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) {
+// post posts each of posts that t hasn't posted, and returns the errors of those that failed.
+func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error {
+	var failed error
 	for _, p := range posts {
 		task, isTask := strings.CutPrefix(p.key, "task/")
 		// A person can click a task as soon as Slack has it, before the post returns, so the
@@ -509,10 +554,11 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) {
 		if skip {
 			continue
 		}
-		_, _, err := b.slack.PostMessageContext(ctx, t.channel, append(p.opts, slack.MsgOptionTS(t.ts), meta(t.run, p.key, truncate(p.title, maxTitle)))...)
+		_, _, err := b.slack.PostMessageContext(ctx, t.channel, append(p.opts, noPreviews, slack.MsgOptionTS(t.ts), meta(t.run, p.key, truncate(p.title, maxTitle)))...)
 		if err == nil {
 			continue
 		}
+		failed = errors.Join(failed, err)
 		b.logger.ErrorContext(ctx, "post to thread", "run", t.run, "key", p.key, "error", err)
 		b.mu.Lock()
 		delete(t.posted, p.key)
@@ -525,6 +571,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) {
 		}
 		b.mu.Unlock()
 	}
+	return failed
 }
 
 // decidedElsewhere notes each task the thread posted that open no longer lists and no click
@@ -552,25 +599,26 @@ func gone(t *thread, task string) {
 // postNote posts the note on task in t, unless it is posted or being posted, and keeps it
 // to try again when the post fails, as TestFailedNoteIsPostedLater and
 // TestConcurrentClicksPostOneNote show.
-func (b *Bridge) postNote(ctx context.Context, t *thread, task string) {
+func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	key := "answer/" + task
 	b.mu.Lock()
 	text, ok := t.notes[task]
 	if !ok || t.posted[key] {
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	t.posted[key] = true
 	b.mu.Unlock()
-	_, _, err := b.slack.PostMessageContext(ctx, t.channel, slack.MsgOptionText(text, false), slack.MsgOptionTS(t.ts), meta(t.run, key, ""))
+	_, _, err := b.slack.PostMessageContext(ctx, t.channel, noPreviews, slack.MsgOptionText(text, false), slack.MsgOptionTS(t.ts), meta(t.run, key, ""))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err != nil {
 		delete(t.posted, key)
 		b.logger.ErrorContext(ctx, "post a decision", "channel", t.channel, "task", task, "error", err)
-		return
+		return err
 	}
 	delete(t.notes, task)
+	return nil
 }
 
 // answer is a /v1/tasks/respond body. Each button carries one as its value.
@@ -586,13 +634,15 @@ const (
 	maxButtons = 25
 	maxValue   = 2000
 	maxText    = 3000
+	maxLabel   = 75
 	// maxTitle bounds the task title the metadata keeps for the note that says the task is
 	// no longer open.
 	maxTitle = 200
 )
 
 // taskBlocks shows a task with a button for each answer it takes from one click: Approve
-// and Reject, or one question's choices. Any other task says to answer in the inbox.
+// and Reject, or one question's choices. Any other task says to answer in the inbox, and so
+// does one that Slack can't show in full, because nobody should approve what they can't see.
 func taskBlocks(task inbox.TaskItem) []slack.Block {
 	lines := []string{"*" + escape(cmp.Or(task.Title, task.Step)) + "*"}
 	for _, q := range task.Questions {
@@ -600,9 +650,11 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 	}
 	for _, tool := range task.Tools {
 		args, _ := json.Marshal(tool.Args)
-		lines = append(lines, fmt.Sprintf("Tool `%s` with `%s`", escape(tool.Name), escape(string(args))))
+		// A backtick would end the code span, and the rest would show as the bridge's own words.
+		lines = append(lines, fmt.Sprintf("Tool `%s` with `%s`", escape(strings.ReplaceAll(tool.Name, "`", "'")), escape(strings.ReplaceAll(string(args), "`", `\u0060`))))
 	}
-	text := truncate(strings.Join(lines, "\n"), maxText)
+	text := strings.Join(lines, "\n")
+	whole := utf8.RuneCountInString(text) <= maxText
 	var answers []answer
 	var labels []string
 	switch {
@@ -616,19 +668,24 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 	var buttons []slack.BlockElement
 	for i, a := range answers {
 		value, _ := json.Marshal(a)
-		if len(value) > maxValue {
+		whole = whole && utf8.RuneCountInString(labels[i]) <= maxLabel
+		if !whole || len(value) > maxValue {
 			buttons = nil
 			break
 		}
-		button := slack.NewButtonBlockElement(fmt.Sprintf("answer-%d", i), string(value), slack.NewTextBlockObject(slack.PlainTextType, truncate(labels[i], 75), false, false))
+		button := slack.NewButtonBlockElement(fmt.Sprintf("answer-%d", i), string(value), slack.NewTextBlockObject(slack.PlainTextType, labels[i], false, false))
 		if i == 0 && len(task.Questions) == 0 {
 			button.Style = slack.StylePrimary
 		}
 		buttons = append(buttons, button)
 	}
-	blocks := []slack.Block{slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, text, false, false), nil, nil)}
+	blocks := []slack.Block{slack.NewSectionBlock(mrkdwn(truncate(text, maxText)), nil, nil)}
 	if len(buttons) == 0 {
-		return append(blocks, slack.NewContextBlock("", slack.NewTextBlockObject(slack.PlainTextType, "Answer this in the inbox.", false, false)))
+		where := "Answer this in the inbox."
+		if !whole {
+			where = "Slack can't show all of this. Read the rest in the inbox, and answer it there."
+		}
+		return append(blocks, slack.NewContextBlock("", slack.NewTextBlockObject(slack.PlainTextType, where, false, false)))
 	}
 	return append(blocks, slack.NewActionBlock("task", buttons...))
 }
@@ -636,6 +693,41 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 // HandleEvent takes a reply in a run's thread to the run, and any other message meant for
 // an agent to its conversation, as the person who wrote it.
 func (b *Bridge) HandleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
+	b.takeEvent(ctx, event)()
+}
+
+// takeEvent puts event in its thread's line and returns what handles it once the messages
+// before it are done. So a retry of one message can't let a later one pass it, as
+// TestMessagesInAThreadKeepTheirOrder shows. Each call a message makes has a time limit, so
+// the line moves on.
+func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent) func() {
+	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
+	if !ok {
+		return func() { b.handleEvent(ctx, event) }
+	}
+	key := msg.Channel + "/" + cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
+	done := make(chan struct{})
+	b.mu.Lock()
+	before := b.lines[key]
+	b.lines[key] = done
+	b.mu.Unlock()
+	return func() {
+		defer func() {
+			b.mu.Lock()
+			if b.lines[key] == done {
+				delete(b.lines, key)
+			}
+			b.mu.Unlock()
+			close(done)
+		}()
+		if before != nil {
+			<-before
+		}
+		b.handleEvent(ctx, event)
+	}
+}
+
+func (b *Bridge) handleEvent(ctx context.Context, event slackevents.EventsAPIEvent) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack event")
 	defer span.End()
 	msg, ok := event.InnerEvent.Data.(*slackevents.MessageEvent)
@@ -744,7 +836,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	case t == nil:
 		b.tell(ctx, channel, thread, cb.User.ID, note)
 	default:
-		b.postNote(ctx, t, a.ID)
+		_ = b.postNote(ctx, t, a.ID)
 	}
 }
 
@@ -784,7 +876,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	ctx, span := otel.Tracer(scope).Start(ctx, "slack command")
 	defer span.End()
 	reply := func(text string) {
-		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral}); err != nil {
+		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral, UnfurlLinks: new(bool), UnfurlMedia: new(bool)}); err != nil {
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
 		}
 	}
@@ -855,7 +947,7 @@ func refusal(what string, err error) string {
 // tell posts text that only user sees, in the thread, or in the channel when thread is
 // empty.
 func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
-	opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
+	opts := []slack.MsgOption{noPreviews, slack.MsgOptionText(text, false)}
 	if thread != "" {
 		opts = append(opts, slack.MsgOptionTS(thread))
 	}

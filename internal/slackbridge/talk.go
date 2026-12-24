@@ -96,6 +96,8 @@ const (
 	talkUnmapped = "Your Slack account isn't mapped to a kworkflow person, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
 	talkNoText   = "The agent takes only text, and your message has none for it. Write what you want to say in the same message."
 	talkRun      = "This thread belongs to a run that the bridge isn't following now, so nothing got your message. Start a new thread to talk to the agent."
+	talkGone     = "This thread's first message is gone, so the bridge can't tell what the thread is about, and nothing got your message. Start a new thread to talk to the agent."
+	talkBlind    = "Slack doesn't show the bridge what it already posted in this thread, so the agent didn't get your message. Tell an operator to check the Slack app's scopes."
 	talkUnread   = "Slack didn't let the bridge read this thread, so the agent didn't get your message. Send it again in a minute."
 	talkNoReply  = "The agent may have your message, but you may not read its replies, so the bridge can't post them. Ask an operator for `get` on this agent's conversations."
 )
@@ -149,17 +151,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	_, known := b.talks[key]
 	b.mu.Unlock()
 	if msg.ThreadTimeStamp != "" && !known {
-		// The bridge forgets a run's thread, and may not have found it since it started. The
-		// thread's first message still says whose it is, as TestARunsThreadIsNoConversation
-		// shows.
-		run, err := b.runThread(ctx, msg.Channel, ts)
-		if err != nil {
-			b.logger.ErrorContext(ctx, "read a thread's first message", "channel", msg.Channel, "thread", ts, "error", err)
-			refuse("refused", talkUnread)
-			return
-		}
-		if run {
-			refuse("refused", talkRun)
+		// The bridge forgets a run's thread, and may not have found it since it started. What
+		// the thread holds still says whose it is.
+		if why := b.notATalk(ctx, msg.Channel, ts); why != "" {
+			refuse("refused", why)
 			return
 		}
 	}
@@ -212,16 +207,31 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	}
 }
 
-// runThread says whether the bridge opened the thread at ts for a run.
-func (b *Bridge) runThread(ctx context.Context, channel, ts string) (bool, error) {
-	msgs, _, _, err := b.slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1, IncludeAllMetadata: true})
-	if err != nil {
-		return false, err
+// notATalk says why the thread at ts in channel can't be a conversation, or "" when it can.
+// Only a run's thread starts with the bridge's own message, whether or not Slack returns its
+// metadata. When someone deleted that message, the bridge's other posts name the run. Tests:
+// TestARunsThreadIsNoConversation, TestAThreadWithoutItsFirstMessage.
+func (b *Bridge) notATalk(ctx context.Context, channel, ts string) string {
+	root, ours, err := b.readThread(ctx, channel, ts)
+	if len(ours) > 0 && ours[0].Timestamp == ts {
+		return talkRun
 	}
-	return slices.ContainsFunc(msgs, func(msg slack.Message) bool {
-		_, key, _ := b.ours(msg)
-		return key == openKey
-	}), nil
+	if err != nil {
+		b.logger.ErrorContext(ctx, "read a thread", "channel", channel, "thread", ts, "error", err)
+		if errors.Is(err, errNoMetadata) {
+			return talkBlind
+		}
+		return talkUnread
+	}
+	for _, msg := range ours {
+		if run, _, _ := b.ours(msg); run != talkKey(channel, ts) {
+			return talkRun
+		}
+	}
+	if root == nil && len(ours) == 0 {
+		return talkGone
+	}
+	return ""
 }
 
 // say sends text to t's conversation as person and returns its turn. Each try has the same
@@ -337,7 +347,7 @@ func (b *Bridge) relist(ctx context.Context) {
 		agents[a] = true
 	}
 	for agent := range agents {
-		reader, items, err := b.list(ctx, agent)
+		items, err := b.list(ctx, agent)
 		if err != nil {
 			b.logger.ErrorContext(ctx, "list conversations", "namespace", agent.Namespace, "agent", agent.Name, "error", err)
 			settled = false
@@ -349,10 +359,15 @@ func (b *Bridge) relist(ctx context.Context) {
 				continue
 			}
 			b.relisted[item.Key] = true
+			sender, _, ok := b.config.named(item.From)
+			if !ok {
+				b.logger.WarnContext(ctx, "the bridge acts for nobody who may read a conversation's last turn", "channel", channel, "thread", ts, "sender", item.From)
+				continue
+			}
 			b.mu.Lock()
 			if b.talks[item.Key] == nil {
 				t := newTalk(agent, channel, ts)
-				t.sent, t.reader = 1, reader
+				t.sent, t.sender = 1, sender
 				b.talks[item.Key] = t
 			}
 			b.mu.Unlock()
@@ -363,22 +378,27 @@ func (b *Bridge) relist(ctx context.Context) {
 	}
 }
 
-// list asks for the bridge's conversations with agent as the first mapped person who may
-// read them. Everyone the bridge acts for shares them, so one person's list is the whole one.
-func (b *Bridge) list(ctx context.Context, agent Agent) (Person, []inbox.ConversationItem, error) {
+// list asks for the bridge's conversations with agent as the first mapped person the inbox
+// lets list them. Everyone the bridge acts for shares them, so one person's list is the whole
+// one. The bridge reads each conversation as its own sender, as
+// TestARestartReadsAsTheSender shows.
+func (b *Bridge) list(ctx context.Context, agent Agent) ([]inbox.ConversationItem, error) {
+	var refused error
 	for _, key := range slices.Sorted(maps.Keys(b.config.People)) {
 		person := b.config.People[key]
 		var out struct{ Conversations []inbox.ConversationItem }
 		err := b.inbox.call(ctx, http.MethodGet, agent.path(), person, nil, &out)
 		if err == nil {
-			return person, out.Conversations, nil
+			return out.Conversations, nil
 		}
-		if !mayNot(err) {
-			return Person{}, nil, err
+		// A 401 is about the bridge's own token, so the next person would get it too.
+		if ie, ok := errors.AsType[*inboxError](err); !ok || ie.status >= 500 || ie.status == http.StatusUnauthorized {
+			return nil, err
 		}
+		refused = err
 	}
-	b.logger.WarnContext(ctx, "nobody the bridge acts for may read the agent's conversations", "namespace", agent.Namespace, "agent", agent.Name)
-	return Person{}, nil, nil
+	b.logger.WarnContext(ctx, "nobody the bridge acts for may list the agent's conversations", "namespace", agent.Namespace, "agent", agent.Name, "error", refused)
+	return nil, nil
 }
 
 // mayNot says whether the inbox refused err's call to this person, who may lack the grant or
@@ -421,7 +441,9 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 	}
 
 	var posts []threadPost
-	tasksKnown := running < 0
+	// The inbox can cut a list of turns short, so only an empty one says no turn runs, as
+	// TestACutListKeepsAnApproval shows.
+	tasksKnown := len(detail.Turns) == 0
 	if running >= 0 {
 		// The inbox lists a turn's tasks only for its sender.
 		turn := detail.Turns[running]
@@ -437,9 +459,9 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 		}
 		tasksKnown = t.reader.User == turn.From && !detail.Truncated
 		for _, task := range detail.Tasks {
-			if strings.Contains(task.ID, fmt.Sprintf("/t%d/", turn.N)) {
+			if ofTurn(task.ID, turn) {
 				posts = append(posts, taskPost(task, append(taskBlocks(task), slack.NewContextBlock("",
-					slack.NewTextBlockObject(slack.MarkdownType, fmt.Sprintf("Only <@%s> can answer this.", slackUser), false, false)))))
+					mrkdwn(fmt.Sprintf("Only <@%s> can answer this.", slackUser))))))
 			}
 		}
 	}
@@ -447,10 +469,17 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 	if tasksKnown {
 		b.decidedElsewhere(t.thread, detail.Tasks)
 	}
+	for task := range t.tasks {
+		// A finished turn has no open task.
+		if b.answering[task] == 0 && slices.ContainsFunc(finished, func(turn engine.Turn) bool { return ofTurn(task, turn) }) {
+			gone(t.thread, task)
+		}
+	}
 	notes := slices.Collect(maps.Keys(t.notes))
 	b.mu.Unlock()
+	var failed error
 	for _, task := range notes {
-		b.postNote(ctx, t.thread, task)
+		failed = errors.Join(failed, b.postNote(ctx, t.thread, task))
 	}
 	for _, turn := range finished {
 		if err := b.reply(ctx, t, turn); err != nil {
@@ -462,7 +491,11 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 		}
 		after = turn.N
 	}
-	b.post(ctx, t.thread, posts)
+	if failed = errors.Join(failed, b.post(ctx, t.thread, posts)); failed != nil {
+		t.loaded = false
+		b.fail(ctx, t, sent, failed)
+		return
+	}
 	t.fails = 0
 
 	b.mu.Lock()
@@ -471,10 +504,15 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 		return
 	}
 	t.after = after
-	// The inbox can cut a list of turns short, so only an empty one is the end.
 	if len(detail.Turns) == 0 && len(t.tasks) == 0 && len(t.notes) == 0 {
 		delete(b.talks, t.run)
 	}
+}
+
+// ofTurn says whether a task belongs to turn. The conversation puts the turn's number in the
+// IDs of the workflows under it.
+func ofTurn(task string, turn engine.Turn) bool {
+	return strings.Contains(task, fmt.Sprintf("/t%d/", turn.N))
 }
 
 func (b *Bridge) readTalk(ctx context.Context, t *talk, after int) (inbox.ConversationDetail, error) {
@@ -485,9 +523,6 @@ func (b *Bridge) readTalk(ctx context.Context, t *talk, after int) (inbox.Conver
 
 // load reads from Slack what t's thread has already had.
 func (b *Bridge) load(ctx context.Context, t *talk) error {
-	if _, err := b.self(ctx); err != nil {
-		return err
-	}
 	had, err := b.reuse(ctx, t.channel, t.run, t.ts)
 	if err != nil {
 		return err
@@ -495,12 +530,12 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	maps.Copy(t.posted, had.posted)
-	for task, title := range had.tasks {
-		if !t.posted["answer/"+task] {
-			t.tasks[task] = title
-		}
-	}
+	maps.Copy(t.tasks, had.tasks)
 	for key := range had.posted {
+		if task, ok := strings.CutPrefix(key, "answer/"); ok {
+			// Slack stored a note whose answer the bridge never got.
+			delete(t.notes, task)
+		}
 		if strings.HasPrefix(key, replyPrefix) {
 			t.last = max(t.last, key)
 		}
@@ -509,17 +544,24 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	return nil
 }
 
-// fail waits longer before each next try at t. It gives up on a conversation the reader may
-// not read or that is gone, and after maxTalkFails tries, unless a message came since.
+// fail waits longer before each next try at t, and as long as Slack asks. It gives up on a
+// conversation the last sender may not read or that is gone, and after maxTalkFails tries,
+// unless a message came since.
 func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	t.fails++
-	if mayNot(err) {
-		// The next try reads as the last sender, who may have the grant this reader lacks.
-		t.reader = Person{}
+	wait := min(b.interval<<min(t.fails-1, 10), time.Minute)
+	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+		wait = max(wait, limited.RetryAfter)
 	}
 	b.mu.Lock()
-	t.retryAt = time.Now().Add(min(b.interval<<min(t.fails-1, 10), time.Minute))
-	drop := (mayNot(err) || t.fails >= maxTalkFails) && t.sent == sent && t.sending == 0
+	refused := mayNot(err) && t.reader.User == t.sender.User
+	if mayNot(err) {
+		// The next try reads as the last sender, who may have the grant this reader lacks, as
+		// TestAReaderLosesTheGrant shows.
+		t.reader = Person{}
+	}
+	t.retryAt = time.Now().Add(wait)
+	drop := (refused || t.fails >= maxTalkFails) && t.sent == sent && t.sending == 0
 	waiting, slackUser := len(t.asked), t.slackUser
 	if drop {
 		delete(b.talks, t.run)
@@ -564,8 +606,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if _, _, err := b.slack.PostMessageContext(ctx, t.channel, slack.MsgOptionText(part, false), slack.MsgOptionTS(t.ts),
-				slack.MsgOptionDisableLinkUnfurl(), slack.MsgOptionDisableMediaUnfurl(), meta(t.run, key, "")); err != nil {
+			if _, _, err := b.slack.PostMessageContext(ctx, t.channel, noPreviews, slack.MsgOptionText(part, false), slack.MsgOptionTS(t.ts), meta(t.run, key, "")); err != nil {
 				span.SetStatus(codes.Error, err.Error())
 				return err
 			}

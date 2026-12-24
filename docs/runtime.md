@@ -959,9 +959,11 @@ A client that polls, or that comes back after a restart:
 ### List conversations
 
 `GET /v1/conversations/{namespace}/{agent}` lists the caller's own open conversations with one
-agent, as `{"conversations": [{"key": "C0789:1700000001.000001"}]}`. It lists the ones with a
-turn that runs or finished in the last 24 hours, by the key the caller gave. A bridge uses it
-after a restart to find the replies it hasn't delivered. It gets the conversations of
+agent, as `{"conversations": [{"key": "C0789:1700000001.000001", "from": "alice"}]}`. It
+lists the ones with a turn that runs or finished in the last 24 hours. `key` is the key the
+caller gave, and `from` is who sent the message of the last turn that started. A bridge uses
+the list after a restart to find the replies it hasn't delivered. It then reads each
+conversation as the person in `from`. It gets the conversations of
 everyone it acts for, and never another caller's
 (`TestListConversationsShowsOnlyTheCallers`). The person needs the grant that reading needs.
 Temporal's list can lag by a second or so, so a turn that just started may be missing.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,9 @@ type fakeSlack struct {
 	next    int
 	// fail, when set, makes each Web API call it returns true for answer ok:false.
 	fail func(post) bool
+	// limited, when set, makes each Web API call it returns true for answer 429 with a
+	// Retry-After of one second.
+	limited func(post) bool
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
@@ -80,7 +84,6 @@ type post struct {
 	reaction                  string
 	metadata                  slack.SlackMetadata
 	bot                       string
-	unfurls                   bool
 }
 
 // fakeBot is the bridge's bot ID in the fake, and fakeBotUser its user ID.
@@ -88,6 +91,7 @@ const (
 	fakeBot     = "BKWORKFLOW"
 	fakeBotUser = "UKWORKFLOW"
 	human       = "a person"
+	tombstone   = "a deleted message"
 )
 
 func newFakeSlack(t *testing.T) *fakeSlack {
@@ -107,6 +111,9 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		var msg slack.WebhookMessage
 		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 			t.Errorf("decode a command reply: %v", err)
+		}
+		if msg.UnfurlLinks == nil || *msg.UnfurlLinks || msg.UnfurlMedia == nil || *msg.UnfurlMedia {
+			t.Errorf("a command's reply lets Slack show link previews: %s", msg.Text)
 		}
 		f.mu.Lock()
 		f.replies = append(f.replies, msg.Text)
@@ -155,8 +162,10 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
 	p := post{method: r.PathValue("method"), channel: r.Form.Get("channel"), thread: r.Form.Get("thread_ts"),
-		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: r.Form.Get("timestamp"),
-		unfurls: r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false"}
+		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: r.Form.Get("timestamp")}
+	if strings.HasPrefix(p.method, "chat.") && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
+		f.t.Errorf("%s lets Slack show link previews: %s", p.method, p.text)
+	}
 	if r.Form.Get("parse") != "" || r.Form.Get("link_names") != "" {
 		f.t.Errorf("%s asks Slack to look for names in its text", p.method)
 	}
@@ -167,6 +176,11 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal([]byte(blocks), &p.blocks); err != nil {
 			f.t.Errorf("blocks: %v", err)
 		}
+		var raw any
+		_ = json.Unmarshal([]byte(blocks), &raw)
+		if text := parsed(raw); text != "" {
+			f.t.Errorf("%s lets Slack look for names in a block: %s", p.method, text)
+		}
 	}
 	if metadata := r.Form.Get("metadata"); metadata != "" {
 		if err := json.Unmarshal([]byte(metadata), &p.metadata); err != nil {
@@ -174,6 +188,11 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.mu.Lock()
+	if f.limited != nil && f.limited(p) {
+		f.mu.Unlock()
+		tooMany(w)
+		return
+	}
 	if f.fail != nil && f.fail(p) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
@@ -193,6 +212,46 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "channel": p.channel, "ts": p.ts, "message_ts": p.ts})
 }
 
+// tooMany refuses a call as Slack does past a rate limit.
+func tooMany(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusTooManyRequests)
+	writeJSON(w, map[string]any{"ok": false, "error": "ratelimited"})
+}
+
+// parsed is the text of a mrkdwn object anywhere in block that Slack would look for names
+// and URLs in, or "".
+func parsed(block any) string {
+	var in []any
+	switch v := block.(type) {
+	case []any:
+		in = v
+	case map[string]any:
+		if v["type"] == "mrkdwn" && v["verbatim"] != true {
+			return fmt.Sprint(v["text"])
+		}
+		in = slices.Collect(maps.Values(v))
+	}
+	for _, v := range in {
+		if text := parsed(v); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// remove deletes the message at ts. Slack keeps a tombstone in place of one with replies.
+func (f *fakeSlack) remove(ts string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.posts, func(p post) bool { return p.method == "chat.postMessage" && p.ts == ts })
+	if slices.ContainsFunc(f.posts, func(p post) bool { return p.thread == ts }) {
+		f.posts[i] = post{method: "chat.postMessage", channel: f.posts[i].channel, ts: ts, text: "This message was deleted.", bot: tombstone}
+		return
+	}
+	f.posts = slices.Delete(f.posts, i, i+1)
+}
+
 // stamp is a new message timestamp. The caller holds f.mu.
 func (f *fakeSlack) stamp() string {
 	return fmt.Sprintf("%d.%06d", time.Now().Unix(), f.next)
@@ -208,11 +267,17 @@ func (f *fakeSlack) add(p post) string {
 	return p.ts
 }
 
-// message is p as the Web API returns it, with its metadata only when the caller asked for
-// it.
+// message is p as the Web API returns it, with its metadata only when withMetadata is set.
+// Slack's reference doesn't say what a history call returns to an app without
+// metadata.message:read, so the fake leaves the metadata out.
 func message(p post, withMetadata bool) map[string]any {
 	m := map[string]any{"type": "message", "ts": p.ts, "text": p.text}
-	if p.bot != human {
+	switch p.bot {
+	case human:
+		m["user"] = p.user
+	case tombstone:
+		m["user"], m["subtype"] = "USLACKBOT", "tombstone"
+	default:
 		m["bot_id"] = cmp.Or(p.bot, fakeBot)
 	}
 	if p.thread != "" {
@@ -250,6 +315,11 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	}
 	f.mu.Lock()
 	f.calls[r.URL.Path]++
+	if f.limited != nil && f.limited(post{method: strings.TrimPrefix(r.URL.Path, "/api/"), channel: r.Form.Get("channel")}) {
+		f.mu.Unlock()
+		tooMany(w)
+		return
+	}
 	if f.fail != nil && f.fail(post{method: strings.TrimPrefix(r.URL.Path, "/api/"), channel: r.Form.Get("channel")}) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
@@ -263,7 +333,7 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	var all []map[string]any
 	for _, p := range f.posts {
 		if p.method == "chat.postMessage" && keep(p) {
-			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1"))
+			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read")))
 		}
 	}
 	f.mu.Unlock()

@@ -952,7 +952,7 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 		tokens[i] = strings.TrimSpace(string(data))
 	}
 	httpClient := slackbridge.HTTPClient(30 * time.Second)
-	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient))
+	api := slack.New(tokens[0], slack.OptionAppLevelToken(tokens[1]), slack.OptionHTTPClient(httpClient), slack.OptionRetry(1))
 	ib := &slackbridge.Inbox{URL: f.inboxURL, TokenFile: f.inboxToken, HTTP: httpClient}
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)

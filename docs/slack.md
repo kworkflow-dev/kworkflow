@@ -128,6 +128,10 @@ Each person also needs a mapping in `slack.people`, and the verbs `create` and `
 agent's conversations ([who may talk to an agent](auth.md#who-may-talk-to-an-agent)).
 With `create` alone, a person can send a message and the bridge can't read the reply as them.
 
+Everyone in a channel can read the agent's replies, its questions, and the arguments of the
+tools it asks to run. Don't name a Slack Connect channel in `slack.agents`, or a channel with
+people who shouldn't see those.
+
 - **In a channel,** mention the bot in a message. That message starts a conversation in its
   thread. To go on, mention the bot again in the same thread. Anyone in the thread with the
   grant can. The agent gets only the messages that mention the bot, so people can talk among
@@ -143,6 +147,7 @@ The first reply in a thread says how to go on. What people see:
 | The agent has the message | The reaction :eyes: on it, until the reply comes |
 | The turn finishes | The reply in the thread. The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over 3,900 characters, and cuts it after 10 posts |
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
+| Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestAFailedTurnHidesItsError`) |
 | The agent's session was gone | A line above the reply that says the agent no longer knows what was said before |
 
@@ -157,17 +162,23 @@ sees:
 | 404 | The agent doesn't exist, or they may not reach it |
 | 413 | The message is over 4 KiB. The bridge doesn't split it, because each part would be a turn of its own |
 | 429 | Too many messages wait in this conversation |
+| The first message of the thread is deleted, and nothing in the thread says whose it is | To start a new thread |
+| Slack leaves the metadata out of the bridge's own posts | An operator must check the app's scopes. See [Limits](#limits) |
 | 503, or no answer, three times | The agent may or may not have the message. If it does, its reply still comes |
 
 The bridge ignores bots, edits, deletions and its own posts. An edited message doesn't reach
-the agent again. A message with text and a file sends the text.
+the agent again. A message with text and a file sends the text. The bridge sends the messages
+of one thread one at a time, in the order Slack delivers them
+(`TestMessagesInAThreadKeepTheirOrder`). When the inbox doesn't answer, the bridge gives up on
+a message after about two minutes and sends the next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. In a run's thread
 every reply goes to the run, even one that mentions the bot. When someone mentions the bot in
 the thread of a run that the bridge no longer follows, the bridge says that nothing got the
-message. The bridge can't yet link a run that the agent starts to the conversation it came
-from. The run opens its own thread when `slack.channels` takes it. Ask the agent to name the
-run in its reply.
+message. It knows such a thread by its own first message, or by its other posts when someone
+deleted that one. The bridge can't yet link a run that the agent starts to the conversation it
+came from. The run opens its own thread when `slack.channels` takes it. Ask the agent to name
+the run in its reply.
 
 **The conversation's key.** The key is `<channel ID>:<timestamp of the thread's first message>`,
 both from Slack's event. A person can't choose it by typing. Each message has its channel and
@@ -200,8 +211,10 @@ with `Impersonate-User` and `Impersonate-Group`
   `slack.people` names them under their own workspace.
 - **Talking to an agent.** The bridge sends each message as the person who wrote it. It reads
   the turns as one person in the thread, and as a turn's sender while that turn runs, because
-  the inbox shows a task only to that person. After a restart it lists the agent's
-  conversations as the first person in `slack.people` who may read them.
+  the inbox shows a task only to that person. After a restart, it lists the agent's
+  conversations as the first person in `slack.people` the inbox lets list them, and uses the
+  list only to find threads. It reads each conversation as the person who sent the message of
+  its last turn. If that person lacks `get`, the bridge posts no reply (`TestARestartReadsAsTheSender`).
 - **The grant.** The chart renders a ClusterRole that grants `impersonate` on `people` and
   `peoplegroups` in `inbox.kworkflow.dev`, limited by `resourceNames` to the users and groups
   in `slack.people` and the channels' readers. It grants nothing in the cluster. A person who
@@ -233,7 +246,12 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
     The inbox doesn't say who decided a task, so the bridge can't post that note again. The
     thread later says the task is no longer open.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
-    Add the scope and reinstall the app.
+    Add the scope and reinstall the app. Slack documents the scope as the one that reads
+    message metadata, but its pages on reading history don't say whether they need it. When
+    Slack returns the bridge's own posts without metadata, the bridge posts nothing more in
+    that thread and sends nothing from it to an agent
+    (`TestAnAppWithoutTheMetadataScope`). It can't find a run's thread after a restart, so it
+    opens a second one.
   - After a restart, a run that no list shows gets nothing in its thread until a list shows
     it again.
   - The thread shows the tasks of the channel's reader. When a config change gives the
@@ -262,7 +280,8 @@ through the inbox. [Answering for someone](auth.md#who-sees-and-answers-a-task) 
     repost an older one.
   - The bridge retries a post Slack refuses, or a read the inbox can't answer, for about an
     hour, and then logs `follow a conversation` with `gave_up`. It tries again at the thread's
-    next message or after a restart.
+    next message or after a restart. When Slack answers 429, the bridge waits as long as
+    `Retry-After` says.
 - **Plain text from agents.** The bridge shows the agent's Markdown as Slack's own markup reads
   it, so `**bold**` keeps its asterisks.
 - **Slack's agent view.** The app doesn't use the `agent_view` setting, and shows no native

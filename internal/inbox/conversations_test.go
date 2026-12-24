@@ -434,20 +434,17 @@ func TestNobodyReachesAConversationByItsKey(t *testing.T) {
 	require.Equal(t, "from alice through the bridge", shared[0].Text, "bob is in the bridge's thread too")
 }
 
-func listed(t *testing.T, w *httptest.ResponseRecorder) []string {
+func listed(t *testing.T, w *httptest.ResponseRecorder) []ConversationItem {
 	t.Helper()
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var out struct{ Conversations []ConversationItem }
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
-	keys := []string{}
-	for _, c := range out.Conversations {
-		keys = append(keys, c.Key)
-	}
-	return keys
+	return out.Conversations
 }
 
 // TestListConversationsShowsOnlyTheCallers has two bridges and two people each start a
-// conversation under one key, and one bridge a second one. Each caller lists their own.
+// conversation under one key, and one bridge a second one. Each caller lists their own, with
+// who spoke last, until it ends.
 func TestListConversationsShowsOnlyTheCallers(t *testing.T) {
 	mux, _, key := conversationInbox(t, func(int) []fakea2a.Stage {
 		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "ok"}}
@@ -458,20 +455,26 @@ func TestListConversationsShowsOnlyTheCallers(t *testing.T) {
 	send(key, "alice")
 	send(key, "bob")
 	send(key, "bridge", "alice")
+	send(key, "bridge", "bob")
 	send("C1:"+key, "bridge", "bob")
 	send(key+"-other", "other", "alice")
 	// Temporal keeps conversations, so other runs of this test are in the lists too.
-	list := func(token string, as ...string) []string {
+	list := func(token string, as ...string) []ConversationItem {
 		return slices.DeleteFunc(listed(t, callAs(mux, http.MethodGet, "/v1/conversations/team-a/coder", token, "", as...)),
-			func(k string) bool { return !strings.Contains(k, key) })
+			func(c ConversationItem) bool { return !strings.Contains(c.Key, key) })
 	}
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.Equal(c, []string{key}, list("alice"))
-		assert.Equal(c, []string{key}, list("bob"))
-		assert.ElementsMatch(c, []string{key, "C1:" + key}, list("bridge", "alice"))
-		assert.ElementsMatch(c, []string{key, "C1:" + key}, list("bridge", "bob"), "everyone a bridge acts for shares its conversations")
-		assert.Equal(c, []string{key + "-other"}, list("other", "alice"))
+		assert.Equal(c, []ConversationItem{{key, "alice"}}, list("alice"))
+		assert.Equal(c, []ConversationItem{{key, "bob"}}, list("bob"))
+		assert.ElementsMatch(c, []ConversationItem{{key, "bob"}, {"C1:" + key, "bob"}}, list("bridge", "alice"))
+		assert.ElementsMatch(c, []ConversationItem{{key, "bob"}, {"C1:" + key, "bob"}}, list("bridge", "bob"), "everyone a bridge acts for shares its conversations")
+		assert.Equal(c, []ConversationItem{{key + "-other", "alice"}}, list("other", "alice"))
 	}, testutil.Scale(30*time.Second), 200*time.Millisecond)
+
+	tc := testutil.Temporal(t, client.Options{})
+	id := engine.ConversationKey{Namespace: "team-a", Agent: "coder", Key: conversationKey(Identity{User: "alice"}, "", key)}.ID()
+	require.NoError(t, tc.TerminateWorkflow(t.Context(), id, "", "over"))
+	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.Empty(c, list("alice")) }, testutil.Scale(30*time.Second), 200*time.Millisecond)
 }
 
 func TestWhoMayListConversations(t *testing.T) {

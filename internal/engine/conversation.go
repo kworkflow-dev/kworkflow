@@ -270,6 +270,7 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 	delete(c.spans, t.N)
 	cctx = workflow.WithChildOptions(cctx, workflow.ChildWorkflowOptions{
 		WorkflowID:          c.turnID(t.N),
+		Memo:                map[string]any{TurnMemoField: TurnMemo{From: t.From}},
 		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WaitForCancellation: true,
 	})
@@ -368,6 +369,14 @@ type ConversationMemo struct {
 	Key       string `json:"key"`
 	Via       string `json:"via,omitempty"`
 	User      string `json:"user,omitempty"`
+}
+
+// TurnMemoField is the memo field that holds a turn's TurnMemo.
+const TurnMemoField = "turn"
+
+// TurnMemo says who sent the message a turn answers, so a list can show it without a query.
+type TurnMemo struct {
+	From string `json:"from"`
 }
 
 // ConversationClient is the part of the Temporal client that sending to a conversation needs.

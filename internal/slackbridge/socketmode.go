@@ -37,7 +37,7 @@ func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socket
 	var handle func()
 	switch data := evt.Data.(type) {
 	case slackevents.EventsAPIEvent:
-		handle = func() { b.HandleEvent(ctx, data) }
+		handle = b.takeEvent(ctx, data)
 	case slack.InteractionCallback:
 		handle = func() { b.HandleInteraction(ctx, data) }
 	case slack.SlashCommand:

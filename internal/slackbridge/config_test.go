@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
@@ -102,5 +104,20 @@ func TestTaskBlocks(t *testing.T) {
 		labels, _ := buttons(t, blocks)
 		require.Empty(t, labels, "a task one click can't answer")
 		require.IsType(t, &slack.ContextBlock{}, blocks[len(blocks)-1])
+	}
+
+	long := task(engine.KindToolApproval)
+	long.Tools = []kagent.Tool{{Name: "read", Args: map[string]any{"path": strings.Repeat("a", maxText)}}, {Name: "delete_repo"}}
+	wordy := task(engine.KindApproval)
+	wordy.Title = strings.Repeat("a", maxText)
+	for _, cut := range []inbox.TaskItem{long, wordy,
+		task(engine.KindQuestion, kagent.Question{Question: strings.Repeat("a", maxText), Choices: []string{"yes"}}),
+		task(engine.KindQuestion, kagent.Question{Question: "Which?", Choices: []string{"staging", strings.Repeat("a", maxLabel) + " and drop the database"}}),
+	} {
+		blocks := taskBlocks(cut)
+		require.LessOrEqual(t, utf8.RuneCountInString(blocks[0].(*slack.SectionBlock).Text.Text), maxText)
+		labels, _ := buttons(t, blocks)
+		require.Empty(t, labels, "a task Slack can't show in full")
+		require.Contains(t, blocks[1].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject).Text, "Read the rest in the inbox")
 	}
 }

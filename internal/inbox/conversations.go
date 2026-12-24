@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/sdk/temporal"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -228,9 +230,11 @@ const ConversationsListed = 24 * time.Hour
 // maxConversationIDs is how many workflow IDs one visibility query names.
 const maxConversationIDs = 50
 
-// ConversationItem is one row in the conversations list.
+// ConversationItem is one row in the conversations list. From sent the message of the last
+// turn that started.
 type ConversationItem struct {
-	Key string `json:"key"`
+	Key  string `json:"key"`
+	From string `json:"from"`
 }
 
 // listConversations lists the caller's own open conversations with one agent that have a
@@ -248,9 +252,12 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 	if err != nil {
 		return unavailable(err)
 	}
-	recent := map[string]bool{}
+	recent := map[string]*workflowpb.WorkflowExecutionInfo{}
 	for _, turn := range turns {
-		recent[engine.ConversationOfTurn(turn.Execution.WorkflowId)] = true
+		id := engine.ConversationOfTurn(turn.Execution.WorkflowId)
+		if last := recent[id]; last == nil || turn.StartTime.AsTime().After(last.StartTime.AsTime()) {
+			recent[id] = turn
+		}
 	}
 	items := []ConversationItem{}
 	for some := range slices.Chunk(slices.Sorted(maps.Keys(recent)), maxConversationIDs) {
@@ -260,7 +267,9 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 		}
 		for _, exec := range open {
 			var memo engine.ConversationMemo
-			err := b.memo(ctx, exec, engine.ConversationMemoField, &memo)
+			var turn engine.TurnMemo
+			err := cmp.Or(b.memo(ctx, exec, engine.ConversationMemoField, &memo),
+				b.memo(ctx, recent[exec.Execution.WorkflowId], engine.TurnMemoField, &turn))
 			if ctx.Err() != nil {
 				return unavailable(err)
 			}
@@ -272,7 +281,7 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 			// (TestListConversationsShowsOnlyTheCallers).
 			k := engine.ConversationKey{Namespace: ns, Agent: agent, Key: conversationKey(person, via, memo.Key)}
 			if k.ID() == exec.Execution.WorkflowId {
-				items = append(items, ConversationItem{Key: memo.Key})
+				items = append(items, ConversationItem{Key: memo.Key, From: turn.From})
 			}
 		}
 	}

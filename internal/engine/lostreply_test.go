@@ -273,7 +273,7 @@ func TestCancellingARunCancelsItsFollowUp(t *testing.T) {
 	}
 }
 
-func TestALostReplyRecordedBeforeTheFollowUpReplays(t *testing.T) {
+func TestAFailureWithoutTheLostReplyDetailSendsNoFollowUp(t *testing.T) {
 	fake := fakea2a.New(always(lost))
 	env := newEnv(t, fake)
 	env.OnActivity("AwaitTask", mock.Anything, mock.Anything).Return(nil,

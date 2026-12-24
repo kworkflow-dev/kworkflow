@@ -1097,11 +1097,11 @@ the run before it closes. Cancelling a run also cancels its agent steps and huma
 you cancel an approval, the agent must apply again. Let a conversation's running turn finish
 too.
 
-Do this too when you upgrade to the release where an agent step [asks for a lost
-reply](runtime.md#when-the-last-reply-is-lost), or roll back from it. While old and new workers
-run together, a new one can record a lost reply and an old one can then fail the step. The new
-code can't replay that step. After a rollback, the old code can't replay a step that has asked
-for its reply. Steps that lose no reply replay on both.
+Do this too when you upgrade to the release where an agent step [asks the agent to
+finish](runtime.md#when-the-last-reply-is-lost) after a lost reply, or roll back from it. While
+old and new workers run together, a new one can record a lost reply and an old one can then fail
+the step. The new code can't replay that step. After a rollback, the old code can't replay a
+step that has asked the agent to finish. Steps that lose no reply replay on both.
 
 Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
@@ -1618,7 +1618,7 @@ kagent      the agent's spans
   the new trace's ID as `kworkflow.agent.trace_id`.
 - When a task failed and its [last reply may be lost](runtime.md#when-the-last-reply-is-lost),
   its `RunActivity:AwaitTask` span has error status and `kworkflow.agent.reply_lost` set to
-  true. The step then asks for the reply again. If that works, the `RunWorkflow:AgentStep_v1`
+  true. The step then asks the agent to finish. If that works, the `RunWorkflow:AgentStep_v1`
   span above it has no error status. `TestALostReplyShowsInTheTrace` checks this.
 - `kagent.SendMessage` has error status when the send fails. An answer refused because the
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.

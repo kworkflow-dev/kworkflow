@@ -280,8 +280,8 @@ func checkSnapshotSize(snap TaskSnapshot) error {
 const errNoChange = "NoChange"
 
 // replyLost reports whether err is AwaitTask's failure for a task whose reply may be lost.
-// The failure's one detail says so. A failure recorded before the detail existed has none, so
-// its history replays (TestALostReplyRecordedBeforeTheFollowUpReplays).
+// The failure's one detail says so. A failure recorded before the detail existed has none, and
+// gets no follow-up (TestAFailureWithoutTheLostReplyDetailSendsNoFollowUp).
 func replyLost(err error) bool {
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
 	var lost bool

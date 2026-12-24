@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.33.0...v0.34.0) (2026-12-24)
+
+
+### Features
+
+* **engine:** trace each run on its own and label why steps fail ([4456933](https://github.com/kworkflow-dev/kworkflow/commit/445693350092e9008a33e1e16bf4b2792c6cf3e1))
+
 ## [0.33.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.32.0...v0.33.0) (2026-12-24)
 
 

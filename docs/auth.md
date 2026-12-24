@@ -643,7 +643,8 @@ namespace can take its name, so take a deleted caller off the list.
 answers its tasks and who sends it messages, with the inherited initiator as `starter`. An agent
 that started the calling run can't read or message the called run (`TestDirectMode`, its run
 tools subtest). Its agent steps call kagent as any run in the namespace does: as the
-namespace's invoker with [tenancy](tenancy.md#agent-identity) on, and as the worker without it.
+namespace's invoker with [tenancy](tenancy.md#agent-identity) on, and as the worker without it
+(`TestACalledRunsAgentGetsTheSameCredentials`).
 
 **What this doesn't stop.** `excludeInitiator` excludes only the person who caused the run at the
 top. When Bob starts the calling run and Alice steers it with an answer or a message, Alice may

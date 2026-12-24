@@ -961,6 +961,10 @@ spec:
   that may call it. Without it the call fails at run time with `CallRefused`, and no other
   field stands in for it. Listing a caller trusts everyone who can edit, start or steer that
   caller.
+- **Check `CallsBlocked` after you apply both.** The caller's `Compiled` is `True` even when the
+  workflow it calls is missing or doesn't list it. `kubectl describe workflow <name>` then shows
+  the condition `CallsBlocked`, and its message names the step. A call to a missing workflow
+  fails after an hour, or at the step's `timeout` when that is shorter.
 - **Never call from a workflow you apply with the authoring tools.** The compiler and the
   admission policy refuse the step in a workflow an agent wrote, and no workflow can call one.
   Hand such workflows to a person to apply.
@@ -968,6 +972,8 @@ spec:
   `output`. It is there only when the status is `succeeded` and `output.resultDropped` is
   false, so test `has(steps.<name>.output.result)` when either can happen. `output.run` is the
   called run's ID, or `''` when none started, and `output.failure.type` says why a call failed.
+  Don't leave out `result`. A called workflow's `pr` is `steps.call.output.result.pr`.
+  `steps.call.output.pr` compiles, and fails the run when it is read.
 - **Choose `onFailure` deliberately.** The default, `fail`, fails the step when the called run
   fails, times out, is cancelled or is refused. `continue` makes each of these a result. In a
   `forEach`, set `continue` on the `forEach` and on the step.

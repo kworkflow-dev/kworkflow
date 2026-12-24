@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -61,6 +60,9 @@ type talk struct {
 	last    string
 	fails   int
 	retryAt time.Time
+	// failing is the key of the reply's post that failed last, and failed how often it did.
+	failing string
+	failed  int
 }
 
 // ask is the Slack message that became a turn, and the span that sent it.
@@ -720,7 +722,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := split(replyText(t, turn))
+	parts := b.replyPosts(ctx, t, turn)
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
@@ -761,21 +763,29 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	return nil
 }
 
-// maxMarkdown is how many failures in a row the bridge sends a reply as Markdown through.
-const maxMarkdown = 3
+// maxBlockTries is how many times a post that fails goes to Slack with its blocks.
+const maxBlockTries = 3
 
-// sendReply posts part of a reply as Markdown, with part as the text for notifications. When
-// Slack refuses the block, or keeps failing, it posts the text alone, as
-// TestAReplySlackWontRender shows.
-func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title, part string) error {
-	text := slack.MsgOptionText(part, false)
+// sendReply posts part of a reply. When Slack refuses its blocks, or this post keeps failing,
+// it posts the text alone, as TestAReplySlackWontRender shows.
+func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
+	if t.failing != key {
+		t.failing, t.failed = key, 0
+	}
+	text := slack.MsgOptionText(part.text, false)
 	why := "slack_kept_failing"
-	if t.fails < maxMarkdown {
-		_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(slack.NewMarkdownBlock("", markdown(unescape(part)))))
-		if !refusesBlocks(err) {
-			return err
+	if t.failed < maxBlockTries {
+		_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(part.blocks...))
+		if err == nil {
+			return nil
 		}
 		why = causeOf(err)
+		if !slices.Contains([]string{"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"}, why) {
+			if !slices.Contains([]string{"ratelimited", "rate_limited"}, why) {
+				t.failed++
+			}
+			return err
+		}
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", why))
 	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", why)
@@ -783,44 +793,58 @@ func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title, part string
 	return err
 }
 
-// refusesBlocks says whether Slack refused a message for its blocks. Any other error can leave
-// the message in Slack.
-func refusesBlocks(err error) bool {
-	e, ok := errors.AsType[slack.SlackErrorResponse](err)
-	return ok && (strings.Contains(e.Err, "block") || slices.Contains([]string{"invalid_arguments", "markdown_text_conflict", "msg_too_long"}, e.Err))
+// replyPost is a post with a part of a reply. text is what the blocks say, for notifications
+// and for when Slack refuses the blocks.
+type replyPost struct {
+	text   string
+	blocks []slack.Block
 }
 
-// replyText is a finished turn as its thread shows it, escaped for Slack.
-func replyText(t *talk, turn engine.Turn) string {
+// replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
+// its own.
+func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	text = escape(text)
-	shut, _ := unfinished(text)
-	text += shut
+	read := truncate(text, maxSource)
+	parts, whole := split(b.pieces(ctx, read, markdown))
+	posts := make([]replyPost, len(parts))
+	for i, part := range parts {
+		posts[i] = replyPost{written(part), rendered(part)}
+	}
+	hint := func(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
 	alone := t.agent.Context == contextNone
 	if turn.NewSession {
 		note := noteReread
 		if alone {
 			note = noteReset
 		}
-		text = note + text
+		posts[0].text = note + posts[0].text
+		posts[0].blocks = append([]slack.Block{hint(note)}, posts[0].blocks...)
+	}
+	last := &posts[len(posts)-1]
+	add := func(text string) {
+		last.text += text
+		last.blocks = append(last.blocks, hint(text))
+	}
+	if !whole || read != text {
+		add(cutShort)
 	}
 	switch {
 	case turn.N != 1:
 	case direct(t.channel):
-		text += hintDirect
+		add(hintDirect)
 	case t.called && alone:
-		text += hintCalledAlone
+		add(hintCalledAlone)
 	case t.called:
-		text += hintCalled
+		add(hintCalled)
 	case alone:
-		text += hintPartwayAlone
+		add(hintPartwayAlone)
 	default:
-		text += hintPartway
+		add(hintPartway)
 	}
-	return text
+	return posts
 }
 
 // What the bridge adds to a reply. The ones for an agent that gets no context say alone.
@@ -832,74 +856,13 @@ const (
 	hintCalledAlone  = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
 	hintPartway      = "\n\n_Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them._"
 	hintPartwayAlone = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
+	cutShort         = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
 )
 
 // withoutHints is a reply the bridge posted without what the bridge added.
 func withoutHints(text string) string {
 	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone} {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
-		// Rich text has no underscores.
-		bare := strings.Trim(added, "_\n")
-		text = strings.TrimSuffix(strings.TrimPrefix(text, bare), bare)
 	}
 	return text
-}
-
-const (
-	// maxPart keeps a post under the 4,000 characters past which Slack may split it.
-	maxPart = 3900
-	// maxParts keeps one reply from filling a channel. The agent can write 256 KiB.
-	maxParts = 10
-	cutShort = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
-)
-
-// split cuts escaped text into posts, at a line or a space where one is near the end, and
-// not inside an entity such as &amp;, as TestSplit shows. A code block that a cut goes through
-// is closed and opened again, and a table gets its header again, as TestSplitKeepsStructure
-// shows.
-func split(text string) []string {
-	var parts []string
-	again := ""
-	for text != "" {
-		end, room := len(text), maxPart-maxShut-utf8.RuneCountInString(again)
-		for i := range text {
-			if room == 0 {
-				end = i
-				break
-			}
-			room--
-		}
-		if end < len(text) {
-			head := text[:end]
-			if i := strings.LastIndexByte(head, '\n'); i > end/2 {
-				end = i + 1
-			} else if i := strings.LastIndexByte(head, ' '); i > end/2 {
-				end = i + 1
-			} else if i := strings.LastIndexByte(head, '&'); i > end-len("&amp;") && !strings.Contains(head[i:], ";") {
-				end = i
-			}
-		}
-		body := text[:end]
-		part := strings.Trim(again+body, "\n")
-		var shut string
-		shut, again = unfinished(again + body)
-		text = dedent(text[end:], shut)
-		// A code block or a table that ended at the cut isn't opened again.
-		if next, _, _ := strings.Cut(text, "\n"); shut == "" && !strings.Contains(next, "|") {
-			again = ""
-		}
-		if next, rest, _ := strings.Cut(strings.TrimLeft(text, "\n"), "\n"); shut != "" && fenceAfter(again, next) == "" {
-			again, text = "", rest
-		}
-		if strings.TrimSpace(body) == "" {
-			continue
-		}
-		if len(parts) == maxParts-1 && strings.TrimSpace(text) != "" {
-			part = truncate(part, maxPart-maxShut-utf8.RuneCountInString(cutShort))
-			shut, _ = unfinished(part)
-			return append(parts, part+shut+cutShort)
-		}
-		parts = append(parts, part+shut)
-	}
-	return parts
 }

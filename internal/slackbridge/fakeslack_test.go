@@ -212,17 +212,15 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		if text := parsed(raw); text != "" {
 			f.t.Errorf("%s lets Slack look for names in a block: %s", p.method, text)
 		}
-		for _, block := range p.blocks.BlockSet {
-			if md, ok := block.(*slack.MarkdownBlock); ok {
-				if found := live(md.Text); found != "" {
-					f.t.Errorf("%s posts Markdown with a live %s: %q", p.method, found, md.Text)
-				}
-			}
-		}
 	}
 	if metadata := r.Form.Get("metadata"); metadata != "" {
 		if err := json.Unmarshal([]byte(metadata), &p.metadata); err != nil {
 			f.t.Errorf("metadata: %v", err)
+		}
+	}
+	if key, _ := p.metadata.EventPayload["key"].(string); strings.HasPrefix(key, replyPrefix) && len(p.blocks.BlockSet) > 0 {
+		if found := harm(p.blocks.BlockSet); found != "" {
+			f.t.Errorf("a reply has %s: %q", found, p.text)
 		}
 	}
 	f.mu.Lock()
@@ -240,10 +238,12 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
 		return
 	}
-	if f.refusal != nil && f.refusal(p) != "" {
-		f.mu.Unlock()
-		writeJSON(w, map[string]any{"ok": false, "error": f.refusal(p)})
-		return
+	if f.refusal != nil {
+		if refusal := f.refusal(p); refusal != "" {
+			f.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": refusal})
+			return
+		}
 	}
 	if !f.allowed(p.method, p.channel) {
 		f.mu.Unlock()

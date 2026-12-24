@@ -33,8 +33,6 @@ func visible(fs *fakeSlack) []string {
 			switch block := block.(type) {
 			case *slack.SectionBlock:
 				parts = append(parts, block.Text.Text)
-			case *slack.MarkdownBlock:
-				parts = append(parts, block.Text)
 			case *slack.ActionBlock:
 				for _, e := range block.Elements.ElementSet {
 					parts = append(parts, "["+e.(*slack.ButtonBlockElement).Text.Text+"]")
@@ -43,6 +41,8 @@ func visible(fs *fakeSlack) []string {
 				for _, e := range block.ContextElements.Elements {
 					parts = append(parts, e.(*slack.TextBlockObject).Text)
 				}
+			default:
+				parts = append(parts, drawn([]slack.Block{block}))
 			}
 		}
 		out = append(out, strings.Join(parts, " "))
@@ -487,7 +487,7 @@ func TestAnOldNoteInAConversation(t *testing.T) {
 			})
 			s.end(says("Done."))
 			settle(t, b)
-			want := []string{"*Sure?* <@UALICE> approved.", "<@UALICE> approved.", "Done." + directHint}
+			want := []string{"*Sure?* <@UALICE> approved.", "<@UALICE> approved.", "text Done. " + strings.TrimSpace(directHint)}
 			if refused {
 				want[0] = "*Sure?* [Approve] [Reject]"
 				require.Equal(t, maxUpdates, tries)

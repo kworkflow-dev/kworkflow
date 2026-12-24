@@ -22,7 +22,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -503,34 +502,6 @@ func TestAHostileReplyIsOnlyText(t *testing.T) {
 	require.Equal(t, root, posts[0].thread)
 	require.NotContains(t, posts[0].text, "<", "Slack reads mentions and named links only in angle brackets")
 	require.Contains(t, posts[0].text, "&amp;lt;!channel&amp;gt;", "text that is already escaped stays text")
-	require.Empty(t, live(shownMarkdown(t, posts[0])))
-}
-
-func TestSplit(t *testing.T) {
-	squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
-	for name, text := range map[string]string{
-		"short":        "hi",
-		"lines":        strings.Repeat("a line of the reply\n", 700),
-		"words":        strings.Repeat("word ", 2500),
-		"no break":     strings.Repeat("x", 12_000),
-		"entities":     "x" + escape(strings.Repeat("<&>", 1500)),
-		"accents":      strings.Repeat("é", 9000),
-		"blank middle": "a" + strings.Repeat("\n", 9000) + "b",
-	} {
-		parts := split(text)
-		require.LessOrEqual(t, len(parts), maxParts, name)
-		require.Equal(t, squash(text), squash(strings.Join(parts, "")), name)
-		for _, part := range parts {
-			require.LessOrEqual(t, utf8.RuneCountInString(part), maxPart, name)
-			require.True(t, utf8.ValidString(part), name)
-			require.NotEmpty(t, strings.TrimSpace(part), name)
-			require.Equal(t, strings.Count(part, "&"), strings.Count(part, ";"), "%s: a cut entity", name)
-		}
-	}
-	parts := split(strings.Repeat("a line of the reply\n", 10_000))
-	require.Len(t, parts, maxParts)
-	require.True(t, strings.HasSuffix(parts[maxParts-1], cutShort))
-	require.LessOrEqual(t, utf8.RuneCountInString(parts[maxParts-1]), maxPart)
 }
 
 // The bridge stops while a turn runs, and again between two posts of its long reply.
@@ -545,13 +516,13 @@ func TestRestartPostsAReplyOnce(t *testing.T) {
 	})
 	s.end(says(strings.Repeat("a line of the reply\n", 500)))
 
-	posted := 0
+	tried := 0
 	fs.mu.Lock()
 	fs.fail = func(p post) bool {
 		if p.method == "chat.postMessage" {
-			posted++
+			tried++
 		}
-		return posted > 1
+		return tried > 1
 	}
 	fs.mu.Unlock()
 	b := restart(old)
@@ -567,7 +538,13 @@ func TestRestartPostsAReplyOnce(t *testing.T) {
 		settle(t, b)
 	}
 	require.Empty(t, textsIn(fs, stale), "another agent's conversation in a channel that is no longer its own")
-	require.Equal(t, split(strings.TrimSpace(strings.Repeat("a line of the reply\n", 500))+channelHint), textsIn(fs, root))
+	var want []string
+	for _, p := range posted(t, strings.Repeat("a line of the reply\n", 500)) {
+		want = append(want, p.text)
+	}
+	require.Len(t, want, 3)
+	want[2] += channelHint
+	require.Equal(t, want, textsIn(fs, root))
 }
 
 // The inbox is down when the bridge starts, then refuses the bridge's token, and then refuses

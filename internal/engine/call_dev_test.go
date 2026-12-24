@@ -356,6 +356,12 @@ func TestAPartlyFailedWave(t *testing.T) {
 	if working := slices.DeleteFunc([]string{"task-0", "task-1", "task-2", "task-3", "task-4"}, func(id string) bool { return l.fake.TaskState(id) != working }); len(working) != 0 {
 		t.Errorf("agent tasks %v still work", working)
 	}
+	for _, id := range l.calls(run.GetID()) {
+		// Temporal ends a run that didn't end itself, and its status is then TimedOut.
+		if l.input(id).Input["n"] == 4.0 && l.status(id) != enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
+			t.Errorf("the run that timed out is %s, want Failed", l.status(id))
+		}
+	}
 	l.record(run.GetID(), "workflow_run_calls_v1")
 	l.record(l.calls(run.GetID())[0], "called_run_v1")
 }
@@ -579,14 +585,17 @@ func TestAMissingTargetFails(t *testing.T) {
 			l.t = t
 			def := one("nosuch", true)
 			def.Steps[0].Timeout = timeout
-			begin := time.Now()
-			res := l.result(l.start(def, map[string]any{}))
+			run := l.start(def, map[string]any{})
+			res := l.result(run)
 			if got := res.Steps["change"]; got.Status != engine.StatusFailed || failureType(any(got.Output)) != engine.ErrWorkflowUnavailable {
 				t.Errorf("change = %+v, want WorkflowUnavailable", got)
 			}
-			// The load gives up when its next try would pass the bound.
-			if took := time.Since(begin); took < time.Second || timeout < labLoad && took > labLoad {
-				t.Errorf("the call failed after %s", took)
+			for _, e := range l.history(l.calls(run.GetID())[0]).Events {
+				if a := e.GetActivityTaskScheduledEventAttributes(); a != nil {
+					if got, most := a.ScheduleToCloseTimeout.AsDuration(), min(timeout, labLoad); got > most || got < most/2 {
+						t.Errorf("the load may take %s, want at most %s", got, most)
+					}
+				}
 			}
 		})
 	}
@@ -606,13 +615,13 @@ func TestAWaveThatTimesOutKeepsItsResults(t *testing.T) {
 	d.Steps[0].Timeout = testutil.Scale(8 * time.Second)
 	d.Output = map[string]string{
 		"status": "${{ steps.each.status }}",
-		"units":  "${{ steps.each.output.items.map(i, i.status + ': ' + i.steps.change.status + (i.steps.change.output.run == '' ? '' : ' run')) }}",
+		"units":  "${{ steps.each.output.items.map(i, i.status + ': ' + (i.steps.change.status == 'timed_out' ? i.steps.change.output.failure.type : i.steps.change.status) + (i.steps.change.output.run == '' ? '' : ' run')) }}",
 	}
 	l.defs["wave"] = callable("wave", d, "refactor")
 	l.worker()
 	run := l.start(renamed("refactor", definition(callStep("swarm", "wave", false, map[string]string{"prs": "${{ input.prs }}"}))), prs(5))
 	result := l.result(run).Steps["swarm"].Output["result"].(map[string]any)
-	if got, want := fmt.Sprint(result["status"], result["units"]), "timed_out[succeeded: succeeded run timed_out: timed_out run timed_out: timed_out run skipped: skipped skipped: skipped]"; got != want {
+	if got, want := fmt.Sprint(result["status"], result["units"]), "timed_out[succeeded: succeeded run timed_out: StepTimedOut run timed_out: StepTimedOut run skipped: skipped skipped: skipped]"; got != want {
 		t.Errorf("the caller got %s, want %s", got, want)
 	}
 	mid := l.calls(run.GetID())[0]

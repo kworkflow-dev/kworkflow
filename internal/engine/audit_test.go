@@ -20,7 +20,7 @@ func TestAuditLineIsOneObjectWithTemporalTags(t *testing.T) {
 	a := &engine.Activities{}
 	env.RegisterActivity(a)
 	in := engine.TaskInput{Namespace: "n", Workflow: "w", Step: "s", Kind: engine.KindApproval}
-	if _, err := env.ExecuteActivity(a.Audit, in, engine.Decision{Responder: "alice", Approved: true}); err != nil {
+	if _, err := env.ExecuteActivity(a.Audit, in, engine.Decision{Responder: "alice", Replied: true}); err != nil {
 		t.Fatal(err)
 	}
 	for raw := range bytes.SplitSeq(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
@@ -31,7 +31,7 @@ func TestAuditLineIsOneObjectWithTemporalTags(t *testing.T) {
 		if line["msg"] != "human task decided" {
 			continue
 		}
-		if line["audit"] != true || line["responder"] != "alice" || line["workflow"] != "w" {
+		if line["audit"] != true || line["responder"] != "alice" || line["workflow"] != "w" || line["replied"] != true || line["approved"] != false {
 			t.Errorf("audit fields missing: %s", raw)
 		}
 		if id, _ := line["WorkflowID"].(string); id == "" {

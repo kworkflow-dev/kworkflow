@@ -514,12 +514,16 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			[]slack.MsgOption{slack.MsgOptionText(fmt.Sprintf("Step *%s*.", escape(detail.Step)), false)}, ""})
 	}
 	for _, task := range detail.Tasks {
-		posts = append(posts, taskPost(task, taskBlocks(task)))
+		blocks := taskBlocks(task)
+		if task.DiscussWith != "" {
+			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Reply in this thread to discuss this with the *%s* agent. A reply closes this approval while the agent answers.", escape(task.DiscussWith)))))
+		}
+		posts = append(posts, taskPost(task, blocks))
 	}
 	// answered reads t.closed and t.tasks together, so they change in one b.mu section.
 	b.mu.Lock()
 	if !detail.Truncated {
-		b.decidedElsewhere(t, detail.Tasks)
+		b.decidedElsewhere(t, detail)
 	}
 	if detail.Close != nil {
 		t.closed = *detail.Close
@@ -623,24 +627,45 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 
 // decidedElsewhere notes each task the thread posted that open no longer lists and no click
 // in the thread noted, as TestTaskDecidedInTheInbox shows. A task a click is still
-// answering waits for the next poll, or for answered when the run closed. The caller holds
-// b.mu.
-func (b *Bridge) decidedElsewhere(t *thread, open []inbox.TaskItem) {
+// answering waits for the next poll, or for answered when the run closed. So does the
+// approval of the stage the run was still in, because the inbox reads the run before its
+// tasks and the run's next move says whether a reply closed it. The caller holds b.mu.
+func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
+	current := fmt.Sprintf("%s/s/%s/v%d/h", t.run, run.Stage, run.Visits[run.Stage])
 	for task := range t.tasks {
-		if b.answering[task] == 0 && !slices.ContainsFunc(open, func(item inbox.TaskItem) bool { return item.ID == task }) {
-			gone(t, task)
+		if b.answering[task] > 0 || run.Close == nil && task == current || slices.ContainsFunc(run.Tasks, func(item inbox.TaskItem) bool { return item.ID == task }) {
+			continue
 		}
+		text := noLongerOpen
+		if i := slices.IndexFunc(run.Transitions, func(m engine.Transition) bool { return m.RepliedTask == task }); i >= 0 {
+			text = "A reply closed *%s*. The *" + escape(run.Transitions[i].To) + "* agent answers it."
+		}
+		gone(t, task, text)
 	}
 }
 
-// gone notes that task left the thread's open tasks, unless a click noted it. The caller
-// holds b.mu.
-func gone(t *thread, task string) {
+const noLongerOpen = "*%s* is no longer open."
+
+// gone notes that task left the thread's open tasks, unless a click noted it. text has a
+// place for the task's title. The caller holds b.mu.
+func gone(t *thread, task, text string) {
 	title := t.tasks[task]
 	delete(t.tasks, task)
 	if _, noted := t.notes[task]; !noted && !t.posted["answer/"+task] {
-		t.notes[task] = fmt.Sprintf("*%s* is no longer open.", escape(title))
+		t.notes[task] = fmt.Sprintf(text, escape(oneLine(title)))
 	}
+}
+
+// oneLine is title's first line, without a heading's marks and cut to 80 characters.
+func oneLine(title string) string {
+	line, _, more := strings.Cut(strings.TrimLeft(title, "# \n"), "\n")
+	if r := []rune(line); len(r) > 80 {
+		line, more = string(r[:80]), true
+	}
+	if more {
+		line = strings.TrimSpace(line) + "…"
+	}
+	return line
 }
 
 // postNote posts the note on task in t, unless it is posted or being posted, and keeps it
@@ -828,13 +853,22 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 		return
 	}
 	body := map[string]string{"text": unescape(msg.Text), "id": msg.Channel + "/" + msg.TimeStamp}
-	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, body, nil); err != nil {
+	var sent inbox.SentMessage
+	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, body, &sent); err != nil {
 		b.refused(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run didn't take your message", err)
 		return
 	}
-	conclude(ctx, accepted, "")
+	reason := ""
+	if sent.WaitsAt != "" {
+		reason = "waits_at_approval"
+	}
+	conclude(ctx, accepted, reason)
 	if err := b.slack.AddReactionContext(ctx, "white_check_mark", slack.NewRefToMessage(msg.Channel, msg.TimeStamp)); err != nil {
 		b.logger.WarnContext(ctx, "react to a message", "run", run, "error", err)
+	}
+	if sent.WaitsAt != "" {
+		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, fmt.Sprintf(
+			"The run has your message and waits for a decision at *%s*. An agent reads it after someone approves or rejects.", escape(sent.WaitsAt)))
 	}
 }
 
@@ -941,7 +975,7 @@ func (b *Bridge) answered(task string) {
 	delete(b.answering, task)
 	if t := b.taskThread(task); t != nil && !t.closed.IsZero() {
 		if _, open := t.tasks[task]; open {
-			gone(t, task)
+			gone(t, task, noLongerOpen)
 		}
 	}
 }

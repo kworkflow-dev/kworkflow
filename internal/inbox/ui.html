@@ -92,6 +92,8 @@ function renderTask(task) {
       `${task.namespace}/${task.workflow} · step ${task.step}` +
       (task.item !== undefined ? ` · item ${task.item}` : '') +
       (task.deadlineAt ? ` · due ${new Date(task.deadlineAt).toLocaleString()}` : '') }),
+    ...(task.discussWith ? [el('div', { className: 'meta', textContent:
+      `A message to this run closes this approval while the ${task.discussWith} agent answers.` })] : []),
     form);
   const send = async body => {
     try { await api('/v1/tasks/respond', { method: 'POST', body: JSON.stringify({ id: task.id, ...body }) }); $('error').textContent = ''; }

@@ -33,6 +33,10 @@ const (
 // RespondUpdate is the Temporal update a human task is answered with.
 const RespondUpdate = "respond"
 
+// RepliedSignal ends an open human task that has DiscussWith, unless it is decided already.
+// It carries a Message without its text (TestADiscussionOnTheDevServer).
+const RepliedSignal = "replied"
+
 // StepStatus is how a step ended, as later steps see it in steps.<name>.status.
 type StepStatus string
 
@@ -41,6 +45,8 @@ const (
 	StatusSkipped   StepStatus = "skipped"
 	StatusRejected  StepStatus = "rejected"
 	StatusTimedOut  StepStatus = "timed_out"
+	// StatusReplied is an approval that a message to the run ended.
+	StatusReplied StepStatus = "replied"
 	// A step reads as failed or canceled only inside a parallel or forEach with
 	// onFailure: continue. Elsewhere its failure ends the run.
 	StatusFailed   StepStatus = "failed"
@@ -283,6 +289,9 @@ type TaskInput struct {
 	InitiatorUnmapped bool   `json:",omitempty"`
 	// Item is the index of the forEach item the task is for, and nil outside a forEach.
 	Item *int `json:",omitempty"`
+	// DiscussWith is the agent stage that answers a message sent while the task is open, or
+	// "" when a message leaves the task open.
+	DiscussWith string `json:",omitempty"`
 }
 
 // Response is a human's submission, with identity set by the inbox after authentication.
@@ -326,7 +335,9 @@ type Decision struct {
 	Answers   [][]string `json:"answers,omitempty"`
 	Reason    string     `json:"reason,omitempty"`
 	TimedOut  bool       `json:"timedOut,omitempty"`
-	DecidedAt time.Time  `json:"decidedAt"`
+	// Replied says a message from Responder ended the task, and nobody decided it.
+	Replied   bool      `json:"replied,omitempty"`
+	DecidedAt time.Time `json:"decidedAt"`
 }
 
 // DispatchInput fans one accepted event out to its matched targets and its correlation

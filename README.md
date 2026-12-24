@@ -33,7 +33,7 @@ JetStream or Kafka message               agent: startRun on the authoring server
 
 | Resource | Declares |
 |---|---|
-| `Workflow` | Steps (`agent`, `approval`, `waitEvent`, `parallel`, `forEach`), each with optional `if`, `timeout` and `retry`. A list of `steps` runs in order. `stages` run as a graph from `start`: each stage's `next` picks the stage after it, `maxVisits` caps a loop, and an agent stage's `continueFrom` continues an earlier stage's conversation. `allowedStarters` names the people and agents who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. Conditions are bare CEL. Templates use `${{ }}`. |
+| `Workflow` | Steps (`agent`, `approval`, `waitEvent`, `parallel`, `forEach`), each with optional `if`, `timeout` and `retry`. A list of `steps` runs in order. `stages` run as a graph from `start`: each stage's `next` picks the stage after it, `maxVisits` caps a loop, and an agent stage's `continueFrom` continues an earlier stage's conversation. An approval stage's `discussWith` sends people's messages to an agent stage, which answers before the approval opens again. `allowedStarters` names the people and agents who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. Conditions are bare CEL. Templates use `${{ }}`. |
 | `EventSource` | A shared ingress: a `webhook` (signed `github` or `genericHMAC`, or Prometheus `alertmanager`), a `direct` CloudEvents endpoint, a JetStream stream (`nats`) or a Kafka topic (`kafka`). A `direct` or `alertmanager` source takes a shared bearer token or a Kubernetes identity allowed to send. `correlation` keys route events to runs in a `waitEvent` step. |
 | `WorkflowTrigger` | Which sources start a workflow, with a filter, an input mapping, and a `concurrency` key that queues, skips or replaces runs about the same thing. A source is an `EventSource` or a `schedule`, a cron or one time. |
 
@@ -151,7 +151,7 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`docs/auth.md`](docs/auth.md) | Who can start, see and answer a run, whose credentials it uses, and the open security findings |
 | [`docs/identity-and-auth.md`](docs/identity-and-auth.md) | The proposed design for MCP calls that act as an app, as a person, or with a token the IdP issues |
 | [`docs/runtime.md`](docs/runtime.md) | Schedules, JetStream and Kafka sources, `waitEvent`, cancelling a run, fan-out limits, stages, the inbox list, starting a run through the API, reading where a run is, messages to a run, and conversations with an agent |
-| [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, and the limits |
+| [`docs/stages.md`](docs/stages.md) | How to write a Workflow whose run goes back to an earlier stage, such as a review loop: loop caps, continued conversations, waits and approvals in loops, discussing an approval with an agent, and the limits |
 | [`docs/operations.md`](docs/operations.md) | Deploying, releases, upgrades, metrics, alert routing, logs, traces, failed runs, large payloads, compiling Workflows in CI, flags |
 | [`docs/api-reference.md`](docs/api-reference.md) | Every CRD field, generated from `api/v1alpha1` |
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |

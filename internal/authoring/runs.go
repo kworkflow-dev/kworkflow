@@ -275,18 +275,12 @@ type sendInput struct {
 	ID   string `json:"id,omitempty" jsonschema:"A key you choose. A retry with the same key sends nothing new"`
 }
 
-// SentMessage is what sendToRun returns.
-type SentMessage struct {
-	ID string `json:"id"`
-}
-
 // sendToRun sends a message as the agent to a run that runStatus would read. The run takes it
 // only from the agent that started it, as testRunTools shows.
-func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (SentMessage, error) {
+func (s *Server) sendToRun(ctx context.Context, agent string, in sendInput) (inbox.SentMessage, error) {
 	since, err := s.readable(ctx, agent, in.Run)
 	if err != nil {
-		return SentMessage{}, err
+		return inbox.SentMessage{}, err
 	}
-	id, err := s.starter.SendMessage(ctx, inbox.Agent(agent), s.namespace, in.Run, in.Text, in.ID, since)
-	return SentMessage{ID: id}, err
+	return s.starter.SendMessage(ctx, inbox.Agent(agent), s.namespace, in.Run, in.Text, in.ID, since)
 }

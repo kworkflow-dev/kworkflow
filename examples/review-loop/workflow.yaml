@@ -1,7 +1,8 @@
 # A GitHub issue labelled kworkflow starts a loop. The coder agent pushes a fix, the
 # repository's CI workflow checks the commit, and the reviewer agent reviews it. A CI run that
 # fails or times out, a review that asks for changes or a maintainer's rejection send the run
-# back to the coder, which continues its conversation. After five rounds, or a CI run that
+# back to the coder, which continues its conversation. A maintainer's message at the merge
+# approval goes to the reviewer, and the approval opens again with its answer. After five rounds, or a CI run that
 # ends any other way, a maintainer decides whether to take the issue over.
 #
 # The EventSource is the one in pr-review/ci.yaml plus the workflowRun key, so pr-review keeps
@@ -100,7 +101,10 @@ spec:
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
           for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
           []} when the change is ready to merge, or {"verdict": "changes", "findings":
-          ["<what to change>"]}.
+          ["<what to change>"]}. When the data has messages, a maintainer is discussing the
+          change with you. Add "answer" to the JSON, a string under 2,000 characters that
+          answers them all. When they ask for a change, use the verdict changes.
+        continueFrom: review
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
@@ -110,8 +114,13 @@ spec:
     approve:
       approval:
         policy: maintainers
-        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
+        # The reviewer's answer, when a maintainer's message sent the run back to it.
+        title: >-
+          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
+          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
+          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
         onReject: continue
+        discussWith: review
       next:
         - when: steps.approve.output.approved
           to: end

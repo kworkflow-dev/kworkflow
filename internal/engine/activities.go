@@ -496,6 +496,7 @@ func (a *Activities) Audit(ctx context.Context, in TaskInput, d Decision) error 
 		"via", d.Via,
 		"approved", d.Approved,
 		"timedOut", d.TimedOut,
+		"replied", d.Replied,
 		"decidedAt", d.DecidedAt,
 	)
 	return nil

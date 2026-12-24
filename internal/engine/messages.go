@@ -67,6 +67,13 @@ type QueuedMessage struct {
 	Text string    `json:"text"`
 }
 
+// MessageReceipt is what a run says of a message it accepted.
+type MessageReceipt struct {
+	// WaitsAt is an approval step that is open and stays open, so that the message waits for
+	// an agent step after it.
+	WaitsAt string `json:"waitsAt,omitempty"`
+}
+
 // Size is the length of m's JSON, which MaxMessageSize limits.
 func (m QueuedMessage) Size() int {
 	b, _ := json.Marshal(m)
@@ -94,7 +101,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 		return err
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,
-		func(ctx workflow.Context, m Message) error {
+		func(ctx workflow.Context, m Message) (MessageReceipt, error) {
 			q := QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
 			r.messages.queued = append(r.messages.queued, q)
 			r.messages.size += q.Size()
@@ -104,7 +111,11 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 				r.messages.queued = r.messages.queued[1:]
 				r.messages.dropped++
 			}
-			return nil
+			var receipt MessageReceipt
+			if len(r.gates) > 0 {
+				receipt.WaitsAt = r.gates[0]
+			}
+			return receipt, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, m Message) error {
 			if err := checkMessage(ctx, m); err != nil {

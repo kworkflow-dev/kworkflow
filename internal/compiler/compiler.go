@@ -100,6 +100,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		if leaf.Agent != nil && leaf.Agent.ContinueFrom != "" {
 			errs = append(errs, fmt.Errorf("step %q: continueFrom is allowed only on a stage's agent step", leaf.Name))
 		}
+		if leaf.Approval != nil && leaf.Approval.DiscussWith != "" {
+			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
+		}
 	}
 	for name, v := range wf.Spec.Output {
 		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
@@ -613,7 +616,7 @@ func lowerApproval(a *v1alpha1.ApprovalStep, policies map[string]ir.Policy, scop
 	if !ok {
 		errs = append(errs, fmt.Errorf("unknown policy %q", a.Policy))
 	}
-	out := &ir.ApprovalStep{Policy: pol, Title: a.Title}
+	out := &ir.ApprovalStep{Policy: pol, Title: a.Title, DiscussWith: a.DiscussWith}
 	out.ContinueOnReject, err = switchSetting("onReject", a.OnReject, v1alpha1.OnRejectFail, v1alpha1.OnRejectContinue)
 	errs = append(errs, err)
 	return out, errors.Join(errs...)

@@ -228,7 +228,7 @@ func TestWaitEventDoesNotMatchTheEventThatStartedTheRun(t *testing.T) {
 func TestWaitEventTimeout(t *testing.T) {
 	t.Run("fail", func(t *testing.T) {
 		env, calls := waitEnv(t)
-		timedOut := growth(t, "kw_steps_total", map[string]string{"step": "ci", "kind": "wait_event", "status": "timed_out"})
+		timedOut := growth(t, "kw_steps_total", map[string]string{"step": "ci", "kind": "wait_event", "status": "timed_out", "failure_type": engine.ErrTimedOut})
 		forwardAt(env, time.Minute, ciEvent("e1", "failure"))
 		_, err := runWith(t, env, definition(waitStep("${{ input.sha }}", success)))
 		if engine.ErrorType(err) != engine.ErrTimedOut {
@@ -245,6 +245,7 @@ func TestWaitEventTimeout(t *testing.T) {
 		env, _ := waitEnv(t)
 		step := waitStep("${{ input.sha }}", success)
 		step.WaitEvent.ContinueOnTimeout = true
+		timedOut := growth(t, "kw_steps_total", map[string]string{"step": "ci", "status": "timed_out", "failure_type": engine.ErrTimedOut})
 		def := definition(step)
 		def.Output = map[string]string{"ci": "${{ steps.ci.status }}"}
 		res, err := runWith(t, env, def)
@@ -253,6 +254,9 @@ func TestWaitEventTimeout(t *testing.T) {
 		}
 		if ci := res.Steps["ci"]; ci.Status != engine.StatusTimedOut || len(ci.Output) != 0 || res.Output["ci"] != "timed_out" {
 			t.Errorf("result = %+v", res)
+		}
+		if n := timedOut(); n != 1 {
+			t.Errorf("timed out steps = %v", n)
 		}
 	})
 }

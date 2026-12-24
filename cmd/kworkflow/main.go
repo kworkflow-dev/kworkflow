@@ -297,7 +297,7 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 
 func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client.Options, error) {
 	// It fails only for options it can't apply, and it is given none.
-	tracer, _ := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
+	tracer, _ := engine.NewTracingInterceptor(nil)
 	opts := client.Options{
 		HostPort:  c.address,
 		Namespace: c.namespace,

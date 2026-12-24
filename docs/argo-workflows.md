@@ -279,8 +279,8 @@ workflow ([metrics](https://argo-workflows.readthedocs.io/en/latest/metrics/)).
 kworkflow' server has an inbox page that lists a person's tasks and the runs they
 may see that are running or finished in the last day, with each run's ID, status and start
 time. It draws no graph and shows no step logs. Temporal's UI shows a run's full history
-to operators. Every process exports OpenTelemetry metrics and traces, one trace follows an
-event from the webhook to the call to kagent, and the chart ships alerts and Grafana dashboards
+to operators. Every process exports OpenTelemetry metrics and traces, linked traces follow
+an event from the webhook to the run and to the call to kagent, and the chart ships alerts and Grafana dashboards
 ([metrics](operations.md#metrics), [diagnose a failed run](operations.md#diagnose-a-failed-run)).
 
 Argo's UI is the better place to watch a pipeline run. kworkflow' only page is the

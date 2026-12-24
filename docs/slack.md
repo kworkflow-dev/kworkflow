@@ -476,6 +476,7 @@ timestamp.
 | No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
 | A reply has no formatting | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
+| A run failed | `{ span.kworkflow.run = "<run ID>" && span.kworkflow.failure.type != nil }`. `kworkflow.failure.type` says why. [Traces](operations.md#traces) says how to open what the agent did |
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
 | The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |

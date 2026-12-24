@@ -25,12 +25,6 @@ import (
 // of it, because the step is a metric label.
 const conversationStep = "turn"
 
-type traceSpanKey struct{}
-
-// TraceSpanKey is the workflow context key the binary's tracing interceptor keeps its span
-// under, so a turn can run under the span of the message that asked for it.
-var TraceSpanKey any = traceSpanKey{}
-
 // ConversationWorkflowName is the workflow type of a conversation with an agent.
 const ConversationWorkflowName = "Conversation_v1"
 
@@ -234,7 +228,7 @@ func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
 	c.Turns = append(c.Turns, Turn{N: c.Started, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Context: m.Context})
 	c.Sent = append(c.Sent, ids.Short(workflow.GetCurrentUpdateInfo(ctx).ID))
 	c.Sent = c.Sent[max(0, len(c.Sent)-sentWindow):]
-	c.spans[c.Started] = ctx.Value(TraceSpanKey)
+	c.spans[c.Started] = ctx.Value(traceSpanKey{})
 	return c.Started, nil
 }
 
@@ -295,7 +289,7 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 	}
 	cctx := ctx
 	if span := c.spans[t.N]; span != nil {
-		cctx = workflow.WithValue(ctx, TraceSpanKey, span)
+		cctx = workflow.WithValue(ctx, traceSpanKey{}, span)
 	}
 	delete(c.spans, t.N)
 	cctx = workflow.WithChildOptions(cctx, workflow.ChildWorkflowOptions{

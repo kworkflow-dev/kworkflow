@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
@@ -28,7 +29,9 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			r.free[name]++
 		}
 		if sr.Visits-r.free[name] >= st.MaxVisits {
-			return finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
+			err := finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
+			r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
+			return err
 		}
 		if !ran {
 			sr = pending(st.Step)
@@ -60,10 +63,16 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		}
 		next, err := evaluate(ctx, evalNext, nextInput{Next: st.Next, Vars: r.vars(top)})
 		if err != nil {
-			return expressionFailed("step "+name, err)
+			err = expressionFailed("step "+name, err)
+		} else if next.Err != "" {
+			err = finalError(ErrExpression, "step %s: %s", name, next.Err)
 		}
-		if next.Err != "" {
-			return finalError(ErrExpression, "step %s: %s", name, next.Err)
+		if err != nil {
+			// The step's own end is counted already, so a cancel counts nothing more.
+			if !temporal.IsCanceledError(err) {
+				r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
+			}
+			return err
 		}
 		r.moved(Transition{From: name, To: next.To})
 		name = next.To

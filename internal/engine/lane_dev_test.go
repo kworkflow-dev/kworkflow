@@ -301,7 +301,7 @@ func lostReplyLane(t *testing.T, ns, lost string, release <-chan struct{}) *devL
 	// reaches Temporal, so the retry delivers every target again.
 	w.RegisterActivityWithOptions(func(ctx context.Context, in engine.DispatchInput) error {
 		for i := range in.Targets {
-			if err := engine.StartRun(a, ctx, in.Target(i)); err != nil {
+			if err := engine.StartTarget(a, ctx, in.Target(i)); err != nil {
 				return err
 			}
 		}

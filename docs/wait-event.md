@@ -315,7 +315,7 @@ The rules in [Metrics](operations.md#metrics) hold. No label carries a key value
 
 | Signal | Change |
 |---|---|
-| `kw_steps_total` | `kind` gains `wait_event`. `status` reads `succeeded`, `skipped`, `timed_out`, `failed` or `canceled`. |
+| `kw_steps_total` | `kind` gains `wait_event`. `status` reads `succeeded`, `skipped`, `timed_out`, `failed` or `canceled`. A step that times out has the `failure_type` `StepTimedOut`, even with `onTimeout: continue`. |
 | `kw_correlated_events_total` | New counter with `namespace`, `source`, `key` and `outcome`. `outcome` is `forwarded` (at least one subscriber), `buffered` (none), `duplicate` or `dropped`. A full mailbox drops the buffered event that expires soonest, the oldest on a tie, and it does not keep an event that alone is over the byte cap. Each drop counts as `dropped`, in addition to the arriving event's own outcome. The mailbox emits it through the replay-safe workflow metrics handler. |
 | `kw_event_waits_open` | New gauge of runs with `KwWaitKey` set, counted on each server scrape like `kw_human_tasks_open`. |
 | `kw_event_waits_overdue` | New gauge of open waits past `KwDeadline`. A value that stays above zero means the worker is down. |

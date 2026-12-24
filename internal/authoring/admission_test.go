@@ -81,6 +81,36 @@ func TestAdmissionOfAuthoredObjects(t *testing.T) {
 		}
 	})
 
+	t.Run("a labelled Workflow calls no other, whoever writes it, label or not after the write", func(t *testing.T) {
+		const refused = "an authored Workflow may not call another Workflow"
+		call := v1alpha1.LeafStep{Name: "call", LeafBody: v1alpha1.LeafBody{Workflow: &v1alpha1.WorkflowStep{WorkflowRef: v1alpha1.LocalRef{Name: "deploy"}}}}
+		ask := v1alpha1.LeafStep{Name: "ask", LeafBody: v1alpha1.LeafBody{Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "assistant"}, Message: "hi"}}}
+		bodies := map[string]v1alpha1.Step{
+			"on its own":    {LeafStep: call},
+			"in a parallel": {LeafStep: v1alpha1.LeafStep{Name: "both"}, Parallel: &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{{Steps: []v1alpha1.LeafStep{ask}}, {Steps: []v1alpha1.LeafStep{call}}}}},
+			"in a forEach":  {LeafStep: v1alpha1.LeafStep{Name: "each"}, ForEach: &v1alpha1.ForEachStep{Items: "${{ [1] }}", Steps: []v1alpha1.LeafStep{ask, call}}},
+		}
+		for where, step := range bodies {
+			for kind, spec := range map[string]v1alpha1.WorkflowSpec{
+				"a step": {Steps: []v1alpha1.Step{{LeafStep: ask}, step}},
+				"a stage": {Start: "s", Stages: map[string]v1alpha1.Stage{
+					"s": {LeafBody: step.LeafBody, Parallel: step.Parallel, ForEach: step.ForEach, Next: []v1alpha1.Transition{{To: "end"}}}}},
+			} {
+				wf, _ := authored(t, "calls", nil)
+				wf.Spec = spec
+				for who, c := range map[string]client.Client{"the authoring ServiceAccount": kube, "a person": admin} {
+					require.ErrorContains(t, c.Create(ctx, wf.DeepCopy(), client.DryRunAll), refused, "%s, %s, by %s", kind, where, who)
+				}
+				wf.Labels = nil
+				require.NoError(t, admin.Create(ctx, wf, client.DryRunAll), "%s, %s, by a person without the label", kind, where)
+			}
+		}
+		wf, _ := authored(t, "calls-later", nil)
+		require.NoError(t, admin.Create(ctx, wf))
+		wf.Labels, wf.Spec.Steps = nil, []v1alpha1.Step{bodies["on its own"]}
+		require.ErrorContains(t, admin.Update(ctx, wf), refused, "the label it had before the write still counts")
+	})
+
 	t.Run("the authoring ServiceAccount can't remove the label from what it authored", func(t *testing.T) {
 		wf, _ := authored(t, "keeps-its-label", nil)
 		require.NoError(t, kube.Create(ctx, wf))

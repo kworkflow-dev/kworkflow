@@ -98,14 +98,19 @@ code you aren't changing.
 ## Change workflow
 
 1. Trace the existing behavior and every caller before you edit.
-2. Change the narrowest source of truth that fixes the behavior for every caller.
+2. Change the narrowest source of truth that fixes the behavior for every caller. When the
+   change doesn't fit the current design, refactor the design to fit it. Don't add a special
+   case, a second path or a wrapper beside the old one. Before 1.0 the refactor may break an
+   API, a CRD field or open runs. Prefer that to a compatibility path, and say what breaks in
+   a `BREAKING CHANGE:` footer.
 3. Add unit tests for new logic, and an end-to-end test in `test/e2e` for new CRD fields,
    endpoints, and run lifecycle behavior.
 4. Regenerate what the change affects, and update the README, docs, `kworkflow` skill and
    examples, as [Sources of truth](#sources-of-truth) says.
 5. Run the checks below.
 
-Keep each pull request to one change. In a dirty tree, leave unrelated changes as they are.
+Keep each pull request to one change. A large refactor goes in a pull request of its own,
+before the change that needs it. In a dirty tree, leave unrelated changes as they are.
 Don't hand-edit generated files.
 
 ## Check before you commit

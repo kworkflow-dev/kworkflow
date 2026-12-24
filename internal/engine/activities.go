@@ -48,6 +48,8 @@ type Activities struct {
 	// proves the worker refuses a larger threshold, and TestAnOversizedReplyGoesToTheBucket
 	// that a reply and a result too large for history complete with storage.
 	ExternalStorage bool
+	// LoadWorkflow reads the Workflow namespace/name and compiles it, for a called run.
+	LoadWorkflow func(ctx context.Context, namespace, name string, sessionIdleBudget time.Duration) (*ir.Definition, error)
 
 	lanes laneGates
 }

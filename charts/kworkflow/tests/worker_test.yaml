@@ -23,7 +23,7 @@ tests:
           content: {name: INVOKER_SERVICE_ACCOUNT}
           any: true
 
-  - it: may only read the kagent objects that say whether an agent forwards its token
+  - it: may only read Workflows and the kagent objects that say whether an agent forwards its token
     documentSelector:
       path: kind
       value: ClusterRole
@@ -33,6 +33,9 @@ tests:
           value:
             - apiGroups: [api.kagent.dev]
               resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
+              verbs: [get]
+            - apiGroups: [kworkflow.dev]
+              resources: [workflows]
               verbs: [get]
 
   - it: trusts every listed public key and restarts when the list changes

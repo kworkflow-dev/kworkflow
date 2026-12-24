@@ -216,6 +216,16 @@ func renderStep(ctx context.Context, step ir.Step, vars map[string]any) rendered
 		out.Title = expr.Format(title)
 	case ir.KindWaitEvent:
 		out = renderWaitValue(b, step.WaitEvent, vars)
+	case ir.KindWorkflow:
+		out.Data = map[string]any{}
+		for k, tpl := range step.Workflow.Input {
+			v, err := b.Value(tpl, vars)
+			if err != nil {
+				out.fail("input."+k, err)
+				return out
+			}
+			out.Data[k] = v
+		}
 	case ir.KindParallel:
 	case ir.KindForEach:
 		v, err := b.Value(step.ForEach.Items, vars)
@@ -336,7 +346,8 @@ const RunClosedSignal = "run-closed"
 
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
 func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
-	result, err := interpret(ctx, in, externalStorage)
+	r := newRunner(ctx, in, externalStorage)
+	result, err := r.start(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
 		// signal issued in the task that completes the workflow.
@@ -411,10 +422,41 @@ type scope struct {
 	deadline time.Time
 	// visit is the stage's visit, from 1, in a graph run, and 0 in a linear one.
 	visit int
+	calls callScope
 }
 
-func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
-	def := in.Definition
+func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
+	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
+	if !externalStorage {
+		r.limit = maxValueBytes
+	}
+	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": in.Definition.Name}
+	// Search attributes set at start are in the started event, so a replay reads the same time.
+	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
+		r.run["scheduledTime"] = at
+	}
+	r.top = &scope{steps: map[string]StepResult{}, calls: callScope{maxInput: maxValueBytes, maxOutput: maxCallOutput}}
+	return r
+}
+
+// start answers queries and messages, then runs the definition. A called run loads its
+// definition in between, so it answers queries while it loads
+// (TestACalledRunAnswersQueriesWhileItLoads).
+func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
+	if err := r.setStatusQuery(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.setMessageHandlers(ctx); err != nil {
+		return nil, err
+	}
+	if r.in.Call != nil {
+		return r.called(ctx)
+	}
+	return r.interpret(ctx)
+}
+
+func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
+	def, top := r.in.Definition, r.top
 	graph := len(def.Stages) > 0
 	want := ir.Version
 	if graph {
@@ -426,25 +468,8 @@ func interpret(ctx workflow.Context, in RunInput, externalStorage bool) (*RunRes
 	if !graph && len(def.Steps) == 0 {
 		return nil, finalError(ErrExpression, "workflow %s has no steps", def.Name)
 	}
-	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
-	if !externalStorage {
-		r.limit = maxValueBytes
-	}
 	if graph {
 		r.consumed = map[string]map[string]bool{}
-	}
-	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": def.Name}
-	// Search attributes set at start are in the started event, so a replay reads the same time.
-	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
-		r.run["scheduledTime"] = at
-	}
-	top := &scope{steps: map[string]StepResult{}}
-	r.top = top
-	if err := r.setStatusQuery(ctx); err != nil {
-		return nil, err
-	}
-	if err := r.setMessageHandlers(ctx); err != nil {
-		return nil, err
 	}
 	defer r.unsubscribeAll(ctx)
 	if err := r.subscribeEarly(ctx, top); err != nil {
@@ -548,7 +573,11 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			"namespace": def.Namespace, "workflow": def.Name, "step": step.Name, "kind": string(step.Kind), "status": status,
 		})
 		if err != nil {
-			sc.steps[step.Name] = StepResult{Status: StepStatus(status), Output: map[string]any{}}
+			if sr.Output == nil {
+				sr.Output = emptyOutput(step)
+			}
+			sr.Status = StepStatus(status)
+			sc.steps[step.Name] = sr
 			if sc.item == nil {
 				r.keep(step.Name, 0)
 			}
@@ -585,25 +614,33 @@ func (r *runner) vars(sc *scope) map[string]any {
 }
 
 func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult, error) {
-	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: r.limit})
-	if err != nil {
-		return StepResult{}, expressionFailed("step "+step.Name, err)
+	limit := r.limit
+	if step.Kind == ir.KindWorkflow {
+		limit = sc.calls.maxInput
 	}
-	if rendered.Err != "" {
-		return StepResult{}, finalError(cmp.Or(rendered.ErrType, ErrExpression), "step %s: %s", step.Name, rendered.Err)
+	rendered, err := evaluate(ctx, evalStep, stepInput{Step: step, Vars: r.vars(sc), Limit: limit})
+	if err != nil {
+		err = expressionFailed("step "+step.Name, err)
+	} else if rendered.Err != "" {
+		err = finalError(cmp.Or(rendered.ErrType, ErrExpression), "step %s: %s", step.Name, rendered.Err)
+	}
+	if err != nil {
+		if step.Kind == ir.KindWorkflow && !temporal.IsCanceledError(err) {
+			return callFailed(ctx, step, "", err)
+		}
+		return StepResult{}, err
 	}
 	if rendered.Skip {
 		r.unsubscribe(ctx, sc.path(step.Name))
-		skipped := StepResult{Status: StatusSkipped, Output: map[string]any{}}
 		// Later steps read a parallel's inner steps by name, so each records the skip too.
 		if step.Parallel != nil {
 			for inner := range ir.Leaves([]ir.Step{step}) {
-				sc.steps[inner.Name] = skipped
+				sc.steps[inner.Name] = StepResult{Status: StatusSkipped, Output: emptyOutput(inner)}
 				r.keep(inner.Name, 0)
 				r.unsubscribe(ctx, inner.Name)
 			}
 		}
-		return skipped, nil
+		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
 	}
 	var sr StepResult
 	switch step.Kind {
@@ -613,6 +650,8 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		sr, err = r.approval(ctx, sc, step, rendered)
 	case ir.KindWaitEvent:
 		sr, err = r.waitEvent(ctx, sc, step, rendered)
+	case ir.KindWorkflow:
+		sr, err = r.call(ctx, sc, step, rendered.Data)
 	case ir.KindParallel:
 		sr, err = r.parallel(ctx, sc, step)
 	case ir.KindForEach:
@@ -621,7 +660,7 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		err = finalError(ErrExpression, "unknown step kind %q", step.Kind)
 	}
 	if err != nil {
-		return StepResult{}, stepError(step.Name, err)
+		return sr, stepError(step.Name, err)
 	}
 	return sr, nil
 }

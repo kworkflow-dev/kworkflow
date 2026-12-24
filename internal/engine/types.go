@@ -90,6 +90,18 @@ const (
 	ErrInputTooLarge = "InputTooLarge"
 	// ErrResultTooLarge fails a run whose output or result would exceed maxValueBytes.
 	ErrResultTooLarge = "ResultTooLarge"
+	// ErrCallRefused fails a called run that its caller may not start.
+	ErrCallRefused = "CallRefused"
+	// ErrWorkflowUnavailable fails a called run whose Workflow could not be read or compiled.
+	ErrWorkflowUnavailable = "WorkflowUnavailable"
+	// ErrCalledRunFailed fails a workflow step whose run failed.
+	ErrCalledRunFailed = "CalledRunFailed"
+	// ErrCallConflict fails a run whose call has the ID of a run that already exists, which
+	// a reset of the calling run causes.
+	ErrCallConflict = "CallConflict"
+	// ErrCanceled and ErrTerminated are how a called run ended when someone else stopped it.
+	ErrCanceled   = "Canceled"
+	ErrTerminated = "Terminated"
 )
 
 // MaxReplyBytes is the longest agent reply or request a step keeps when payloads stay in
@@ -179,6 +191,21 @@ type RunInput struct {
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
 	// closes. It is empty on a run no lane started.
 	Lane string `json:",omitempty"`
+	// Call is set on a run that a workflow step started. Its Definition starts with only a
+	// namespace, a name and a session idle budget, and the run loads the rest.
+	Call *Call `json:",omitempty"`
+}
+
+// Call is what a called run gets from the run that called it.
+type Call struct {
+	// Ancestors are the Workflows running above this run, from the root to the caller.
+	Ancestors []string
+	// CallerAgentWritten is the calling definition's AgentWritten.
+	CallerAgentWritten bool `json:",omitempty"`
+	// Timeout is the calling step's. The run ends itself when it passes.
+	Timeout time.Duration
+	// MaxOutput is the most bytes of output the caller keeps.
+	MaxOutput int
 }
 
 // StepResult is what later steps see as steps.<name>.
@@ -194,6 +221,8 @@ type RunResult struct {
 	Digest string                `json:"digest"`
 	Steps  map[string]StepResult `json:"steps"`
 	Output map[string]any        `json:"output,omitempty"`
+	// OutputDropped says that a called run's output was over its caller's MaxOutput.
+	OutputDropped bool `json:"outputDropped,omitempty"`
 }
 
 // AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may
@@ -327,7 +356,7 @@ type Target struct {
 // Add appends t, which runs def. Targets that run the same Definition share one copy.
 func (in *DispatchInput) Add(t Target, def ir.Definition) {
 	i := slices.IndexFunc(in.Definitions, func(d ir.Definition) bool {
-		return d.Namespace == def.Namespace && d.Name == def.Name && d.Digest == def.Digest && d.SessionIdleBudget == def.SessionIdleBudget
+		return d.Namespace == def.Namespace && d.Name == def.Name && d.Digest == def.Digest && d.SessionIdleBudget == def.SessionIdleBudget && d.AgentWritten == def.AgentWritten
 	})
 	if i < 0 {
 		i = len(in.Definitions)

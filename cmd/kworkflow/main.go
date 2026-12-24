@@ -46,6 +46,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -522,6 +523,11 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		NotifyURL:       f.notifyURL,
 		InboxURL:        f.inboxURL,
 		ExternalStorage: f.bucket != "",
+	}
+	if kube != nil {
+		activities.LoadWorkflow = func(ctx context.Context, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {
+			return compiler.Load(ctx, kube, ns, name, idleBudget)
+		}
 	}
 	if f.tokenFile != "" {
 		activities.Kagent.Tokens, activities.Kagent.Kube = kagent.TokenFile(f.tokenFile), kube

@@ -46,11 +46,11 @@ func (sc *scope) site(step string) string {
 
 // result is a step's result in the scope, or skipped for a step that didn't run because
 // its branch or item ended or was cancelled before it.
-func (sc *scope) result(name string) StepResult {
-	if sr, ok := sc.steps[name]; ok {
+func (sc *scope) result(step ir.Step) StepResult {
+	if sr, ok := sc.steps[step.Name]; ok {
 		return sr
 	}
-	return StepResult{Status: StatusSkipped, Output: map[string]any{}}
+	return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}
 }
 
 // parallel runs each branch in its own coroutine. Each branch writes only its own scope,
@@ -61,6 +61,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	scopes := make([]*scope, len(p.Branches))
 	for i := range scopes {
 		scopes[i] = sc.fork(nil, deadline)
+		scopes[i].calls = parallelCalls(step)
 	}
 	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
 		return r.runSteps(ctx, scopes[i], p.Branches[i])
@@ -68,7 +69,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	for i, branch := range p.Branches {
 		scopes[i].settle(branch, errs[i])
 		for _, s := range branch {
-			sc.steps[s.Name] = scopes[i].result(s.Name)
+			sc.steps[s.Name] = scopes[i].result(s)
 			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
 			// An early wait that its branch never reached is still subscribed. Only a run of
 			// steps has early waits (TestAWaitInAStageNeverSubscribesEarly), and there a
@@ -86,10 +87,15 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 // item's result in item order, whatever order they finished in.
 func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []any) (StepResult, error) {
 	f := step.ForEach
+	calls, err := r.forEachCalls(ctx, step, len(items))
+	if err != nil {
+		return StepResult{}, err
+	}
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(items))
 	for i, v := range items {
 		scopes[i] = sc.fork(&item{forEach: step.Name, index: i, value: v}, deadline)
+		scopes[i].calls = calls
 	}
 	// The forEach's timer bounds the subscribes too.
 	var subscribe func(workflow.Context) error
@@ -122,7 +128,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 		}
 		steps := map[string]any{}
 		for _, s := range f.Steps {
-			sr := isc.result(s.Name)
+			sr := isc.result(s)
 			steps[s.Name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
 		}
 		out[i] = map[string]any{"item": items[i], "index": i, "status": string(ended), "steps": steps}
@@ -137,7 +143,7 @@ func itemSize(steps []ir.Step, value any, sc *scope) int {
 	b, _ := json.Marshal(value)
 	size := len(b)
 	for _, s := range steps {
-		size += keptSize(s.Kind, sc.result(s.Name).Output)
+		size += keptSize(s.Kind, sc.result(s).Output)
 	}
 	return size
 }
@@ -157,6 +163,9 @@ func (sc *scope) settle(steps []ir.Step, err error) StepStatus {
 	for _, s := range steps {
 		if sr := sc.steps[s.Name]; sr.Status == StatusCanceled {
 			sr.Status = StatusTimedOut
+			if s.Kind == ir.KindWorkflow {
+				sr.Output["failure"] = map[string]any{"type": ErrTimedOut}
+			}
 			sc.steps[s.Name] = sr
 			return StatusTimedOut
 		}
@@ -168,9 +177,10 @@ func (sc *scope) settle(steps []ir.Step, err error) StepStatus {
 // coroutine, at most limit at once, and returns once every one has ended. A failed before
 // fails the fan-out (TestAFailedSubscribeStillDropsTheOthers). errs[i] is body i's error.
 // Without keepGoing, the first failure cancels the bodies that are running and the ones not
-// yet started, and fails the fan-out. A ResultTooLarge failure does so even with keepGoing
-// (TestAResultFailsAsSoonAsItPassesTheLimit). The step's timeout cancels them all, before
-// included (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. The
+// yet started, and fails the fan-out. A ResultTooLarge or CallConflict failure does so even
+// with keepGoing (TestAResultFailsAsSoonAsItPassesTheLimit, TestAResetParentConflicts). The
+// step's timeout cancels them all, before included
+// (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. The
 // timeout fails the fan-out, or with keepGoing makes its status timed_out. Either way the
 // fan-out waits for the cancellations to finish, so no agent task outlives it
 // (TestAFanOutTimeoutCancelsEverythingInside, TestCancellingARunCancelsItsFanOut).
@@ -211,7 +221,7 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, be
 			if temporal.IsCanceledError(errs[i]) && ctx.Err() == nil {
 				errs[i] = finalError(ErrStepFailed, "cancelled from outside the run: %v", errs[i])
 			}
-			stops := !keepGoing || ErrorType(errs[i]) == ErrResultTooLarge
+			stops := !keepGoing || ErrorType(errs[i]) == ErrResultTooLarge || ErrorType(errs[i]) == ErrCallConflict
 			if errs[i] != nil && !temporal.IsCanceledError(errs[i]) && failed == nil && stops {
 				failed = errs[i]
 				cancel()

@@ -117,7 +117,20 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	sum := sha256.Sum256(canonical)
 	def.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	// Set after the digest, which covers the spec and not who wrote it.
+	_, authored := wf.Labels[v1alpha1.AuthoredByLabel]
+	_, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]
+	def.AgentWritten = authored || gated
 	return def, nil
+}
+
+// Load reads the Workflow ns/name and compiles it.
+func Load(ctx context.Context, kube client.Reader, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {
+	var wf v1alpha1.Workflow
+	if err := kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
+		return nil, err
+	}
+	return Compile(&wf, idleBudget)
 }
 
 func CompileRef(ctx context.Context, kube client.Reader, t *v1alpha1.WorkflowTrigger, idleBudget time.Duration) (*ir.Definition, error) {

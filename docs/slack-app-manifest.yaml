@@ -3,8 +3,12 @@
 # needs no request URL.
 display_information:
   name: kworkflow
-  description: Follow kworkflow runs, reply to them and answer their approvals.
+  description: Talk to agents, follow kworkflow runs, reply to them and answer their approvals.
 features:
+  # Lets people write to the bot directly.
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
   bot_user:
     display_name: kworkflow
     always_online: true
@@ -18,11 +22,13 @@ oauth_config:
     bot:
       # Post to run threads, and post refusals only the person sees.
       - chat:write
-      # Receive replies in run threads, in public and private channels, and after a restart
-      # read the channel's history to find each run's thread.
+      # Receive replies in run threads and mentions of the bot, in public and private channels,
+      # and read history to find each run's thread and what a thread already has.
       - channels:history
       - groups:history
-      # Mark a reply the run accepted.
+      # Receive direct messages to the bot, and read what their threads already have.
+      - im:history
+      # Mark a reply the run accepted, and a message the agent is working on.
       - reactions:write
       # Read the metadata on the bridge's own messages, which name each message's run. Slack
       # documents it for metadata events, and the bridge asks for it in case history needs it.
@@ -34,6 +40,7 @@ settings:
     bot_events:
       - message.channels
       - message.groups
+      - message.im
   interactivity:
     is_enabled: true
   org_deploy_enabled: false

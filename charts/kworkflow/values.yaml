@@ -451,7 +451,7 @@ authoring:
 
 slack:
   # -- Runs the Slack bridge, which posts each run to a thread in its channel and lets mapped
-  # people reply, answer tasks and use /kw as themselves. It connects to Slack over Socket
+  # people reply, answer tasks, talk to agents and use /kw as themselves. It connects to Slack over Socket
   # Mode, so it needs no inbound route. It signs in to the inbox with a projected
   # ServiceAccount token, so it needs server.inboxTokenReview.enabled. The chart grants it
   # impersonate on the users and groups that people and channels name, and on no one else.
@@ -460,8 +460,9 @@ slack:
   # -- The Secret holding the Slack app's bot token under botToken (xoxb-) and its app-level
   # token with connections:write under appToken (xapp-).
   tokensSecret: ""
-  # -- How often the bridge reads each channel's runs from the inbox, as a Go duration. The
-  # bridge misses a stage that starts and ends between two reads.
+  # -- How often the bridge reads each channel's runs, and the conversations it follows, from
+  # the inbox, as a Go duration. The bridge misses a stage that starts and ends between two
+  # reads.
   pollInterval: 5s
   # -- Maps slack:<team ID>/<user ID> to the inbox person the Slack user acts as, as
   # {user, groups}. Names are as the inbox knows them, so OIDC groups carry
@@ -475,6 +476,12 @@ slack:
   # only the tasks assigned to that person or their groups. No two items may share a
   # namespace and name. Invite the bot to each channel.
   channels: []
+  # -- Which kagent Agent answers where: maps a Slack channel ID to {namespace, name}. The key
+  # directMessages names the agent that answers direct messages to the bot. No agent answers
+  # anywhere else. In a channel, people mention the bot. Each person in people who talks to
+  # the agent needs the verbs create and get on conversations in inbox.kworkflow.dev, by the
+  # agent's name. Invite the bot to each channel. See docs/slack.md.
+  agents: {}
   # -- The bridge's container resources.
   resources:
     requests: {cpu: 10m, memory: 32Mi}

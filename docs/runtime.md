@@ -903,8 +903,8 @@ Messages that no agent step takes stay out of the run's result.
 
 A conversation lets a person talk to one agent over many messages, the way a chat thread
 does, with each message continuing the agent's session. The worker runs it as a
-`Conversation_v1` workflow. A chat bridge or another client uses two inbox routes. The Slack
-bridge doesn't use them yet ([#129](https://github.com/kworkflow-dev/kworkflow/issues/129)).
+`Conversation_v1` workflow. A chat bridge or another client uses three inbox routes. The
+[Slack bridge](slack.md#talk-to-an-agent) runs a conversation in each thread with them.
 
 ### Send a message
 
@@ -956,14 +956,26 @@ A client that polls, or that comes back after a restart:
   conversation ended, and a new one under the key counts from 1. A retry can also return an
   old turn's number, so skip the turns whose `n` and `at` you already have.
 
+### List conversations
+
+`GET /v1/conversations/{namespace}/{agent}` lists the caller's own open conversations with one
+agent, as `{"conversations": [{"key": "C0789:1700000001.000001", "from": "alice"}]}`. It
+lists the ones with a turn that runs or finished in the last 24 hours. `key` is the key the
+caller gave, and `from` is who sent the message of the last turn that started. A bridge uses
+the list after a restart to find the replies it hasn't delivered. It then reads each
+conversation as the person in `from`. It gets the conversations of
+everyone it acts for, and never another caller's
+(`TestListConversationsShowsOnlyTheCallers`). The person needs the grant that reading needs.
+Temporal's list can lag by a second or so, so a turn that just started may be missing.
+
 ### How a conversation runs
 
 A namespace, an agent and a scoped key name a conversation. Its workflow ID is
 `conv/<namespace>/<agent>/<hash of the scoped key>`. The inbox starts it with Temporal's
 update-with-start (`internal/engine/conversation.go:SendConversationMessage`). The workflow's
 `conversation` memo holds the namespace, the agent, the key as the caller gave it, and the
-bridge or person the key belongs to, because the ID holds only a hash. No route returns the
-memo. Test: `TestAConversationKeepsItsMemo`.
+bridge or person the key belongs to, because the ID holds only a hash. The list route returns
+the key from it. Test: `TestAConversationKeepsItsMemo`.
 
 Each message has an ID, which is its Temporal update ID. The inbox makes it from the caller,
 the person and the request's `id`, so two people can use one `id` for two messages. A message

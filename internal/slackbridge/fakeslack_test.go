@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +18,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/socketmode"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 // fakeSlack serves the Web API methods the bridge calls and a Socket Mode connection the
@@ -32,13 +36,46 @@ type fakeSlack struct {
 	next    int
 	// fail, when set, makes each Web API call it returns true for answer ok:false.
 	fail func(post) bool
+	// limited, when set, makes each Web API call it returns true for answer 429 with a
+	// Retry-After of one second.
+	limited func(post) bool
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
+	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
+	scopes []string
+}
+
+// manifestScopes are the bot scopes in the manifest docs/slack.md has people use.
+func manifestScopes(t *testing.T) []string {
+	data, err := os.ReadFile("../../docs/slack-app-manifest.yaml")
+	require.NoError(t, err)
+	var m struct {
+		OAuthConfig struct {
+			Scopes struct{ Bot []string }
+		} `json:"oauth_config"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &m))
+	require.NotEmpty(t, m.OAuthConfig.Scopes.Bot)
+	return m.OAuthConfig.Scopes.Bot
+}
+
+// allowed says whether the app has the scope method needs in channel. The caller holds f.mu.
+func (f *fakeSlack) allowed(method, channel string) bool {
+	need := "chat:write"
+	switch {
+	case strings.HasPrefix(method, "reactions."):
+		need = "reactions:write"
+	case strings.HasPrefix(method, "conversations.") && direct(channel):
+		need = "im:history"
+	case strings.HasPrefix(method, "conversations."):
+		need = "channels:history"
+	}
+	return slices.Contains(f.scopes, need)
 }
 
 // post is a message the bridge sent: in a channel, in a thread, only to user, or a
-// reaction to the message at ts. Another app's message has bot set.
+// reaction to the message at ts. Another app's message has bot set, and a person's has human.
 type post struct {
 	method                    string
 	channel, thread, user, ts string
@@ -49,18 +86,23 @@ type post struct {
 	bot                       string
 }
 
-// fakeBot is the bridge's bot ID in the fake.
-const fakeBot = "BKWORKFLOW"
+// fakeBot is the bridge's bot ID in the fake, and fakeBotUser its user ID.
+const (
+	fakeBot     = "BKWORKFLOW"
+	fakeBotUser = "UKWORKFLOW"
+	human       = "a person"
+	tombstone   = "a deleted message"
+)
 
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "url": "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws"})
 	})
 	mux.HandleFunc("GET /ws", f.socket)
 	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot})
+		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser})
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
@@ -69,6 +111,9 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		var msg slack.WebhookMessage
 		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 			t.Errorf("decode a command reply: %v", err)
+		}
+		if msg.UnfurlLinks == nil || *msg.UnfurlLinks || msg.UnfurlMedia == nil || *msg.UnfurlMedia {
+			t.Errorf("a command's reply lets Slack show link previews: %s", msg.Text)
 		}
 		f.mu.Lock()
 		f.replies = append(f.replies, msg.Text)
@@ -118,9 +163,23 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	}
 	p := post{method: r.PathValue("method"), channel: r.Form.Get("channel"), thread: r.Form.Get("thread_ts"),
 		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: r.Form.Get("timestamp")}
+	if strings.HasPrefix(p.method, "chat.") && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
+		f.t.Errorf("%s lets Slack show link previews: %s", p.method, p.text)
+	}
+	if r.Form.Get("parse") != "" || r.Form.Get("link_names") != "" {
+		f.t.Errorf("%s asks Slack to look for names in its text", p.method)
+	}
+	if r.Form.Has("thread_ts") && p.thread == "" {
+		f.t.Errorf("%s names a thread with no timestamp", p.method)
+	}
 	if blocks := r.Form.Get("blocks"); blocks != "" {
 		if err := json.Unmarshal([]byte(blocks), &p.blocks); err != nil {
 			f.t.Errorf("blocks: %v", err)
+		}
+		var raw any
+		_ = json.Unmarshal([]byte(blocks), &raw)
+		if text := parsed(raw); text != "" {
+			f.t.Errorf("%s lets Slack look for names in a block: %s", p.method, text)
 		}
 	}
 	if metadata := r.Form.Get("metadata"); metadata != "" {
@@ -129,18 +188,68 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	f.mu.Lock()
+	if f.limited != nil && f.limited(p) {
+		f.mu.Unlock()
+		tooMany(w)
+		return
+	}
 	if f.fail != nil && f.fail(p) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
 		return
 	}
+	if !f.allowed(p.method, p.channel) {
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": false, "error": "missing_scope"})
+		return
+	}
 	f.next++
-	if p.method != "reactions.add" {
+	if !strings.HasPrefix(p.method, "reactions.") {
 		p.ts = f.stamp()
 	}
 	f.posts = append(f.posts, p)
 	f.mu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": p.channel, "ts": p.ts, "message_ts": p.ts})
+}
+
+// tooMany refuses a call as Slack does past a rate limit.
+func tooMany(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	w.WriteHeader(http.StatusTooManyRequests)
+	writeJSON(w, map[string]any{"ok": false, "error": "ratelimited"})
+}
+
+// parsed is the text of a mrkdwn object anywhere in block that Slack would look for names
+// and URLs in, or "".
+func parsed(block any) string {
+	var in []any
+	switch v := block.(type) {
+	case []any:
+		in = v
+	case map[string]any:
+		if v["type"] == "mrkdwn" && v["verbatim"] != true {
+			return fmt.Sprint(v["text"])
+		}
+		in = slices.Collect(maps.Values(v))
+	}
+	for _, v := range in {
+		if text := parsed(v); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// remove deletes the message at ts. Slack keeps a tombstone in place of one with replies.
+func (f *fakeSlack) remove(ts string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := slices.IndexFunc(f.posts, func(p post) bool { return p.method == "chat.postMessage" && p.ts == ts })
+	if slices.ContainsFunc(f.posts, func(p post) bool { return p.thread == ts }) {
+		f.posts[i] = post{method: "chat.postMessage", channel: f.posts[i].channel, ts: ts, text: "This message was deleted.", bot: tombstone}
+		return
+	}
+	f.posts = slices.Delete(f.posts, i, i+1)
 }
 
 // stamp is a new message timestamp. The caller holds f.mu.
@@ -158,10 +267,19 @@ func (f *fakeSlack) add(p post) string {
 	return p.ts
 }
 
-// message is p as the Web API returns it, with its metadata only when the caller asked for
-// it.
+// message is p as the Web API returns it, with its metadata only when withMetadata is set.
+// Slack's reference doesn't say what a history call returns to an app without
+// metadata.message:read, so the fake leaves the metadata out.
 func message(p post, withMetadata bool) map[string]any {
-	m := map[string]any{"type": "message", "ts": p.ts, "text": p.text, "bot_id": cmp.Or(p.bot, fakeBot)}
+	m := map[string]any{"type": "message", "ts": p.ts, "text": p.text}
+	switch p.bot {
+	case human:
+		m["user"] = p.user
+	case tombstone:
+		m["user"], m["subtype"] = "USLACKBOT", "tombstone"
+	default:
+		m["bot_id"] = cmp.Or(p.bot, fakeBot)
+	}
 	if p.thread != "" {
 		m["thread_ts"] = p.thread
 	}
@@ -197,15 +315,25 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	}
 	f.mu.Lock()
 	f.calls[r.URL.Path]++
+	if f.limited != nil && f.limited(post{method: strings.TrimPrefix(r.URL.Path, "/api/"), channel: r.Form.Get("channel")}) {
+		f.mu.Unlock()
+		tooMany(w)
+		return
+	}
 	if f.fail != nil && f.fail(post{method: strings.TrimPrefix(r.URL.Path, "/api/"), channel: r.Form.Get("channel")}) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
 		return
 	}
+	if !f.allowed(strings.TrimPrefix(r.URL.Path, "/api/"), r.Form.Get("channel")) {
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": false, "error": "missing_scope"})
+		return
+	}
 	var all []map[string]any
 	for _, p := range f.posts {
 		if p.method == "chat.postMessage" && keep(p) {
-			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1"))
+			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read")))
 		}
 	}
 	f.mu.Unlock()

@@ -187,8 +187,8 @@ Claude and Codex harnesses.
 ## Work items
 
 1. Partly done. [The Slack bridge](slack.md) has Socket Mode, a thread per run, a person
-   table, and Approve and Reject buttons that call the inbox. Not built: DMs, the OIDC
-   issuer, and routing a person to their agent.
+   table, Approve and Reject buttons that call the inbox, and conversations with an agent
+   in channels and DMs. Not built: the OIDC issuer, and routing a person to their agent.
 2. The inbox accepts more than one OIDC issuer.
 3. Done. A spike in a disposable cluster ran oauth2-proxy in front of kagent with Dex as the
    issuer and the network rule. kagent took people's identities from Dex and still

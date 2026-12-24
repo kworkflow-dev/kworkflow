@@ -231,13 +231,24 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	b.mu.Lock()
 	_, known := b.talks[key]
 	b.mu.Unlock()
+	var thread []slack.Message
+	var unread error
 	if msg.ThreadTimeStamp != "" && !known {
 		// The bridge forgets a run's thread, and may not have found it since it started. What
 		// the thread holds still says whose it is.
-		if reason, why := b.notATalk(ctx, msg.Channel, ts); why != "" {
+		read, err := b.readThread(ctx, msg.Channel, ts)
+		if reason, why := b.notATalk(ctx, msg.Channel, ts, read, err); why != "" {
 			refuse(refused, reason, why)
 			return
 		}
+		thread = read.all
+	} else if msg.ThreadTimeStamp != "" && agent.Context != contextNone {
+		thread, unread = b.readAround(ctx, msg.Channel, ts)
+	}
+	var around *engine.MessageContext
+	var elsewhere bool
+	if agent.Context != contextNone {
+		around, elsewhere = b.around(ctx, team, msg, thread, unread)
 	}
 
 	b.mu.Lock()
@@ -248,7 +259,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	}
 	t.sending++
 	b.mu.Unlock()
-	turn, err := b.say(ctx, t, person, text, msg.Channel+"/"+msg.TimeStamp)
+	turn, err := b.say(ctx, t, person, text, msg.Channel+"/"+msg.TimeStamp, around)
 	if err == nil {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Int("kworkflow.turn", turn))
 		if err := b.slack.AddReactionContext(ctx, working, slack.NewRefToMessage(msg.Channel, msg.TimeStamp)); err != nil {
@@ -284,16 +295,19 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		conclude(ctx, accepted, "")
 		countOutcome(ctx, talkMessages, accepted)
 		b.logger.InfoContext(ctx, "conversation message", "channel", msg.Channel, "thread", ts, "turn", turn, "user", msg.User)
+		if elsewhere {
+			b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, talkElsewhere)
+		}
 	}
 }
 
-// notATalk says why the thread at ts in channel can't be a conversation, for a span and for a
-// person, or "" when it can.
+// notATalk says why the thread at ts in channel, which the bridge read as read and err, can't
+// be a conversation, for a span and for a person, or "" when it can.
 // Only a run's thread starts with the bridge's own message, whether or not Slack returns its
 // metadata. When someone deleted that message, the bridge's other posts name the run. Tests:
 // TestARunsThreadIsNoConversation, TestAThreadWithoutItsFirstMessage.
-func (b *Bridge) notATalk(ctx context.Context, channel, ts string) (reason, why string) {
-	root, ours, err := b.readThread(ctx, channel, ts)
+func (b *Bridge) notATalk(ctx context.Context, channel, ts string, read threadRead, err error) (reason, why string) {
+	ours := read.ours
 	if len(ours) > 0 && ours[0].Timestamp == ts {
 		return "thread_of_a_run", talkRun
 	}
@@ -309,7 +323,7 @@ func (b *Bridge) notATalk(ctx context.Context, channel, ts string) (reason, why 
 			return "thread_of_a_run", talkRun
 		}
 	}
-	if root == nil && len(ours) == 0 {
+	if read.root == nil && len(ours) == 0 {
 		return "no_first_message", talkGone
 	}
 	return "", ""
@@ -317,10 +331,14 @@ func (b *Bridge) notATalk(ctx context.Context, channel, ts string) (reason, why 
 
 // say sends text to t's conversation as person and returns its turn. Each try has the same
 // id, so they make one turn, as TestAnUnconfirmedMessageStillGetsItsReply shows.
-func (b *Bridge) say(ctx context.Context, t *talk, person Person, text, id string) (int, error) {
+func (b *Bridge) say(ctx context.Context, t *talk, person Person, text, id string, around *engine.MessageContext) (int, error) {
 	var out struct{ Turn int }
+	body := map[string]any{"text": text, "id": id}
+	if around != nil {
+		body["context"] = around
+	}
 	for try := 1; ; try++ {
-		err := b.inbox.call(ctx, http.MethodPost, t.path()+"/messages", person, map[string]string{"text": text, "id": id}, &out)
+		err := b.inbox.call(ctx, http.MethodPost, t.path()+"/messages", person, body, &out)
 		if err == nil || try == sendTries || !unconfirmedBy(err) {
 			return out.Turn, err
 		}
@@ -673,6 +691,9 @@ func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 
 const replyPrefix = "reply/"
 
+// noReply is the title of a post in which the bridge says that a turn failed or had no reply.
+const noReply = "no reply"
+
 // replyKey orders the parts of a conversation's replies. The time comes first, because a new
 // conversation in the thread counts its turns from 1, and turns accepted together share it.
 func replyKey(turn engine.Turn, part int) string {
@@ -693,12 +714,16 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		var span trace.Span
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
+		title := ""
+		if strings.TrimSpace(turn.Reply) == "" {
+			title = noReply
+		}
 		for i, part := range parts {
 			key := replyKey(turn, i)
 			if key <= t.last {
 				continue
 			}
-			if _, err := b.send(ctx, t.thread, key, "", slack.MsgOptionText(part, false)); err != nil {
+			if _, err := b.send(ctx, t.thread, key, title, slack.MsgOptionText(part, false)); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -729,17 +754,45 @@ func replyText(t *talk, turn engine.Turn) string {
 		text = turnFailure(turn.ErrorType)
 	}
 	text = escape(text)
+	alone := t.agent.Context == contextNone
 	if turn.NewSession {
-		text = "_The agent's session was gone, so it no longer knows what was said before._\n\n" + text
+		note := noteReread
+		if alone {
+			note = noteReset
+		}
+		text = note + text
 	}
 	switch {
 	case turn.N != 1:
 	case direct(t.channel):
-		text += "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
+		text += hintDirect
+	case t.called && alone:
+		text += hintCalledAlone
 	case t.called:
-		text += "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
+		text += hintCalled
+	case alone:
+		text += hintPartwayAlone
 	default:
-		text += "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
+		text += hintPartway
+	}
+	return text
+}
+
+// What the bridge adds to a reply. The ones for an agent that gets no context say alone.
+const (
+	noteReset        = "_The agent's session was gone, so it no longer knows what was said before._\n\n"
+	noteReread       = "_The agent's session was gone, so it knows only what it could read in this thread._\n\n"
+	hintDirect       = "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
+	hintCalled       = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't answer a message that mentions only other people, but I read it with the next one I answer._"
+	hintCalledAlone  = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
+	hintPartway      = "\n\n_Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them._"
+	hintPartwayAlone = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
+)
+
+// withoutHints is a reply the bridge posted without what the bridge added.
+func withoutHints(text string) string {
+	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone} {
+		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
 	}
 	return text
 }

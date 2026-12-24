@@ -158,6 +158,28 @@ tests:
       - failedTemplate:
           errorPattern: slack.agents.C1 needs a namespace and a name
 
+  - it: writes an agent's context to the bridge's config
+    set:
+      slack.enabled: true
+      slack.agents:
+        C1: {namespace: team-a, name: coder, context: none}
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"context": "none"'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+
+  - it: refuses an unknown context
+    set:
+      slack.enabled: true
+      slack.agents:
+        C1: {namespace: team-a, name: coder, context: channel}
+    asserts:
+      - failedTemplate:
+          errorPattern: slack.agents.C1.context must be thread or none
+
   - it: refuses a channel without a reader
     set:
       slack.enabled: true

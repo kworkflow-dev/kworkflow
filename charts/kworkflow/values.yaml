@@ -476,11 +476,14 @@ slack:
   # only the tasks assigned to that person or their groups. No two items may share a
   # namespace and name. Invite the bot to each channel.
   channels: []
-  # -- Which kagent Agent answers where: maps a Slack channel ID to {namespace, name}. The key
+  # -- Which kagent Agent answers where: maps a Slack channel ID to {namespace, name, context}. The key
   # directMessages names the agent that answers direct messages to the bot. No agent answers
   # anywhere else. In a channel, people mention the bot to start a conversation. Each person in
   # people who talks to the agent needs the verbs create and get on conversations in
-  # inbox.kworkflow.dev, by the agent's name. Invite the bot to each channel. See docs/slack.md.
+  # inbox.kworkflow.dev, by the agent's name. Invite the bot to each channel. context is thread,
+  # the default, or none. With thread, the agent also reads what everyone says in its threads,
+  # and Temporal and kagent keep copies of it. With none, it gets only the messages sent to it.
+  # See docs/slack.md.
   agents: {}
   # -- The bridge's container resources.
   resources:

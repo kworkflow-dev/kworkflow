@@ -52,9 +52,9 @@ import (
 
 const (
 	mention     = "<@" + fakeBotUser + "> "
-	channelHint = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
-	mentionHint = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
-	directHint  = "\n\n_Reply in this thread to go on. A new message outside it starts a new conversation._"
+	channelHint = hintCalled
+	mentionHint = hintPartway
+	directHint  = hintDirect
 )
 
 // sentMessage is a message the stub inbox got.
@@ -66,6 +66,8 @@ type stubTalks struct {
 	turns map[string][]engine.Turn
 	ids   map[string]int
 	sent  []sentMessage
+	// around holds the context of each message in sent.
+	around []*engine.MessageContext
 	// status, when set, answers a call by method and person in place of the stub when it isn't
 	// 0. lose does what the call asks before it answers 503.
 	status func(method, as string) int
@@ -95,8 +97,12 @@ func (s *stubTalks) serve(w http.ResponseWriter, r *http.Request) {
 	conv := r.PathValue("namespace") + "/" + r.PathValue("agent") + "/" + r.PathValue("key")
 	switch {
 	case r.Method == http.MethodPost:
-		var body struct{ ID, Text string }
+		var body struct {
+			ID, Text string
+			Context  *engine.MessageContext
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.around = append(s.around, body.Context)
 		s.sent = append(s.sent, sentMessage{as, conv, body.ID, body.Text})
 		n, retry := s.ids[as+body.ID]
 		if !retry {
@@ -184,7 +190,7 @@ func newTalkStub(t *testing.T) (*stubTalks, *stubInbox, *Bridge, *fakeSlack, *by
 	b.inbox.URL, b.interval = srv.URL, time.Millisecond
 	b.logger = slog.New(slog.NewJSONHandler(logs, nil))
 	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
-	b.config.Agents = map[string]Agent{"C1": {"team-a", "coder"}, DirectMessages: {"team-a", "helper"}}
+	b.config.Agents = map[string]Agent{"C1": {Namespace: "team-a", Name: "coder"}, DirectMessages: {Namespace: "team-a", Name: "helper"}}
 	return s, runs, b, fs, logs
 }
 
@@ -797,7 +803,7 @@ func TestAStuckMessageHoldsUpOnlyItsThread(t *testing.T) {
 	b.inbox.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if !strings.Contains(string(body), "stuck") {
+		if !strings.HasSuffix(string(body), `"text":"stuck"}`) {
 			return next.RoundTrip(r)
 		}
 		stuck <- struct{}{}
@@ -1136,7 +1142,11 @@ func TestAMessageAndItsReplyAreOneTrace(t *testing.T) {
 	s, _, b, fs, logs := newTalkStub(t)
 	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
 	b.inbox.HTTP = HTTPClient(time.Minute)
-	root := write(t, b, fs, "C1", "", "UALICE", mention+"hunter2")
+	root := adds(fs, "", "UBOB", "hunter1")
+	for range 8 {
+		adds(fs, root, "UEVE", "hunter1 "+strings.Repeat("x", 5000))
+	}
+	write(t, b, fs, "C1", root, "UALICE", mention+"hunter2")
 	s.end(says("hunter3"))
 	settle(t, b)
 
@@ -1153,6 +1163,7 @@ func TestAMessageAndItsReplyAreOneTrace(t *testing.T) {
 		require.Subset(t, span.Attributes(), []attribute.KeyValue{attribute.String("slack.channel", "C1"), attribute.String("slack.thread", root),
 			attribute.String("kworkflow.agent.name", "coder"), attribute.Int("kworkflow.turn", 1)}, name)
 	}
+	require.Subset(t, spans["slack event"].Attributes(), []attribute.KeyValue{attribute.Int("slack.context.messages", 8), attribute.Int("slack.context.omitted", 1)})
 	require.Contains(t, logs.String(), "conversation message")
 	require.NotContains(t, logs.String(), "hunter")
 }
@@ -1215,7 +1226,7 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	fs := newFakeSlack(t)
 	config := Config{
 		People: map[string]Person{"slack:T1/UALICE": {User: "alice"}, "slack:T1/UBOB": {User: "bob"}, "slack:T1/UCAROL": {User: "carol"}},
-		Agents: map[string]Agent{"C1": {"team-a", name}, DirectMessages: {"team-a", name}},
+		Agents: map[string]Agent{"C1": {Namespace: "team-a", Name: name}, DirectMessages: {Namespace: "team-a", Name: name}},
 	}
 	start := func() (stop func()) {
 		fs.mu.Lock()
@@ -1304,4 +1315,14 @@ func TestATalkOnTheDevServer(t *testing.T) {
 	require.Len(t, a2a.Opens(), 3)
 	require.Equal(t, "ctx-0", a2a.Opens()[1]["contextId"], "the turns share a session")
 	require.Equal(t, "ctx-0", a2a.Opens()[2]["contextId"])
+
+	var around []string
+	for _, open := range a2a.Opens() {
+		text := open["parts"].([]map[string]any)[0]["text"].(string)
+		var line struct{ Context engine.MessageContext }
+		require.NoError(t, json.Unmarshal([]byte(text[strings.LastIndex(text, "\n")+1:]), &line))
+		around = append(around, strings.Join(brief(&line.Context), " / "))
+	}
+	require.Equal(t, []string{"", "carol person: " + mention + "let me in / bob person: " + mention + "x", "bob person: <@UALICE> lunch?"},
+		[]string{around[0], strings.TrimRight(around[1], "x") + "x", around[2]}, "each turn brings what was said since the one before")
 }

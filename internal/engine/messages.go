@@ -55,6 +55,8 @@ type Message struct {
 	// System is the system From is a name in, as RunInput.InitiatorSystem names them. A run
 	// ignores it. A conversation takes only SystemInbox.
 	System string `json:"system,omitempty"`
+	// Context is what was said around a message to a conversation. A run ignores it.
+	Context *MessageContext `json:"context,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.

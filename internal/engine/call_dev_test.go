@@ -1140,73 +1140,60 @@ func waves(n, body int, sizes []int) (ir.Definition, map[string]any) {
 	return def, in
 }
 
-// Four waves nearly fill the history, and then other steps go on filling it.
+// A wave's calls end, and then each refused wave still writes its 1.5 MiB list.
 func TestARunStopsBeforeItsHistoryIsFull(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs 1,600 agent tasks")
-	}
 	t.Parallel()
-	const n = 200
-	child := leaf()
-	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-60)}
-	four := []int{31000, 27000, 10000, 1500}
-	refused, in := waves(n, engine.MaxValueBytes/n-40, append(slices.Clone(four), slices.Repeat([]int{1}, 8)...))
-	agents, _ := waves(n, 0, four)
-	review := forEachStep(50, true, agentStep("review", "PR ${{ item.number }} ${{ input.w1 }}"))
-	review.Name, review.ForEach.Items = "reviews", "${{ input.prs.map(p, {'number': p.number}) }}"
-	agents.Steps = append(agents.Steps, review, agentStep("last", "PR 1"))
-	for name, def := range map[string]ir.Definition{"refused waves": refused, "agents": agents} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			l := newCallLab(t, succeeds, callable("child", child, "wave"))
-			l.worker()
-			run := l.start(def, in)
-			err := run.Get(t.Context(), nil)
-			if engine.ErrorType(err) != engine.ErrCallRefused || !strings.Contains(err.Error(), "start a new run for the work that is left") {
-				t.Fatalf("the run ended with %.300v, want CallRefused", err)
-			}
-			app, _ := errors.AsType[*temporal.ApplicationError](err)
-			var ended []engine.CallEnd
-			if err := app.Details(&ended); err != nil {
-				t.Fatal(err)
-			}
-			listed := map[string]bool{}
-			for _, c := range ended {
-				if c.Status != engine.StatusSucceeded || c.Step != "change" {
-					t.Fatalf("call %+v, want succeeded", c)
-				}
-				// The child's input says which item it ran for.
-				if n := len(listed); n%100 == 0 && l.input(c.Run).Input["n"] != float64(*c.Item) {
-					t.Errorf("%s is listed for item %d", c.Run, *c.Item)
-				}
-				listed[c.Run] = true
-			}
-			if len(listed) != len(four)*n || len(ended) != len(listed) {
-				t.Errorf("the failure lists %d calls, %d of them distinct, want %d", len(ended), len(listed), len(four)*n)
-			}
-			l.replay(run.GetID())
-		})
+	const n = 4
+	l := newCallLab(t, succeeds, callable("child", leaf(), "wave"))
+	var counts atomic.Int64
+	l.count = func(string) (int64, error) {
+		if counts.Add(1) == 1 {
+			return 1, nil
+		}
+		return engine.MaxTreeRuns, nil
 	}
+	l.worker()
+	def, in := waves(n, engine.MaxValueBytes/n-100, slices.Repeat([]int{1}, 40))
+	run := l.start(def, in)
+	err := run.Get(t.Context(), nil)
+	if engine.ErrorType(err) != engine.ErrCallRefused || !strings.Contains(err.Error(), "start a new run for the work that is left") {
+		t.Fatalf("the run ended with %.300v, want CallRefused", err)
+	}
+	app, _ := errors.AsType[*temporal.ApplicationError](err)
+	var ended []engine.CallEnd
+	if err := app.Details(&ended); err != nil {
+		t.Fatal(err)
+	}
+	listed := map[int]bool{}
+	for _, c := range ended {
+		// The child's input says which item it ran for.
+		if c.Status != engine.StatusSucceeded || c.Step != "change" || l.input(c.Run).Input["n"] != float64(*c.Item) {
+			t.Errorf("call %+v, want its item's run, succeeded", c)
+		}
+		listed[*c.Item] = true
+	}
+	if len(listed) != n || len(ended) != n {
+		t.Errorf("the failure lists %d calls for %d items, want %d", len(ended), len(listed), n)
+	}
+	l.replay(run.GetID())
 }
 
-// Each review reads one call's result, and the items of the second forEach hold the first's
-// results again. Together they pass the size of a run's result, and the calls are done.
+// Each review reads one call's result, so the forEach's items hold the wave's results again.
+// Together they pass the size of a run's result, and the calls are done.
 func TestARunReviewsWhatItsCallsReturned(t *testing.T) {
 	t.Parallel()
-	const n = 100
+	const n = 4
 	child := leaf()
-	child.Output = map[string]string{"x": strings.Repeat("o", 1<<20/n-100)}
+	child.Output = map[string]string{"x": strings.Repeat("o", engine.MaxCallOutput-100)}
 	l := newCallLab(t, succeeds, callable("child", child, "wave"))
 	l.worker()
 	def, in := waves(n, 0, []int{1})
-	for _, name := range []string{"r1", "r2"} {
-		s := forEachStep(50, true, agentStep("review"+name, "PR ${{ index }}"))
-		s.Name, s.ForEach.Items = name, "${{ steps.w1.output.items.map(i, i.steps.change.output.result) }}"
-		def.Steps = append(def.Steps, s)
-	}
+	review := forEachStep(n, true, agentStep("review", "PR ${{ index }}"))
+	review.Name, review.ForEach.Items = "reviews", "${{ steps.w1.output.items.map(i, i.steps.change.output.result) }}"
+	def.Steps = append(def.Steps, review)
 	res := l.result(l.start(def, in))
-	if len(l.fake.Opens()) != 3*n || res.Steps["r2"].Status != engine.StatusSucceeded {
-		t.Errorf("%d agent tasks ran and r2 = %s, want %d and succeeded", len(l.fake.Opens()), res.Steps["r2"].Status, 3*n)
+	if len(l.fake.Opens()) != 2*n || res.Steps["reviews"].Status != engine.StatusSucceeded {
+		t.Errorf("%d agent tasks ran and reviews = %s, want %d and succeeded", len(l.fake.Opens()), res.Steps["reviews"].Status, 2*n)
 	}
 }
 

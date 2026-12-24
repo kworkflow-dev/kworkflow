@@ -393,8 +393,7 @@ func TestHowARunEnded(t *testing.T) {
 }
 
 func TestStageLines(t *testing.T) {
-	linear := inbox.RunDetail{}
-	linear.Step = "build"
+	linear := inbox.RunDetail{Step: "build"}
 	for _, tt := range []struct {
 		run  inbox.RunDetail
 		want string

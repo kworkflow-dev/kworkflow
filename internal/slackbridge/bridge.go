@@ -925,7 +925,7 @@ func (b *Bridge) update(ctx context.Context, t *thread, ts, key, title string, o
 	defer span.End()
 	// Without parse, an update makes links of the names in the text, which a post doesn't.
 	opts = append(opts, slack.MsgOptionParse(false), meta(t.run, key, title))
-	_, _, _, err := b.slack.UpdateMessageContext(ctx, t.channel, ts, opts...)
+	_, _, _, err := b.slack.UpdateMessageContext(ctx, t.channel, ts, opts...) //nolint:dogsled // slack-go returns three values the bridge knows
 	if err != nil {
 		fail(span, causeOf(err))
 	}

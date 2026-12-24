@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -203,8 +204,8 @@ func TestAWorkflowThatCantBeLoadedIsRetried(t *testing.T) {
 	}
 }
 
-// callEnv is a test environment where every called run returns its input. started lists what
-// each one got.
+// callEnv is a test environment where every called run returns its input, or fails or hangs
+// when the input says so. started lists what each one got.
 type callEnv struct {
 	*testsuite.TestWorkflowEnvironment
 	logs    bytes.Buffer
@@ -222,8 +223,16 @@ func newCallEnv() *callEnv {
 		return engine.WorkflowRun(ctx, in, false)
 	}, workflow.RegisterOptions{Name: "parent"})
 	env.OnActivity("CountTree", mock.Anything, mock.Anything).Return(1, nil)
-	env.OnWorkflow(engine.RunWorkflowName, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
+	env.OnWorkflow(engine.RunWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
 		env.started = append(env.started, in)
+		switch in.Input["n"] {
+		case "fails":
+			return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrStepFailed, nil)
+		case "hangs":
+			if err := workflow.Sleep(ctx, time.Hour); err != nil {
+				return nil, err
+			}
+		}
 		return &engine.RunResult{Output: map[string]any{"n": in.Input["n"]}}, nil
 	})
 	return env
@@ -354,6 +363,31 @@ func TestTheListOfCallsIsBounded(t *testing.T) {
 		if err != nil || res.OutputDropped || len(res.Calls) != want {
 			t.Errorf("with %d bytes left, the result lists %d calls, output dropped %v, %v; want %d calls", room, len(res.Calls), res.OutputDropped, err, want)
 		}
+	}
+}
+
+// The failure lists the call that failed and the one that its failure cancelled.
+func TestAFailedRunListsItsCalls(t *testing.T) {
+	var branches [][]ir.Step
+	for _, n := range []string{"works", "fails", "hangs"} {
+		branches = append(branches, []ir.Step{callStep(n, "child", false, map[string]string{"n": n})})
+	}
+	_, err := newCallEnv().run(definition(parallelStep(false, branches...)), nil)
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	if !ok || app.Type() != engine.ErrCalledRunFailed {
+		t.Fatalf("the run ended with %v, want CalledRunFailed", err)
+	}
+	var ended []engine.CallEnd
+	if err := app.Details(&ended); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]engine.StepStatus{}
+	for _, c := range ended {
+		got[c.Step] = c.Status
+	}
+	want := map[string]engine.StepStatus{"works": engine.StatusSucceeded, "fails": engine.StatusFailed, "hangs": engine.StatusCanceled}
+	if !maps.Equal(got, want) {
+		t.Errorf("the failure lists %v, want %v", got, want)
 	}
 }
 

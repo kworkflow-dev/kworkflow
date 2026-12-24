@@ -169,7 +169,9 @@ not it holds a call:
 - an item that was running reads `timed_out`, and so does its unfinished step;
 - an item that never started reads `skipped`.
 
-With `onFailure: fail`, a timeout still fails the step. `parallel` doesn't change.
+With `onFailure: fail`, a timeout still fails the step. A `parallel` follows the same rules,
+except that a branch has no status of its own. An approval that the inbox accepted before the
+timeout or a cancel counts.
 
 This changes what existing Workflows do. A later step now runs where the run used to fail. An
 expression that looks only for `failed` misses the unfinished items, so test for

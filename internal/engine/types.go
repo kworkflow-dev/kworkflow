@@ -98,6 +98,9 @@ const (
 	ErrResultTooLarge = "ResultTooLarge"
 	// ErrCallRefused fails a called run that its caller may not start.
 	ErrCallRefused = "CallRefused"
+	// ErrRunTooLarge fails a step or a call that a run's history, or the tree of runs it is in,
+	// has no room for.
+	ErrRunTooLarge = "RunTooLarge"
 	// ErrWorkflowUnavailable fails a called run whose Workflow could not be read or compiled.
 	ErrWorkflowUnavailable = "WorkflowUnavailable"
 	// ErrCalledRunFailed fails a workflow step whose run failed.

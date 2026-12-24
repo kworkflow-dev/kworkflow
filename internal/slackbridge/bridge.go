@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
-	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -550,8 +550,11 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			delete(b.found, run)
 		} else {
+			if b.titlePending(detail) {
+				return
+			}
 			t = newThread(run, channel, "")
-			ts, err := b.send(ctx, t, openKey, "", slack.MsgOptionText(fmt.Sprintf("Run `%s` started.", escape(run)), false))
+			ts, err := b.send(ctx, t, openKey, "", opening(run, detail))
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 				return
@@ -598,6 +601,33 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		posts = append(posts, threadPost{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}, "", nil})
 	}
 	_ = b.post(ctx, t, posts)
+}
+
+// titleWait is how long a run's thread waits for its title. A called run can take an hour to
+// read its Workflow, which has the title.
+const titleWait = time.Minute
+
+// titlePending says that run hasn't reached a step, before which it has no title yet. A run from
+// before the bridge started doesn't wait, because it gets no thread once it closes.
+func (b *Bridge) titlePending(run inbox.RunDetail) bool {
+	key, _ := where(run)
+	return key == "" && run.Close == nil && run.Start.After(b.started) && time.Since(run.Start) < titleWait
+}
+
+// opening is a thread's first message. The title goes in a rich text element, which Slack shows
+// as typed. Notifications show the text instead. A closed run doesn't say its Workflow, so its
+// ID does, by the name of its trigger or Workflow.
+func opening(id string, run inbox.RunDetail) slack.MsgOption {
+	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(id)))
+	return slack.MsgOptionCompose(
+		slack.MsgOptionText(fmt.Sprintf("I've started on %s.\nRun ID: %s", escape(about), escape(id)), false),
+		slack.MsgOptionDisableMarkdown(),
+		slack.MsgOptionBlocks(slack.NewRichTextBlock("", slack.NewRichTextSection(
+			slack.NewRichTextSectionTextElement("I've started on ", nil),
+			slack.NewRichTextSectionTextElement(about, &slack.RichTextSectionTextStyle{Bold: true}),
+			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
+			slack.NewRichTextSectionTextElement(id, &slack.RichTextSectionTextStyle{Code: true}),
+		))))
 }
 
 // where is the line that says what an open run works on, and its key in thread.posted.
@@ -653,14 +683,9 @@ func hasTask(run inbox.RunDetail, id string) bool {
 
 // ending is the line that says how a closed run ended. rejecters are the thread's.
 func ending(run inbox.RunDetail, rejecters map[string]string) string {
-	how := strings.ToLower(run.Status)
-	if run.Status == statusTimedOut {
-		how = "timed out"
-	}
 	step, who, outcome := run.FailedStep, "", ""
 	switch {
 	case run.Declined && len(run.Decisions) > 0:
-		how = "ended"
 		last := run.Decisions[len(run.Decisions)-1]
 		step, who, outcome = last.Step, rejecters[last.Task], last.Outcome
 	case run.FailureType == engine.ErrRejected:
@@ -677,20 +702,29 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	case run.FailureType == engine.ErrHumanDeadline:
 		outcome = engine.OutcomeTimedOut
 	}
-	switch name := escape(step); {
+	name := escape(step)
+	switch {
 	case outcome == engine.OutcomeTimedOut:
-		return fmt.Sprintf("Run %s: nobody answered *%s* in time.", how, name)
+		return fmt.Sprintf("Nobody answered *%s* in time, so I've stopped.", name)
 	case outcome == engine.OutcomeRejected && who != "":
-		return fmt.Sprintf("Run %s: %s rejected *%s*.", how, who, name)
+		return fmt.Sprintf("%s rejected *%s*, so I've stopped.", who, name)
 	case outcome == engine.OutcomeRejected:
-		return fmt.Sprintf("Run %s: *%s* was rejected.", how, name)
-	case step != "":
-		return fmt.Sprintf("Run %s at step *%s*.", how, name)
+		return fmt.Sprintf("*%s* was rejected, so I've stopped.", name)
+	case run.Declined:
+		return "This wasn't approved, so I've stopped."
+	case run.Status != statusFailed:
+		return cmp.Or(endings[engine.ExecutionStatus(run.Status)], "I've stopped.")
 	}
-	return fmt.Sprintf("Run %s.", how)
+	const details = "The run ID at the top has the details."
+	if run.FailureType == engine.ErrMaxVisits {
+		return fmt.Sprintf("I've tried *%s* as many times as I'm allowed, so I've stopped. %s", name, details)
+	}
+	what := "I couldn't finish"
+	if name != "" {
+		what += " *" + name + "*"
+	}
+	return fmt.Sprintf("%s: %s. I've stopped. %s", what, cmp.Or(failureReasons[run.FailureType], unknownFailure), details)
 }
-
-var statusTimedOut = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT))
 
 // failedAt says whether the step that failed run opened task. It is false for a forEach item's
 // task, because the run doesn't say which item failed it, as TestAFailedItemNamesNobody shows.
@@ -814,8 +848,8 @@ func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
 
 // The notes on a task that ended in a way the bridge can't tell.
 const (
-	noLongerOpen = "No longer open."
-	endedWithRun = "No longer open. The run ended."
+	noLongerOpen = "This can't be answered here any more. It may have been answered in the inbox."
+	endedWithRun = "This is over, so it can't be answered any more."
 )
 
 // howItEnded is the note on a task that run says is over.
@@ -1107,13 +1141,13 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	if msg.Text == "" {
 		conclude(ctx, refused, "no_text")
-		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run takes only text, so it didn't get your file.")
+		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "I can only read text, so I didn't get your file.")
 		return
 	}
 	body := map[string]string{"text": unescape(msg.Text), "id": msg.Channel + "/" + msg.TimeStamp}
 	var sent inbox.SentMessage
 	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, body, &sent); err != nil {
-		b.refused(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "The run didn't take your message", err)
+		b.refused(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, "take a message", messageRefusal(err), err)
 		return
 	}
 	reason := ""
@@ -1126,17 +1160,17 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	if sent.WaitsAt != "" {
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, fmt.Sprintf(
-			"The run has your message and waits for a decision at *%s*. An agent reads it after someone approves or rejects.", escape(sent.WaitsAt)))
+			"I have your message. An agent can read it once someone has decided *%s*.", escape(sent.WaitsAt)))
 	}
 }
 
 // answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
-const answerUnconfirmed = "The inbox didn't confirm your answer, so it may or may not have taken it. Check the task in the inbox."
+const answerUnconfirmed = "I don't know whether your answer went through. Check in the inbox."
 
 // rejected ends the note on a task that a person rejected from the thread.
 const rejected = " rejected."
 
-const runUnmapped = "Your Slack account isn't mapped to a kworkflow person, so you can read this run but not act on it. Ask an operator to add you to the bridge's people."
+const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator to add you to the bridge's people."
 
 // HandleInteraction answers a task from a click on one of its buttons, as the person who
 // clicked.
@@ -1187,7 +1221,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 			b.tell(ctx, channel, thread, cb.User.ID, answerUnconfirmed)
 			return
 		}
-		b.refused(ctx, channel, thread, cb.User.ID, "The inbox didn't take your answer", err)
+		b.refused(ctx, channel, thread, cb.User.ID, "answer a task", refusal("I couldn't take your answer", err), err)
 		return
 	}
 	verb := rejected
@@ -1223,7 +1257,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	switch {
 	case repeat:
 		conclude(ctx, ignored, "already_decided")
-		b.tell(ctx, channel, thread, cb.User.ID, "This task is already decided.")
+		b.tell(ctx, channel, thread, cb.User.ID, "This is already decided.")
 	case t == nil:
 		b.tell(ctx, channel, thread, cb.User.ID, note)
 	default:
@@ -1357,11 +1391,22 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	reply(fmt.Sprintf("Started run `%s`.", escape(started.ID)))
 }
 
-// refused tells user why the inbox refused them, or that it failed.
-func (b *Bridge) refused(ctx context.Context, channel, thread, user, what string, err error) {
+// refused tells user why the inbox refused action, or that it failed.
+func (b *Bridge) refused(ctx context.Context, channel, thread, user, action, why string, err error) {
 	conclude(ctx, outcomeOf(err), causeOf(err))
-	b.logger.InfoContext(ctx, "the inbox refused", "action", what, "user", user, "error", err)
-	b.tell(ctx, channel, thread, user, refusal(what, err))
+	b.logger.InfoContext(ctx, "the inbox refused", "action", action, "user", user, "error", err)
+	b.tell(ctx, channel, thread, user, why)
+}
+
+// messageRefusal says why a run didn't get a message.
+func messageRefusal(err error) string {
+	if unconfirmedBy(err) {
+		return "I don't know whether I got your message. If nothing comes of it, send it again."
+	}
+	if ie, ok := errors.AsType[*inboxError](err); ok && ie.status == http.StatusNotFound {
+		return "I couldn't take your message: this is long over, or you don't have access to it."
+	}
+	return refusal("I couldn't take your message", err)
 }
 
 func refusal(what string, err error) string {

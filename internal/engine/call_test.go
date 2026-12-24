@@ -264,11 +264,11 @@ func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {
 		call, run string
 	}{
 		"room for a call":      {39 * mib, 39_000, "", ""},
-		"too large for a call": {41 * mib, 0, engine.ErrCallRefused, ""},
-		"too long for a call":  {0, 40_001, engine.ErrCallRefused, ""},
-		"too large for a step": {45*mib + 1, 0, "", engine.ErrCallRefused},
-		"too long for a step":  {0, 46_001, "", engine.ErrCallRefused},
-		"the last step's room": {45 * mib, 46_000, engine.ErrCallRefused, ""},
+		"too large for a call": {41 * mib, 0, engine.ErrRunTooLarge, ""},
+		"too long for a call":  {0, 40_001, engine.ErrRunTooLarge, ""},
+		"too large for a step": {45*mib + 1, 0, "", engine.ErrRunTooLarge},
+		"too long for a step":  {0, 46_001, "", engine.ErrRunTooLarge},
+		"the last step's room": {45 * mib, 46_000, engine.ErrRunTooLarge, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := newCallEnv()

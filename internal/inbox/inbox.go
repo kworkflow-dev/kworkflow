@@ -567,7 +567,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))
 
-var errNoTask = httpx.Error(http.StatusConflict, "task is closed or does not exist")
+var errNoTask = httpx.Error(http.StatusConflict, "this is already over, or it doesn't exist")
 
 // classify maps a Temporal failure to what the responder is told.
 func classify(err error) *httpx.StatusError {

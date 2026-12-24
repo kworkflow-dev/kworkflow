@@ -104,6 +104,12 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
 		}
 	}
+	if c := wf.Spec.Conversation; c != nil && c.Title != "" {
+		def.Title = c.Title
+		if err := expr.CheckTemplate(c.Title, l.hide(expr.StepScope(nil))); err != nil {
+			errs = append(errs, fmt.Errorf("conversation.title: %w", err))
+		}
+	}
 	for name, v := range wf.Spec.Output {
 		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("output %q: %w", name, err))

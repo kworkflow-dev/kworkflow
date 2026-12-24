@@ -86,13 +86,13 @@ func (t *talk) path() string { return t.agent.path() + "/" + url.PathEscape(t.ru
 const working = "eyes"
 
 const (
-	talkUnmapped = "Your Slack account isn't mapped to a kworkflow person, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
+	talkUnmapped = "I can't match your Slack account to a kworkflow user, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
 	talkNoText   = "The agent takes only text, and your message has none for it. Write what you want to say in the same message."
-	talkRun      = "This thread belongs to a run that the bridge isn't following now, so nothing got your message. Start a new thread to talk to the agent."
-	talkGone     = "This thread's first message is gone, so the bridge can't tell what the thread is about, and nothing got your message. Start a new thread to talk to the agent."
-	talkBlind    = "Slack doesn't show the bridge what it already posted in this thread, so the agent didn't get your message. Tell an operator to check the Slack app's scopes."
-	talkUnread   = "Slack didn't let the bridge read this thread, so the agent didn't get your message. Send it again in a minute."
-	talkNoReply  = "The agent may have your message, but you may not read its replies, so the bridge can't post them. Ask an operator for `get` on this agent's conversations."
+	talkRun      = "I'm not following this thread right now, so your message went nowhere. Start a new thread to talk to the agent."
+	talkGone     = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
+	talkBlind    = "Slack doesn't show me what I already posted in this thread, so the agent didn't get your message. Tell an operator to check the Slack app's scopes."
+	talkUnread   = "Slack didn't let me read this thread, so the agent didn't get your message. Send it again in a minute."
+	talkNoReply  = "The agent may have your message, but you may not read its replies, so I can't post them. Ask an operator for `get` on this agent's conversations."
 )
 
 // sendTries is how many times the bridge sends a message the inbox doesn't confirm.

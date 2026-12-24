@@ -57,7 +57,7 @@ be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 | Resource | Holds |
 |---|---|
-| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
+| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. `conversation.title` says what a run is about. |
 | `EventSource` | A shared ingress: a signed webhook or an Alertmanager webhook with a bearer token, a CloudEvents endpoint (`direct`), a NATS JetStream stream or a Kafka topic, with correlation keys for `waitEvent`. |
 | `WorkflowTrigger` | Which sources or cron schedules start a workflow, with a CEL filter, an input mapping, and a concurrency key that queues, skips or replaces runs about the same thing. |
 

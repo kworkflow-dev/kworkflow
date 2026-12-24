@@ -122,7 +122,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 				return err
 			}
 			if r.messages.accepted >= MaxMessages {
-				return rejection(ErrNoMoreMessages, "the run takes no more messages: it has accepted %d", MaxMessages)
+				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)
 			}
 			return nil
 		}},

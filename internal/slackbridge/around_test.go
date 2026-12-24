@@ -50,7 +50,7 @@ func (f *fakeSlack) opened(but ...string) [][2]string {
 	var out [][2]string
 	for _, r := range f.read {
 		if !slices.Contains(but, r[1]) {
-			out = append(out, [2]string{r[0], r[1]})
+			out = append(out, r)
 		}
 	}
 	return out
@@ -98,7 +98,8 @@ func TestWhoSaysWhat(t *testing.T) {
 		"BCI bot: plain bot",
 	}, brief(c))
 	require.Equal(t, []string{"graph.png"}, c.Messages[4].Files)
-	require.Equal(t, engine.Position{At: when(asked), Before: 6}, c.Position)
+	require.Equal(t, when(asked), c.At)
+	require.Zero(t, c.Omitted+c.OmittedReplies)
 	require.Equal(t, when(alert), c.Messages[0].At)
 	require.Empty(t, c.Missing)
 	require.Equal(t, "why?", s.got()[0].text)
@@ -114,13 +115,16 @@ func TestWhoSaysWhat(t *testing.T) {
 	write(t, b, fs, "C1", alert, "UALICE", mention+"again")
 	s.end(func(turn *engine.Turn) { turn.State, turn.ErrorType = engine.TurnFailed, engine.ErrAgentFailed })
 	settle(t, b)
+	write(t, b, fs, "C1", alert, "UALICE", mention+"once more")
+	s.end(says(" "))
+	settle(t, b)
 	write(t, b, fs, "C1", alert, "UALICE", mention+"and now?")
 	require.Equal(t, []string{
 		"alice person: " + mention + "why?",
 		fakeBotUser + " agent: It's &lt;full&gt;.",
 		"alice person: " + mention + "again",
+		"alice person: " + mention + "once more",
 	}, brief(s.last())[6:])
-	require.Equal(t, 8, s.last().Before, "the agent's own reply doesn't count")
 }
 
 // What came after a message isn't its context, even when the bridge reads it late.
@@ -275,11 +279,7 @@ func TestALongMessageIsCut(t *testing.T) {
 	whole := strings.Repeat("x", maxAround-size(""))
 	for name, text := range map[string]string{"fits": whole, "one over": whole + "x", "long": strings.Repeat("y", 40_000), "escapes": strings.Repeat("&lt; é", 2000), "wide": strings.Repeat("😀", 5000)} {
 		s, _, b, fs, _ := newTalkStub(t)
-		adds(fs, "", "UBOB", text)
-		fs.mu.Lock()
-		fs.posts[0].ts = "1700000000.000001"
-		fs.mu.Unlock()
-		root := "1700000000.000001"
+		root := fs.add(post{channel: "C1", user: "UBOB", text: text, bot: human, ts: "1700000000.000001"})
 		write(t, b, fs, "C1", root, "UALICE", mention+"?")
 		m := s.last().Messages[0]
 		require.LessOrEqual(t, size(m.Text), maxAround, name)
@@ -317,9 +317,25 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 	require.Equal(t, "root", kept[0])
 	require.Equal(t, "r99", kept[len(kept)-1])
 	require.Equal(t, fmt.Sprint("r", 100-len(kept)+1), kept[1], "the newest, with no gap")
-	require.Equal(t, 101, c.Before)
+	require.Equal(t, 101-len(kept), c.Omitted)
+	require.Equal(t, c.Messages[1].At.Add(-time.Microsecond), c.LastOmitted)
 	require.LessOrEqual(t, jsonSize(t, c), engine.MaxContextSize)
 	require.Greater(t, jsonSize(t, c), engine.MaxContextSize-1200)
+
+	// Nothing older than a message that didn't fit comes along, however short it is. An edit
+	// of a message that was left out counts as new.
+	gap := adds(fs, "", "UBOB", "root")
+	adds(fs, gap, "UBOB", "short")
+	long(gap, "g", 34)
+	fs.add(post{channel: "C1", thread: gap, user: "UBOB", text: "small", bot: human})
+	for i := range fs.posts {
+		if strings.HasPrefix(fs.posts[i].text, "g0 ") {
+			fs.posts[i].more = map[string]any{"edited": map[string]any{"ts": "1900000000.000000"}}
+		}
+	}
+	write(t, b, fs, "C1", gap, "UALICE", mention+"?")
+	require.NotContains(t, names(s.last()), "short")
+	require.Equal(t, when("1900000000.000000"), s.last().LastOmitted)
 
 	linked := adds(fs, "", "UBOB", "linked")
 	long(linked, "l", 100)
@@ -334,83 +350,34 @@ func TestWhatALongThreadKeeps(t *testing.T) {
 	require.Contains(t, kept[len(kept)-2], "r99")
 	require.Greater(t, len(kept)-i, 12, "links leave half to the thread")
 	require.Greater(t, i, 12)
+
+	// A reply of the agent that is too long doesn't push out what others said, and is counted.
+	s.end(says(strings.Repeat("a line of the answer. ", 1700)))
+	settle(t, b)
+	write(t, b, fs, "C1", root, "UALICE", mention+"and?")
+	c = s.last()
+	agent := len(slices.DeleteFunc(slices.Clone(c.Messages), func(m engine.ContextMessage) bool { return m.Kind != engine.KindAgent }))
+	require.Greater(t, agent, 0)
+	require.Greater(t, len(c.Messages)-agent, 12)
+	require.Equal(t, len(textsIn(fs, root)), agent+c.OmittedReplies)
+	require.Equal(t, 103, len(c.Messages)-agent+c.Omitted)
 }
 
-// The bridge reads a thread from the agent's last turn while it follows the conversation, and
-// from its start otherwise.
-func TestTheBridgeReadsOnlyWhatIsNew(t *testing.T) {
-	s, _, b, fs, _ := newTalkStub(t)
-	oldest := func() string {
-		fs.mu.Lock()
-		defer fs.mu.Unlock()
-		return fs.read[len(fs.read)-1][2]
-	}
-	root := adds(fs, "", "UBOB", "root")
-	one := write(t, b, fs, "C1", root, "UALICE", mention+"one")
-	require.Equal(t, 1, s.last().Before)
-	write(t, b, fs, "C1", root, "UALICE", mention+"two")
-	require.Empty(t, oldest(), "no turn has finished")
-	require.Equal(t, 2, s.last().Before)
-	s.end(says("Hi."))
-	b.followOnce(t.Context())
-	two := fs.sent(func(p post) bool { return p.text == mention+"two" })[0].ts
-	adds(fs, root, "UBOB", "side")
-	write(t, b, fs, "C1", root, "UALICE", mention+"three")
-	require.Equal(t, two, oldest())
-	require.Greater(t, two, one)
-	require.Equal(t, []string{fakeBotUser + " agent: Hi.", fakeBotUser + " agent: Hi.", "bob person: side"}, brief(s.last()), "without the first message, which Slack returns anyway")
-	require.Equal(t, when(two), s.last().Since)
-	require.Equal(t, 4, s.last().Before, "root, one, two and side")
-
-	// A failed turn doesn't move the start.
-	s.end(func(turn *engine.Turn) { turn.State = engine.TurnFailed })
-	b.followOnce(t.Context())
-	write(t, b, fs, "C1", root, "UALICE", mention+"four")
-	require.Equal(t, two, oldest())
-	require.Equal(t, 5, s.last().Before)
-	// After a turn that lacked some of the thread, it starts over.
-	s.end(func(turn *engine.Turn) { turn.Reply, turn.MissedContext = "Hi.", true })
-	b.followOnce(t.Context())
-	write(t, b, fs, "C1", root, "UALICE", mention+"five")
-	require.Empty(t, oldest())
-	require.True(t, s.last().Since.IsZero())
-	require.Equal(t, 6, s.last().Before)
-	s.end(says("Hi."))
-	b.followOnce(t.Context())
-	b = restart(b)
-	write(t, b, fs, "C1", root, "UALICE", mention+"six")
-	require.Empty(t, oldest(), "a restart")
-	require.Equal(t, 7, s.last().Before)
-	// The conversation is over, and a new one counts from 1.
-	s.end(says("Hi."))
-	b.followOnce(t.Context())
-	s.update(func() { s.turns = map[string][]engine.Turn{} })
-	write(t, b, fs, "C1", root, "UALICE", mention+"seven")
-	require.NotEmpty(t, oldest())
-	write(t, b, fs, "C1", root, "UALICE", mention+"eight")
-	require.Empty(t, oldest())
-}
-
-// Bob changes the first message while the agent works, so its next read starts from there.
-func TestAnEditReachesTheAgent(t *testing.T) {
+// The bridge keeps nothing about what the agent had, so each read is of the whole thread.
+func TestEachMessageBringsTheWholeThread(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
 	root := write(t, b, fs, "C1", "", "UBOB", mention+"deploy A")
+	s.end(says("Hi."))
+	b.followOnce(t.Context())
 	fs.mu.Lock()
 	fs.posts[0].more = map[string]any{"edited": map[string]any{"user": "UBOB", "ts": "1900000000.000000"}}
 	fs.mu.Unlock()
 	edits(t, b, fs, root, mention+"deploy B")
-	s.end(says("Done."))
-	b.followOnce(t.Context())
-	write(t, b, fs, "C1", root, "UALICE", "thanks")
-	require.True(t, s.last().Since.IsZero())
-	require.Equal(t, "bob person: "+mention+"deploy B", brief(s.last())[0])
+	reads := fs.reads()
+	write(t, b, fs, "C1", root, "UALICE", mention+"two "+permalink("C1", "", root))
+	require.Equal(t, reads+1, fs.reads())
+	require.Equal(t, []string{"bob person message: " + mention + "deploy B", "bob person: " + mention + "deploy B", fakeBotUser + " agent: Hi."}, brief(s.last()))
 	require.Equal(t, when("1900000000.000000"), s.last().Messages[0].Edited)
-
-	s.end(says("Done."))
-	b.followOnce(t.Context())
-	edits(t, b, fs, root, mention+"deploy C")
-	write(t, b, fs, "C1", root, "UALICE", "and now?")
-	require.True(t, s.last().Since.IsZero(), "an edit between turns")
 }
 
 // Slack doesn't show the thread while the bridge follows it, or a linked one. The agent gets
@@ -441,15 +408,83 @@ func TestAMessageWhoseContextTheBridgeCantRead(t *testing.T) {
 	require.Equal(t, []string{engine.MissingThread}, s.last().Missing)
 	set(false, false)
 	b.mu.Lock()
-	b.slackWait = time.Time{}
+	b.contextWait = time.Time{}
 	b.mu.Unlock()
 	s.end(says("Hi."))
 	b.followOnce(t.Context())
 	write(t, b, fs, "C1", root, "UALICE", "five")
 	require.Empty(t, s.last().Missing)
-	require.Equal(t, 4, s.last().Before, "one to four")
 	require.Len(t, s.got(), 5)
 	require.Empty(t, toldTo(fs, "UALICE"))
+}
+
+// Slack limits a read of a linked thread. Nothing tells Bob if the bridge drops his reply to
+// another agent, so it must not wait too.
+func TestALimitOnContextHoldsUpNoReply(t *testing.T) {
+	s, _, b, fs, _ := newTalkStub(t)
+	b.config.Agents["C3"] = Agent{Namespace: "team-a", Name: "coder", Context: contextNone}
+	other := adds(fs, "", "UBOB", "other")
+	quiet := fs.add(post{channel: "C3", user: "UALICE", text: mention + "hi", bot: human})
+	fs.mu.Lock()
+	fs.limited = func(p post) bool { return p.method == "conversations.replies" }
+	fs.mu.Unlock()
+	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", other))
+	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)
+	fs.mu.Lock()
+	fs.limited = nil
+	fs.mu.Unlock()
+	write(t, b, fs, "C3", quiet, "UBOB", "please go on")
+	require.Len(t, s.got(), 2)
+}
+
+func TestAForwardedMessageIsNotTheForwardersOwn(t *testing.T) {
+	s, _, b, fs, _ := newTalkStub(t)
+	share := func(more map[string]any) map[string]any {
+		more["is_share"] = true
+		return map[string]any{"attachments": []any{more}}
+	}
+	forward := share(map[string]any{"author_name": "Carol", "text": "prod is down &amp; out", "fallback": "unused", "files": []any{map[string]any{"id": "F1", "name": "graph.png"}}})
+	root := fs.add(post{channel: "C1", user: "UBOB", bot: human, more: forward})
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "Carol is right", bot: human, more: share(map[string]any{"fallback": "[9:00] Carol: hi"})})
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", bot: human, more: share(map[string]any{})})
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "waves", bot: human, more: map[string]any{"subtype": "me_message", "attachments": []any{map[string]any{"text": "a preview of a link"}}}})
+	thread := []string{"bob forwarded: Carol\nprod is down & out", "bob person: Carol is right", "bob forwarded: [9:00] Carol: hi", "bob forwarded: ", "bob person: waves"}
+	event := event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": mention + "and this?", "ts": "1900000000.000001", "thread_ts": root, "attachments": forward["attachments"]})
+	b.HandleEvent(t.Context(), event)
+	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(s.last()), "from the event")
+	require.Equal(t, "and this?", s.got()[0].text)
+	ms := s.last().Messages
+	require.Equal(t, []bool{false, false, false, true, false, false}, []bool{ms[0].Cut, ms[1].Cut, ms[2].Cut, ms[3].Cut, ms[4].Cut, ms[5].Cut}, "a forwarded message without its text")
+	require.Equal(t, []string{"graph.png"}, ms[0].Files)
+
+	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: mention + "and this?", bot: human, ts: "1900000000.000001", more: forward})
+	b.HandleEvent(t.Context(), event)
+	require.Equal(t, append(thread, "alice forwarded: Carol\nprod is down & out"), brief(s.last()), "once, when the thread has it too")
+}
+
+func TestWhatABotsBlocksSay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block, want string
+		cut         bool
+	}{
+		"card":         {`{"type":"card","title":{"type":"mrkdwn","text":"T"},"subtitle":{"type":"mrkdwn","text":"SUB"},"body":{"type":"mrkdwn","text":"BODY"},"subtext":{"type":"mrkdwn","text":"END"}}`, "T\nSUB\nBODY\nEND", false},
+		"date":         {`{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"due "},{"type":"date","timestamp":1720710212,"format":"{date_num}","fallback":"2024-07-11"}]}]}`, "due 2024-07-11", false},
+		"bare date":    {`{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"due "},{"type":"date","timestamp":1720710212,"format":"{date_num}"}]}]}`, "due", true},
+		"video":        {`{"type":"video","title":{"type":"plain_text","text":"T"},"description":{"type":"plain_text","text":"DESC"},"alt_text":"alt","video_url":"https://x","thumbnail_url":"https://x"}`, "T\nDESC\nalt", false},
+		"table":        {`{"type":"table","rows":[[{"type":"raw_text","text":"n1"},{"type":"raw_text","text":"90%"}]]}`, "n1\n90%", false},
+		"container":    {`{"type":"container","title":{"type":"plain_text","text":"T"},"child_blocks":[{"type":"section","text":{"type":"mrkdwn","text":"INNER"}}]}`, "T\nINNER", false},
+		"task card":    {`{"type":"task_card","task_id":"1","title":"T","details":{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"DETAILS"}]}]}}`, "T\nDETAILS", false},
+		"unknown":      {`{"type":"brand_new","content":{"text":"X"}}`, "FALLBACK", true},
+		"unknown part": {`{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"see "},{"type":"canvas","file_id":"F1"}]}]}`, "see", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, b, fs, _ := newTalkStub(t)
+			root := fs.add(post{channel: "C1", bot: "BALERTS", text: "FALLBACK", more: map[string]any{"subtype": "bot_message", "blocks": []any{json.RawMessage(tc.block)}}})
+			write(t, b, fs, "C1", root, "UALICE", mention+"why?")
+			require.Equal(t, tc.want, s.last().Messages[0].Text)
+			require.Equal(t, tc.cut, s.last().Messages[0].Cut)
+		})
+	}
 }
 
 func TestAnAgentWithoutContext(t *testing.T) {

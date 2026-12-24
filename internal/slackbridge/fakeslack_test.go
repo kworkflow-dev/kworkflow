@@ -44,8 +44,8 @@ type fakeSlack struct {
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
-	// read holds the channel, the thread and the oldest of each replies call.
-	read [][3]string
+	// read holds the channel and the thread of each replies call.
+	read [][2]string
 	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
 	scopes []string
 	// traceparents holds the header of each Web API call but the one that opens a socket, by
@@ -283,7 +283,7 @@ func (f *fakeSlack) add(p post) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.next++
-	p.method, p.ts = "chat.postMessage", f.stamp()
+	p.method, p.ts = "chat.postMessage", cmp.Or(p.ts, f.stamp())
 	f.posts = append(f.posts, p)
 	return p.ts
 }
@@ -323,20 +323,20 @@ func (f *fakeSlack) history(w http.ResponseWriter, r *http.Request) {
 }
 
 // threadReplies answers conversations.replies: the thread's first message and its replies
-// after oldest, oldest first, a page of limit at a time.
+// oldest first, a page of limit at a time.
 func (f *fakeSlack) threadReplies(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
 	ts := r.Form.Get("ts")
 	f.mu.Lock()
-	f.read = append(f.read, [3]string{r.Form.Get("channel"), ts, r.Form.Get("oldest")})
+	f.read = append(f.read, [2]string{r.Form.Get("channel"), ts})
 	f.mu.Unlock()
 	if f.stuck != nil {
 		f.stuck(ts)
 	}
 	f.listed(w, r, func(p post) bool {
-		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts && p.ts > r.Form.Get("oldest"))
+		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts)
 	}, false)
 }
 

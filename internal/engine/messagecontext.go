@@ -26,6 +26,8 @@ const (
 	KindBot = "bot"
 	// KindAgent is an agent's reply in the chat.
 	KindAgent = "agent"
+	// KindForwarded is a message that the author passed on and somebody else wrote.
+	KindForwarded = "forwarded"
 )
 
 // What a context can lack, for MessageContext.Missing.
@@ -41,20 +43,17 @@ const (
 	LinkedThread  = "thread"
 )
 
-// Position is a message's place in its chat thread: when the chat service took it, and how
-// many messages from people and bots came before it.
-type Position struct {
-	At     time.Time `json:"at,omitzero"`
-	Before int       `json:"before,omitempty"`
-}
-
 // MessageContext is what was said around a message to an agent, as a bridge read it.
 type MessageContext struct {
-	// Position is the message's own.
-	Position
-	// Since is when the bridge read the thread from. Zero means from its start.
-	Since time.Time `json:"since,omitzero"`
-	// LinkedOmitted is how many messages of linked threads didn't fit.
+	// At is when the chat service took the message itself.
+	At time.Time `json:"at,omitzero"`
+	// Omitted is how many messages of the thread from people and bots the bridge left out for
+	// size. LastOmitted is when the last of them was sent or edited.
+	Omitted     int       `json:"omitted,omitempty"`
+	LastOmitted time.Time `json:"lastOmitted,omitzero"`
+	// OmittedReplies is how many of the agent's posts in the thread the bridge left out.
+	OmittedReplies int `json:"omittedReplies,omitempty"`
+	// LinkedOmitted is how many messages of linked threads the bridge left out.
 	LinkedOmitted int `json:"linkedOmitted,omitempty"`
 	// Missing lists what the bridge couldn't read.
 	Missing []string `json:"missing,omitempty"`
@@ -74,7 +73,7 @@ type ContextMessage struct {
 	// others in its thread. It is empty for a message in the sender's own thread.
 	Linked string `json:"linked,omitempty"`
 	Text   string `json:"text"`
-	// Cut says the text is only the start of the message.
+	// Cut says the message has more than the text shows.
 	Cut   bool     `json:"cut,omitempty"`
 	Files []string `json:"files,omitempty"`
 }
@@ -90,7 +89,7 @@ func (c *MessageContext) Check() error {
 		}
 	}
 	for _, m := range c.Messages {
-		if !slices.Contains([]string{KindPerson, KindUnmapped, KindBot, KindAgent}, m.Kind) {
+		if !slices.Contains([]string{KindPerson, KindUnmapped, KindBot, KindAgent, KindForwarded}, m.Kind) {
 			return fmt.Errorf("the context has a message of unknown kind %q", m.Kind)
 		}
 		if !slices.Contains([]string{"", LinkedMessage, LinkedThread}, m.Linked) {
@@ -113,49 +112,39 @@ type turnContext struct {
 
 // unheard is the part of c for a session that has had the thread up to and including the
 // message at heard, or all of c when heard is zero. It is nil when that is nothing.
-func (c *MessageContext) unheard(heard Position) *turnContext {
+func (c *MessageContext) unheard(heard time.Time) *turnContext {
 	if c == nil {
 		return nil
 	}
-	out := &turnContext{Missing: c.Missing, Files: c.Files, Messages: []ContextMessage{}}
-	if c.Since.After(heard.At) && c.whole() {
-		out.Missing = append([]string{MissingThread}, c.Missing...)
+	out := &turnContext{Omitted: c.LinkedOmitted, Missing: c.Missing, Files: c.Files, Messages: []ContextMessage{}}
+	fresh := heard.IsZero()
+	if fresh {
+		out.Omitted += c.OmittedReplies
 	}
-	live, left := !heard.At.IsZero(), c.Before
-	if live {
-		left -= heard.Before + 1
+	// Slack gives an edit's time in whole seconds.
+	since := heard.Truncate(time.Second)
+	if !c.LastOmitted.Before(since) {
+		out.Omitted += c.Omitted
 	}
 	for _, m := range c.Messages {
-		if m.Linked == "" {
-			old := live && !m.At.After(heard.At)
-			// Slack gives an edit's time in whole seconds.
-			if live && m.Kind == KindAgent || old && m.Edited.Before(heard.At.Truncate(time.Second)) {
-				continue
-			}
-			if !old {
-				m.Edited = time.Time{}
-				if m.Kind != KindAgent {
-					left--
-				}
-			}
-		} else {
+		old := !fresh && m.Linked == "" && !m.At.After(heard)
+		if !fresh && m.Linked == "" && m.Kind == KindAgent || old && m.Edited.Before(since) {
+			continue
+		}
+		if !old {
 			m.Edited = time.Time{}
 		}
 		out.Messages = append(out.Messages, m)
 	}
-	out.Omitted = c.LinkedOmitted + max(0, left)
 	if out.Omitted == 0 && len(out.Missing) == 0 && len(out.Files) == 0 && len(out.Messages) == 0 {
 		return nil
 	}
 	return out
 }
 
-// whole says whether the bridge read the thread from Since on.
-func (c *MessageContext) whole() bool { return !slices.Contains(c.Missing, MissingThread) }
-
 // dropped is c without its content, which it says is missing.
 func (c *MessageContext) dropped() *MessageContext {
-	out := &MessageContext{Position: c.Position, Missing: []string{MissingThread}}
+	out := &MessageContext{At: c.At, Missing: []string{MissingThread}}
 	if slices.Contains(c.Missing, MissingLink) || slices.ContainsFunc(c.Messages, func(m ContextMessage) bool { return m.Linked != "" }) {
 		out.Missing = append(out.Missing, MissingLink)
 	}

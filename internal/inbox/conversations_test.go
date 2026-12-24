@@ -373,7 +373,7 @@ func TestAConversationOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, w.Code, "before the first message: %s", w.Body.String())
 	require.Equal(t, 1, send("alice", `{"id": "m1", "text": "clean up"}`))
 	require.Equal(t, 1, send("alice", `{"id": "m1", "text": "clean up"}`), "a retry with the same id")
-	around := `"context": {"at": "2026-12-23T10:00:05Z", "before": 1, "messages": [{"author": "UEVE", "kind": "unmapped", "at": "2026-12-23T10:00:01Z", "text": "hunter2"}]}`
+	around := `"context": {"at": "2026-12-23T10:00:05Z", "messages": [{"author": "UEVE", "kind": "unmapped", "at": "2026-12-23T10:00:01Z", "text": "hunter2"}]}`
 	require.Equal(t, 2, send("bob", `{"id": "m1", "text": "then tidy up", `+around+`}`), "bob's message with the same id is his own")
 	require.NotContains(t, callAs(mux, http.MethodGet, path, "bridge", "", "bob").Body.String(), "ontext", "a waiting turn's context")
 

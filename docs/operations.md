@@ -1110,6 +1110,12 @@ does when it times out. The old code failed the run, and the new code goes on. I
 in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
 `[TMPRL1100]` until you terminate it or roll the worker back.
 
+The first release after 0.31.0 sends an agent in Slack what its thread says. Upgrade the worker
+before the bridge and the inbox, or together with them, as the chart does. An older worker
+drops the thread of each message it takes, and the agent doesn't get that part later. After a
+rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
+release is stuck with `[TMPRL1100]` until you terminate it.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

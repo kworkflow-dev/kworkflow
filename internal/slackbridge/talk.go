@@ -53,9 +53,6 @@ type talk struct {
 	sender        Person
 	slackUser     string
 	after         int
-	// had is where the agent's last finished turn left the thread, or zero to read the thread
-	// from its start for the next message's context.
-	had engine.Position
 
 	// Only the follow goroutine uses these. reader is who the bridge reads the conversation
 	// as. last is the greatest replyKey in the thread, once loaded.
@@ -66,12 +63,10 @@ type talk struct {
 	retryAt time.Time
 }
 
-// ask is the Slack message that became a turn, and the span that sent it. at is the message's
-// place in the thread, or zero when the bridge didn't read all the context before it.
+// ask is the Slack message that became a turn, and the span that sent it.
 type ask struct {
 	ts   string
 	span trace.SpanContext
-	at   engine.Position
 }
 
 func newTalk(agent Agent, channel, ts string) *talk {
@@ -133,20 +128,23 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 	key := talkKey(msg.Channel, msg.ThreadTimeStamp)
 	b.mu.Lock()
 	reason, known := b.asides[key]
+	wait := time.Until(b.slackWait)
 	b.mu.Unlock()
 	if known {
 		return reason, nil
 	}
-	if err := b.waiting(); err != nil {
-		return "", err
+	if wait > 0 {
+		return "", &slack.RateLimitedError{RetryAfter: wait}
 	}
 	msgs, _, _, err := b.slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: msg.Channel, Timestamp: msg.ThreadTimeStamp, Limit: 1})
-	if err != nil {
-		b.waitFor(err)
-		return "", err
-	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err != nil {
+		if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+			b.slackWait = time.Now().Add(limited.RetryAfter)
+		}
+		return "", err
+	}
 	reason = "no_first_message"
 	if len(msgs) > 0 && msgs[0].Timestamp == msg.ThreadTimeStamp && msgs[0].SubType != "tombstone" {
 		reason = "not_mentioned"
@@ -165,9 +163,7 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 }
 
 // reconsider forgets what aside kept about a thread when msg deletes the thread's first
-// message or changes its text. Slack also sends a change when it adds a link preview. After
-// any change, the next message's context comes from a read of the whole thread, which shows
-// the edit (TestAnEditReachesTheAgent).
+// message or changes its text. Slack also sends a change when it adds a link preview.
 func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
 	ts := threadOf(msg)
 	changed := msg.SubType == slack.MsgSubTypeMessageChanged && msg.Message.Timestamp == ts &&
@@ -176,15 +172,6 @@ func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
 		b.mu.Lock()
 		delete(b.asides, talkKey(msg.Channel, ts))
 		b.mu.Unlock()
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if t := b.talks[talkKey(msg.Channel, ts)]; t != nil {
-		t.had = engine.Position{}
-		for turn, a := range t.asked {
-			a.at = engine.Position{}
-			t.asked[turn] = a
-		}
 	}
 }
 
@@ -242,30 +229,26 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	ts := cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
 	key := talkKey(msg.Channel, ts)
 	b.mu.Lock()
-	var had engine.Position
-	open, known := b.talks[key]
-	if known {
-		had = open.had
-	}
+	_, known := b.talks[key]
 	b.mu.Unlock()
 	var thread []slack.Message
 	var unread error
 	if msg.ThreadTimeStamp != "" && !known {
 		// The bridge forgets a run's thread, and may not have found it since it started. What
 		// the thread holds still says whose it is.
-		read, err := b.readThread(ctx, msg.Channel, ts, time.Time{})
+		read, err := b.readThread(ctx, msg.Channel, ts)
 		if reason, why := b.notATalk(ctx, msg.Channel, ts, read, err); why != "" {
 			refuse(refused, reason, why)
 			return
 		}
 		thread = read.all
 	} else if msg.ThreadTimeStamp != "" && agent.Context != contextNone {
-		thread, unread = b.readAround(ctx, msg.Channel, ts, had.At)
+		thread, unread = b.readAround(ctx, msg.Channel, ts)
 	}
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg, thread, had, unread)
+		around, elsewhere = b.around(ctx, team, msg, thread, unread)
 	}
 
 	b.mu.Lock()
@@ -291,14 +274,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		t.sent++
 		t.sender, t.slackUser = person, msg.User
 		if err == nil {
-			a := ask{ts: msg.TimeStamp, span: trace.SpanContextFromContext(ctx)}
-			if around != nil && !slices.Contains(around.Missing, engine.MissingThread) {
-				a.at = around.Position
-			}
-			t.asked[turn] = a
+			t.asked[turn] = ask{msg.TimeStamp, trace.SpanContextFromContext(ctx)}
 			if turn <= t.after {
 				// A retry of an old message, or a new conversation that counts from 1.
-				t.after, t.had = 0, engine.Position{}
+				t.after = 0
 			}
 		}
 	case t.sending == 0 && t.sent == 0:
@@ -712,8 +691,8 @@ func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 
 const replyPrefix = "reply/"
 
-// failedReply is the title of a post in which the bridge says that a turn failed.
-const failedReply = "failed"
+// noReply is the title of a post in which the bridge says that a turn failed or had no reply.
+const noReply = "no reply"
 
 // replyKey orders the parts of a conversation's replies. The time comes first, because a new
 // conversation in the thread counts its turns from 1, and turns accepted together share it.
@@ -736,8 +715,8 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
 		title := ""
-		if turn.State == engine.TurnFailed {
-			title = failedReply
+		if strings.TrimSpace(turn.Reply) == "" {
+			title = noReply
 		}
 		for i, part := range parts {
 			key := replyKey(turn, i)
@@ -762,14 +741,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			b.logger.WarnContext(ctx, "take back a reaction", "channel", t.channel, "error", err)
 		}
 		b.mu.Lock()
-		at := t.asked[turn.N].at
 		delete(t.asked, turn.N)
-		switch {
-		case turn.MissedContext:
-			t.had = engine.Position{}
-		case turn.State == engine.TurnDone && !at.At.IsZero():
-			t.had = at
-		}
 		b.mu.Unlock()
 	}
 	return nil

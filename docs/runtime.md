@@ -942,7 +942,7 @@ else may send it, because it says what other people wrote:
 
 ```json
 {"text": "why?", "id": "C1/1700000003.000100", "context": {
-  "at": "2023-11-14T22:13:23.0001Z", "before": 2,
+  "at": "2023-11-14T22:13:23.0001Z",
   "messages": [
     {"author": "B0ALERTS", "kind": "bot", "at": "2023-11-14T22:13:20.0001Z", "text": "Disk full"},
     {"author": "bob@example.com", "kind": "person", "at": "2023-11-14T22:13:21.0001Z", "text": "on it"}]}}
@@ -951,21 +951,23 @@ else may send it, because it says what other people wrote:
 | Field | Meaning |
 |---|---|
 | `at` | When the chat service took the message itself. Required. |
-| `before` | How many messages from people and bots came before it in the thread. |
-| `since` | Where the bridge started to read the thread. Leave it out for the start. |
+| `omitted`, `lastOmitted` | How many messages of the thread from people and bots the bridge left out for length, and when the last of them was sent or edited. |
+| `omittedReplies` | How many of the agent's own posts in the thread it left out. |
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
-| `linkedOmitted` | How many messages of linked threads the bridge left out. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot` or `agent`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `linkedOmitted` | How many messages of linked threads it left out. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
-Send the whole thread, or everything since a turn that finished. The conversation remembers
-the `at` of the last message whose turn finished with its whole context, and gives the agent
-only what came later, what was edited later, and what is linked. So it is safe to send too
-much, and a bridge needs no memory. A read that starts too late reaches the agent as
-`missing`, and the turn then has `missedContext: true`. Tests: `TestTheAgentGetsWhatItHasntHad`, `TestAFailedTurnsContextComesAgain`.
+Send the whole thread each time. The conversation remembers the `at` of the last message whose
+turn finished and whose context doesn't lack the `thread`. It gives the agent only what came
+later, what was edited later, and what is linked, so a bridge needs no memory. Tests:
+`TestTheAgentGetsWhatItHasntHad`, `TestAFailedTurnsContextComesAgain`.
 
 When the agent's session is gone, the same turn opens a new one with the whole `context`
-(`TestANewSessionGetsTheWholeThread`). So does the first turn of a new conversation.
+(`TestANewSessionGetsTheWholeThread`). So does the first turn of a new conversation. The turn
+after a new session gets the whole `context` once more, because the last reply of the old
+session can reach the chat after the bridge read the thread
+(`TestAReplyPostedLateReachesTheNewSession`).
 
 A retry with a used `id` keeps the first context, even when the thread has changed
 (`TestARetryWithAnotherContextChangesNothing`). The context of the waiting turns in one
@@ -1082,7 +1084,6 @@ Each turn has these fields:
 | `error` | Why a failed turn failed. It can quote internals, so don't show it in a chat. |
 | `errorType` | The failure's type alone, such as `AgentFailed`. Empty when the failure has none. |
 | `newSession` | The turn opened a new session because the old one was gone. |
-| `missedContext` | The agent finished the turn without all of the thread before it. A bridge then sends the whole thread with its next message. |
 
 A turn adds about 16 events to the history, measured on the dev server. It adds at most about
 340 KB: the message and its context in its update and in the turn's input, and a reply of up

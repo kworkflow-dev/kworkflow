@@ -56,6 +56,8 @@ type Bridge struct {
 	// thread's first message before slackWait, when Slack last asked it to wait.
 	asides    map[string]string
 	slackWait time.Time
+	// contextWait is the same for reading a thread as context.
+	contextWait time.Time
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -407,18 +409,15 @@ type threadRead struct {
 	all, ours []slack.Message
 }
 
-// readThread reads the thread at ts in channel, from its start or only what came after a
-// time. It returns what it read along with errNoMetadata.
-func (b *Bridge) readThread(ctx context.Context, channel, ts string, after time.Time) (read threadRead, err error) {
+// readThread reads the thread at ts in channel. It returns what it read along with
+// errNoMetadata.
+func (b *Bridge) readThread(ctx context.Context, channel, ts string) (read threadRead, err error) {
 	me, err := b.self(ctx)
 	if err != nil {
 		return threadRead{}, err
 	}
 	var bare error
 	params := slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1000, IncludeAllMetadata: true}
-	if !after.IsZero() {
-		params.Oldest = stamp(after)
-	}
 	for {
 		msgs, more, cursor, err := b.slack.GetConversationRepliesContext(ctx, &params)
 		if err != nil {
@@ -450,7 +449,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, e
 	t := newThread(run, channel, ts)
 	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
 	defer span.End()
-	read, err := b.readThread(ctx, channel, ts, time.Time{})
+	read, err := b.readThread(ctx, channel, ts)
 	if err != nil {
 		fail(span, causeOf(err))
 		return nil, err

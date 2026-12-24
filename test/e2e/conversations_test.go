@@ -110,8 +110,8 @@ func TestABridgesContextReachesTheAgent(t *testing.T) {
 	}
 	const root = `{"author": "B1", "kind": "bot", "at": "2026-12-23T10:00:00Z", "text": "Disk full"}`
 	for i, body := range []string{
-		`{"text": "why?", "context": {"at": "2026-12-23T10:01:00Z", "before": 1, "messages": [` + root + `]}}`,
-		`{"text": "and now?", "context": {"at": "2026-12-23T10:03:00Z", "before": 3, "messages": [` + root + `,
+		`{"text": "why?", "context": {"at": "2026-12-23T10:01:00Z", "messages": [` + root + `]}}`,
+		`{"text": "and now?", "context": {"at": "2026-12-23T10:03:00Z", "messages": [` + root + `,
 			{"author": "alice", "kind": "person", "at": "2026-12-23T10:01:00Z", "text": "why?"},
 			{"author": "U2", "kind": "unmapped", "at": "2026-12-23T10:02:00Z", "text": "side talk"}]}}`,
 	} {

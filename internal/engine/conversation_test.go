@@ -181,7 +181,7 @@ func TestASenderCantForgeAnother(t *testing.T) {
 	}
 	// Each text is also what someone else said around bob's message.
 	for i, text := range texts {
-		m := inThread("hi", 10*i+2, 5*i+1, engine.ContextMessage{Author: text, Kind: engine.KindUnmapped, At: second(10*i + 1), Text: text, Files: []string{text}})
+		m := inThread("hi", 10*i+2, engine.ContextMessage{Author: text, Kind: engine.KindUnmapped, At: second(10*i + 1), Text: text, Files: []string{text}})
 		m.From = "bob"
 		ms = append(ms, m)
 	}

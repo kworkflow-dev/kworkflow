@@ -218,7 +218,7 @@ Before each turn, the bridge reads the thread from Slack and sends what the agen
 On the first turn that is everything before the message, so an agent asked partway through
 knows how the thread began. Later it is what was said since the last turn it finished. After
 the agent's session is gone, or the conversation has ended, the agent gets the whole thread
-again on the same turn. This needs no scope beyond the ones in the manifest.
+again on the same turn. After a lost session, the next turn brings it once more. This needs no scope beyond the ones in the manifest.
 
 The agent gets one line of JSON per turn, after a paragraph that explains it. Here an alert
 started the thread, and Alice asks partway:
@@ -235,6 +235,10 @@ doesn't see when an answer depends on it, and not to guess.
   in `slack.people`, by their name there. `unmapped` is anyone else and `bot` is an app, both
   by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
   these (`TestWhoSaysWhat`).
+- **Forwarded messages.** A message that someone forwards is its own item. Its `kind` is
+  `forwarded`, its `author` is the person who forwarded it, and its text starts with the name
+  Slack gives for whoever wrote it. When Slack sends no text for it, the item is empty and
+  marked `cut` (`TestAForwardedMessageIsNotTheForwardersOwn`).
 - **What it leaves out.** The bridge's own notes and tasks, and Slack's notices such as "joined
   the channel". A bot's blocks and attachments become text. A file is only its name.
 - **Links.** When the person who sends the message links to a message in the same channel, the
@@ -245,13 +249,16 @@ doesn't see when an answer depends on it, and not to guess.
   (`TestALinkOpensOnlyThisChannel`, `TestWhoseLinksTheBridgeOpens`).
 - **Edits.** The agent gets a message it already had again when someone edits it, with
   `edited`. It gets it at the next turn, not at once.
-- **What it doesn't see.** `omitted` counts the messages of people and bots that were left out
-  for length. `cut` marks a message that goes on. `files` holds names only. `missing` lists
-  what the bridge couldn't give: earlier messages in the `thread`, a `link` or a `file`.
+- **What it doesn't see.** `omitted` counts the messages that the bridge left out for length.
+  After the first turn the count can include some that the agent had before. It is 0 only when
+  the bridge left out nothing new. `cut` marks a message that has more than the agent sees.
+  `files` holds names only. `missing` lists what the bridge couldn't give: earlier messages in
+  the `thread`, a `link` or a `file`.
 
 A context takes at most 32 KiB as JSON, and one message in it 4 KiB. When a thread is longer,
 the bridge keeps the linked messages, then the thread's first message, then the newest ones.
-The rest of the linked threads takes at most half of the room. The person's own message keeps
+The rest of the linked threads takes at most half of the room. Half of what is left goes first
+to people and bots, so a long reply of the agent doesn't push out what they said. The person's own message keeps
 its separate limit of 4 KiB, and the bridge never cuts it.
 
 **When Slack can't be read.** If the bridge can't read a thread it is following, or a link, it
@@ -358,14 +365,20 @@ trace of their own:
   - The bridge stores nothing of a thread. Each turn's context is copied into Temporal and
     kagent, as [auth.md](auth.md#what-a-conversation-keeps-of-a-thread) describes. Deleting a
     message in Slack doesn't delete a copy, and the agent isn't told.
-  - The bridge reads a thread 1,000 messages at a time for each message to an agent, and once
-    for each link. While it follows a conversation, it reads only from the last finished turn
-    on, unless something in the thread was edited. After a 429, it reads no context for as
-    long as Slack asks.
-  - An edit to a message that no longer fits in the context doesn't reach the agent.
+  - The bridge reads the whole thread for each message to an agent. That is one
+    `conversations.replies` call for each 1,000 messages in the thread, and the same for each
+    linked thread. Posting the reply reads the thread once more, whatever `context` is. Slack
+    allows an app made for one workspace at least 50 such calls a minute, so a thread of 5,000
+    messages uses 10 of them for a turn. After a 429, the bridge reads no context for as long
+    as Slack asks, and still sends and posts messages.
+  - An edit to a message that no longer fits in the context counts in `omitted`, and its text
+    doesn't reach the agent.
   - After a turn fails, the next one repeats its context, because the agent may not have had it.
-  - `omitted` is short by the number of messages deleted since the last turn.
-  - A forwarded message and Slack's preview of a link are not in the context.
+  - When the session goes while two or more messages wait, the last reply of the old session
+    may not reach the new one.
+  - Slack's preview of a link is not in the context.
+  - A forwarded message starts no turn unless the person adds text of their own. The bridge
+    tells them so in a note. With `context: none`, the agent gets their text alone.
 - **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it
   posts in a thread carries [message metadata](https://docs.slack.dev/messaging/message-metadata)
   of type `kworkflow_post` that names the run and what the message is. The chart restarts the

@@ -41,7 +41,7 @@ func conversationRoutes(tc client.Client) http.Handler {
 		},
 	}).Build()
 	mux := http.NewServeMux()
-	(&inbox.Inbox{Temporal: tc, Tokens: inbox.Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}}, Logger: slog.Default(),
+	(&inbox.Inbox{Temporal: tc, Impersonation: &inbox.Impersonators{Kube: kube}, Tokens: inbox.Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}}, Logger: slog.Default(),
 		Conversations: &inbox.Conversations{Temporal: tc, Agents: kube, Access: &inbox.Impersonators{Kube: kube}}}).Routes(mux)
 	return mux
 }
@@ -83,5 +83,57 @@ func TestAConversationIsListedToItsCaller(t *testing.T) {
 	waitFor(t, time.Minute, "alice's conversation in her list", func() bool { return listed("alice") })
 	if listed("bob") {
 		t.Error("bob's list has alice's conversation")
+	}
+}
+
+// TestABridgesContextReachesTheAgent sends an agent two messages as bob, who acts for alice.
+// Each has the whole thread, and the agent gets the part it hasn't had.
+func TestABridgesContextReachesTheAgent(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{HostPort: temporalAddr, Namespace: temporalNS})
+	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), temporalNS); err != nil {
+		t.Fatal(err)
+	}
+	agent := withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
+	mux := conversationRoutes(tc)
+	path := fmt.Sprintf("/v1/conversations/ns/agent/context-%d", time.Now().UnixNano())
+	call := func(method, path, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer bob-token")
+		req.Header.Set("Impersonate-User", "alice")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	const root = `{"author": "B1", "kind": "bot", "at": "2026-12-23T10:00:00Z", "text": "Disk full"}`
+	for i, body := range []string{
+		`{"text": "why?", "context": {"at": "2026-12-23T10:01:00Z", "messages": [` + root + `]}}`,
+		`{"text": "and now?", "context": {"at": "2026-12-23T10:03:00Z", "messages": [` + root + `,
+			{"author": "alice", "kind": "person", "at": "2026-12-23T10:01:00Z", "text": "why?"},
+			{"author": "U2", "kind": "unmapped", "at": "2026-12-23T10:02:00Z", "text": "side talk"}]}}`,
+	} {
+		call(http.MethodPost, path+"/messages", body, http.StatusAccepted)
+		waitFor(t, time.Minute, "the reply", func() bool {
+			read := call(http.MethodGet, path, "", http.StatusOK)
+			if strings.Contains(read, "ontext") {
+				t.Fatalf("a read returned the context: %s", read)
+			}
+			return strings.Count(read, `"reply":"done"`) == i+1
+		})
+	}
+	var got []string
+	for _, open := range agent.Opens() {
+		text := open["parts"].([]map[string]any)[0]["text"].(string)
+		got = append(got, text[strings.LastIndex(text, "\n")+1:])
+	}
+	want := []string{
+		`{"from":"alice","via":"bob","text":"why?","context":{"omitted":0,"messages":[{"author":"B1","kind":"bot","at":"2026-12-23T10:00:00Z","text":"Disk full"}]}}`,
+		`{"from":"alice","via":"bob","text":"and now?","context":{"omitted":0,"messages":[{"author":"U2","kind":"unmapped","at":"2026-12-23T10:02:00Z","text":"side talk"}]}}`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the agent got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

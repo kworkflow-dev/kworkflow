@@ -136,7 +136,7 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil {
 		return err
 	}
-	msg := engine.Message{From: person.User, Via: via, Text: req.Text, System: engine.SystemInbox}
+	msg := engine.Message{From: person.User, Via: via, Text: req.Text, System: engine.SystemInbox, Context: req.Context}
 	// The conversation refuses these too, but only after the send has started it
 	// (TestARefusedMessageStartsNoConversation).
 	if strings.TrimSpace(msg.Text) == "" {
@@ -144,6 +144,14 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	}
 	if messageTooBig(msg) {
 		return errMessageTooBig
+	}
+	if msg.Context != nil {
+		if via == "" {
+			return httpx.Error(http.StatusForbidden, "only a bridge may send a message's context")
+		}
+		if err := msg.Context.Check(); err != nil {
+			return httpx.Error(http.StatusUnprocessableEntity, err.Error())
+		}
 	}
 	k, err := b.conversation(r, person, via, verbSend)
 	if err != nil {

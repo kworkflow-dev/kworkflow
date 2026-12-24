@@ -911,7 +911,8 @@ does, with each message continuing the agent's session. The worker runs it as a
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` takes
 `{"text": "...", "id": "..."}`. It starts the conversation when none is open, or sends the
 message to the open one, and answers 202 with the message's turn number, as `{"turn": 3}`.
-The reply comes later, through the read route. `id` is optional and makes a retry safe.
+The reply comes later, through the read route. `id` is optional and makes a retry safe. A
+bridge can add [`context`](#context-from-a-bridge).
 
 Give each message its own `id`. A second message from the same person with a used `id` counts
 as a retry, even when its text differs. The inbox answers 202 with the first message's turn,
@@ -927,12 +928,53 @@ person needs.
 | Status | Meaning |
 |---|---|
 | 400 | The body isn't JSON, or the key is over 256 bytes or isn't UTF-8. |
-| 403 | The person has no grant for this agent, or the caller may not act for them. |
+| 403 | The person has no grant for this agent, or the caller may not act for them, or a caller that acts for nobody sent `context`. |
 | 404 | The agent doesn't exist, the server doesn't serve its namespace, or tenancy is on and the person may not read the namespace. |
 | 413 | The message is over 4 KiB as JSON. |
-| 422 | The message is blank. |
+| 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below. |
 | 429 | 200 messages wait. Send the message again once a turn finishes. |
 | 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox gives up after 20 seconds, such as when no worker runs. |
+
+### Context from a bridge
+
+`context` is what was said in the chat around a message. Only a caller that acts for someone
+else may send it, because it says what other people wrote:
+
+```json
+{"text": "why?", "id": "C1/1700000003.000100", "context": {
+  "at": "2023-11-14T22:13:23.0001Z",
+  "messages": [
+    {"author": "B0ALERTS", "kind": "bot", "at": "2023-11-14T22:13:20.0001Z", "text": "Disk full"},
+    {"author": "bob@example.com", "kind": "person", "at": "2023-11-14T22:13:21.0001Z", "text": "on it"}]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `at` | When the chat service took the message itself. Required. |
+| `omitted`, `lastOmitted` | How many messages of the thread from people and bots the bridge left out for length, and when the last of them was sent or edited. |
+| `omittedReplies` | How many of the agent's own posts in the thread it left out. |
+| `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
+| `files` | The names of the message's own files. |
+| `linkedOmitted` | How many messages of linked threads it left out. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+
+Send the whole thread each time. The conversation remembers the `at` of the last message whose
+turn finished and whose context doesn't lack the `thread`. It gives the agent only what came
+later, what was edited later, and what is linked, so a bridge needs no memory. Tests:
+`TestTheAgentGetsWhatItHasntHad`, `TestAFailedTurnsContextComesAgain`.
+
+When the agent's session is gone, the same turn opens a new one with the whole `context`
+(`TestANewSessionGetsTheWholeThread`). So does the first turn of a new conversation. The turn
+after a new session gets the whole `context` once more, because the last reply of the old
+session can reach the chat after the bridge read the thread
+(`TestAReplyPostedLateReachesTheNewSession`).
+
+A retry with a used `id` keeps the first context, even when the thread has changed
+(`TestARetryWithAnotherContextChangesNothing`). The context of the waiting turns in one
+conversation takes at most 512 KiB, or 16 contexts of the largest size. A message past that
+still waits, but its context goes, and `missing` tells the agent so
+(`TestAFullConversationCarriesItsContext`). The conversation drops a turn's context when the
+turn ends, and the read route never returns one (`TestContextEndsWithItsTurn`).
 
 ### Read the turns
 
@@ -1005,8 +1047,9 @@ arrived:
   paragraph that explains the format, a blank line, and one line of JSON such as
   `{"from":"bob@example.com","via":"kworkflow:slack-bridge","text":"skip the docs change"}`.
   JSON escapes the text, so everything a person types is inside `text`, even a pasted copy
-  of the format. An agent with kagent memory searches it with the
-  whole part. Test: `TestASenderCantForgeAnother`.
+  of the format. With [context](#context-from-a-bridge), the line also has `context`, with
+  `omitted`, `missing`, `files` and `messages`, and the paragraph says that it is background.
+  An agent with kagent memory searches it with the whole part. Test: `TestASenderCantForgeAnother`.
 - A turn continues the session of the turn before it. When that session is gone, the turn
   opens a new one and has `newSession: true`. Test: `TestALostSessionFallsBackToANewOne`.
 - A tool approval or a question from the agent opens a human task for the turn's sender
@@ -1043,7 +1086,8 @@ Each turn has these fields:
 | `newSession` | The turn opened a new session because the old one was gone. |
 
 A turn adds about 16 events to the history, measured on the dev server. It adds at most about
-270 KB: the message in its update and in the turn's input, and a reply of up to 256 KiB. A
+340 KB: the message and its context in its update and in the turn's input, and a reply of up
+to 256 KiB. A turn that opens a new session adds up to about 40 KB more. A
 conversation continues as new after 100 turns, about 1,600 events, or sooner when Temporal
 suggests it because the history is large. The new run gets the session, the remembered
 message IDs, the waiting turns and the last 10 finished turns. When those turns pass 1.5 MiB

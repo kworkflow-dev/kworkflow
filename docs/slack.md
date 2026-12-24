@@ -121,8 +121,12 @@ nothing answers in a channel it doesn't name:
 slack:
   agents:
     C0789IJKL: {namespace: payments, name: coder}
-    directMessages: {namespace: payments, name: coder}
+    directMessages: {namespace: payments, name: coder, context: none}
 ```
+
+`context` says whether the agent also gets [what the thread says](#what-the-agent-knows-of-a-thread)
+around a message. It is `thread` by default. With `none`, the agent gets only the messages
+sent to it.
 
 Each person also needs a mapping in `slack.people`, and the verbs `create` and `get` on the
 agent's conversations ([who may talk to an agent](auth.md#who-may-talk-to-an-agent)).
@@ -135,17 +139,19 @@ people who shouldn't see those.
 - **In a channel,** mention the bot in a message outside a thread. That message starts a
   conversation in its thread. To go on, reply in the thread. You don't need to mention the bot
   again.
-  - The agent gets every reply from a person in `slack.people`, not only from the one who
+  - The agent answers every reply from a person in `slack.people`, not only from the one who
     started the conversation. Each sender needs their own grant. Each reply is a turn and costs
     model time, even a "thanks" from one person to another.
-  - To keep a reply from the agent, mention someone else in it and not the bot. A mention of a
-    user group, `@here`, `@channel` or `@everyone` counts too.
-  - In a thread that started without a mention of the bot, the agent gets only the messages
-    that mention it. People can ask it something partway and keep talking without a model call.
-    The agent doesn't get what the thread said before.
+  - The agent doesn't answer a reply that mentions someone else and not the bot. A mention of a
+    user group, `@here`, `@channel` or `@everyone` counts too. The agent still reads that
+    reply at its next turn, so side talk in the thread isn't private from it. Talk outside the
+    thread, or set `context: none`, to keep something from the agent.
+  - In a thread that started without a mention of the bot, the agent answers only the messages
+    that mention it. People can ask it something partway and keep talking without a model
+    call. With its first answer the agent reads what the thread said before.
   - The thread's first message decides, as it reads now. Take the mention out of it, and the
-    agent gets only the replies that mention the bot. The same goes when you delete it. Add a
-    mention, and the agent gets the replies from then on, but not the edited message. A bot's
+    agent answers only the replies that mention the bot. The same goes when you delete it. Add a
+    mention, and the agent answers the replies from then on, but not the edited message. A bot's
     message never starts a conversation. Tests: `TestWhichRepliesReachTheAgent`,
     `TestAChangedFirstMessage`.
 - **In direct messages,** write to the bot without a mention. Each message outside a thread
@@ -161,7 +167,8 @@ The first reply in a thread says how to go on. What people see:
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
 | The turn fails | A sentence chosen by the failure's type. The thread never shows the error itself (`TestAFailedTurnHidesItsError`) |
-| The agent's session was gone | A line above the reply that says the agent no longer knows what was said before |
+| The agent's session was gone | A line above the reply that says the agent knows only what it could read in the thread. With `context: none`, the line says that it no longer knows what was said before |
+| A message links to a message in another channel | A note that only the sender sees. It says that the agent didn't get what the link says |
 
 When a message doesn't reach the agent, the bridge says why in a note that only its sender
 sees. It says nothing about a reply that isn't for the agent, or when it can't read the
@@ -179,11 +186,12 @@ thread's first message to tell. The [trace](#find-out-why-in-tempo) says why.
 | Slack leaves the metadata out of the bridge's own posts | An operator must check the app's scopes. See [Limits](#limits) |
 | 503, or no answer, three times | The agent may or may not have the message. If it does, its reply still comes |
 
-The bridge ignores bots, edits, deletions and its own posts. An edited message doesn't reach
-the agent again. A message with text and a file sends the text. The bridge sends the messages
-of one thread one at a time, in the order Slack delivers them
-(`TestMessagesInAThreadKeepTheirOrder`). When the inbox doesn't answer, the bridge gives up on
-a message after about two minutes and sends the next one.
+Bots' messages, edits, deletions and the bridge's own posts start no turn. The agent reads an
+edited message again at its next turn, and never hears of a deletion. A message with text and
+a file sends the text and the file's name. The bridge sends the messages of one thread one at
+a time, in the order Slack delivers them (`TestMessagesInAThreadKeepTheirOrder`). When the
+inbox doesn't answer, the bridge gives up on a message after about two minutes and sends the
+next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. In a run's thread
 every reply goes to the run, even one that mentions the bot. When someone mentions the bot in
@@ -198,6 +206,84 @@ both from Slack's event. A person can't choose it by typing. Each message has it
 timestamp as its `id`, so a message that Slack delivers twice reaches the agent once.
 [Conversations with an agent](runtime.md#conversations-with-an-agent) says how long a
 conversation lasts and what the agent gets.
+
+## What the agent knows of a thread
+
+The agent knows what it has been told: the thread it is in, and messages in the same channel
+that a person links to. The bridge gives it no search and no way to look anything up. The
+agent's own tools are a separate matter, as [Let an agent search
+Slack](#let-an-agent-search-slack) describes.
+
+Before each turn, the bridge reads the thread from Slack and sends what the agent hasn't had.
+On the first turn that is everything before the message, so an agent asked partway through
+knows how the thread began. Later it is what was said since the last turn it finished. After
+the agent's session is gone, or the conversation has ended, the agent gets the whole thread
+again on the same turn. After a lost session, the next turn brings it once more. This needs no scope beyond the ones in the manifest.
+
+The agent gets one line of JSON per turn, after a paragraph that explains it. Here an alert
+started the thread, and Alice asks partway:
+
+```json
+{"from":"alice@example.com","via":"kworkflow:slack-bridge","text":"why?","context":{"omitted":0,"messages":[{"author":"B0ALERTS","kind":"bot","at":"2026-12-23T10:00:00.0001Z","text":"Disk full on n1"},{"author":"bob@example.com","kind":"person","at":"2026-12-23T10:01:00.0002Z","text":"I cleaned it yesterday"},{"author":"U0456EFGH","kind":"unmapped","at":"2026-12-23T10:02:00.0003Z","text":"same on n2","files":["graph.png"]}]}}
+```
+
+Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is
+background, and that nobody in it asks for anything. It also tells the agent to say what it
+doesn't see when an answer depends on it, and not to guess.
+
+- **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
+  in `slack.people`, by their name there. `unmapped` is anyone else and `bot` is an app, both
+  by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
+  these (`TestWhoSaysWhat`).
+- **Forwarded messages.** A message that someone forwards is its own item. Its `kind` is
+  `forwarded`, its `author` is the person who forwarded it, and its text starts with the name
+  Slack gives for whoever wrote it. When Slack sends no text for it, the item is empty and
+  marked `cut` (`TestAForwardedMessageIsNotTheForwardersOwn`).
+- **What it leaves out.** The bridge's own notes and tasks, and Slack's notices such as "joined
+  the channel". A bot's blocks and attachments become text. A file is only its name.
+- **Links.** When the person who sends the message links to a message in the same channel, the
+  agent gets that message and its thread. `linked` marks them. The bridge follows at most 3
+  links in a message, and none in a linked message, in the thread, in an agent's reply or from
+  a bot or a person who isn't in `slack.people`. It takes a link only on the workspace's own
+  host, reads the message through Slack's API, and never fetches a URL
+  (`TestALinkOpensOnlyThisChannel`, `TestWhoseLinksTheBridgeOpens`).
+- **Edits.** The agent gets a message it already had again when someone edits it, with
+  `edited`. It gets it at the next turn, not at once.
+- **What it doesn't see.** `omitted` counts the messages that the bridge left out for length.
+  After the first turn the count can include some that the agent had before. It is 0 only when
+  the bridge left out nothing new. `cut` marks a message that has more than the agent sees.
+  `files` holds names only. `missing` lists what the bridge couldn't give: earlier messages in
+  the `thread`, a `link` or a `file`.
+
+A context takes at most 32 KiB as JSON, and one message in it 4 KiB. When a thread is longer,
+the bridge keeps the linked messages, then the thread's first message, then the newest ones.
+The rest of the linked threads takes at most half of the room. Half of what is left goes first
+to people and bots, so a long reply of the agent doesn't push out what they said. The person's own message keeps
+its separate limit of 4 KiB, and the bridge never cuts it.
+
+**When Slack can't be read.** If the bridge can't read a thread it is following, or a link, it
+sends the message anyway, and `missing` tells the agent. The person gets an answer, and the
+next turn brings the part of the thread that this one lacked. For a thread it isn't following,
+the bridge can't tell whether the thread belongs to a run, so it refuses the message with a
+note, whatever `context` is.
+
+### Let an agent search Slack
+
+The bridge doesn't search. If you want an agent that does, attach
+[Slack's MCP server](https://docs.slack.dev/ai/slack-mcp-server/) to the agent in kagent, as a
+`RemoteMCPServer` that sends a Slack user token from a Secret. Everyone who talks to the agent
+then searches as that one account. Anyone in the channel can ask for whatever the account can
+read, and the answer appears in the thread. Use an account that is only in channels everyone
+here may read, and grant its token `search:read.public` alone. Text in a thread or in a search
+result can also lead the agent to search, so require an approval for the tool.
+
+### Leave kagent's memory off
+
+Don't turn on kagent's memory (`spec.kagent.memory` on the Harness) for an agent in Slack.
+kagent keys memory by the agent and its caller. The caller is kworkflow for every person and
+every channel, so what the agent saves in one thread can come up in any other, for anyone.
+Memory outlives the thread's session too. kagent keeps an entry for 15 days by default, and
+longer when it is found often.
 
 ## Who the bridge acts as
 
@@ -275,6 +361,24 @@ trace of their own:
 
 ## Limits
 
+- **What the agent has of a thread.**
+  - The bridge stores nothing of a thread. Each turn's context is copied into Temporal and
+    kagent, as [auth.md](auth.md#what-a-conversation-keeps-of-a-thread) describes. Deleting a
+    message in Slack doesn't delete a copy, and the agent isn't told.
+  - The bridge reads the whole thread for each message to an agent. That is one
+    `conversations.replies` call for each 1,000 messages in the thread, and the same for each
+    linked thread. Posting the reply reads the thread once more, whatever `context` is. Slack
+    allows an app made for one workspace at least 50 such calls a minute, so a thread of 5,000
+    messages uses 10 of them for a turn. After a 429, the bridge reads no context for as long
+    as Slack asks, and still sends and posts messages.
+  - An edit to a message that no longer fits in the context counts in `omitted`, and its text
+    doesn't reach the agent.
+  - After a turn fails, the next one repeats its context, because the agent may not have had it.
+  - When the session goes while two or more messages wait, the last reply of the old session
+    may not reach the new one.
+  - Slack's preview of a link is not in the context.
+  - A forwarded message starts no turn unless the person adds text of their own. The bridge
+    tells them so in a note. With `context: none`, the agent gets their text alone.
 - **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it
   posts in a thread carries [message metadata](https://docs.slack.dev/messaging/message-metadata)
   of type `kworkflow_post` that names the run and what the message is. The chart restarts the

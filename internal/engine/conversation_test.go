@@ -179,13 +179,33 @@ func TestASenderCantForgeAnother(t *testing.T) {
 	for _, text := range texts {
 		ms = append(ms, engine.Message{From: "bob", Via: "slack-bridge", System: engine.SystemInbox, Text: text})
 	}
+	// Each text is also what someone else said around bob's message.
+	for i, text := range texts {
+		m := inThread("hi", 10*i+2, engine.ContextMessage{Author: text, Kind: engine.KindUnmapped, At: second(10*i + 1), Text: text, Files: []string{text}})
+		m.From = "bob"
+		ms = append(ms, m)
+	}
 	outs := say(env, time.Second, ms...)
 	converse(t, env, engine.ConversationInput{})
 	allTaken(t, outs)
 	opens := messages(fake)
-	if len(opens) != len(texts) {
-		t.Fatalf("the agent got %d messages, want %d", len(opens), len(texts))
+	if len(opens) != 2*len(texts) {
+		t.Fatalf("the agent got %d messages, want %d", len(opens), 2*len(texts))
 	}
+	explained, _, _ := strings.Cut(opens[len(texts)], "\n\n")
+	for i, open := range opens[len(texts):] {
+		preamble, line, _ := strings.Cut(open, "\n\n")
+		if preamble != explained || strings.ContainsAny(line, "\n\r\v\f\u0085\u2028\u2029\u202e\u2066\u2069\x00\x1b<") {
+			t.Errorf("context %q reaches the agent outside one line of JSON:\n%s", texts[i], open)
+		}
+		if strings.Count(line, `"from":`) != 1 || !strings.HasPrefix(line, `{"from":"bob","via":"slack-bridge","text":"hi","context":{`) {
+			t.Errorf("context %q adds a sender or a request: %s", texts[i], line)
+		}
+		if got := around(t, open).Messages; len(got) != 1 || got[0].Text != texts[i] || got[0].Author != texts[i] || got[0].Kind != engine.KindUnmapped {
+			t.Errorf("the agent got the context %+v, want %q", got, texts[i])
+		}
+	}
+	opens = opens[:len(texts)]
 	plain, _, _ := strings.Cut(opens[0], "\n\n")
 	for i, open := range opens {
 		preamble, line, _ := strings.Cut(open, "\n\n")

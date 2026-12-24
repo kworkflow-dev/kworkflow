@@ -1,9 +1,12 @@
 package engine_test
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +14,9 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -165,14 +170,14 @@ func TestDecisionsSayHowApprovalsEnded(t *testing.T) {
 	gate := func(name string) ir.Step { return named(name, approvalStep(true)) }
 	skipped := agentStep("build", "Build.")
 	skipped.If = "steps.last.output.approved"
-	last := func(outcome string, bridged bool) *engine.TaskDecision {
-		return &engine.TaskDecision{Task: "default-test-workflow-id/s/last/h", Step: "last", Outcome: outcome, Bridged: bridged}
+	last := func(outcome string, bridged bool) []engine.TaskDecision {
+		return []engine.TaskDecision{{Task: "default-test-workflow-id/s/last/h", Step: "last", Outcome: outcome, Bridged: bridged}}
 	}
 	for _, tt := range []struct {
 		name     string
 		steps    []ir.Step
 		decision engine.Decision
-		want     *engine.TaskDecision
+		want     []engine.TaskDecision
 		declined bool
 	}{
 		{"approved", []ir.Step{gate("last")}, engine.Decision{Responder: "alice", Approved: true}, last(engine.OutcomeApproved, false), false},
@@ -189,8 +194,8 @@ func TestDecisionsSayHowApprovalsEnded(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(res.Decision, tt.want) || res.Declined != tt.declined {
-				t.Errorf("decision = %+v, declined = %t, want %+v, %t", res.Decision, res.Declined, tt.want, tt.declined)
+			if !reflect.DeepEqual(res.Decisions, tt.want) || res.Declined != tt.declined {
+				t.Errorf("decisions = %+v, declined = %t, want %+v, %t", res.Decisions, res.Declined, tt.want, tt.declined)
 			}
 		})
 	}
@@ -202,12 +207,81 @@ func TestTheStatusQueryKeepsTheLatestDecisions(t *testing.T) {
 	decide(env, engine.Decision{Responder: "alice"})
 	loops := engine.MaxDecisions + 5
 	def := graph("ok", stage(approvalStep(true), loops, when(fmt.Sprint("steps.ok.visits < ", loops), "ok"), to(ir.End)))
-	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
+	res, err := run(t, env, def, map[string]any{"v": "1"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	got := queryStatus(t, env)
+	if !reflect.DeepEqual(res.Decisions, got.Decisions) {
+		t.Errorf("the result has decisions %+v, want the query's %+v", res.Decisions, got.Decisions)
+	}
 	want := engine.TaskDecision{Task: fmt.Sprintf("default-test-workflow-id/s/ok/v%d/h", loops), Step: "ok", Outcome: engine.OutcomeRejected}
 	if len(got.Decisions) != engine.MaxDecisions || got.Decisions[engine.MaxDecisions-1] != want {
 		t.Errorf("decisions = %+v, want the last %d, ending with %+v", got.Decisions, engine.MaxDecisions, want)
+	}
+}
+
+// TestAFailedRunKeepsItsDecisions approves the first of two gates and rejects the second. A
+// caller with little room gets the failure without them.
+func TestAFailedRunKeepsItsDecisions(t *testing.T) {
+	def := definition(named("plan", approvalStep(false)), named("ship", approvalStep(false)))
+	decision := func(step, outcome string) engine.TaskDecision {
+		return engine.TaskDecision{Task: "default-test-workflow-id/s/" + step + "/h", Step: step, Outcome: outcome}
+	}
+	for name, tt := range map[string]struct {
+		call *engine.Call
+		want []engine.TaskDecision
+	}{
+		"a run":        {nil, []engine.TaskDecision{decision("plan", engine.OutcomeApproved), decision("ship", engine.OutcomeRejected)}},
+		"a called run": {&engine.Call{Ancestors: []string{"above"}, Timeout: time.Hour, MaxOutput: 100}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(func(_ workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+				return &engine.Decision{Responder: "alice", Approved: in.Step == "plan"}, nil
+			})
+			env.OnActivity("LoadDefinition", mock.Anything, mock.Anything).Return(&def, nil).Maybe()
+			env.ExecuteWorkflow(engine.RunWorkflowName, engine.RunInput{Definition: def, Input: map[string]any{"v": "1"}, Call: tt.call})
+			app, ok := errors.AsType[*temporal.ApplicationError](env.GetWorkflowError())
+			if !ok || app.Type() != engine.ErrRejected {
+				t.Fatalf("the run ended with %v, want ApprovalRejected", env.GetWorkflowError())
+			}
+			var calls []engine.CallEnd
+			var got []engine.TaskDecision
+			if app.HasDetails() {
+				if err := app.Details(&calls, &got); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("the failure lists %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDecisionsNeverFailARun fills a run's result, with room for its decision and without.
+func TestDecisionsNeverFailARun(t *testing.T) {
+	def := definition(approvalStep(false))
+	def.Output = map[string]string{"pad": "${{ input.pad }}"}
+	padded := func(n int) *engine.RunResult {
+		env := newEnv(t, nil)
+		decide(env, engine.Decision{Responder: "alice", Approved: true})
+		res, err := run(t, env, def, map[string]any{"v": "1", "pad": strings.Repeat("x", n)})
+		if err != nil {
+			t.Fatalf("with an output of %d bytes: %v", n, err)
+		}
+		return res
+	}
+	bare := padded(0)
+	bare.Decisions = nil
+	b, err := json.Marshal(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for room, want := range map[int]int{1000: 1, 0: 0} {
+		if got := padded(engine.MaxValueBytes - len(b) - room).Decisions; len(got) != want {
+			t.Errorf("with %d bytes left, the result has decisions %+v, want %d", room, got, want)
+		}
 	}
 }

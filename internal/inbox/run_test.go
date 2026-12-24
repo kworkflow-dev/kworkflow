@@ -170,7 +170,7 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
 	require.Empty(t, v.Tasks)
 	require.NotContains(t, raw, "output", "a completed run's output is a payload")
-	require.Equal(t, []engine.TaskDecision{{Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, v.Decisions)
+	require.Equal(t, []engine.TaskDecision{decided, {Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, v.Decisions)
 	require.False(t, v.Declined)
 	require.NotContains(t, raw, "alice", "who decided is step output")
 
@@ -182,7 +182,8 @@ func TestGetRun(t *testing.T) {
 		require.NoError(t, run.Get(t.Context(), nil))
 		_, v, raw := get(path, "alice-token")
 		require.True(t, v.Declined)
-		require.Equal(t, engine.OutcomeRejected, v.Decisions[0].Outcome)
+		require.Len(t, v.Decisions, 2)
+		require.Equal(t, engine.OutcomeRejected, v.Decisions[1].Outcome)
 		require.NotContains(t, raw, "alice")
 		require.NotContains(t, raw, "too risky")
 	})
@@ -197,7 +198,9 @@ func TestGetRun(t *testing.T) {
 		require.Equal(t, "first", v.FailedStep)
 		require.Equal(t, engine.ErrRejected, v.FailureType)
 		require.Empty(t, v.Failure)
-		require.NotContains(t, raw, "rejected by alice")
+		require.Len(t, v.Decisions, 1)
+		require.Equal(t, engine.OutcomeRejected, v.Decisions[0].Outcome)
+		require.NotContains(t, raw, "alice")
 	})
 
 	t.Run("a run's tasks follow the rules of GET /v1/tasks", func(t *testing.T) {

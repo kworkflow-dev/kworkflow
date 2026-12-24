@@ -232,10 +232,11 @@ type RunResult struct {
 	OutputDropped bool `json:"outputDropped,omitempty"`
 	// Calls lists the calls that ended, when Steps was too large to keep their outputs.
 	Calls []CallEnd `json:"calls,omitempty"`
-	// Decision is how the run's last approval ended. Declined says that nobody approved it
-	// and that the run did nothing after it.
-	Decision *TaskDecision `json:"decision,omitempty"`
-	Declined bool          `json:"declined,omitempty"`
+	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first, when
+	// they fit. Declined says that nobody approved the last one and that the run did nothing
+	// after it.
+	Decisions []TaskDecision `json:"decisions,omitempty"`
+	Declined  bool           `json:"declined,omitempty"`
 }
 
 // AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may

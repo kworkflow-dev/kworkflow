@@ -477,7 +477,7 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 		run = r.called
 	}
 	res, err := run(ctx)
-	return res, r.withCalls(err)
+	return res, r.withRecord(err)
 }
 
 func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
@@ -514,9 +514,6 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	}
 
 	result := &RunResult{Digest: def.Digest, Steps: top.steps, Declined: r.declined}
-	if n := len(r.decisions); n > 0 {
-		result.Decision = &r.decisions[n-1]
-	}
 	// A result too large to keep doesn't fail a run whose calls are done, or a called run
 	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
 	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.limit, ""
@@ -551,6 +548,11 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		}
 	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
+	}
+	// Decisions that don't fit stay out (TestDecisionsNeverFailARun).
+	result.Decisions = r.decisions
+	if _, over := tooLarge("", "", result, limit); over {
+		result.Decisions = nil
 	}
 	if dropped != "" {
 		workflow.GetLogger(ctx).Warn("the run ended without outputs that are too large to keep", "run", r.id, "reason", dropped)

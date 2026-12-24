@@ -120,7 +120,7 @@ func (r *runner) full(ctx workflow.Context, step string) error {
 		"step %s: the run's history has %d bytes and %d events, too many for another step; start a new run for the work that is left", step, size, events)
 }
 
-// CallEnd is how a call ended, for RunResult and for the details of a failed run's failure.
+// CallEnd is how a call ended, for RunResult and for the first detail of a failed run's failure.
 type CallEnd struct {
 	Step   string     `json:"step"`
 	Item   *int       `json:"item,omitempty"`
@@ -128,21 +128,21 @@ type CallEnd struct {
 	Status StepStatus `json:"status"`
 }
 
-// withCalls adds the calls that ended to a run's failure, because a failed run returns no
-// result (TestARunStopsBeforeItsHistoryIsFull). A called run's failure goes into its caller's
-// history, so a list over the caller's bound stays out.
-func (r *runner) withCalls(err error) error {
+// withRecord adds the calls that ended and the latest decisions to a run's failure, because a
+// failed run returns no result (TestARunStopsBeforeItsHistoryIsFull, TestAFailedRunKeepsItsDecisions).
+// A called run's failure goes into its caller's history, so what passes the caller's bound
+// stays out, the decisions first.
+func (r *runner) withRecord(err error) error {
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
-	if !ok || len(r.ended) == 0 {
+	if !ok || len(r.ended)+len(r.decisions) == 0 {
 		return err
 	}
-	if r.in.Call != nil {
-		if _, over := tooLarge("", "", r.ended, r.in.Call.MaxOutput); over {
-			return err
-		}
+	details := []any{r.ended, r.decisions}
+	for r.in.Call != nil && len(details) > 0 && encodedSize(details) > r.in.Call.MaxOutput {
+		details = details[:len(details)-1]
 	}
 	return temporal.NewApplicationErrorWithOptions(app.Message(), app.Type(), temporal.ApplicationErrorOptions{
-		NonRetryable: app.NonRetryable(), Cause: app.Unwrap(), Details: []any{r.ended},
+		NonRetryable: app.NonRetryable(), Cause: app.Unwrap(), Details: details,
 	})
 }
 

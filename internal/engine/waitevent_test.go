@@ -461,6 +461,39 @@ func TestACancelledItemUnsubscribesItsPath(t *testing.T) {
 	}
 }
 
+// The run goes on after the timeout, so the fan-out must drop its waits itself: the open one,
+// and the one no step reached.
+func TestAFanOutThatTimesOutUnsubscribesBeforeTheRunGoesOn(t *testing.T) {
+	first, second := waitStep("${{ 'a' }}", success), waitStep("${{ 'b' }}", success)
+	second.Name = "later"
+	for _, tt := range []struct {
+		step ir.Step
+		want []string
+	}{
+		{forEachStep(1, true, waitStep("${{ item.sha }}", success)), []string{"each/0/ci", "each/1/ci"}},
+		{parallelStep(true, []ir.Step{first, second}), []string{"ci", "later"}},
+	} {
+		t.Run(string(tt.step.Kind), func(t *testing.T) {
+			env, calls := waitEnv(t)
+			tt.step.Timeout = time.Hour
+			var dropped []string
+			env.RegisterDelayedCallback(func() {
+				calls.mu.Lock()
+				defer calls.mu.Unlock()
+				dropped = slices.Clone(calls.unsubscribedPaths)
+			}, 90*time.Minute)
+			input := commits("a", "b")
+			input["v"] = "1"
+			if _, err := run(t, env, definition(tt.step, approveAfter(env, time.Hour)), input); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(dropped, tt.want) {
+				t.Errorf("unsubscribed %v while the next step ran, want %v", dropped, tt.want)
+			}
+		})
+	}
+}
+
 // Item 0's Subscribe fails, which fails the forEach. The other items subscribed at the same
 // time, and the run must still drop them.
 func TestAFailedSubscribeStillDropsTheOthers(t *testing.T) {
@@ -714,14 +747,30 @@ func TestAForEachsTimeoutEndsAnEarlyWaitThatJoinedAnotherSubscribe(t *testing.T)
 
 // A one-hour forEach whose own early Subscribe takes 20h times out at 1h.
 func TestAForEachsTimeoutEndsItsEarlySubscribe(t *testing.T) {
-	env := newEnv(t, nil)
-	var a *engine.Activities
-	env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(nil)
-	env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
-	start := env.Now()
-	_, err := run(t, env, definition(earlyShaForEach()), map[string]any{"sha": "abc", "prs": []any{1}})
-	if took := env.Now().Sub(start); engine.ErrorType(err) != engine.ErrTimedOut || took > 2*time.Hour {
-		t.Errorf("the run ended after %s with %v, want the one-hour forEach's timeout at about 1h", took, err)
+	for _, keepGoing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("continue %v", keepGoing), func(t *testing.T) {
+			env := newEnv(t, nil)
+			var a *engine.Activities
+			env.OnActivity(a.Subscribe, mock.Anything, mock.Anything).After(20 * time.Hour).Return(nil)
+			env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", engine.UnsubscribeSignal, mock.Anything).Return(nil)
+			each := earlyShaForEach()
+			each.ForEach.ContinueOnFailure = keepGoing
+			start := env.Now()
+			res, err := run(t, env, definition(each), map[string]any{"sha": "abc", "prs": []any{1, 2}})
+			if took := env.Now().Sub(start); took > 2*time.Hour {
+				t.Errorf("the run ended after %s, want the one-hour forEach's timeout at about 1h", took)
+			}
+			if !keepGoing {
+				if engine.ErrorType(err) != engine.ErrTimedOut {
+					t.Errorf("error = %v, want %s", err, engine.ErrTimedOut)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantItems(t, res, []string{"b"}, "skipped: skipped", "skipped: skipped")
+		})
 	}
 }
 

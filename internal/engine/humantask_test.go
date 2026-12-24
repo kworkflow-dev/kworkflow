@@ -684,27 +684,38 @@ func TestResponseBeforeTheDeadlineCountsWhenTheTaskStartsLate(t *testing.T) {
 }
 
 // Alice decides, the inbox tells her so, and the parent cancels the task before Audit
-// finishes. Her decision still gets its audit line.
-func TestADecisionCancelledBeforeAuditIsStillAudited(t *testing.T) {
-	env := newEnv(t, nil)
-	var a *engine.Activities
-	env.OnActivity(a.Notify, mock.Anything, mock.Anything, mock.Anything).Return(nil)
-	audited := false
-	env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).After(time.Minute).Return(func(context.Context, engine.TaskInput, engine.Decision) error {
-		audited = true
-		return nil
-	})
-	alice := respond(env, time.Minute, engine.Response{Responder: "alice", Approved: true})
-	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute+time.Second)
-	env.ExecuteWorkflow(engine.HumanTaskWorkflowName, approvalTask(time.Hour))
-	if alice.decision == nil || alice.decision.Responder != "alice" {
-		t.Fatalf("alice was not told her decision stood: %+v, %v", alice.decision, alice.rejected)
-	}
-	if !temporal.IsCanceledError(env.GetWorkflowError()) {
-		t.Errorf("the task ended with %v, want cancelled", env.GetWorkflowError())
-	}
-	if !audited {
-		t.Error("alice was told her decision stood, and no audit line was written")
+// finishes, or before the notification does. Her decision stands and gets its audit line.
+func TestADecisionCancelledBeforeAuditStands(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		notify, audit time.Duration
+	}{
+		{"during the notification", 3 * time.Minute, 0},
+		{"during the audit", 0, time.Minute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			var a *engine.Activities
+			env.OnActivity(a.Notify, mock.Anything, mock.Anything, mock.Anything).After(tt.notify).Return(nil)
+			audited := false
+			env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).After(tt.audit).Return(func(context.Context, engine.TaskInput, engine.Decision) error {
+				audited = true
+				return nil
+			})
+			alice := respond(env, time.Minute, engine.Response{Responder: "alice", Approved: true})
+			env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute+time.Second)
+			env.ExecuteWorkflow(engine.HumanTaskWorkflowName, approvalTask(time.Hour))
+			if alice.decision == nil || alice.decision.Responder != "alice" {
+				t.Fatalf("alice was not told her decision stood: %+v, %v", alice.decision, alice.rejected)
+			}
+			var d engine.Decision
+			if err := env.GetWorkflowResult(&d); err != nil || d.Responder != "alice" || !d.Approved {
+				t.Errorf("the task returned %+v, %v, want alice's approval", d, err)
+			}
+			if !audited {
+				t.Error("alice was told her decision stood, and no audit line was written")
+			}
+		})
 	}
 }
 
@@ -717,8 +728,9 @@ func TestAnAuditOutageEndsACancelledTaskAfterItsBound(t *testing.T) {
 	start := env.Now()
 	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute+time.Second)
 	env.ExecuteWorkflow(engine.HumanTaskWorkflowName, approvalTask(time.Hour))
-	if !temporal.IsCanceledError(env.GetWorkflowError()) {
-		t.Errorf("the task ended with %v, want cancelled", env.GetWorkflowError())
+	var d engine.Decision
+	if err := env.GetWorkflowResult(&d); err != nil || !d.Approved {
+		t.Errorf("the task returned %+v, %v, want alice's approval", d, err)
 	}
 	if took := env.Now().Sub(start); took > 10*time.Minute {
 		t.Errorf("the cancelled task stayed open %s waiting for its audit", took)
@@ -732,7 +744,7 @@ func (r workflowsOnly) RegisterWorkflowWithOptions(w any, o workflow.RegisterOpt
 }
 
 // Alice decides, and Audit holds until the test releases it. In the cancelled case, the
-// parent cancels the task while it waits. Either way her decision gets its audit line. With
+// parent cancels the task while it waits. Either way the task returns her decision and writes its audit line. With
 // KW_E2E_RECORD_DIR set, it keeps each history for TestReplayRecordedHistories.
 func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 	c := dialTemporal(t)
@@ -767,9 +779,9 @@ func TestAPersonsDecisionIsAuditedOnTheDevServer(t *testing.T) {
 				c.awaitTimer(id, 5*time.Minute)
 			}
 			close(release)
-			err := run.Get(t.Context(), nil)
-			if cancel != temporal.IsCanceledError(err) {
-				t.Fatalf("the task ended with %v", err)
+			var got engine.Decision
+			if err := run.Get(t.Context(), &got); err != nil || got.Responder != "alice" {
+				t.Fatalf("the task returned %+v, %v, want alice's decision", got, err)
 			}
 			if d := <-audited; d.Responder != "alice" {
 				t.Errorf("audit line for %+v, want alice's decision", d)

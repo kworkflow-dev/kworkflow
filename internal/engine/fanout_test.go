@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -381,24 +382,208 @@ func TestASkippedParallelSkipsItsSteps(t *testing.T) {
 }
 
 func TestAFanOutTimeoutCancelsEverythingInside(t *testing.T) {
-	fake := fakea2a.New(always(fakea2a.Stage{State: working}))
+	for _, keepGoing := range []bool{false, true} {
+		for _, step := range []ir.Step{
+			parallelStep(keepGoing, []ir.Step{agentStep("security", "PR 0")}, []ir.Step{agentStep("docs", "PR 1")}),
+			forEachStep(2, keepGoing, agentStep("review", "PR ${{ item.number }}")),
+		} {
+			t.Run(fmt.Sprintf("%s, continue %v", step.Kind, keepGoing), func(t *testing.T) {
+				fake := fakea2a.New(always(fakea2a.Stage{State: working}))
+				env := newEnv(t, fake)
+				timedOut := growth(t, "kw_steps_total", map[string]string{"step": step.Name, "kind": string(step.Kind), "status": "timed_out"})
+				canceled := growth(t, "kw_steps_total", map[string]string{"kind": "agent", "status": "canceled"})
+				step.Timeout = 30 * time.Second
+				_, err := run(t, env, definition(step), prs(2))
+				if keepGoing && err != nil || !keepGoing && engine.ErrorType(err) != engine.ErrTimedOut {
+					t.Fatalf("error = %v", err)
+				}
+				if len(fake.Cancels()) != 2 {
+					t.Errorf("cancels = %v", fake.Cancels())
+				}
+				if timedOut() != 1 {
+					t.Error("the fan-out did not count as timed out")
+				}
+				if canceled() != 2 {
+					t.Errorf("%v agent steps cancelled, want 2: the fan-out must wait for its steps to end", canceled())
+				}
+			})
+		}
+	}
+}
+
+// wantItems checks each item's status, then its steps' in body order, as "item: step step".
+func wantItems(t *testing.T, res *engine.RunResult, steps []string, want ...string) {
+	t.Helper()
+	if got := res.Steps["each"].Status; got != engine.StatusTimedOut {
+		t.Errorf("each = %s, want timed_out", got)
+	}
+	var got []string
+	for _, it := range items(t, res) {
+		line := it["status"].(string) + ":"
+		for _, s := range steps {
+			line += " " + inner(it, s)["status"].(string)
+		}
+		got = append(got, line)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("items = %q, want %q", got, want)
+	}
+}
+
+func TestAForEachThatTimesOutKeepsItsItems(t *testing.T) {
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		switch text {
+		case "PR 1":
+			return []fakea2a.Stage{{State: failed}}
+		case "PR 2 again", "PR 3":
+			return []fakea2a.Stage{{State: working}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}
+	each := forEachStep(2, true, agentStep("review", "PR ${{ item.number }}"), agentStep("after", "PR ${{ item.number }} again"))
+	each.Timeout = 30 * time.Second
+	def := definition(each, agentStep("report", "${{ steps.each.status }} ${{ steps.each.output.items.map(i, i.status) }}"))
+	def.Output = map[string]string{"open": "${{ steps.each.output.items.filter(i, i.status != 'succeeded').map(i, i.item.number) }}"}
+	res, err := run(t, newEnv(t, fake), def, prs(6))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantItems(t, res, []string{"review", "after"},
+		"succeeded: succeeded succeeded",
+		"failed: failed skipped",
+		"timed_out: succeeded timed_out",
+		"timed_out: timed_out skipped",
+		"skipped: skipped skipped",
+		"skipped: skipped skipped",
+	)
+	if text := inner(items(t, res)[2], "review")["output"].(map[string]any)["text"]; text != "ok" {
+		t.Errorf("item 2's finished review has text %v", text)
+	}
+	opens := fake.Opens()
+	if text := opens[len(opens)-1]["parts"].([]map[string]any)[0]["text"]; text != `timed_out ["succeeded","failed","timed_out","timed_out","skipped","skipped"]` {
+		t.Errorf("the step after the forEach read %q", text)
+	}
+	if open := res.Output["open"].([]any); len(open) != 5 {
+		t.Errorf("open = %v, want every item but 0", open)
+	}
+	for i := range opens {
+		if fake.TaskState(fmt.Sprintf("task-%d", i)) == working {
+			t.Errorf("kagent task %d still runs", i)
+		}
+	}
+}
+
+// Every item ends while the forEach stops: 0 with a reply, and 1 with a failure.
+func TestAnItemThatEndsAsItsForEachTimesOutKeepsItsResult(t *testing.T) {
+	env := newEnv(t, nil)
+	env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		if err := workflow.Sleep(dctx, 2*time.Minute); err != nil {
+			return nil, err
+		}
+		if *in.Item == 1 {
+			return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
+		}
+		return &engine.AgentStepResult{Text: "late"}, nil
+	})
+	each := forEachStep(2, true, agentStep("review", "PR ${{ item.number }}"))
+	each.Timeout = 30 * time.Second
+	res, err := run(t, env, definition(each), prs(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantItems(t, res, []string{"review"}, "succeeded: succeeded", "failed: failed")
+}
+
+// Item 0's approval and item 1's question are open when the forEach times out. An operator
+// cancelled item 2's approval before that, so it failed.
+func TestAForEachThatTimesOutClosesItsHumanTasks(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}))
 	env := newEnv(t, fake)
-	timedOut := growth(t, "kw_steps_total", map[string]string{"step": "checks", "kind": "parallel", "status": "timed_out"})
-	canceled := growth(t, "kw_steps_total", map[string]string{"kind": "agent", "status": "canceled"})
-	checks := parallelStep(true, []ir.Step{agentStep("security", "PR 0")}, []ir.Step{agentStep("docs", "PR 1")})
+	var closed []string
+	env.SetOnChildWorkflowCanceledListener(func(info *workflow.Info) {
+		if info.WorkflowType.Name == engine.HumanTaskWorkflowName {
+			closed = append(closed, info.WorkflowExecution.ID)
+		}
+	})
+	env.RegisterDelayedCallback(func() {
+		env.CancelWorkflowByID("default-test-workflow-id/s/each/2/s/ok/h", "")
+	}, 10*time.Second)
+	ask := agentStep("ask", "PR ${{ item.number }}")
+	ask.If = "index == 1"
+	ok := approvalStep(false)
+	ok.Approval.Title = "Merge PR ${{ item.number }}?"
+	each := forEachStep(3, true, ask, ok)
+	each.Timeout = 30 * time.Second
+	res, err := run(t, env, definition(each), prs(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantItems(t, res, []string{"ask", "ok"}, "timed_out: skipped timed_out", "timed_out: timed_out skipped", "failed: skipped canceled")
+	if len(closed) != 3 {
+		t.Errorf("cancelled tasks = %v, want all three", closed)
+	}
+	if fake.TaskState("task-0") == working || len(fake.Cancels()) != 1 {
+		t.Errorf("the asking agent's kagent task is %s, cancels %v", fake.TaskState("task-0"), fake.Cancels())
+	}
+}
+
+// The forEach times out at 30s while item 1, which takes 2 minutes, is still running.
+func TestAFailureAsAForEachTimesOut(t *testing.T) {
+	big := strings.Repeat("x", 800<<10)
+	for _, tt := range []struct {
+		name      string
+		keepGoing bool
+		fails     bool
+		want      string
+		status    string
+	}{
+		{"an item passes the size limit while the step stops", true, false, engine.ErrResultTooLarge, "failed"},
+		{"an item failed before the timeout under onFailure fail", false, true, engine.ErrTimedOut, "timed_out"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, nil)
+			env.OnWorkflow(engine.AgentStepWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.AgentStepInput) (*engine.AgentStepResult, error) {
+				dctx, _ := workflow.NewDisconnectedContext(ctx)
+				if *in.Item == 0 {
+					if tt.fails {
+						return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
+					}
+					return &engine.AgentStepResult{Text: big}, nil
+				}
+				return &engine.AgentStepResult{Text: big}, workflow.Sleep(dctx, 2*time.Minute)
+			})
+			ended := growth(t, "kw_steps_total", map[string]string{"step": "each", "status": tt.status})
+			each := forEachStep(2, tt.keepGoing, agentStep("review", "PR ${{ item.number }}"))
+			each.Timeout = 30 * time.Second
+			_, err := run(t, env, definition(each), prs(2))
+			if engine.ErrorType(err) != tt.want || ended() != 1 {
+				t.Errorf("the run ended with %v and %v forEach steps counted as %s, want %s and 1", err, ended(), tt.status, tt.want)
+			}
+		})
+	}
+}
+
+func TestAParallelThatTimesOutKeepsItsSteps(t *testing.T) {
+	fake := fakea2a.New(nil)
+	byNumber(fake, func(n int) []fakea2a.Stage {
+		if n == 1 {
+			return []fakea2a.Stage{{State: working}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "fine"}}
+	})
+	checks := parallelStep(true, []ir.Step{agentStep("security", "PR 0")}, []ir.Step{agentStep("docs", "PR 1"), agentStep("docsSignoff", "PR 2")})
 	checks.Timeout = 30 * time.Second
-	_, err := run(t, env, definition(checks), nil)
-	if engine.ErrorType(err) != engine.ErrTimedOut {
-		t.Fatalf("error = %v", err)
+	res, err := run(t, newEnv(t, fake), definition(checks, agentStep("merge", "PR 3 ${{ steps.security.output.text }}")), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(fake.Cancels()) != 2 {
-		t.Errorf("cancels = %v", fake.Cancels())
-	}
-	if timedOut() != 1 {
-		t.Error("the parallel did not count as timed out")
-	}
-	if canceled() != 2 {
-		t.Errorf("%v agent steps cancelled, want 2: the parallel must wait for its branches to end", canceled())
+	want := map[string]engine.StepStatus{"checks": "timed_out", "security": "succeeded", "docs": "timed_out", "docsSignoff": "skipped", "merge": "succeeded"}
+	for name, status := range want {
+		if res.Steps[name].Status != status {
+			t.Errorf("%s = %+v, want %s", name, res.Steps[name], status)
+		}
 	}
 }
 

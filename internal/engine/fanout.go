@@ -62,10 +62,11 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	for i := range scopes {
 		scopes[i] = sc.fork(nil, deadline)
 	}
-	_, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
+	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
 		return r.runSteps(ctx, scopes[i], p.Branches[i])
 	})
 	for i, branch := range p.Branches {
+		scopes[i].settle(branch, errs[i])
 		for _, s := range branch {
 			sc.steps[s.Name] = scopes[i].result(s.Name)
 			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
@@ -78,7 +79,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	if err != nil {
 		return StepResult{}, err
 	}
-	return StepResult{Status: StatusSucceeded, Output: map[string]any{}}, nil
+	return StepResult{Status: status, Output: map[string]any{}}, nil
 }
 
 // forEach runs the body once per item, at most Concurrency at once, and outputs every
@@ -96,7 +97,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 		subscribe = func(ctx workflow.Context) error { return r.subscribeItems(ctx, step, scopes) }
 	}
 	size := 0
-	errs, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
+	errs, status, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], f.Steps)
 		size += itemSize(f.Steps, items[i], scopes[i])
 		if ferr := r.fits(size - r.sizes[step.Name]); ferr != nil {
@@ -113,17 +114,21 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	if err != nil {
 		return StepResult{}, err
 	}
-	r.keep(step.Name, size)
 	out := make([]any, len(items))
 	for i, isc := range scopes {
+		ended := isc.settle(f.Steps, errs[i])
+		if ended == StatusSkipped {
+			size += itemSize(f.Steps, items[i], isc)
+		}
 		steps := map[string]any{}
 		for _, s := range f.Steps {
 			sr := isc.result(s.Name)
 			steps[s.Name] = map[string]any{"status": string(sr.Status), "output": sr.Output}
 		}
-		out[i] = map[string]any{"item": items[i], "index": i, "status": string(outcome(errs[i])), "steps": steps}
+		out[i] = map[string]any{"item": items[i], "index": i, "status": string(ended), "steps": steps}
 	}
-	return StepResult{Status: StatusSucceeded, Output: map[string]any{"items": out}}, nil
+	r.keep(step.Name, size)
+	return StepResult{Status: status, Output: map[string]any{"items": out}}, nil
 }
 
 // itemSize is the JSON size of an item's value and its steps' outputs, as the run's result
@@ -137,14 +142,26 @@ func itemSize(steps []ir.Step, value any, sc *scope) int {
 	return size
 }
 
-// outcome is how an item ended. fanOut turns an item cancelled from outside the run into a
-// failure, and fails itself on any other cancellation, so no item reads as canceled
-// (TestAnItemCancelledFromOutsideFails).
-func outcome(err error) StepStatus {
-	if err != nil {
+// settle returns how a branch or item with this error ended, and turns the step that its
+// cancellation interrupted from canceled to timed_out. Only a fan-out that goes on reads
+// either, and there the fan-out's timeout is what cancelled it, because fanOut makes a failure
+// of a cancellation from outside the run (TestAnItemCancelledFromOutsideFails). One with no
+// interrupted step never started.
+func (sc *scope) settle(steps []ir.Step, err error) StepStatus {
+	switch {
+	case err == nil:
+		return StatusSucceeded
+	case !temporal.IsCanceledError(err):
 		return StatusFailed
 	}
-	return StatusSucceeded
+	for _, s := range steps {
+		if sr := sc.steps[s.Name]; sr.Status == StatusCanceled {
+			sr.Status = StatusTimedOut
+			sc.steps[s.Name] = sr
+			return StatusTimedOut
+		}
+	}
+	return StatusSkipped
 }
 
 // fanOut runs before, when it isn't nil, then body(0) to body(n-1), each in its own
@@ -153,10 +170,11 @@ func outcome(err error) StepStatus {
 // Without keepGoing, the first failure cancels the bodies that are running and the ones not
 // yet started, and fails the fan-out. A ResultTooLarge failure does so even with keepGoing
 // (TestAResultFailsAsSoonAsItPassesTheLimit). The step's timeout cancels them all, before
-// included (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. Either
-// way the fan-out waits for the cancellations to finish, so no agent task outlives it
+// included (TestAForEachsTimeoutEndsItsEarlySubscribe), and a cancelled run does too. The
+// timeout fails the fan-out, or with keepGoing makes its status timed_out. Either way the
+// fan-out waits for the cancellations to finish, so no agent task outlives it
 // (TestAFanOutTimeoutCancelsEverythingInside, TestCancellingARunCancelsItsFanOut).
-func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, before func(workflow.Context) error, body func(workflow.Context, int) error) ([]error, error) {
+func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, before func(workflow.Context) error, body func(workflow.Context, int) error) ([]error, StepStatus, error) {
 	errs := make([]error, n)
 	bctx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
@@ -214,17 +232,19 @@ func fanOut(ctx workflow.Context, step ir.Step, n, limit int, keepGoing bool, be
 	cancelTimer()
 	dctx, _ := workflow.NewDisconnectedContext(ctx)
 	if werr := workflow.Await(dctx, func() bool { return done == n && ready }); werr != nil {
-		return errs, werr
+		return errs, "", werr
 	}
 	switch {
 	case err != nil:
-		return errs, err
-	case timedOut:
-		return errs, finalError(ErrTimedOut, "%s exceeded its %s timeout", step.Kind, step.Timeout)
+		return errs, "", err
+	case timedOut && !keepGoing:
+		return errs, "", finalError(ErrTimedOut, "%s exceeded its %s timeout", step.Kind, step.Timeout)
 	case failed != nil:
-		return errs, failed
+		return errs, "", failed
+	case timedOut:
+		return errs, StatusTimedOut, nil
 	}
-	return errs, nil
+	return errs, StatusSucceeded, nil
 }
 
 // index is the item's position for a step inside a forEach, and nil elsewhere.

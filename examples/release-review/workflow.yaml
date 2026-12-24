@@ -2,7 +2,7 @@
 # review by the pr-reviewer agent, an approval when the agent rates it high risk, and a wait
 # for GitHub Actions to pass on its head commit. At most five pull requests are in flight
 # at once, and one that fails does not stop the others. A summary step then writes release
-# notes from every result.
+# notes from every result, even when the 72 hours run out first.
 #
 # The ci step waits on the github EventSource's commit key, from ../pr-review/ci.yaml.
 apiVersion: kworkflow.dev/v1alpha1
@@ -29,7 +29,8 @@ spec:
       deadline: 48h
   steps:
     - name: reviews
-      # Bounds every pull request's review, approval and CI wait together.
+      # Bounds every pull request's review, approval and CI wait together. When it runs out,
+      # onFailure: continue keeps the finished ones, and the others count as not ready.
       timeout: 72h
       forEach:
         items: ${{ input.prs }}

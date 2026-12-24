@@ -50,5 +50,10 @@ The inbox shows each approval with the item's index next to the step, and its ti
 the pull request. When the run ends, `output.notReady` lists the numbers of the pull
 requests whose review, approval or CI did not succeed.
 
+The `reviews` step has 72 hours for the whole release. When they run out, the step ends as
+`timed_out` and the summary still runs. A pull request that finished keeps its result. One
+that was running reads `timed_out`, and one that never started reads `skipped`. `notReady`
+lists both.
+
 The run's history keeps every agent reply, so the prompt asks for at most three sentences.
 A release of more than 200 pull requests fails with `TooManyItems`.

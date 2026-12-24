@@ -173,7 +173,7 @@ The variables hold these values:
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
-| `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
+| `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
@@ -863,7 +863,9 @@ spec:
 - **Read a `forEach` through its `items`.** After a `forEach`, its inner step names are
   not in scope, because each ran once per item. `steps.<forEach>.output.items` is a list in
   `items` order, whatever order the items finished in. Each element is
-  `{item, index, status, steps}`. `status` is `succeeded` or `failed`, and
+  `{item, index, status, steps}`. `status` is `succeeded` or `failed`, or, when the
+  `forEach` timed out, `timed_out` for an item it cut off and `skipped` for one that never
+  started. Test for `succeeded`, because a test for `failed` misses those two.
   `steps.<name>` holds each inner step's `status` and `output` for that item.
 - **Choose `onFailure`.** The default, `fail`, cancels every running branch or item,
   starts no queued item, and fails the step with the first failure. `continue` lets the
@@ -882,8 +884,14 @@ spec:
   subscribes when the item reaches the wait. Two items that wait on one key value both
   receive its events.
 - **Set `timeout` on the `forEach` or `parallel`.** It bounds the whole fan-out, human
-  waits included. When it expires, everything inside is cancelled and the step fails with
-  `StepTimedOut`.
+  waits included. When it expires, the step cancels everything inside. With `onFailure: fail`, the
+  step fails with `StepTimedOut`. With `continue`, the step reads `timed_out` and the run goes
+  on. Finished steps keep their results, the running ones read `timed_out`, and those that
+  never ran read `skipped`. So a later step may see a `parallel`'s inner step with output `{}`.
+  Test its status first.
+- **Check before you repeat an item that reads `timed_out`.** Its agent may have finished just
+  before the timeout, or done part of the work. A step or run that tries it again first looks
+  for what is already there, such as an open pull request on the item's branch.
 - **Keep replies short in a large `forEach`.** The run's result holds every item's
   outputs, so without external storage, 200 replies of 8 KB fail the run with
   `ResultTooLarge` at the item that passes 1.5 MiB.

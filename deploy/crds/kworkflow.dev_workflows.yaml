@@ -288,8 +288,10 @@ spec:
                             at most 200 elements, evaluated when the step starts.
                           type: string
                         onFailure:
-                          description: OnFailure set to fail cancels the other items
-                            when one fails.
+                          description: |-
+                            OnFailure set to fail cancels the other items when one fails, and fails the step when
+                            it times out. Set to continue, it lets the others finish, and a timeout ends the step
+                            as timed_out with every item in its output. Defaults to fail.
                           enum:
                           - fail
                           - continue
@@ -676,8 +678,10 @@ spec:
                           minItems: 2
                           type: array
                         onFailure:
-                          description: OnFailure set to fail cancels the other branches
-                            when one fails.
+                          description: |-
+                            OnFailure set to fail cancels the other branches when one fails, and fails the step
+                            when it times out. Set to continue, it lets the others finish, and a timeout ends the
+                            step as timed_out with the results so far. Defaults to fail.
                           enum:
                           - fail
                           - continue
@@ -857,8 +861,10 @@ spec:
                             at most 200 elements, evaluated when the step starts.
                           type: string
                         onFailure:
-                          description: OnFailure set to fail cancels the other items
-                            when one fails.
+                          description: |-
+                            OnFailure set to fail cancels the other items when one fails, and fails the step when
+                            it times out. Set to continue, it lets the others finish, and a timeout ends the step
+                            as timed_out with every item in its output. Defaults to fail.
                           enum:
                           - fail
                           - continue
@@ -1215,8 +1221,10 @@ spec:
                           minItems: 2
                           type: array
                         onFailure:
-                          description: OnFailure set to fail cancels the other branches
-                            when one fails.
+                          description: |-
+                            OnFailure set to fail cancels the other branches when one fails, and fails the step
+                            when it times out. Set to continue, it lets the others finish, and a timeout ends the
+                            step as timed_out with the results so far. Defaults to fail.
                           enum:
                           - fail
                           - continue

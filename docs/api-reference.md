@@ -242,7 +242,7 @@ _Appears in:_
 | `items` _string_ | Items is a template that returns a list of at most 200 elements, evaluated when the step starts. |  | Required: \{\} <br /> |
 | `concurrency` _integer_ | Concurrency is how many items run at once. Defaults to 5. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `steps` _[LeafStep](#leafstep) array_ |  |  | MinItems: 1 <br />items:XValidation: \{(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) == 1 set exactly one of agent, approval or waitEvent    <nil>\} <br />Required: \{\} <br /> |
-| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other items when one fails. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other items when one fails, and fails the step when<br />it times out. Set to continue, it lets the others finish, and a timeout ends the step<br />as timed_out with every item in its output. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
 #### HumanPolicy
@@ -491,7 +491,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `branches` _[Branch](#branch) array_ |  |  | MaxItems: 50 <br />MinItems: 2 <br />Required: \{\} <br /> |
-| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other branches when one fails. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
+| `onFailure` _[OnFailure](#onfailure)_ | OnFailure set to fail cancels the other branches when one fails, and fails the step<br />when it times out. Set to continue, it lets the others finish, and a timeout ends the<br />step as timed_out with the results so far. Defaults to fail. |  | Enum: [fail continue] <br />Optional: \{\} <br /> |
 
 
 #### Remind

@@ -594,6 +594,27 @@ func TestAForEachStageRunsEachItemOnEachVisit(t *testing.T) {
 	}
 }
 
+func TestAStageThatTimesOutTakesItsTransition(t *testing.T) {
+	var opened atomic.Int32
+	fake := fakea2a.New(nil)
+	byNumber(fake, func(int) []fakea2a.Stage {
+		if opened.Add(1) <= 2 {
+			return []fakea2a.Stage{{State: working}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	})
+	each := forEachStep(2, true, agentStep("review", "PR ${{ item.number }}"))
+	each.Timeout = 30 * time.Second
+	def := graph("each", stage(each, 3, when("steps.each.status == 'timed_out'", "each"), to(ir.End)))
+	res, err := run(t, newEnv(t, fake), def, prs(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Steps["each"]; got.Status != engine.StatusSucceeded || got.Visits != 2 {
+		t.Errorf("each = %+v, want a second visit that succeeds", got)
+	}
+}
+
 // failOnVisit2 fails the agent task for "PR 9", which the steps below send only on their
 // stage's second visit, and completes every other task.
 func failOnVisit2(fake *fakea2a.Server) {

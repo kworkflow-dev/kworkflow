@@ -49,6 +49,16 @@
         "refresh": 1
       },
       {
+        "name": "tempo",
+        "label": "Tempo",
+        "type": "datasource",
+        "query": "tempo",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      },
+      {
         "name": "workflow",
         "label": "Workflow",
         "type": "query",
@@ -271,7 +281,7 @@
           "legendFormat": "{{workflow}}/{{step}} {{status}}"
         }
       ],
-      "description": "Steps that ended, per hour."
+      "description": "Steps that ended, per hour. retried is a failed attempt of an agent step that ran again."
     },
     {
       "type": "table",
@@ -412,6 +422,116 @@
         }
       ],
       "description": "What lanes did with keyed events, per hour. abandoned is an event whose run never started after a day of tries."
+    },
+    {
+      "type": "row",
+      "title": "Failures",
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Failures by reason",
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 1h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{failure_type}} {{status}}"
+        }
+      ],
+      "description": "Steps that failed, per hour, by failure type. retried is a failed attempt of an agent step that ran again."
+    },
+    {
+      "type": "table",
+      "title": "Top failing steps (24h)",
+      "gridPos": {
+        "x": 12,
+        "y": 39,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 24h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h])) > 0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "The steps that failed most, and why.",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Recent failed steps",
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ name = \"step failed\" && span.kworkflow.workflow =~ \"$workflow\" } | select(span.kworkflow.workflow, span.kworkflow.step, span.kworkflow.failure.type, span.kworkflow.visit, span.kworkflow.run)",
+          "tableType": "spans",
+          "limit": 50,
+          "spss": 10
+        }
+      ],
+      "description": "A step's trace ID opens its run's trace. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace."
     }
   ]
 }

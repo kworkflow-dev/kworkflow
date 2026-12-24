@@ -1269,7 +1269,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
-| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
+| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
@@ -1299,8 +1299,13 @@ Failed runs in the last hour, and the steps that failed them:
 
 ```promql
 sum by (namespace, workflow) (increase(kw_runs_total{status="failed"}[1h]))
-sum by (workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
+sum by (workflow, step, status, failure_type) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
 ```
+
+`increase()` misses the first count of a new series. So these queries miss a Workflow's first
+failed run since its worker started, and a step's first failure of each type.
+`KworkflowRunsFailing` misses that run too. `KworkflowStepsFailing` and the dashboard's failure
+panels count the first failure.
 
 A [called run](runtime.md#calling-another-workflow) counts in `kw_runs_total` under its own
 Workflow's name, and the step that called it counts in `kw_steps_total` under the calling
@@ -1577,7 +1582,7 @@ standard `OTEL_*` variables apply. The service name is `kworkflow-<component>` u
 `OTEL_SERVICE_NAME` is set. The chart sets the endpoint from its `otlpEndpoint` value, empty
 by default.
 
-An event starts the run's trace, which spans the server and the worker:
+An event has a trace, which spans the server and the worker:
 
 ```text
 server  POST /hooks/{namespace}/{source}
@@ -1585,17 +1590,24 @@ server    StartWorkflow:EventDispatch_v2
 worker      RunWorkflow:EventDispatch_v2
 worker        StartActivity:StartRuns
 worker          RunActivity:StartRuns
-worker            StartWorkflow:WorkflowRun_v1
-worker              RunWorkflow:WorkflowRun_v1
-worker                StartChildWorkflow:AgentStep_v1
-worker                  RunWorkflow:AgentStep_v1
-worker                    StartActivity:PinOpening
-worker                      RunActivity:PinOpening
-worker                    StartActivity:SendOpening
-worker                      RunActivity:SendOpening
-worker                    StartActivity:AwaitTask
-worker                      RunActivity:AwaitTask
-worker                        POST
+```
+
+Each run that the event starts has a trace of its own:
+
+```text
+worker  start run                 link to RunActivity:StartRuns
+worker    StartWorkflow:WorkflowRun_v1
+worker      RunWorkflow:WorkflowRun_v1
+worker        StartChildWorkflow:AgentStep_v1
+worker          RunWorkflow:AgentStep_v1        link to kagent.SendMessage
+worker            StartActivity:PinOpening
+worker              RunActivity:PinOpening
+worker            StartActivity:SendOpening
+worker              RunActivity:SendOpening
+worker            StartActivity:AwaitTask
+worker              RunActivity:AwaitTask
+worker                POST
+worker        step failed
 ```
 
 Each message to an agent starts a trace of its own, linked to the activity that sends it:
@@ -1606,6 +1618,26 @@ worker    POST
 kagent      the agent's spans
 ```
 
+- `start run` links to the span that started the run: the event's activity, or the request to the
+  inbox or the authoring server. That span links back to `start run`. When a concurrency lane
+  held the run, `start run` links to the event's activity and to the lane's, and only the lane's
+  links back. Runs that one caller or one lane starts are never in one trace. Tests:
+  `TestALanesRunsHaveTheirOwnTraces` and `TestRunsThatShareAMailboxHaveTheirOwnTraces` in
+  `internal/engine`.
+- A called run is in the trace of the run that called it.
+- A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
+  when a `waitEvent` step opened it, and a lane's spans are in the trace of the event that
+  opened it.
+- `RunWorkflow:WorkflowRun_v1` carries `kworkflow.namespace`, `kworkflow.workflow` and
+  `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
+  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. When the run or the
+  attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
+  `kw_steps_total` can have.
+- `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
+  out. It lasts from the step's start to its failure, and carries the same attributes without
+  `kworkflow.attempt`. A step whose failure lets the run go on has one too. A step in a
+  `parallel` or `forEach` has one, and so does the fan-out when it fails. Tests:
+  `TestAFailedStepIsInTheTraceWithItsReason` and `TestAReplayAddsNoFailedStep`.
 - A Temporal span's name is `<operation>:<type>`, so a human task's span is
   `RunWorkflow:HumanTask_v1`.
 - `POST` is a call to kagent, which also receives the `traceparent` header. Polling
@@ -1616,6 +1648,9 @@ kagent      the agent's spans
 - The `kagent.SendMessage` root span carries `kworkflow.agent.namespace` and
   `kworkflow.agent.name`, and a span link to the activity span. The activity span carries
   the new trace's ID as `kworkflow.agent.trace_id`.
+- `RunWorkflow:AgentStep_v1` links to the trace of each opening that kagent accepted, and carries
+  the latest one's ID as `kworkflow.agent.trace_id`. `kworkflow.agent.context_id` is the ID of the
+  kagent session.
 - When a task failed and its [last reply may be lost](runtime.md#when-the-last-reply-is-lost),
   its `RunActivity:AwaitTask` span has error status and `kworkflow.agent.reply_lost` set to
   true. The step then asks the agent to finish. If that works, the `RunWorkflow:AgentStep_v1`
@@ -1786,10 +1821,33 @@ These two find the agent steps that recovered a lost reply, and those that didn'
 { name = "RunWorkflow:AgentStep_v1" && status = error } >> { span.kworkflow.agent.reply_lost = true }
 ```
 
-To follow an agent step in Grafana, open the step's `RunActivity:SendOpening` span in the
-run's trace and paste its `kworkflow.agent.trace_id` into Tempo. From the agent's trace,
-the `kagent.SendMessage` span's link opens the run's trace. This query finds every agent
-trace for one agent:
+To see what the agent did when a step failed, for example the step `plan` of the Workflow
+`issue-to-pr`, run this query. It returns each failed attempt with its reason:
+
+```text
+{ name = "RunWorkflow:AgentStep_v1" && span.kworkflow.workflow = "issue-to-pr" && span.kworkflow.step = "plan" && span.kworkflow.failure.type != nil } | select(span.kworkflow.failure.type, span.kworkflow.run, span.kworkflow.attempt, span.kworkflow.agent.trace_id, span.kworkflow.agent.context_id)
+```
+
+Open the span. Its link opens the agent's trace. You can also paste its
+`kworkflow.agent.trace_id` into Tempo. From the agent's trace, the `kagent.SendMessage` span's
+link opens the run's trace.
+
+Each answer to an agent's question or tool approval starts another agent trace. The step's span
+doesn't link to those, but kagent records the session on its own spans, so this query finds
+everything the agent did in the session:
+
+```text
+{ span.gen_ai.conversation.id = "<kworkflow.agent.context_id>" }
+```
+
+This query finds every failed step, agent or not, and this one every failed run:
+
+```text
+{ name = "step failed" } | select(span.kworkflow.workflow, span.kworkflow.step, span.kworkflow.failure.type, span.kworkflow.run)
+{ name = "RunWorkflow:WorkflowRun_v1" && span.kworkflow.failure.type != nil } | select(span.kworkflow.workflow, span.kworkflow.failure.type, span.kworkflow.run)
+```
+
+This query finds every agent trace for one agent:
 
 ```text
 { span.kworkflow.agent.namespace = "team-a" && span.kworkflow.agent.name = "reviewer" }
@@ -1809,16 +1867,22 @@ sends Loki only agentevals' scores.
 ```mermaid
 flowchart LR
 	sender(["Event sender"]) -- "POST /hooks/{namespace}/{source}" --> post
+	subgraph eventTrace["The event's trace"]
+		post["server<br/>POST, StartWorkflow:EventDispatch_v2"] --> dispatch["worker<br/>EventDispatch_v2, StartRuns"]
+	end
 	subgraph runTrace["The run's trace"]
-		post["server<br/>POST, StartWorkflow:EventDispatch_v2"] --> run["worker<br/>EventDispatch_v2, WorkflowRun_v1, AgentStep_v1"]
+		run["worker<br/>start run, WorkflowRun_v1, AgentStep_v1"]
 		run --> activity["worker<br/>RunActivity:SendOpening, with kworkflow.agent.trace_id"]
 	end
+	dispatch -- "starts a new root" --> run
+	run -. "span link" .-> dispatch
 	subgraph agentTrace["An agent trace, one per message"]
 		send["worker<br/>kagent.SendMessage"] -- "POST with traceparent" --> agent["kagent<br/>the agent's spans"]
 	end
 	activity -- "starts a new root" --> send
 	send -. "span link" .-> activity
-	runTrace -- "OTLP from the server and worker" --> collector["OpenTelemetry Collector"]
+	eventTrace -- "OTLP from the server and worker" --> collector["OpenTelemetry Collector"]
+	runTrace -- "OTLP from the worker" --> collector
 	agentTrace -- "OTLP from the worker and kagent" --> collector
 	collector -- "every span" --> tempo[("Tempo")]
 	subgraph example["examples/agentevals-regression"]
@@ -1835,7 +1899,7 @@ flowchart LR
 	source -- "correlation key session" --> wait["waitEvent step in the run"]
 ```
 
-The sampler decides on the run's trace and on each agent trace separately, so
+The sampler decides on the event's trace, the run's and each agent trace separately, so
 `kworkflow.agent.trace_id` can name a trace that wasn't kept. agentevals needs every agent
 trace. Keep the worker's default sampler, or sample at the Collector with tail sampling.
 Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
@@ -1865,8 +1929,10 @@ In Tempo, this query returns the trace and its failed spans:
 { span.temporalWorkflowID =~ "run/team-a/review/<hash>.*" && status = error }
 ```
 
-A failed span carries the error as its status message. To go from a log line to its trace,
-paste its `TraceID` into Tempo.
+A failed span carries the error as its status message, and `step failed` spans the failure's type.
+The "kworkflow / Workflows" dashboard lists the recent failed steps with a link to each trace. Its
+other failure panels show the reasons over time, and the steps that failed most. To go from a
+log line to its trace, paste its `TraceID` into Tempo.
 
 ### A called run failed
 

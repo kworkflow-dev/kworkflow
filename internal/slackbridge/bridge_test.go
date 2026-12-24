@@ -22,7 +22,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/contrib/opentelemetry"
 	temporalinterceptor "go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -350,7 +349,7 @@ func messages(t *testing.T, tc client.Client, run string) []engine.Message {
 // reading channel C1 for the Workflow name, and a run of stages from the first, or of a
 // one-approval graph assigned to alice and watcher. The worker runs acts.
 func onInbox(t *testing.T, acts *engine.Activities, stages ...ir.Stage) (*Bridge, *fakeSlack, client.Client) {
-	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
+	tracer, err := engine.NewTracingInterceptor(nil)
 	require.NoError(t, err)
 	tc := testutil.Temporal(t, client.Options{Namespace: testNamespace, DataConverter: engine.DataConverter(), Interceptors: []temporalinterceptor.ClientInterceptor{tracer}})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))

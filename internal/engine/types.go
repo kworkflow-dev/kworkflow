@@ -125,6 +125,7 @@ const ErrOpeningRefused = "OpeningRefused"
 // ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.
 const ErrForwardsToken = "AgentForwardsToken"
 
+// failures holds every type a step or a run fails with. TestFailureTypesAreListed checks it.
 var failures = map[string]struct {
 	retry  bool
 	status string
@@ -140,6 +141,38 @@ var failures = map[string]struct {
 	ErrTimedOut:       {retry: true, status: "timed_out"},
 	ErrHumanDeadline:  {status: "timed_out"},
 	ErrRejected:       {status: "rejected"},
+
+	ErrCallConflict:        {},
+	ErrCallRefused:         {},
+	ErrCalledRunFailed:     {},
+	ErrCanceled:            {},
+	ErrConversationLost:    {},
+	ErrExpression:          {},
+	ErrForwardsToken:       {},
+	ErrInitiatorUnmapped:   {},
+	ErrInputTooLarge:       {},
+	ErrMaxVisits:           {},
+	ErrNested:              {},
+	ErrNoPolicy:            {},
+	ErrResultTooLarge:      {},
+	ErrStepFailed:          {},
+	ErrTerminated:          {},
+	ErrTooManyItems:        {},
+	ErrUnanswerable:        {},
+	ErrWorkflowUnavailable: {},
+}
+
+// failureType is err's type for a metric label or a span. An error of any other type, such as
+// a Go error's, is StepFailed.
+func failureType(err error) string {
+	return knownFailure(ErrorType(err))
+}
+
+func knownFailure(kind string) string {
+	if _, ok := failures[kind]; ok {
+		return kind
+	}
+	return ErrStepFailed
 }
 
 // ErrorType is the type of the first application error in err's chain, or "".
@@ -197,6 +230,8 @@ type RunInput struct {
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
 	// closes. It is empty on a run no lane started.
 	Lane string `json:",omitempty"`
+	// Traceparent is the span that queued the run in its lane, as a W3C traceparent.
+	Traceparent string `json:",omitempty"`
 	// Call is set on a run that a workflow step started. Its Definition starts with only a
 	// namespace, a name and a session idle budget, and the run loads the rest.
 	Call *Call `json:",omitempty"`
@@ -264,6 +299,11 @@ type AgentStepInput struct {
 	ContextID     string `json:",omitempty"`
 	Tenant        bool   `json:",omitempty"`
 	FailOnMissing bool   `json:",omitempty"`
+	// Run, Visit and Attempt name the step's place in its run on its span. Run is empty for a
+	// conversation's turn, and Visit is 0 outside a graph run.
+	Run     string `json:",omitempty"`
+	Visit   int    `json:",omitempty"`
+	Attempt int    `json:",omitempty"`
 }
 
 // AgentStepResult is a completed agent task.

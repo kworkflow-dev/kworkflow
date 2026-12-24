@@ -416,10 +416,10 @@ index, and there is no new metric.
 
 | Signal | Change |
 |---|---|
-| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a step cancelled by a sibling's failure, by the fan-out's timeout or with its run. A fan-out that times out counts as `timed_out`, whatever its `onFailure`. |
+| `kw_steps_total` | `kind` gains `parallel` and `for_each`, counted once per fan-out. Inner steps count once per branch or item under their own name. `status` can read `canceled` for a step cancelled by a sibling's failure, by the fan-out's timeout or with its run. A fan-out that times out counts as `timed_out`, whatever its `onFailure`. `failure_type` says why an inner step failed. |
 | `kw_human_tasks_total` | No change. Items share the inner step's label. |
 | Logs | Not built. No log line carries `item` or the index. Each item's child workflow IDs hold its index, as `<run>/s/<forEach>/<index>/s/<step>`, so one `WorkflowID` regex finds one item's agent and human work. |
-| Traces | Each item's children are spans under the run's span. |
+| Traces | Each item's children are spans under the run's span, and so is a `step failed` span for each inner step that failed. |
 
 ## Tests
 

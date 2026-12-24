@@ -294,6 +294,8 @@ type Task struct {
 	} `json:"status"`
 	History   []Message  `json:"history"`
 	Artifacts []Artifact `json:"artifacts"`
+	// Trace is the root span of the message that returned the task. GetTask leaves it empty.
+	Trace trace.SpanContext `json:"-"`
 }
 
 // Question is one question an agent asked.
@@ -481,7 +483,7 @@ func decodeTask(raw json.RawMessage) (*Task, error) {
 	return &t, nil
 }
 
-func (c *Client) send(ctx context.Context, namespace, agent string, msg Message) (_ *Task, err error) {
+func (c *Client) send(ctx context.Context, namespace, agent string, msg Message) (task *Task, err error) {
 	msg.Role = "ROLE_USER"
 	msg.Extensions = []string{HITLExtension}
 	ctx, span := startAgentTrace(ctx, namespace, agent)
@@ -499,7 +501,11 @@ func (c *Client) send(ctx context.Context, namespace, agent string, msg Message)
 	if err != nil {
 		return nil, err
 	}
-	return decodeTask(raw)
+	if task, err = decodeTask(raw); err != nil {
+		return nil, err
+	}
+	task.Trace = span.SpanContext()
+	return task, nil
 }
 
 // startAgentTrace starts a trace for one message to an agent, linked to the span in ctx,

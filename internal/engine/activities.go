@@ -129,6 +129,8 @@ type TaskRef struct {
 	ContextID string
 	// Tenant says the session was opened as the namespace's invoker, not the worker.
 	Tenant bool `json:",omitempty"`
+	// Traceparent is the root span of the agent's trace, as a W3C traceparent.
+	Traceparent string `json:",omitempty"`
 }
 
 // kagent returns the client for the identity that opened a session.
@@ -185,7 +187,7 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 		}
 		return nil, err
 	}
-	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant}, nil
+	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant, Traceparent: traceparent(task.Trace)}, nil
 }
 
 // AwaitTaskInput says what the workflow has already handled.
@@ -619,12 +621,12 @@ launch:
 }
 
 func (a *Activities) start(ctx context.Context, t DispatchTarget) error {
-	_, err := a.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+	err := StartRun(ctx, a.Temporal, client.StartWorkflowOptions{
 		ID:                                       t.WorkflowID,
 		TaskQueue:                                activity.GetInfo(ctx).TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
-	}, RunWorkflowName, t.Run)
+	}, t.Run)
 	if _, ok := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); ok {
 		return nil
 	}
@@ -650,6 +652,7 @@ func (a *Activities) enqueue(ctx context.Context, t DispatchTarget) error {
 		return err
 	}
 	defer leave()
+	t.Run.Traceparent = traceparent(trace.SpanContextFromContext(ctx))
 	_, err = a.Temporal.SignalWithStartWorkflow(ctx, k.ID(), StartSignal, t, client.StartWorkflowOptions{
 		ID:                    k.ID(),
 		TaskQueue:             activity.GetInfo(ctx).TaskQueue,
@@ -706,6 +709,9 @@ type SubscribeInput struct {
 // running. The mailbox replaces the same subscriber and forwards its buffer again, which
 // the run dedupes. Workflow code can't Signal-With-Start, so this is an activity.
 func (a *Activities) Subscribe(ctx context.Context, in SubscribeInput) error {
+	// The mailbox can outlive the run, so its span stays out of the run's trace.
+	ctx, span := newTrace(ctx, "subscribe to mailbox", runAttr.String(in.Subscriber.Run))
+	defer span.End()
 	return a.signalMailbox(ctx, in.MailboxKey, ir.MaxRetention, SubscribeSignal, in.Subscriber)
 }
 

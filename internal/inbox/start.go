@@ -129,13 +129,13 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 		suffix = c.scope(key)
 	}
 	id = engine.RunID(ns, name, RunIDPrefix+ids.Short(suffix))
-	_, err = b.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+	err = engine.StartRun(ctx, b.Temporal, client.StartWorkflowOptions{
 		ID:                                       id,
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
 		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system()}},
-	}, engine.RunWorkflowName, engine.RunInput{
+	}, engine.RunInput{
 		Definition:      *def,
 		Input:           input,
 		Initiator:       c.name(),

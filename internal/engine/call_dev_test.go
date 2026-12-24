@@ -61,9 +61,7 @@ func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Defin
 	t.Helper()
 	engine.ShareCallBounds(t, labLoad, labCancel, labStuck)
 	spans := tracetest.NewSpanRecorder()
-	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{
-		Tracer: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"), SpanContextKey: engine.TraceSpanKey,
-	})
+	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +329,9 @@ func TestAPartlyFailedWave(t *testing.T) {
 	for _, status := range []string{"succeeded", "failed", "timed_out"} {
 		counted[status] = growth(t, "kw_steps_total", map[string]string{"namespace": "ns", "workflow": partlyFailed, "step": "change", "kind": "workflow", "status": status})
 	}
+	for _, failure := range []string{engine.ErrTerminated, engine.ErrTimedOut} {
+		counted[failure] = growth(t, "kw_steps_total", map[string]string{"workflow": partlyFailed, "step": "change", "failure_type": failure})
+	}
 	run := l.start(def, in)
 	eventually(t, "five calls to open their tasks", func() bool { return len(l.fake.Opens()) == 5 })
 	for _, id := range l.calls(run.GetID()) {
@@ -356,7 +357,7 @@ func TestAPartlyFailedWave(t *testing.T) {
 		"succeeded: succeeded", "succeeded: failed AgentFailed", "succeeded: failed Canceled",
 		"succeeded: failed Terminated", "succeeded: timed_out StepTimedOut", "succeeded: failed ExpressionError",
 	})
-	for status, want := range map[string]float64{"succeeded": 1, "failed": 4, "timed_out": 1} {
+	for status, want := range map[string]float64{"succeeded": 1, "failed": 4, "timed_out": 1, engine.ErrTerminated: 1, engine.ErrTimedOut: 1} {
 		if n := counted[status](); n != want {
 			t.Errorf("kw_steps_total counted %v calls that %s, want %v", n, status, want)
 		}

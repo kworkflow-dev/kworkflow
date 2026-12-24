@@ -226,10 +226,10 @@ nothing per caller, so kworkflow enforces the boundaries itself:
 
 ### Operations
 
-Every process exports OpenTelemetry metrics and traces. One event is one trace from the
-webhook to the activity that calls kagent, and each message to an agent starts a trace of
-its own, linked to that activity. The run's trace, the agent traces it links to and one log
-query diagnose a failed run, without Temporal's UI.
+Every process exports OpenTelemetry metrics and traces. Each event, each run
+and each message to an agent has a trace of its own, linked to the one that started it. A failed
+step's span carries the type of its failure. The run's trace, the agent traces it links to and
+one log query diagnose a failed run, without Temporal's UI.
 
 Outputs over a threshold go to S3 through Temporal's External Storage. Payloads can be
 encrypted with AES-256-GCM and a rotating key ring. Temporal's UI decodes them through the
@@ -249,7 +249,7 @@ a real Kubernetes API server.
 | A `waitEvent` gets its event whichever arrives first | `TestWaitEventRace` |
 | A 50-item fan-out holds at most its concurrency in kagent sessions | `TestFanOutRespectsLimits` |
 | A 1 MB agent reply stays out of history | `TestLargePayloadsStayOutOfHistory` |
-| One run trace from webhook to the agent step's activities, and a linked trace per agent message | `TestTraceFromWebhookToKagent` |
+| A trace for the webhook, a linked one for the run it starts, and a linked one per agent message | `TestTraceFromWebhookToKagent` |
 | A conversation turn runs in the trace of the message that asked for it | `TestTraceFromAConversationMessageToKagent` |
 | A Kafka message starts one run and its offset commits after the durable start | `TestKafkaMessageStartsARun` |
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |

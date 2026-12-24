@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -469,14 +470,42 @@ func TestATransitionIntoAStageAtItsMaxVisitsFailsTheRun(t *testing.T) {
 	decide(env, engine.Decision{Responder: "alice", Approved: true})
 	tr := traceRun(env)
 	def := graph("poll", stage(named("poll", approvalStep(false)), 2, when("false", ir.End), to("poll")))
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "poll", "status": "failed", "failure_type": engine.ErrMaxVisits})
 	_, err := run(t, env, def, map[string]any{"v": "1"})
 	if engine.ErrorType(err) != engine.ErrMaxVisits || !strings.Contains(err.Error(), "step poll: the stage has used its maxVisits of 2") {
 		t.Fatalf("err = %v, want a %s failure that names poll", err, engine.ErrMaxVisits)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted %v failed steps, want 1", n)
 	}
 	// Each visit of the approval is a new human task.
 	want := []string{"default-test-workflow-id/s/poll/v1/h", "default-test-workflow-id/s/poll/v2/h"}
 	if !slices.Equal(tr.children, want) {
 		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+}
+
+func TestATransitionThatFailsCountsItsStage(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "a", "status": "failed", "failure_type": engine.ErrExpression})
+	def := graph("a", stage(agentStep("a", "go"), 1, when("steps.a.output.data.missing", "a"), to(ir.End)))
+	if _, err := run(t, env, def, nil); engine.ErrorType(err) != engine.ErrExpression {
+		t.Fatalf("err = %v, want %s", err, engine.ErrExpression)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted %v failed steps, want 1", n)
+	}
+}
+
+func TestACancelDuringATransitionCountsItsStageOnce(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+	env.SetOnChildWorkflowCompletedListener(func(*workflow.Info, converter.EncodedValue, error) { env.CancelWorkflow() })
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "a"})
+	if _, err := run(t, env, graph("a", stage(agentStep("a", "go"), 1, to(ir.End))), nil); !temporal.IsCanceledError(err) {
+		t.Fatalf("err = %v, want canceled", err)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted the stage %v times, want once", n)
 	}
 }
 

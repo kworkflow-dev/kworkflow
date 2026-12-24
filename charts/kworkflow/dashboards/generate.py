@@ -11,6 +11,7 @@ import sys
 
 PROM = {"type": "prometheus", "uid": "${datasource}"}
 LOKI = {"type": "loki", "uid": "${loki}"}
+TEMPO = {"type": "tempo", "uid": "${tempo}"}
 JOB = 'job="kworkflow"'
 QUEUE = 'exported_namespace="kworkflow", taskqueue="kagent_workflows"'
 # The Temporal namespace. templates/dashboards.yaml swaps in temporal.namespace. honorLabels
@@ -62,6 +63,12 @@ def table(title, x, y, w, h, expr, desc=None):
 def logs(title, x, y, w, h, expr, desc=None):
     return panel("logs", title, x, y, w, h, [target(expr, ds=LOKI)], None, desc,
                  options={"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending"})
+
+
+def traces(title, x, y, w, h, query, desc=None):
+    return panel("table", title, x, y, w, h, [{
+        "datasource": TEMPO, "refId": "A", "queryType": "traceql", "query": query, "tableType": "spans", "limit": 50, "spss": 10,
+    }], None, desc)
 
 
 def row(title, y):
@@ -159,6 +166,16 @@ workflow_var = {
 }
 
 W = 'workflow=~"$workflow"'
+FAILED = f'kw_steps_total{{{W}, failure_type!=""}}'
+
+
+def failures(by, window):
+    """The failures in the window. increase() misses the first count of a new series, so a
+    series that is new in the window adds its whole count."""
+    return (f"sum by ({by}) ((last_over_time({FAILED}[{window}]) unless last_over_time({FAILED}[1d] offset {window}))"
+            f" or increase({FAILED}[{window}])) > 0")
+
+
 workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
     stat("Runs completed (24h)", 0, 0, f'sum(increase(kw_runs_total{{{W}, status="completed"}}[24h])) or vector(0)'),
     stat("Runs failed (24h)", 6, 0, f'sum(increase(kw_runs_total{{{W}, status="failed"}}[24h])) or vector(0)'),
@@ -169,7 +186,7 @@ workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
            desc="Runs that ended, per hour."),
     series("Steps", 12, 4, 12, 8,
            [target(f"sum by (workflow, step, status) (increase(kw_steps_total{{{W}}}[1h]))", "{{workflow}}/{{step}} {{status}}")],
-           desc="Steps that ended, per hour."),
+           desc="Steps that ended, per hour. retried is a failed attempt of an agent step that ran again."),
     table("Steps by outcome (24h)", 0, 12, 12, 8,
           f"sum by (workflow, step, kind, status) (increase(kw_steps_total{{{W}}}[24h]))"),
     table("Human decisions (24h)", 12, 12, 12, 8,
@@ -180,7 +197,18 @@ workflows = dashboard("kw-workflows", "kworkflow / Workflows", [
     series("Concurrency lanes", 0, 30, 24, 8,
            [target("sum by (namespace, group, outcome) (increase(kw_lane_events_total[1h]))", "{{namespace}}/{{group}} {{outcome}}")],
            desc="What lanes did with keyed events, per hour. abandoned is an event whose run never started after a day of tries."),
-], [workflow_var])
+    row("Failures", 38),
+    series("Failures by reason", 0, 39, 12, 8,
+           [target(failures("failure_type, status", "1h"), "{{failure_type}} {{status}}")],
+           desc="Steps that failed, per hour, by failure type. retried is a failed attempt of an agent step that ran again."),
+    table("Top failing steps (24h)", 12, 39, 12, 8,
+          f'topk(20, {failures("workflow, step, failure_type, status", "24h")})',
+          "The steps that failed most, and why."),
+    traces("Recent failed steps", 0, 47, 24, 10,
+           '{ name = "step failed" && span.kworkflow.workflow =~ "$workflow" }'
+           ' | select(span.kworkflow.workflow, span.kworkflow.step, span.kworkflow.failure.type, span.kworkflow.visit, span.kworkflow.run)',
+           "A step's trace ID opens its run's trace. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace."),
+], [datasource_var("tempo", "Tempo", "tempo"), workflow_var])
 
 source_var = {
     "name": "source",

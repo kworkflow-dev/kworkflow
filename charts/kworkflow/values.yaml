@@ -499,10 +499,12 @@ prometheusRule:
 
 # -- Adds a ConfigMap with the label grafana_dashboard="1", which Grafana's dashboard sidecar
 # loads. It holds three dashboards: Operations, Workflows, and Gateway for event ingress.
-# Each dashboard has a Prometheus and a Loki datasource variable. Each variable starts on
+# Each dashboard has a Prometheus and a Loki datasource variable, and Workflows has a Tempo one
+# for its list of failed steps. Each variable starts on
 # Grafana's default datasource if that datasource is of the variable's type. Otherwise it
 # starts on the first datasource of its type by name. To open a dashboard on other
-# datasources, add their uids to its URL, as in `?var-datasource=PROM_UID&var-loki=LOKI_UID`.
+# datasources, add their uids to its URL, as in
+# `?var-datasource=PROM_UID&var-loki=LOKI_UID&var-tempo=TEMPO_UID`.
 dashboards:
   # -- Adds the dashboards ConfigMap.
   enabled: false

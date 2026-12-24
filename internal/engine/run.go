@@ -353,6 +353,8 @@ const RunClosedSignal = "run-closed"
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
 func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
+	span := workflowSpan(ctx)
+	span.SetAttributes(namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(r.id))
 	result, err := r.start(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
@@ -375,6 +377,7 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		status = "canceled"
 	case err != nil:
 		status = "failed"
+		span.SetAttributes(failureAttr.String(failureType(err)))
 		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
 	}
 	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
@@ -621,16 +624,13 @@ func (r *runner) fits(extra int) error {
 // The top-level list runs in the run's own coroutine, so a definition without a fan-out
 // issues the same commands as before there was one.
 func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
-	def := r.in.Definition
 	for _, step := range steps {
 		if sc == r.top {
 			r.at = step.Name
 		}
+		began := workflow.Now(ctx)
 		sr, err := r.step(ctx, sc, step)
-		status := stepStatus(sr, err)
-		count(ctx, "kw_steps_total", map[string]string{
-			"namespace": def.Namespace, "workflow": def.Name, "step": step.Name, "kind": string(step.Kind), "status": status,
-		})
+		status := r.record(ctx, sc, step, began, sr, err)
 		if err != nil {
 			if sr.Output == nil {
 				sr.Output = emptyOutput(step)
@@ -740,6 +740,39 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 	return sr, nil
 }
 
+// record counts how a step ended and traces a failure. It returns the status it counted.
+func (r *runner) record(ctx workflow.Context, sc *scope, step ir.Step, began time.Time, sr StepResult, err error) string {
+	status, failure := stepStatus(sr, err), stepFailure(sr, err)
+	r.countStep(ctx, step, status, failure)
+	if failure != "" {
+		r.traceFailure(ctx, step, sc.visit, began, failure)
+	}
+	return status
+}
+
+func (r *runner) countStep(ctx workflow.Context, step ir.Step, status, failure string) {
+	count(ctx, "kw_steps_total", map[string]string{
+		"namespace": r.in.Definition.Namespace, "workflow": r.in.Definition.Name, "step": step.Name, "kind": string(step.Kind),
+		"status": status, "failure_type": failure,
+	})
+}
+
+// stepFailure is the type of the failure that ended a step, or "". A step that let the run go
+// on after its failure has one too.
+func stepFailure(sr StepResult, err error) string {
+	switch {
+	case temporal.IsCanceledError(err):
+		return ""
+	case err != nil:
+		return failureType(err)
+	case sr.Status == StatusFailed || sr.Status == StatusTimedOut:
+		called, _ := sr.Output["failure"].(map[string]any)
+		kind, _ := called["type"].(string)
+		return knownFailure(cmp.Or(kind, ErrTimedOut))
+	}
+	return ""
+}
+
 // stepStatus is how kw_steps_total records a step's end.
 func stepStatus(sr StepResult, err error) string {
 	switch {
@@ -792,6 +825,8 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Item:              sc.index(),
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
 		FailOnMissing:     step.Agent.FailOnMissing,
+		Run:               r.id,
+		Visit:             sc.visit,
 	}
 	if s, ok := r.sessions[step.Agent.ContinueFrom]; ok {
 		input.ContextID, input.Tenant = s.contextID, s.tenant
@@ -808,6 +843,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		if attempt > 1 {
 			input.ContextID, input.Tenant = "", false
 		}
+		input.Attempt = attempt
 		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
 			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
@@ -827,6 +863,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
 			return StepResult{}, err
 		}
+		r.countStep(ctx, step, "retried", failureType(err))
 		workflow.GetLogger(ctx).Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "error", err)
 	}
 }

@@ -35,7 +35,6 @@ import (
 // and checks who starts what and who may read, answer and message the called run. The
 // Workflows are YAML, and the worker reads and compiles them as in production.
 func TestWhoMayDoWhatThroughACall(t *testing.T) {
-
 	caller := func(name, target, timeout string) *v1alpha1.Workflow {
 		return parsed(t, "team-a", name, `
 allowedStarters: {users: [alice], agents: [coder]}

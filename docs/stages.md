@@ -307,6 +307,63 @@ data:
 With a policy `deadline` and `onDeadline: reject`, a task that times out also counts as a
 rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
+## Discuss an approval with an agent
+
+By default, a [message](runtime.md#messages-to-a-run) sent while an approval waits stays
+queued until an agent step starts. After a plan's approval, that step is the coder. To let
+people ask the planner about the plan, and change it, name the planner's stage in
+`discussWith`:
+
+```yaml
+plan:
+  agent:
+    agentRef: {name: planner}
+    message: >-
+      Plan a fix for issue ${{ input.issue }} in under 2,500 characters. When the data has
+      messages, answer them first, and then give the whole plan, changed as they ask.
+    continueFrom: plan
+  next: [{to: approvePlan}]
+approvePlan:
+  approval:
+    policy: maintainers
+    title: ${{ steps.plan.output.text }}
+    discussWith: plan
+  next: [{to: implement}]
+```
+
+A message to the run closes the open approval and sends the run to `plan`, whatever the
+approval's `next` says. The planner gets the message in `data.messages`, and the approval
+opens again as a new task with the new plan.
+
+- **Decisions.** A message is never a decision, even one that says "approved". When a
+  message and a decision arrive together, the task takes the first. If that is the
+  decision, it stands, and the message waits for the next agent step. If it is the message,
+  the inbox refuses the decision. So a decision on an old plan never counts for a new one.
+  Test: `TestAMessageRacesADecision`.
+- **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
+  can close the approval this way.
+- **Several messages.** The planner gets every message that arrived before its step starts,
+  in order. A message sent while it works closes the next approval before it opens, and
+  goes to the planner, so no one is asked about a plan that is about to change. Test:
+  `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+- **Result.** The closed approval reads as `replied`, with `output.approved` false and the
+  sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
+- **Visits.** After a message closes an approval, the first visit to each stage doesn't count
+  toward its `maxVisits`. So an answer costs the rest of the graph no visits, even when it
+  passes through other stages on its way back to the approval. When the answer sends the run
+  around a loop, a stage's second visit counts. `steps.<stage>.visits` counts every visit, so
+  a transition on it still ends a loop. Test: `TestADiscussionTakesNoVisits`.
+- **The end of a discussion.** Messages can close approvals 10 times in one run. After that,
+  an approval stays open and a message waits for the next agent step. A message sent while
+  the agent writes its tenth answer waits too, and the sender isn't told. Test:
+  `TestAMessageLeavesTheApprovalOpen`.
+- **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
+  wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
+
+The approver sees only the `title`, so put the agent's answer there.
+[Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
+`approve` names `review`, and its title ends with the reviewer's `answer`.
+
 ## Limits
 
 - **History events.** Temporal warns at 10,240 events in a run's history. The compiler
@@ -314,10 +371,11 @@ rejection, with the reason `deadline exceeded` and `output.timedOut` true.
   step of a stage on each visit, up to the stage's `maxVisits`, and at least one step for
   each branch of a `parallel`. An agent step counts 40 for each attempt its
   `retry.maxAttempts` allows, because each attempt is a new child workflow in the run's
-  history. Measured on a dev server, a stage visit costs 1 event more than the same step in
+  history. When an approval sets `discussWith`, it adds 10 visits to every stage, because a
+  discussion can add that many. Measured on a dev server, a stage visit costs 1 event more than the same step in
   a run of `steps`
   ([#76](https://github.com/kworkflow-dev/kworkflow/issues/76)). The review loop counts
-  1,840: 46 step visits at the stages' `maxVisits`.
+  3,840: 46 step visits at the stages' `maxVisits`, and 50 for `discussWith`.
 - **Stages and transitions.** A workflow has at most 200 stages, and a stage at most 50
   transitions in `next`. Each stage adds at least 40 events, so 200 stages at `maxVisits: 1`
   are the whole 8,000. The API server refuses more. The compiler checks these caps and the
@@ -385,6 +443,16 @@ implement:
   agent: {agentRef: {name: coder}, message: Fix it., continueFrom: review}
   next: [{to: review}]
 # stage "implement": continueFrom "review" runs agent reviewer, and a conversation continues only on the agent that began it, here coder
+```
+
+`discussWith` on a stage that is no agent, or that has no path to the approval through
+`next`:
+
+```yaml
+approve:
+  approval: {policy: maintainers, title: "Merge?", discussWith: ci}
+  next: [{to: end}]
+# stage "approve": discussWith "ci" is not an agent stage with a path to this one
 ```
 
 Stages that could add too many history events, such as five stages at `maxVisits: 50`, an

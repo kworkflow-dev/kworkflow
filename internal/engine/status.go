@@ -45,6 +45,9 @@ type RunStatus struct {
 type Transition struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+	// RepliedTask is the ID of the human task that a message to the run closed, when that is
+	// what moved the run.
+	RepliedTask string `json:"repliedTask,omitempty"`
 }
 
 // setStatusQuery answers StatusQuery from r. A query handler issues no command, so it adds
@@ -65,8 +68,8 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	})
 }
 
-func (r *runner) moved(from, to string) {
-	r.transitions = append(r.transitions, Transition{From: from, To: to})
+func (r *runner) moved(t Transition) {
+	r.transitions = append(r.transitions, t)
 	if len(r.transitions) > MaxTransitions {
 		r.transitions = slices.Delete(r.transitions, 0, 1)
 	}

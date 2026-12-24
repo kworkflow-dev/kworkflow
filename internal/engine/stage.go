@@ -21,8 +21,14 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 	for name := r.in.Definition.Start; name != ir.End; {
 		st := stages[name]
 		sr, ran := top.steps[name]
-		if sr.Visits >= st.MaxVisits {
-			return finalError(ErrMaxVisits, "step %s: the stage has run %d times, its maxVisits", name, st.MaxVisits)
+		// Each stage's first visit after a reply is free, so a discussion takes no visit from
+		// the rest of the graph (TestADiscussionTakesNoVisits).
+		if r.replies > 0 && !r.visited[name] {
+			r.visited[name] = true
+			r.free[name]++
+		}
+		if sr.Visits-r.free[name] >= st.MaxVisits {
+			return finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
 		}
 		if !ran {
 			sr = pending(st.Step)
@@ -42,6 +48,16 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if err != nil {
 			return err
 		}
+		if done.Status == StatusReplied {
+			name = st.Approval.DiscussWith
+			r.replies++
+			r.visited = map[string]bool{}
+			if r.free == nil {
+				r.free = map[string]int{}
+			}
+			r.moved(Transition{From: st.Name, To: name, RepliedTask: r.repliedTask})
+			continue
+		}
 		next, err := evaluate(ctx, evalNext, nextInput{Next: st.Next, Vars: r.vars(top)})
 		if err != nil {
 			return expressionFailed("step "+name, err)
@@ -49,7 +65,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if next.Err != "" {
 			return finalError(ErrExpression, "step %s: %s", name, next.Err)
 		}
-		r.moved(name, next.To)
+		r.moved(Transition{From: name, To: next.To})
 		name = next.To
 	}
 	return nil

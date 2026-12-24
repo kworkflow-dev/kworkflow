@@ -974,7 +974,7 @@ string. Logs go to standard error.
 
 ```text
 ok eventsource/kagent/github
-ok workflow/kagent/review-loop digest=sha256:ce69a4417bd391ec1d907a5251799e4b228732c9396910cc6fc9418fc9857552
+ok workflow/kagent/review-loop digest=sha256:686c8cdfa208f2aa824c0d96f10794701aaf296f39fc0c01c11b2531165b16bd
 ok workflowtrigger/kagent/issue-labelled
 skip v1 configmap/settings
 fail workflow/kagent/triage: step "assess": message: ...
@@ -1105,11 +1105,6 @@ A run that [calls other Workflows](runtime.md#calling-another-workflow) can be o
 and an upgrade like that means cancelling it. So give a long one an input that says where to
 start, such as the waves that are left, and start it again after the upgrade.
 
-The first release after 0.31.0 adds the `workflow` step. Upgrade every worker before you apply a
-Workflow that uses it, because an older worker fails the run. Before you roll back to 0.31.0 or
-older, cancel each run that calls other Workflows, and wait until it and the runs it called have
-closed. An older worker can't replay them, so they stay open with `[TMPRL1100]`.
-
 The first release after 0.28.0 is such a release. Runs that 0.28.0 started survive the
 upgrade to it. A run that an older release started can get stuck. After a rollback to 0.28.0
 or older, runs that the newer release started can get stuck too.
@@ -1119,7 +1114,17 @@ does when it times out. The old code failed the run, and the new code goes on. I
 in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
 `[TMPRL1100]` until you terminate it or roll the worker back.
 
-The first release after 0.31.0 sends an agent in Slack what its thread says. Upgrade the worker
+The first release after 0.31.0 adds `discussWith`. An older worker ignores the field. If it
+opens such an approval while the upgrade is under way, and a message then reaches the run, the
+run can stay `Running` with `[TMPRL1100]` until you terminate it or roll the worker back. So
+set `discussWith` in a Workflow only once every worker runs the new release.
+
+The same release adds the `workflow` step. Upgrade every worker before you apply a
+Workflow that uses it, because an older worker fails the run. Before you roll back to 0.31.0 or
+older, cancel each run that calls other Workflows, and wait until it and the runs it called have
+closed. An older worker can't replay them, so they stay open with `[TMPRL1100]`.
+
+The same release sends an agent in Slack what its thread says. Upgrade the worker
 before the bridge and the inbox, or together with them, as the chart does. An older worker
 drops the thread of each message it takes, and the agent doesn't get that part later. After a
 rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
@@ -1258,8 +1263,8 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
-| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out` or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
-| `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected` or `timed_out`. |
+| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
+| `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
@@ -1671,7 +1676,8 @@ The bridge's spans are:
 - `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
   `unmapped` (the person isn't in `slack.people`), `unconfirmed` (the inbox failed before it
   confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
-  `not_mentioned`, `no_text`, `already_decided` or `inbox_403`. On `slack reply`, the outcome
+  `not_mentioned`, `no_text`, `already_decided`, `inbox_403`, or `waits_at_approval` on an
+  accepted reply that no agent answers until someone decides. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
   thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message

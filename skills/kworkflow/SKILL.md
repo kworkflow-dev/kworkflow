@@ -173,7 +173,7 @@ The variables hold these values:
 | `event` | `id`, `source`, `type`, `subject` and `data` of the event that started the run, except in a `waitEvent` filter, where it is the incoming event. A workflow that sets `allowedStarters` may read it only in a `waitEvent` filter. See [references/events.md](references/events.md). |
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
-| `steps.<name>.status` | `succeeded`, `skipped`, `rejected` or `timed_out`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
+| `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
 | `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
@@ -1071,7 +1071,10 @@ spec:
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
           for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
           []} when the change is ready to merge, or {"verdict": "changes", "findings":
-          ["<what to change>"]}.
+          ["<what to change>"]}. When the data has messages, a maintainer is discussing the
+          change with you. Add "answer" to the JSON, a string under 2,000 characters that
+          answers them all. When they ask for a change, use the verdict changes.
+        continueFrom: review
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
@@ -1081,8 +1084,13 @@ spec:
     approve:
       approval:
         policy: maintainers
-        title: Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?
+        # The reviewer's answer, when a maintainer's message sent the run back to it.
+        title: >-
+          Merge the fix for issue ${{ input.issue }} at ${{ steps.implement.output.data.sha }}?${{
+          has(steps.review.output.data.answer) && type(steps.review.output.data.answer) == string &&
+          steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
         onReject: continue
+        discussWith: review
       next:
         - when: steps.approve.output.approved
           to: end
@@ -1143,6 +1151,27 @@ spec:
 - **Send a rejection back with `onReject: continue`.** Without it, a rejection fails the
   run. Branch on `steps.approve.output.approved`, and pass `output.reason` to the agent in
   `data`.
+- **Let people discuss an approval with `discussWith`.** Without it, a message sent while an
+  approval waits stays queued for the next agent step to start, which is often the coder
+  after the approval. With `discussWith: review`, the message closes the approval and sends
+  the run to `review`, whatever `next` says. The agent gets the message in `data.messages`,
+  answers, and the approval opens again as a new task. Name an agent stage with a path to
+  the approval, on a stage's own `approval`. For a plan, name the planner. Four things make
+  it work:
+  - Put the agent's answer in the approval's `title`, such as
+    `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
+    under 3,000 characters, or Slack shows no buttons.
+  - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
+  - Say in the agent's `message` what to do with the data's messages.
+  - Don't raise `maxVisits` for questions. After a message closes an approval, the first
+    visit to each stage doesn't count toward it. `steps.<stage>.visits` still counts every
+    visit, so a guard on it ends a loop sooner. After 10 messages have closed approvals in
+    one run, an approval stays open and messages wait. The compiler counts 10 more visits
+    to every stage toward the 8,000 history events. Each new approval has the policy's whole
+    `deadline`.
+
+  A closed approval has status `replied`, with `output.approved` false and the sender in
+  `output.responder`. A message is never a decision, even one that says "approved".
 - **Take feedback from the stage that sent the run back.** Older rounds' results stay, so
   after a rejection and then a review that asks for changes, `steps.approve` still holds
   the rejection. Test the stages in the order the loop runs them, as `feedback` does above.

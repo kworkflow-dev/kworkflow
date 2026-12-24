@@ -1,0 +1,1583 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-24T05:26:02.008275Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101284",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "WorkflowRun_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJEZWZpbml0aW9uIjp7IlZlcnNpb24iOjIsIk5hbWVzcGFjZSI6Im5zIiwiTmFtZSI6IndmIiwiRGlnZXN0Ijoic2hhMjU2OnRlc3QiLCJTdGVwcyI6bnVsbCwiT3V0cHV0IjpudWxsLCJTdGFydCI6InBsYW4iLCJTdGFnZXMiOlt7Ik5hbWUiOiJwbGFuIiwiS2luZCI6ImFnZW50IiwiSWYiOiIiLCJUaW1lb3V0IjozNjAwMDAwMDAwMDAwLCJNYXhBdHRlbXB0cyI6MSwiQWdlbnQiOnsiQWdlbnQiOiJhZ2VudCIsIk1lc3NhZ2UiOiJQbGFuIGl0LiIsIkRhdGEiOm51bGwsIlBvbGljeSI6eyJVc2VycyI6WyJhbGljZSJdLCJHcm91cHMiOm51bGwsIkV4Y2x1ZGVJbml0aWF0b3IiOmZhbHNlLCJEZWFkbGluZSI6MCwiRmFpbE9uRGVhZGxpbmUiOmZhbHNlfSwiQ29udGludWVGcm9tIjoicGxhbiJ9LCJBcHByb3ZhbCI6bnVsbCwiTmV4dCI6W3siVG8iOiJvayJ9XSwiTWF4VmlzaXRzIjoxMH0seyJOYW1lIjoib2siLCJLaW5kIjoiYXBwcm92YWwiLCJJZiI6IiIsIlRpbWVvdXQiOjg2NDAwMDAwMDAwMDAwLCJNYXhBdHRlbXB0cyI6MSwiQWdlbnQiOm51bGwsIkFwcHJvdmFsIjp7IlBvbGljeSI6eyJVc2VycyI6WyJhbGljZSJdLCJHcm91cHMiOm51bGwsIkV4Y2x1ZGVJbml0aWF0b3IiOmZhbHNlLCJEZWFkbGluZSI6MCwiRmFpbE9uRGVhZGxpbmUiOmZhbHNlfSwiVGl0bGUiOiIke3sgc3RlcHMucGxhbi5vdXRwdXQudGV4dCB9fSIsIkNvbnRpbnVlT25SZWplY3QiOnRydWUsIkRpc2N1c3NXaXRoIjoicGxhbiJ9LCJOZXh0IjpbeyJXaGVuIjoic3RlcHMub2sub3V0cHV0LmFwcHJvdmVkIiwiVG8iOiJjb2RlIn0seyJUbyI6ImVuZCJ9XSwiTWF4VmlzaXRzIjoxMH0seyJOYW1lIjoiY29kZSIsIktpbmQiOiJhZ2VudCIsIklmIjoiIiwiVGltZW91dCI6MzYwMDAwMDAwMDAwMCwiTWF4QXR0ZW1wdHMiOjEsIkFnZW50Ijp7IkFnZW50IjoiYWdlbnQiLCJNZXNzYWdlIjoiQ29kZSBpdC4iLCJEYXRhIjpudWxsLCJQb2xpY3kiOnsiVXNlcnMiOlsiYWxpY2UiXSwiR3JvdXBzIjpudWxsLCJFeGNsdWRlSW5pdGlhdG9yIjpmYWxzZSwiRGVhZGxpbmUiOjAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX19LCJBcHByb3ZhbCI6bnVsbCwiTmV4dCI6W3siVG8iOiJlbmQifV0sIk1heFZpc2l0cyI6MX1dfSwiSW5wdXQiOm51bGwsIkV2ZW50IjpudWxsLCJJbml0aWF0b3IiOiIifQ=="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "01a2a683-7218-742e-b902-c2dcf2a94ef9",
+        "identity": "14164@MacBookPro.domain@",
+        "firstExecutionRunId": "01a2a683-7218-742e-b902-c2dcf2a94ef9",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "header": {},
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F"
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-24T05:26:02.008441Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101285",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-24T05:26:02.017800Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101290",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "baf6216e-f9b5-4a3c-aaa6-3e66c7378826",
+        "historySizeBytes": "1527",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-24T05:26:02.023483Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101294",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {
+          "langUsedFlags": [
+            3,
+            4,
+            7
+          ],
+          "sdkName": "temporal-go",
+          "sdkVersion": "1.53.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-24T05:26:02.023582Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101295",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiMSIsIkFjdGl2aXR5VHlwZSI6ImV2YWxTdGVwIiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMDE4NDY4NzVaIiwiQXR0ZW1wdCI6MSwiQmFja29mZiI6MH0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJTa2lwIjpmYWxzZSwiTWVzc2FnZSI6IlBsYW4gaXQuIiwiVGl0bGUiOiIiLCJEYXRhIjpudWxsLCJWYWx1ZSI6IiIsIkVyciI6IiJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "4"
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-24T05:26:02.023820Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101296",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v1/a1",
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJOYW1lc3BhY2UiOiJucyIsIldvcmtmbG93Ijoid2YiLCJTdGVwIjoicGxhbiIsIkFnZW50IjoiYWdlbnQiLCJNZXNzYWdlIjoiUGxhbiBpdC4iLCJEYXRhIjpudWxsLCJQb2xpY3kiOnsiVXNlcnMiOlsiYWxpY2UiXSwiR3JvdXBzIjpudWxsLCJFeGNsdWRlSW5pdGlhdG9yIjpmYWxzZSwiRGVhZGxpbmUiOjAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX0sIkluaXRpYXRvciI6IiIsIlRpbWVvdXQiOjM2MDAwMDAwMDAwMDB9"
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_REQUEST_CANCEL",
+        "workflowTaskCompletedEventId": "4",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-24T05:26:02.026210Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101304",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "initiatedEventId": "6",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v1/a1",
+          "runId": "01a2a683-7228-7c5c-8af4-f9e9d53107d7"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-24T05:26:02.026220Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101305",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:5477fbb8-423b-4cc6-88f2-68a67e9013c7",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-24T05:26:02.027836Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101313",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "8",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "12a1a86a-a85f-48e0-ae3a-920b4c010d0d",
+        "historySizeBytes": "2909",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-24T05:26:02.029901Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101321",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "8",
+        "startedEventId": "9",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-24T05:26:02.044167Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101375",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJUYXNrSUQiOiJ0YXNrLTAiLCJDb250ZXh0SUQiOiJjdHgtMCIsIlRleHQiOiJwbGFuIDEifQ=="
+            }
+          ]
+        },
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v1/a1",
+          "runId": "01a2a683-7228-7c5c-8af4-f9e9d53107d7"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "initiatedEventId": "6",
+        "startedEventId": "7"
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-24T05:26:02.044184Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101376",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:5477fbb8-423b-4cc6-88f2-68a67e9013c7",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-24T05:26:02.046362Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101380",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "12",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "5b4243a2-a359-493d-bff7-62bd5e2da32d",
+        "historySizeBytes": "3546",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-24T05:26:02.051620Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101384",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "12",
+        "startedEventId": "13",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-24T05:26:02.051666Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101385",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiMiIsIkFjdGl2aXR5VHlwZSI6ImV2YWxOZXh0IiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMDQ2NTQ5MjVaIiwiQXR0ZW1wdCI6MSwiQmFja29mZiI6MH0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJUbyI6Im9rIiwiRXJyIjoiIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "14"
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-24T05:26:02.051673Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101386",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiMyIsIkFjdGl2aXR5VHlwZSI6ImV2YWxTdGVwIiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMDQ5MTEzMzM0WiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJTa2lwIjpmYWxzZSwiTWVzc2FnZSI6IiIsIlRpdGxlIjoicGxhbiAxIiwiRGF0YSI6bnVsbCwiVmFsdWUiOiIiLCJFcnIiOiIifQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "14"
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-24T05:26:02.052022Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101387",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v1/h",
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJOYW1lc3BhY2UiOiJucyIsIldvcmtmbG93Ijoid2YiLCJTdGVwIjoib2siLCJLaW5kIjoiYXBwcm92YWwiLCJUaXRsZSI6InBsYW4gMSIsIlF1ZXN0aW9ucyI6bnVsbCwiVG9vbHMiOm51bGwsIlBvbGljeSI6eyJVc2VycyI6WyJhbGljZSJdLCJHcm91cHMiOm51bGwsIkV4Y2x1ZGVJbml0aWF0b3IiOmZhbHNlLCJEZWFkbGluZSI6MCwiRmFpbE9uRGVhZGxpbmUiOmZhbHNlfSwiRGVhZGxpbmUiOjg2NDAwMDAwMDAwMDAwLCJEZWFkbGluZUF0IjoiMjAyNi0xMi0yNVQwNToyNjowMi4wNDkxMTMzMzRaIiwiSW5pdGlhdG9yIjoiIiwiRGlzY3Vzc1dpdGgiOiJwbGFuIn0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_REQUEST_CANCEL",
+        "workflowTaskCompletedEventId": "14",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "header": {},
+        "memo": {
+          "fields": {
+            "task": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJraW5kIjoiYXBwcm92YWwiLCJ0aXRsZSI6InBsYW4gMSIsIm5hbWVzcGFjZSI6Im5zIiwid29ya2Zsb3ciOiJ3ZiIsInN0ZXAiOiJvayIsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMDQ5MTEzMzM0WiIsImRlYWRsaW5lQXQiOiIyMDI2LTEyLTI1VDA1OjI2OjAyLjA0OTExMzMzNFoiLCJkaXNjdXNzV2l0aCI6InBsYW4ifQ=="
+            }
+          }
+        },
+        "searchAttributes": {
+          "indexedFields": {
+            "KwAssignees": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZExpc3Q="
+              },
+              "data": "WyJ1c2VyOmFsaWNlIl0="
+            },
+            "KwDeadline": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "RGF0ZXRpbWU="
+              },
+              "data": "IjIwMjYtMTItMjVUMDU6MjY6MDIuMDQ5MTEzMzM0WiI="
+            },
+            "KwKind": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "ImFwcHJvdmFsIg=="
+            },
+            "KwNamespace": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "Im5zIg=="
+            },
+            "KwStep": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "Im9rIg=="
+            },
+            "KwWorkflow": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "IndmIg=="
+            }
+          }
+        },
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "18",
+      "eventTime": "2026-12-24T05:26:02.053404Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101394",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "initiatedEventId": "17",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v1/h",
+          "runId": "01a2a683-7244-7c9e-b206-9d6869aa2c4e"
+        },
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "19",
+      "eventTime": "2026-12-24T05:26:02.053410Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101395",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:5477fbb8-423b-4cc6-88f2-68a67e9013c7",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "20",
+      "eventTime": "2026-12-24T05:26:02.054373Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101403",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "19",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "d11f1062-2a42-4dd0-9e77-e67013faaac5",
+        "historySizeBytes": "5903",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "21",
+      "eventTime": "2026-12-24T05:26:02.056784Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101411",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "19",
+        "startedEventId": "20",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "22",
+      "eventTime": "2026-12-24T05:26:02.123539Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101438",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "23",
+      "eventTime": "2026-12-24T05:26:02.124989Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101439",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "22",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "d179b168-58cc-425a-bda1-72b5f6791024",
+        "historySizeBytes": "6129",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "24",
+      "eventTime": "2026-12-24T05:26:02.127965Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101440",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "22",
+        "startedEventId": "23",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {
+          "sdkName": "temporal-go",
+          "sdkVersion": "1.53.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "25",
+      "eventTime": "2026-12-24T05:26:02.128028Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId": "1101441",
+      "workflowExecutionUpdateAcceptedEventAttributes": {
+        "protocolInstanceId": "m1",
+        "acceptedRequestMessageId": "m1/request",
+        "acceptedRequestSequencingEventId": "22",
+        "acceptedRequest": {
+          "meta": {
+            "updateId": "m1",
+            "identity": "14164@MacBookPro.domain@"
+          },
+          "input": {
+            "header": {},
+            "name": "message",
+            "args": {
+              "payloads": [
+                {
+                  "metadata": {
+                    "encoding": "anNvbi9wbGFpbg=="
+                  },
+                  "data": "eyJmcm9tIjoiYm9iIiwidGV4dCI6IndoeT8ifQ=="
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId": "26",
+      "eventTime": "2026-12-24T05:26:02.128055Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId": "1101442",
+      "workflowExecutionUpdateCompletedEventAttributes": {
+        "meta": {
+          "updateId": "m1"
+        },
+        "acceptedEventId": "25",
+        "outcome": {
+          "success": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "e30="
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "eventId": "27",
+      "eventTime": "2026-12-24T05:26:02.128089Z",
+      "eventType": "EVENT_TYPE_SIGNAL_EXTERNAL_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101443",
+      "signalExternalWorkflowExecutionInitiatedEventAttributes": {
+        "workflowTaskCompletedEventId": "24",
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v1/h"
+        },
+        "signalName": "replied",
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJmcm9tIjoiYm9iIiwidGV4dCI6IiJ9"
+            }
+          ]
+        },
+        "control": "27",
+        "childWorkflowOnly": true,
+        "header": {}
+      }
+    },
+    {
+      "eventId": "28",
+      "eventTime": "2026-12-24T05:26:02.129481Z",
+      "eventType": "EVENT_TYPE_EXTERNAL_WORKFLOW_EXECUTION_SIGNALED",
+      "taskId": "1101452",
+      "externalWorkflowExecutionSignaledEventAttributes": {
+        "initiatedEventId": "27",
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v1/h"
+        },
+        "control": "27"
+      }
+    },
+    {
+      "eventId": "29",
+      "eventTime": "2026-12-24T05:26:02.129490Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101453",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "30",
+      "eventTime": "2026-12-24T05:26:02.130204Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101458",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "29",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "b49e24ef-43e6-42b2-93cb-27ee0a80dc96",
+        "historySizeBytes": "7145",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "31",
+      "eventTime": "2026-12-24T05:26:02.132136Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101466",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "29",
+        "startedEventId": "30",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "32",
+      "eventTime": "2026-12-24T05:26:02.138087Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101489",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJyZXNwb25kZXIiOiJib2IiLCJhcHByb3ZlZCI6ZmFsc2UsInJlcGxpZWQiOnRydWUsImRlY2lkZWRBdCI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMTMwNDE0WiJ9"
+            }
+          ]
+        },
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v1/h",
+          "runId": "01a2a683-7244-7c9e-b206-9d6869aa2c4e"
+        },
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "initiatedEventId": "17",
+        "startedEventId": "18"
+      }
+    },
+    {
+      "eventId": "33",
+      "eventTime": "2026-12-24T05:26:02.138093Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101490",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "34",
+      "eventTime": "2026-12-24T05:26:02.140092Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101494",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "33",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "f5dea314-38c9-45e9-b81e-b4ce2b0e13df",
+        "historySizeBytes": "7817",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "35",
+      "eventTime": "2026-12-24T05:26:02.141932Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101498",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "33",
+        "startedEventId": "34",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "36",
+      "eventTime": "2026-12-24T05:26:02.141957Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101499",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiNCIsIkFjdGl2aXR5VHlwZSI6ImV2YWxTdGVwIiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMTQwMjI3NDU5WiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJTa2lwIjpmYWxzZSwiTWVzc2FnZSI6IlBsYW4gaXQuIiwiVGl0bGUiOiIiLCJEYXRhIjpudWxsLCJWYWx1ZSI6IiIsIkVyciI6IiJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "35"
+      }
+    },
+    {
+      "eventId": "37",
+      "eventTime": "2026-12-24T05:26:02.142139Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101500",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v2/a1",
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJOYW1lc3BhY2UiOiJucyIsIldvcmtmbG93Ijoid2YiLCJTdGVwIjoicGxhbiIsIkFnZW50IjoiYWdlbnQiLCJNZXNzYWdlIjoiUGxhbiBpdC4iLCJEYXRhIjp7Im1lc3NhZ2VzIjpbeyJmcm9tIjoiYm9iIiwiYXQiOiIyMDI2LTEyLTI0VDA1OjI2OjAyLjEyNDk4OVoiLCJ0ZXh0Ijoid2h5PyJ9XX0sIlBvbGljeSI6eyJVc2VycyI6WyJhbGljZSJdLCJHcm91cHMiOm51bGwsIkV4Y2x1ZGVJbml0aWF0b3IiOmZhbHNlLCJEZWFkbGluZSI6MCwiRmFpbE9uRGVhZGxpbmUiOmZhbHNlfSwiSW5pdGlhdG9yIjoiIiwiVGltZW91dCI6MzYwMDAwMDAwMDAwMCwiQ29udGV4dElEIjoiY3R4LTAifQ=="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_REQUEST_CANCEL",
+        "workflowTaskCompletedEventId": "35",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "38",
+      "eventTime": "2026-12-24T05:26:02.143189Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101507",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "initiatedEventId": "37",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v2/a1",
+          "runId": "01a2a683-729e-7ac5-ab45-83b037f73e99"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "39",
+      "eventTime": "2026-12-24T05:26:02.143194Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101508",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "40",
+      "eventTime": "2026-12-24T05:26:02.144454Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101516",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "39",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "ff75ea7a-66a6-40d9-88c3-8d71ae6cc33b",
+        "historySizeBytes": "9268",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "41",
+      "eventTime": "2026-12-24T05:26:02.145787Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101524",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "39",
+        "startedEventId": "40",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "42",
+      "eventTime": "2026-12-24T05:26:02.318233Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101578",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJUYXNrSUQiOiJ0YXNrLTEiLCJDb250ZXh0SUQiOiJjdHgtMCIsIlRleHQiOiJwbGFuIDIifQ=="
+            }
+          ]
+        },
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/plan/v2/a1",
+          "runId": "01a2a683-729e-7ac5-ab45-83b037f73e99"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "initiatedEventId": "37",
+        "startedEventId": "38"
+      }
+    },
+    {
+      "eventId": "43",
+      "eventTime": "2026-12-24T05:26:02.318240Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101579",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "44",
+      "eventTime": "2026-12-24T05:26:02.367488Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101583",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "43",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "c0e9b41e-df82-4b50-8db6-322487d20b1b",
+        "historySizeBytes": "9907",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "45",
+      "eventTime": "2026-12-24T05:26:02.370252Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101587",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "43",
+        "startedEventId": "44",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "46",
+      "eventTime": "2026-12-24T05:26:02.370283Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101588",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiNSIsIkFjdGl2aXR5VHlwZSI6ImV2YWxOZXh0IiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMzY3NjQ0NTgzWiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJUbyI6Im9rIiwiRXJyIjoiIn0="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "45"
+      }
+    },
+    {
+      "eventId": "47",
+      "eventTime": "2026-12-24T05:26:02.370288Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101589",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiNiIsIkFjdGl2aXR5VHlwZSI6ImV2YWxTdGVwIiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMzY3ODAxNTgzWiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJTa2lwIjpmYWxzZSwiTWVzc2FnZSI6IiIsIlRpdGxlIjoicGxhbiAyIiwiRGF0YSI6bnVsbCwiVmFsdWUiOiIiLCJFcnIiOiIifQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "45"
+      }
+    },
+    {
+      "eventId": "48",
+      "eventTime": "2026-12-24T05:26:02.370571Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101590",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v2/h",
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJOYW1lc3BhY2UiOiJucyIsIldvcmtmbG93Ijoid2YiLCJTdGVwIjoib2siLCJLaW5kIjoiYXBwcm92YWwiLCJUaXRsZSI6InBsYW4gMiIsIlF1ZXN0aW9ucyI6bnVsbCwiVG9vbHMiOm51bGwsIlBvbGljeSI6eyJVc2VycyI6WyJhbGljZSJdLCJHcm91cHMiOm51bGwsIkV4Y2x1ZGVJbml0aWF0b3IiOmZhbHNlLCJEZWFkbGluZSI6MCwiRmFpbE9uRGVhZGxpbmUiOmZhbHNlfSwiRGVhZGxpbmUiOjg2NDAwMDAwMDAwMDAwLCJEZWFkbGluZUF0IjoiMjAyNi0xMi0yNVQwNToyNjowMi4zNjc4MDE1ODNaIiwiSW5pdGlhdG9yIjoiIiwiRGlzY3Vzc1dpdGgiOiJwbGFuIn0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_REQUEST_CANCEL",
+        "workflowTaskCompletedEventId": "45",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "header": {},
+        "memo": {
+          "fields": {
+            "task": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJraW5kIjoiYXBwcm92YWwiLCJ0aXRsZSI6InBsYW4gMiIsIm5hbWVzcGFjZSI6Im5zIiwid29ya2Zsb3ciOiJ3ZiIsInN0ZXAiOiJvayIsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjRUMDU6MjY6MDIuMzY3ODAxNTgzWiIsImRlYWRsaW5lQXQiOiIyMDI2LTEyLTI1VDA1OjI2OjAyLjM2NzgwMTU4M1oiLCJkaXNjdXNzV2l0aCI6InBsYW4ifQ=="
+            }
+          }
+        },
+        "searchAttributes": {
+          "indexedFields": {
+            "KwAssignees": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZExpc3Q="
+              },
+              "data": "WyJ1c2VyOmFsaWNlIl0="
+            },
+            "KwDeadline": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "RGF0ZXRpbWU="
+              },
+              "data": "IjIwMjYtMTItMjVUMDU6MjY6MDIuMzY3ODAxNTgzWiI="
+            },
+            "KwKind": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "ImFwcHJvdmFsIg=="
+            },
+            "KwNamespace": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "Im5zIg=="
+            },
+            "KwStep": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "Im9rIg=="
+            },
+            "KwWorkflow": {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg==",
+                "type": "S2V5d29yZA=="
+              },
+              "data": "IndmIg=="
+            }
+          }
+        },
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "49",
+      "eventTime": "2026-12-24T05:26:02.417943Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101597",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "initiatedEventId": "48",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v2/h",
+          "runId": "01a2a683-73b1-7269-9e3f-30f24f8e9575"
+        },
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "50",
+      "eventTime": "2026-12-24T05:26:02.417952Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101598",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "51",
+      "eventTime": "2026-12-24T05:26:02.467630Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101606",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "50",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "6584ae87-3937-4a00-96e4-6ce6e976d664",
+        "historySizeBytes": "12272",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "52",
+      "eventTime": "2026-12-24T05:26:02.470002Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101614",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "50",
+        "startedEventId": "51",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "53",
+      "eventTime": "2026-12-24T05:26:02.616725Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101657",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJyZXNwb25kZXIiOiJhbGljZSIsImFwcHJvdmVkIjp0cnVlLCJkZWNpZGVkQXQiOiIyMDI2LTEyLTI0VDA1OjI2OjAyLjQ2NzY5OVoifQ=="
+            }
+          ]
+        },
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/ok/v2/h",
+          "runId": "01a2a683-73b1-7269-9e3f-30f24f8e9575"
+        },
+        "workflowType": {
+          "name": "HumanTask_v1"
+        },
+        "initiatedEventId": "48",
+        "startedEventId": "49"
+      }
+    },
+    {
+      "eventId": "54",
+      "eventTime": "2026-12-24T05:26:02.616733Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101658",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "55",
+      "eventTime": "2026-12-24T05:26:02.668692Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101662",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "54",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "8f373730-51b0-4d71-b409-697744f72a3c",
+        "historySizeBytes": "12934",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "56",
+      "eventTime": "2026-12-24T05:26:02.670881Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101666",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "54",
+        "startedEventId": "55",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "57",
+      "eventTime": "2026-12-24T05:26:02.670905Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101667",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiNyIsIkFjdGl2aXR5VHlwZSI6ImV2YWxOZXh0IiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuNjY5MDI4ODc1WiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJUbyI6ImNvZGUiLCJFcnIiOiIifQ=="
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "56"
+      }
+    },
+    {
+      "eventId": "58",
+      "eventTime": "2026-12-24T05:26:02.670910Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101668",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiOCIsIkFjdGl2aXR5VHlwZSI6ImV2YWxTdGVwIiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDIuNjY5MDk5MjVaIiwiQXR0ZW1wdCI6MSwiQmFja29mZiI6MH0="
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJTa2lwIjpmYWxzZSwiTWVzc2FnZSI6IkNvZGUgaXQuIiwiVGl0bGUiOiIiLCJEYXRhIjpudWxsLCJWYWx1ZSI6IiIsIkVyciI6IiJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "56"
+      }
+    },
+    {
+      "eventId": "59",
+      "eventTime": "2026-12-24T05:26:02.671100Z",
+      "eventType": "EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED",
+      "taskId": "1101669",
+      "startChildWorkflowExecutionInitiatedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/code/v1/a1",
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "taskQueue": {
+          "name": "TestADiscussionOnTheDevServer-26E77C4F",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJOYW1lc3BhY2UiOiJucyIsIldvcmtmbG93Ijoid2YiLCJTdGVwIjoiY29kZSIsIkFnZW50IjoiYWdlbnQiLCJNZXNzYWdlIjoiQ29kZSBpdC4iLCJEYXRhIjpudWxsLCJQb2xpY3kiOnsiVXNlcnMiOlsiYWxpY2UiXSwiR3JvdXBzIjpudWxsLCJFeGNsdWRlSW5pdGlhdG9yIjpmYWxzZSwiRGVhZGxpbmUiOjAsIkZhaWxPbkRlYWRsaW5lIjpmYWxzZX0sIkluaXRpYXRvciI6IiIsIlRpbWVvdXQiOjM2MDAwMDAwMDAwMDB9"
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "parentClosePolicy": "PARENT_CLOSE_POLICY_REQUEST_CANCEL",
+        "workflowTaskCompletedEventId": "56",
+        "workflowIdReusePolicy": "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE",
+        "header": {},
+        "inheritBuildId": true
+      }
+    },
+    {
+      "eventId": "60",
+      "eventTime": "2026-12-24T05:26:02.717348Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "1101676",
+      "childWorkflowExecutionStartedEventAttributes": {
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "initiatedEventId": "59",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/code/v1/a1",
+          "runId": "01a2a683-74dc-7a21-a69e-882b6298f776"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "header": {}
+      }
+    },
+    {
+      "eventId": "61",
+      "eventTime": "2026-12-24T05:26:02.717355Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101677",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "62",
+      "eventTime": "2026-12-24T05:26:02.768856Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101685",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "61",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "7947eac5-158c-458d-943f-9784ab14e567",
+        "historySizeBytes": "14559",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "63",
+      "eventTime": "2026-12-24T05:26:02.770774Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101693",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "61",
+        "startedEventId": "62",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "64",
+      "eventTime": "2026-12-24T05:26:02.967852Z",
+      "eventType": "EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101747",
+      "childWorkflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJUYXNrSUQiOiJ0YXNrLTIiLCJDb250ZXh0SUQiOiJjdHgtMiIsIlRleHQiOiJwbGFuIDMifQ=="
+            }
+          ]
+        },
+        "namespace": "kworkflow",
+        "namespaceId": "01a2a678-db91-788f-8ceb-f17d09d127f2",
+        "workflowExecution": {
+          "workflowId": "run/TestADiscussionOnTheDevServer-26E77C4F/s/code/v1/a1",
+          "runId": "01a2a683-74dc-7a21-a69e-882b6298f776"
+        },
+        "workflowType": {
+          "name": "AgentStep_v1"
+        },
+        "initiatedEventId": "59",
+        "startedEventId": "60"
+      }
+    },
+    {
+      "eventId": "65",
+      "eventTime": "2026-12-24T05:26:02.967860Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "1101748",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "MacBookPro.domain:dba7c49a-c1f0-4fc4-a25d-a5447033e648",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "TestADiscussionOnTheDevServer-26E77C4F"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "66",
+      "eventTime": "2026-12-24T05:26:03.018801Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "1101752",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "65",
+        "identity": "14164@MacBookPro.domain@",
+        "requestId": "9f5ea33a-1323-4e71-946c-58027b4320e9",
+        "historySizeBytes": "15200",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        }
+      }
+    },
+    {
+      "eventId": "67",
+      "eventTime": "2026-12-24T05:26:03.021006Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "1101756",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "65",
+        "startedEventId": "66",
+        "identity": "14164@MacBookPro.domain@",
+        "workerVersion": {
+          "buildId": "e61c19981909725a00c8460db1935b3c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "68",
+      "eventTime": "2026-12-24T05:26:03.021039Z",
+      "eventType": "EVENT_TYPE_MARKER_RECORDED",
+      "taskId": "1101757",
+      "markerRecordedEventAttributes": {
+        "markerName": "LocalActivity",
+        "details": {
+          "data": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJBY3Rpdml0eUlEIjoiOSIsIkFjdGl2aXR5VHlwZSI6ImV2YWxOZXh0IiwiUmVwbGF5VGltZSI6IjIwMjYtMTItMjRUMDU6MjY6MDMuMDE4OTYwNDU5WiIsIkF0dGVtcHQiOjEsIkJhY2tvZmYiOjB9"
+              }
+            ]
+          },
+          "result": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJUbyI6ImVuZCIsIkVyciI6IiJ9"
+              }
+            ]
+          }
+        },
+        "workflowTaskCompletedEventId": "67"
+      }
+    },
+    {
+      "eventId": "69",
+      "eventTime": "2026-12-24T05:26:03.021045Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
+      "taskId": "1101758",
+      "workflowExecutionCompletedEventAttributes": {
+        "result": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJkaWdlc3QiOiJzaGEyNTY6dGVzdCIsInN0ZXBzIjp7ImNvZGUiOnsic3RhdHVzIjoic3VjY2VlZGVkIiwib3V0cHV0Ijp7ImNvbnRleHRJZCI6ImN0eC0yIiwidGFza0lkIjoidGFzay0yIiwidGV4dCI6InBsYW4gMyJ9LCJ2aXNpdHMiOjF9LCJvayI6eyJzdGF0dXMiOiJzdWNjZWVkZWQiLCJvdXRwdXQiOnsiYXBwcm92ZWQiOnRydWUsInJlYXNvbiI6IiIsInJlc3BvbmRlciI6ImFsaWNlIiwidGltZWRPdXQiOmZhbHNlfSwidmlzaXRzIjoyfSwicGxhbiI6eyJzdGF0dXMiOiJzdWNjZWVkZWQiLCJvdXRwdXQiOnsiY29udGV4dElkIjoiY3R4LTAiLCJjb250aW51ZWQiOnRydWUsInRhc2tJZCI6InRhc2stMSIsInRleHQiOiJwbGFuIDIifSwidmlzaXRzIjoyfX19"
+            }
+          ]
+        },
+        "workflowTaskCompletedEventId": "67"
+      }
+    }
+  ]
+}

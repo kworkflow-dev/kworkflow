@@ -91,6 +91,10 @@ const (
 	MaxMaxVisits     = 50
 )
 
+// MaxReplies is how many messages may close an approval with DiscussWith in one run. Each
+// lets every stage run once more than its MaxVisits.
+const MaxReplies = 10
+
 // Stage is a step that runs as part of a graph, and where the run goes after it.
 type Stage struct {
 	Step
@@ -226,6 +230,8 @@ type ApprovalStep struct {
 	Policy           Policy
 	Title            string
 	ContinueOnReject bool
+	// DiscussWith is the agent stage that answers a message sent while the approval waits.
+	DiscussWith string `json:",omitempty"`
 }
 
 // WaitEventStep waits for an event in one correlation key's mailbox. Early means Value

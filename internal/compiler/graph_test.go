@@ -208,6 +208,38 @@ func TestCompileGraphErrors(t *testing.T) {
 			w.Spec.Stages["notify"] = notify
 			w.Spec.Stages["implement"].Agent.ContinueFrom = "notify"
 		}, `continueFrom "notify" is not an agent stage with a path to this one`},
+		{"discussWith names a stage that is no agent", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "ci"
+		}, `stage "approve": discussWith "ci" is not an agent stage with a path to this one`},
+		{"discussWith names a stage with no path to this one", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "notify"
+			w.Spec.Stages["notify"] = notify
+		}, `stage "approve": discussWith "notify" is not an agent stage with a path to this one`},
+		{"discussWith names no stage", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "planner"
+		}, `stage "approve": discussWith "planner" is not an agent stage`},
+		{"an approval that only a reply leaves", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			a.Approval.DiscussWith, a.Next = "review", []v1alpha1.Transition{{To: "approve"}}
+			w.Spec.Stages["approve"] = a
+		}, `stage "approve": no path from it reaches end`},
+		{"an agent that gets back to the approval only through a reply", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["approve"].Approval.DiscussWith = "notify"
+			w.Spec.Stages["stuck"].Approval.DiscussWith = "implement"
+			n := notify
+			n.Next = []v1alpha1.Transition{{To: "stuck"}}
+			w.Spec.Stages["notify"] = n
+		}, `stage "approve": discussWith "notify" is not an agent stage with a path to this one`},
+		{"discussWith inside a stage's parallel", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			with := *a.Approval
+			with.DiscussWith = "review"
+			a.Approval, a.Parallel = nil, &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{
+				{Steps: []v1alpha1.LeafStep{{Name: "lead", Approval: &with}}},
+				{Steps: []v1alpha1.LeafStep{{Name: "tell", Agent: notify.Agent}}},
+			}}
+			w.Spec.Stages["approve"] = a
+		}, `step "lead": discussWith is allowed only on a stage's approval step`},
 		{"onMissing without continueFrom", func(w *v1alpha1.Workflow) {
 			w.Spec.Stages["review"].Agent.OnMissing = v1alpha1.OnMissingFail
 		}, `onMissing applies only to a step with continueFrom`},
@@ -454,6 +486,49 @@ func TestContinueFromOnALinearStepDoesNotCompile(t *testing.T) {
 	_, err := Compile(wf, 0)
 	if err == nil || !strings.Contains(err.Error(), `step "analyze": continueFrom is allowed only on a stage's agent step`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDiscussWithOnALinearStepDoesNotCompile(t *testing.T) {
+	wf := valid()
+	wf.Spec.Steps = append(wf.Spec.Steps, v1alpha1.Step{Name: "gate", Approval: &v1alpha1.ApprovalStep{Policy: "reviewers", Title: "OK?", DiscussWith: "analyze"}})
+	_, err := Compile(wf, 0)
+	if err == nil || !strings.Contains(err.Error(), `step "gate": discussWith is allowed only on a stage's approval step`) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A stage that only answers questions is reached through discussWith and no next.
+func TestAnApprovalCanBeDiscussedWithAStageNoNextReaches(t *testing.T) {
+	wf := loop(t)
+	wf.Spec.Stages["approve"].Approval.DiscussWith = "answer"
+	answer := v1alpha1.Stage{Next: []v1alpha1.Transition{{To: "approve"}},
+		Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: "Answer. ${{ steps.approve.status }}"}}
+	wf.Spec.Stages["answer"] = answer
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(def.Stages, func(s ir.Stage) bool { return s.Name == "approve" })
+	if got := def.Stages[i].Approval.DiscussWith; got != "answer" {
+		t.Errorf("discussWith = %q", got)
+	}
+}
+
+// Each reply lets every stage run once more, so the history budget counts those visits.
+func TestDiscussWithCountsTowardTheHistoryBudget(t *testing.T) {
+	stages := func(visits int) map[string]v1alpha1.Stage {
+		agent := v1alpha1.Stage{MaxVisits: 40,
+			Agent: &v1alpha1.AgentStep{}}
+		gate := v1alpha1.Stage{MaxVisits: visits,
+			Approval: &v1alpha1.ApprovalStep{DiscussWith: "a"}}
+		return map[string]v1alpha1.Stage{"a": agent, "b": agent, "c": agent, "gate": gate}
+	}
+	if err := budget(stages(40)); err != nil {
+		t.Errorf("4 stages at 40 visits and 10 replies are 8000 events, at the limit: %v", err)
+	}
+	if err := budget(stages(41)); err == nil || !strings.Contains(err.Error(), "about 8040 events to a run's history at their maxVisits plus the 10 visits that discussWith adds to each stage") {
+		t.Errorf("one visit over the limit: %v", err)
 	}
 }
 

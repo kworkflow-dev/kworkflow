@@ -228,37 +228,43 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Ident
 		return err
 	}
 	ns := r.PathValue("namespace")
-	id, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+path, req.Text, req.ID, time.Time{})
+	sent, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+path, req.Text, req.ID, time.Time{})
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"id": id})
+	httpx.WriteJSON(w, http.StatusAccepted, sent)
 	return nil
 }
 
+// SentMessage is a message a run accepted.
+type SentMessage struct {
+	ID string `json:"id"`
+	engine.MessageReceipt
+}
+
 // SendMessage queues text from c on the open run runID in namespace ns for its next agent
-// step, and returns the message's ID. The run decides from its own definition whether c may
-// send, as TestSendMessage shows. With a key, a retry with the same key sends nothing new.
-// Without one, every send is a new message. It answers a run that started before since as a
-// run that doesn't exist, as testRunTools in internal/authoring shows.
-func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (string, error) {
+// step. The run decides from its own definition whether c may send, as TestSendMessage
+// shows. With a key, a retry with the same key sends nothing new. Without one, every send is
+// a new message. It answers a run that started before since as a run that doesn't exist, as
+// testRunTools in internal/authoring shows.
+func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (SentMessage, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
 	if messageTooBig(msg) {
-		return "", errMessageTooBig
+		return SentMessage{}, errMessageTooBig
 	}
 	if err := b.checkNamespace(ctx, c.person, ns, errNoRun); err != nil {
-		return "", err
+		return SentMessage{}, err
 	}
 	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && (d.WorkflowType.Name != engine.RunWorkflowName || d.WorkflowStartTime.Before(since)) {
-		return "", errNoRun
+		return SentMessage{}, errNoRun
 	}
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "describe run", "run", runID, "error", err)
-		return "", errUnavailable
+		return SentMessage{}, errUnavailable
 	}
 	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return "", httpx.Error(http.StatusConflict, "the run is closed")
+		return SentMessage{}, httpx.Error(http.StatusConflict, "the run is closed")
 	}
 	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
 	var may bool
@@ -267,10 +273,10 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 	}
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "ask the run who may send", "run", runID, "error", err)
-		return "", errUnavailable
+		return SentMessage{}, errUnavailable
 	}
 	if !may {
-		return "", httpx.Error(http.StatusForbidden, c.name()+" may not send this run messages")
+		return SentMessage{}, httpx.Error(http.StatusForbidden, c.name()+" may not send this run messages")
 	}
 	id := updateID(c, key)
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
@@ -281,19 +287,20 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 		WaitForStage: client.WorkflowUpdateStageCompleted,
 		Args:         []any{msg},
 	})
+	sent := SentMessage{ID: id}
 	if err == nil {
-		err = handle.Get(ctx, nil)
+		err = handle.Get(ctx, &sent.MessageReceipt)
 	}
 	if _, limited := errors.AsType[*serviceerror.FailedPrecondition](err); limited {
 		// Temporal's limit on a run's updates.
-		return "", errNoMoreMessages
+		return SentMessage{}, errNoMoreMessages
 	}
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
 			b.Logger.ErrorContext(ctx, "send message", "run", runID, "sender", c.name(), "error", err)
 		}
-		return "", se
+		return SentMessage{}, se
 	}
-	return id, nil
+	return sent, nil
 }

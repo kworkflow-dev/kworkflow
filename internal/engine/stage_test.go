@@ -470,7 +470,7 @@ func TestATransitionIntoAStageAtItsMaxVisitsFailsTheRun(t *testing.T) {
 	tr := traceRun(env)
 	def := graph("poll", stage(named("poll", approvalStep(false)), 2, when("false", ir.End), to("poll")))
 	_, err := run(t, env, def, map[string]any{"v": "1"})
-	if engine.ErrorType(err) != engine.ErrMaxVisits || !strings.Contains(err.Error(), "step poll: the stage has run 2 times, its maxVisits") {
+	if engine.ErrorType(err) != engine.ErrMaxVisits || !strings.Contains(err.Error(), "step poll: the stage has used its maxVisits of 2") {
 		t.Fatalf("err = %v, want a %s failure that names poll", err, engine.ErrMaxVisits)
 	}
 	// Each visit of the approval is a new human task.

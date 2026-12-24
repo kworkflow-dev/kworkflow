@@ -35,6 +35,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // serverRBAC renders the chart's server Role for namespace and applies it with its binding.
@@ -307,7 +308,8 @@ func TestReadyAnswersWhileDiscoveryHangs(t *testing.T) {
 		require.Contains(t, body, "not listed yet")
 		require.Less(t, time.Since(start), 200*time.Millisecond)
 	}
-	require.Less(t, runtime.NumGoroutine()-before, 10, "probes left goroutines behind")
+	// Closed connections end their goroutines shortly after the probe returns, so wait for the count to settle.
+	require.Eventually(t, func() bool { return runtime.NumGoroutine()-before < 10 }, testutil.Scale(5*time.Second), 20*time.Millisecond, "probes left goroutines behind")
 
 	cancel()
 	stopped := make(chan struct{})

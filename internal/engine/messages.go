@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -89,7 +90,12 @@ type queue struct {
 // query before it sends the update. Registering a handler issues no command, so runs that
 // get no message replay as before (TestReplayRecordedHistories).
 func (r *runner) setMessageHandlers(ctx workflow.Context) error {
-	if err := workflow.SetQueryHandler(ctx, MaySendQuery, func(s Sender) (bool, error) { return r.maySend(s), nil }); err != nil {
+	if err := workflow.SetQueryHandler(ctx, MaySendQuery, func(s Sender) (bool, error) {
+		if r.loading() {
+			return false, errors.New("the run is still loading its definition")
+		}
+		return r.maySend(s), nil
+	}); err != nil {
 		return err
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,

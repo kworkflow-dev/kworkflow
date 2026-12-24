@@ -45,6 +45,10 @@ type Definition struct {
 	// Starters says who may start a run through the inbox or the startRun tool. Nil means
 	// nobody.
 	Starters *Senders `json:",omitempty"`
+	// AgentWritten says that the Workflow carries the kworkflow.dev/authored-by label or the
+	// kworkflow.dev/approval-gated annotation, so it can't call a Workflow or be called
+	// (TestWhoMayCall).
+	AgentWritten bool `json:",omitempty"`
 }
 
 // Senders are who may send a run a message. Starter is the run's initiator.
@@ -54,6 +58,8 @@ type Senders struct {
 	Groups  []string `json:",omitempty"`
 	// Agents may start a run through the startRun tool. Only Starters sets it.
 	Agents []string `json:",omitempty"`
+	// Workflows may call the Workflow with a workflow step. Only Starters sets it.
+	Workflows []string `json:",omitempty"`
 }
 
 // AllSteps returns the steps, then each stage's step.
@@ -63,6 +69,16 @@ func (d *Definition) AllSteps() []Step {
 		out = append(out, s.Step)
 	}
 	return out
+}
+
+// ExcludesInitiator says whether a human task in d keeps the run's initiator from answering.
+func (d *Definition) ExcludesInitiator() bool {
+	for leaf := range Leaves(d.AllSteps()) {
+		if leaf.Approval != nil && leaf.Approval.Policy.ExcludeInitiator || leaf.Agent != nil && leaf.Agent.Policy != nil && leaf.Agent.Policy.ExcludeInitiator {
+			return true
+		}
+	}
+	return false
 }
 
 // End is the transition target that ends a run.
@@ -113,6 +129,7 @@ const (
 	KindWaitEvent StepKind = "wait_event"
 	KindParallel  StepKind = "parallel"
 	KindForEach   StepKind = "for_each"
+	KindWorkflow  StepKind = "workflow"
 )
 
 // Step is one compiled step. Kind names the one body that is set. The bodies added after
@@ -128,10 +145,11 @@ type Step struct {
 	WaitEvent   *WaitEventStep `json:",omitempty"`
 	Parallel    *ParallelStep  `json:",omitempty"`
 	ForEach     *ForEachStep   `json:",omitempty"`
+	Workflow    *WorkflowStep  `json:",omitempty"`
 }
 
-// Leaves yields every agent, approval and waitEvent step, top-level or inside a parallel
-// or forEach, in definition order.
+// Leaves yields every agent, approval, waitEvent and workflow step, top-level or inside a
+// parallel or forEach, in definition order.
 func Leaves(steps []Step) iter.Seq[Step] {
 	return func(yield func(Step) bool) {
 		for _, s := range steps {
@@ -151,6 +169,15 @@ func Leaves(steps []Step) iter.Seq[Step] {
 			}
 		}
 	}
+}
+
+// WorkflowStep calls the Workflow named Workflow: it starts a run of it in the same
+// namespace and waits for the run to end.
+type WorkflowStep struct {
+	Workflow string
+	Input    map[string]string
+	// ContinueOnFailure makes a call that fails a result that later steps read.
+	ContinueOnFailure bool
 }
 
 // ParallelStep runs each branch's steps in order, and the branches at the same time.

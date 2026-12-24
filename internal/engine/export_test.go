@@ -79,3 +79,18 @@ func SetDeliveryBudget(d time.Duration) func() {
 	deliveryBudget = d
 	return func() { deliveryBudget = prev }
 }
+
+const MaxTreeRuns, MaxCallOutput = maxTreeRuns, maxCallOutput
+
+func ShareCalls(size, events, together, n int) (maxInput, maxOutput int, refused error) {
+	c := shareCalls(size, events, together, n)
+	return c.maxInput, c.maxOutput, c.refused
+}
+
+// ShareCallBounds shortens how long a called run loads and how long its caller waits for one
+// that can't run.
+func ShareCallBounds(t *testing.T, load, cancel, stuck time.Duration) {
+	share(t, &loadBound, load)
+	share(t, &cancelBound, cancel)
+	share(t, &backstop, stuck)
+}

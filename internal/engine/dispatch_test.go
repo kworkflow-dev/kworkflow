@@ -91,7 +91,8 @@ func TestEventDispatchStartsEveryRunWithItsWholeInput(t *testing.T) {
 	const n = 150
 	event := map[string]any{"id": "evt", "data": map[string]any{"body": "text"}}
 	defs := []ir.Definition{definition(), definition(agentStep("review", "go"))}
-	defs[1].Name = "other"
+	// Only its label tells an agent's Workflow from a person's.
+	defs[1].AgentWritten = true
 	in := engine.DispatchInput{EventID: "evt", Event: event, Initiator: "bob", InitiatorSystem: "github", InitiatorUnmapped: true}
 	want := map[string]engine.DispatchTarget{}
 	for i := range n {

@@ -31,6 +31,12 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [agents, agenttemplates, harnesses, modelconfigs, remotemcpservers]
     verbs: [get]
+  {{- if not .Values.server.namespaces }}
+  # A run that another run called reads its Workflow when it starts.
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows]
+    verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -46,6 +52,37 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-worker
     namespace: {{ .Release.Namespace }}
+{{- range .Values.server.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Release.Name }}-worker
+  namespace: {{ . }}
+  labels:
+    {{- include "kworkflow.labels" $ | nindent 4 }}
+rules:
+  # A run that another run called reads its Workflow when it starts.
+  - apiGroups: [kworkflow.dev]
+    resources: [workflows]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-worker
+  namespace: {{ . }}
+  labels:
+    {{- include "kworkflow.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-worker
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}-worker
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 ---
 {{- if .Values.worker.versioning.enabled }}
 apiVersion: temporal.io/v1alpha1

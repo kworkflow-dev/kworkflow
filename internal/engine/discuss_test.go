@@ -180,6 +180,9 @@ func TestARepliedApprovalIsNoDecision(t *testing.T) {
 			if _, err := run(t, env, def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
+			if got := queryStatus(t, env).Decisions; len(got) != 1 || got[0].Outcome != engine.OutcomeApproved {
+				t.Errorf("decisions %+v, want one approval", got)
+			}
 			want := `replied {"approved":false,"reason":"","responder":"bob","timedOut":false}`
 			if got := messages(fake)[1]; !strings.HasPrefix(got, want) {
 				t.Errorf("the planner was told %q, want %s", got, want)

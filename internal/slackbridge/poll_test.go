@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +73,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			writeJSON(w, map[string]string{"error": "no such run"})
 			return
 		}
+		d.ID = "run/" + r.PathValue("rest")
 		writeJSON(w, d)
 	})
 	mux.HandleFunc("POST /v1/runs/{rest...}", func(w http.ResponseWriter, _ *http.Request) {
@@ -152,15 +154,22 @@ func count(texts []string, want string) int {
 	return n
 }
 
-// clickApprove is alice clicking Approve on the task posted as title.
+// clickApprove is alice clicking Approve on the task posted as title, from a screen that may
+// not show yet that the task ended.
 func clickApprove(t *testing.T, b *Bridge, fs *fakeSlack, title string) {
 	t.Helper()
-	for _, p := range fs.sent(func(p post) bool { return p.text == title && len(p.blocks.BlockSet) == 2 }) {
+	fs.mu.Lock()
+	before := slices.Clone(fs.before)
+	fs.mu.Unlock()
+	for _, p := range append(fs.sent(func(post) bool { return true }), before...) {
+		if p.text != title || len(p.blocks.BlockSet) != 2 {
+			continue
+		}
 		button := p.blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement)
 		var cb slack.InteractionCallback
 		cb.Type = slack.InteractionTypeBlockActions
 		cb.Team.ID, cb.User.ID = "T1", "UALICE"
-		cb.Container.ChannelID, cb.Container.ThreadTs = "C1", p.thread
+		cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.thread, p.ts
 		cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
 		b.HandleInteraction(t.Context(), cb)
 		return
@@ -196,7 +205,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	for range maxMisses - 1 {
 		b.pollOnce(t.Context())
 	}
-	require.Contains(t, threadTexts(fs), "Stage *test*, visit 1.", "a run past the end of the page is read on its own")
+	require.Contains(t, threadTexts(fs), "Working on *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run the inbox no longer has is forgotten")
@@ -261,14 +270,14 @@ func TestFailedNoteIsPostedLater(t *testing.T) {
 		defer fs.mu.Unlock()
 		failed := false
 		fs.fail = func(p post) bool {
-			if !failed && strings.HasPrefix(p.text, "<@") {
+			if !failed && p.method == "chat.update" {
 				failed = true
 				return true
 			}
 			return false
 		}
 	}
-	const note = "<@UALICE> approved."
+	note, second := ended("One?", "<@UALICE> approved."), ended("Two?", "<@UALICE> approved.")
 
 	failOnce()
 	clickApprove(t, b, fs, "One?")
@@ -282,11 +291,11 @@ func TestFailedNoteIsPostedLater(t *testing.T) {
 
 	failOnce()
 	clickApprove(t, b, fs, "Two?")
-	require.Equal(t, 1, count(threadTexts(fs), note))
+	require.Zero(t, count(threadTexts(fs), second))
 	b.pollOnce(t.Context())
-	require.Equal(t, 2, count(threadTexts(fs), note), "the next poll posts the note")
+	require.Equal(t, 1, count(threadTexts(fs), second), "the next poll posts the note")
 	b.pollOnce(t.Context())
-	require.Equal(t, 2, count(threadTexts(fs), note))
+	require.Equal(t, 1, count(threadTexts(fs), second))
 }
 
 // TestConcurrentClicksPostOneNote is a redelivered click handled while the first is.
@@ -302,7 +311,7 @@ func TestConcurrentClicksPostOneNote(t *testing.T) {
 		wg.Go(func() { clickApprove(t, b, fs, "One?") })
 	}
 	wg.Wait()
-	require.Equal(t, 1, count(threadTexts(fs), "<@UALICE> approved."))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "<@UALICE> approved.")))
 }
 
 // TestTaskDecidedInTheInbox says once that a task left the reader's open tasks, unless a
@@ -318,7 +327,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = running("review", approval("task/2", "Two?")) })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	const inboxNote = "*One?* is no longer open."
+	inboxNote := ended("One?", "No longer open.")
 	require.Equal(t, 1, count(threadTexts(fs), inboxNote))
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, toldAlice(fs, "This task is already decided."), "one note per decision")
@@ -332,7 +341,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	})
 	clickApprove(t, b, fs, "Two?")
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Stage *review*, visit 1.", "One?", "Two?", inboxNote, "<@UALICE> approved."}, threadTexts(fs))
+	require.Equal(t, []string{"Working on *review*.", inboxNote, ended("Two?", "<@UALICE> approved.")}, threadTexts(fs))
 
 	s.update(func() {
 		s.responding = nil
@@ -348,7 +357,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Stage *ship*, visit 1.", "Three?", "Run completed.", "*Three?* is no longer open."}, texts[len(texts)-4:],
+	require.Equal(t, []string{"Working on *ship*.", ended("Three?", "No longer open. The run ended."), "Run completed."}, texts[len(texts)-3:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -365,7 +374,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	s.update(func() { s.details[stubRun] = running("ok") })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Stage *ok*, visit 1.", "Plan 1?"}, threadTexts(fs))
+	require.Equal(t, []string{"Working on *ok*.", "Plan 1?"}, threadTexts(fs))
 
 	d := running("plan")
 	d.Transitions = []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: item.ID}}
@@ -373,18 +382,18 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, "A reply closed *Plan 1?*. The *plan* agent answers it."), "%q", texts)
-	require.Zero(t, count(texts, "*Plan 1?* is no longer open."))
+	require.Equal(t, 1, count(texts, ended("Plan 1?", "Sent to the *plan* agent to answer.")), "%q", texts)
+	require.Zero(t, count(texts, ended("Plan 1?", "No longer open.")))
 }
 
 // A plan can be thousands of characters long, and the thread has it already.
 func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 	long := strings.Repeat("é", 81)
 	for title, want := range map[string]string{
-		"Ship it?":                     "*Ship it?* is no longer open.",
-		"## Fix the retry\n\n- a\n- b": "*Fix the retry…* is no longer open.",
-		long:                           "*" + long[:160] + "…* is no longer open.",
-		long[:160]:                     "*" + long[:160] + "* is no longer open.",
+		"Ship it?":                     ended("Ship it?", "No longer open."),
+		"## Fix the retry\n\n- a\n- b": ended("Fix the retry…", "No longer open."),
+		long:                           ended(long[:160]+"…", "No longer open."),
+		long[:160]:                     ended(long[:160], "No longer open."),
 	} {
 		s, b, fs, _ := newStub(t)
 		s.update(func() {
@@ -393,6 +402,7 @@ func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 		})
 		b.pollOnce(t.Context())
 		s.update(func() { s.details[stubRun] = running("review") })
+		b.pollOnce(t.Context())
 		b.pollOnce(t.Context())
 		require.Equal(t, 1, count(threadTexts(fs), want), "%q", threadTexts(fs))
 	}
@@ -410,7 +420,7 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	d.Stage, d.Visits = "ok", map[string]int{"ok": 1}
 	s.update(func() { s.details[stubRun] = d })
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), "*One?* is no longer open."))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
 }
 
 // A message that ends no approval isn't answered now, and its sender is told so.
@@ -449,7 +459,8 @@ func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, toldAlice(fs, answerUnconfirmed))
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), "*One?* is no longer open."))
+	b.pollOnce(t.Context())
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "No longer open.")))
 }
 
 // TestPollKeepsAThreadThroughAReadMiss keeps the thread of a run the reader can't read for
@@ -486,7 +497,7 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	fs.mu.Lock()
-	fs.fail = func(p post) bool { return strings.HasPrefix(p.text, "<@") }
+	fs.fail = func(p post) bool { return p.method == "chat.update" }
 	fs.mu.Unlock()
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
@@ -497,8 +508,8 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	fs.mu.Unlock()
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, 1, count(threadTexts(fs), "<@UALICE> approved."))
-	require.Zero(t, count(threadTexts(fs), "*One?* is no longer open."))
+	require.Equal(t, 1, count(threadTexts(fs), ended("One?", "<@UALICE> approved.")))
+	require.Zero(t, count(threadTexts(fs), ended("One?", "No longer open. The run ended.")))
 }
 
 // TestPollKeepsAClosedThreadPastTheListWindow keeps a closed run's thread while a bridge
@@ -559,7 +570,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 		s.details[stubRun] = running("test")
 	})
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "Stage *test*, visit 1.")
+	require.Contains(t, threadTexts(fs), "Working on *test*.")
 }
 
 // TestPollOpensARunThatStartedBeforeTheBridge lists a running run as the inbox does, which

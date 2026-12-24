@@ -56,6 +56,7 @@ func TestGetRun(t *testing.T) {
 	}).Routes(mux)
 
 	first, ok := approve("first"), approve("ok")
+	ok.Approval.ContinueOnReject = true
 	first.Next, ok.Next = []ir.Transition{{To: "ok"}}, []ir.Transition{{To: ir.End}}
 	def := ir.Definition{Version: ir.GraphVersion, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Start: "first",
 		Stages: []ir.Stage{first, ok}, Output: map[string]string{"approved": "${{ steps.ok.output.approved }}"}}
@@ -100,6 +101,8 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, "Running", v.Status)
 	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
 	require.Equal(t, []engine.Transition{{From: "first", To: "ok"}}, v.Transitions)
+	decided := engine.TaskDecision{Task: engine.RunID("team-a", trigger, "1") + "/s/first/v1/h", Step: "first", Outcome: engine.OutcomeApproved}
+	require.Equal(t, []engine.TaskDecision{decided}, v.Decisions)
 	require.False(t, v.Truncated)
 	task := v.Tasks[0]
 	require.NotNil(t, task.DeadlineAt, "the step's timeout")
@@ -167,6 +170,23 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
 	require.Empty(t, v.Tasks)
 	require.NotContains(t, raw, "output", "a completed run's output is a payload")
+	require.Equal(t, []engine.TaskDecision{decided, {Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, v.Decisions)
+	require.False(t, v.Declined)
+	require.NotContains(t, raw, "alice", "who decided is step output")
+
+	t.Run("a run that a rejection ends", func(t *testing.T) {
+		path, run := start("4")
+		respond(await(path, "first").Tasks[0].ID, true)
+		w := call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": false, "reason": "too risky"}`, await(path, "ok").Tasks[0].ID))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NoError(t, run.Get(t.Context(), nil))
+		_, v, raw := get(path, "alice-token")
+		require.True(t, v.Declined)
+		require.Len(t, v.Decisions, 2)
+		require.Equal(t, engine.OutcomeRejected, v.Decisions[1].Outcome)
+		require.NotContains(t, raw, "alice")
+		require.NotContains(t, raw, "too risky")
+	})
 
 	t.Run("a failed run says which step failed, but not the message", func(t *testing.T) {
 		path, run := start("2")
@@ -178,7 +198,9 @@ func TestGetRun(t *testing.T) {
 		require.Equal(t, "first", v.FailedStep)
 		require.Equal(t, engine.ErrRejected, v.FailureType)
 		require.Empty(t, v.Failure)
-		require.NotContains(t, raw, "rejected by alice")
+		require.Len(t, v.Decisions, 1)
+		require.Equal(t, engine.OutcomeRejected, v.Decisions[0].Outcome)
+		require.NotContains(t, raw, "alice")
 	})
 
 	t.Run("a run's tasks follow the rules of GET /v1/tasks", func(t *testing.T) {

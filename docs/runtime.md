@@ -541,6 +541,35 @@ alone. A run that reached a blank step on a worker without this check doesn't ru
 check for the rest of the run. The worker also refuses to send an opening whose message is
 blank, so a blank step in such a run still fails with `ExpressionError` and sends nothing.
 
+### When the last reply is lost
+
+On a `claude` or `codex` Harness, kagent can lose the end of a long turn after the agent has
+done its work ([kagent #3759](https://github.com/kagent-dev/kagent/issues/3759)). The task then
+fails with the status message `Harness runtime execution failed`, and the session stays usable.
+The step sends one more message to the same session. It says that the last reply was cut off,
+and asks the agent to do only the work that is left and then send its complete final reply in
+the form first asked for. That reply is the step's result, and `output.taskId` is the task that
+gave it. Test: `TestALostReplyIsAskedForAgain`.
+
+- kagent gives the same status message when the Harness breaks in the middle of the work, and
+  when its failure message is blank or over 512 bytes. The step sends the message only when the
+  task has an artifact, which shows that the agent started, not that it finished. Any other
+  failed task fails the step at once, a session that the Harness abandoned included. Tests:
+  `TestOnlyALostReplyIsAskedForAgain`, `TestAnyArtifactShowsTheAgentStarted`.
+- The agent can use its tools in the second task. Only the wording of the message asks it not to
+  repeat work, so an agent may still repeat a side effect, such as a comment, even in a step
+  without `retry`. Make such work safe to repeat, or put it behind a tool approval.
+- A tool approval or question during the second task goes to a person under the step's policy,
+  as in the first. Test: `TestAToolApprovalInTheFollowUpReachesAPerson`.
+- Each attempt sends the message once, within the step's `timeout`, and it doesn't count toward
+  `retry.maxAttempts`. When the second task fails too, or its reply is blank, the attempt fails
+  with that task's error, which decides whether `retry` starts a new session. Tests:
+  `TestAFailedFollowUpFailsTheStepWithItsOwnError`, `TestEachAttemptMayAskForItsLostReplyOnce`.
+- With no time left, the step sends nothing and fails with `StepTimedOut`. Test:
+  `TestALostReplyWithNoTimeLeftSendsNothing`.
+- The message has a fixed ID, so a worker that restarts while it sends gets the same task
+  back. Test: `TestACrashDuringTheFollowUpSendsItOnce`.
+
 ## Parallel and forEach
 
 A `parallel` step runs 2 to 50 lists of steps at once. A `forEach` step runs one list of
@@ -1217,6 +1246,8 @@ arrived:
   the turn's deadline is a "no", as in an agent step.
 - A turn that fails records the error, and the next turn continues the same session. Test:
   `TestAFailedTurnLeavesTheConversationOpen`.
+- A turn whose last reply may be lost asks the agent once to finish, as
+  [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
 - At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.

@@ -158,6 +158,7 @@ var failures = map[string]struct {
 	ErrNested:              {},
 	ErrNoPolicy:            {},
 	ErrResultTooLarge:      {},
+	ErrRunTooLarge:         {},
 	ErrStepFailed:          {},
 	ErrTerminated:          {},
 	ErrTooManyItems:        {},

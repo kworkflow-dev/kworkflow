@@ -656,18 +656,22 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	if run.Status == statusTimedOut {
 		how = "timed out"
 	}
-	step, task, outcome := run.FailedStep, "", ""
+	step, who, outcome := run.FailedStep, "", ""
 	switch {
 	case run.Declined && len(run.Decisions) > 0:
 		how = "ended"
 		last := run.Decisions[len(run.Decisions)-1]
-		step, task, outcome = last.Step, last.Task, last.Outcome
+		step, who, outcome = last.Step, rejecters[last.Task], last.Outcome
 	case run.FailureType == engine.ErrRejected:
 		outcome = engine.OutcomeRejected
-		for id := range rejecters {
-			if ofStep(id, step) {
-				task = id
+		var people []string
+		for task, person := range rejecters {
+			if failedAt(run, task) {
+				people = append(people, person)
 			}
+		}
+		if len(people) == 1 {
+			who = people[0]
 		}
 	case run.FailureType == engine.ErrHumanDeadline:
 		outcome = engine.OutcomeTimedOut
@@ -675,8 +679,8 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	switch name := escape(step); {
 	case outcome == engine.OutcomeTimedOut:
 		return fmt.Sprintf("Run %s: nobody answered *%s* in time.", how, name)
-	case outcome == engine.OutcomeRejected && rejecters[task] != "":
-		return fmt.Sprintf("Run %s: %s rejected *%s*.", how, rejecters[task], name)
+	case outcome == engine.OutcomeRejected && who != "":
+		return fmt.Sprintf("Run %s: %s rejected *%s*.", how, who, name)
 	case outcome == engine.OutcomeRejected:
 		return fmt.Sprintf("Run %s: *%s* was rejected.", how, name)
 	case step != "":
@@ -687,8 +691,10 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 
 var statusTimedOut = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT))
 
-func ofStep(task, step string) bool {
-	return step != "" && strings.Contains(task, "/s/"+step+"/")
+// failedAt says whether the step that failed run opened task. It is false for a forEach item's
+// task, because the run doesn't say which item failed it, as TestAFailedItemNamesNobody shows.
+func failedAt(run inbox.RunDetail, task string) bool {
+	return run.FailedStep != "" && strings.HasPrefix(task, run.ID+"/s/"+run.FailedStep+"/")
 }
 
 // noPreviews keeps Slack from fetching a URL in a post's text or blocks to show a preview.
@@ -824,9 +830,9 @@ func howItEnded(task string, run inbox.RunDetail) string {
 		return verb + "."
 	}
 	switch {
-	case run.FailureType == engine.ErrRejected && ofStep(task, run.FailedStep):
+	case run.FailureType == engine.ErrRejected && failedAt(run, task):
 		return "Rejected."
-	case run.FailureType == engine.ErrHumanDeadline && ofStep(task, run.FailedStep):
+	case run.FailureType == engine.ErrHumanDeadline && failedAt(run, task):
 		return "Nobody answered in time."
 	case run.Close != nil:
 		return endedWithRun

@@ -65,7 +65,7 @@ How a task ended is one of these lines (`TestHowATaskEnded`):
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click. "Rejected." also when a rejection in the inbox fails the run |
 | "Nobody answered in time." | The approval's deadline passed |
 | "A reply closed this. The *plan* agent answers it." | A reply in the thread closed an approval that has `discussWith` |
-| "No longer open, because the run ended." | The run was cancelled, or ended in another way with the task open |
+| "No longer open, because the run ended." | The run was cancelled, or ended in another way with the task open. Also when a `forEach` item's rejection or deadline fails the run, because the inbox doesn't say which item it was |
 | "No longer open." | The bridge can't tell. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
 The last message says how the run ended (`TestHowARunEnded`):
@@ -75,7 +75,7 @@ The last message says how the run ended (`TestHowARunEnded`):
 | "Run completed." | The run did its last step |
 | "Run ended: @alice rejected *approve_plan*." or "Run ended: *approve_plan* was rejected." | The run completed, and the last thing it did was an approval that someone rejected. The line names only a person who clicked in the thread |
 | "Run ended: nobody answered *approve_plan* in time." | The same, for an approval whose deadline passed |
-| "Run failed: @alice rejected *review*.", "Run failed: *review* was rejected." or "Run failed: nobody answered *review* in time." | The rejection or the deadline failed the run |
+| "Run failed: @alice rejected *review*.", "Run failed: *review* was rejected." or "Run failed: nobody answered *review* in time." | The rejection or the deadline failed the run. For a `forEach` item the line names nobody, because the inbox doesn't say which item failed the run |
 | "Run failed at step *build*.", "Run canceled.", "Run terminated." or "Run timed out." | Any other end |
 
 A Slack user acts only through the person the bridge's config maps them to. Anyone else in

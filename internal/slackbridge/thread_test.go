@@ -334,7 +334,7 @@ func TestHowATaskEnded(t *testing.T) {
 	}
 	failed := func(kind, step string) inbox.RunDetail {
 		d := closedAt(time.Now())
-		d.Status, d.FailureType, d.FailedStep = "Failed", kind, step
+		d.ID, d.Status, d.FailureType, d.FailedStep = stubRun, "Failed", kind, step
 		return d
 	}
 	replied := atStage("plan", ir.KindAgent, 2)
@@ -361,7 +361,7 @@ func TestHowARunEnded(t *testing.T) {
 	const task = stubRun + "/s/ok/v2/h"
 	run := func(status, failure, step string) inbox.RunDetail {
 		var d inbox.RunDetail
-		d.Status, d.FailureType, d.FailedStep = status, failure, step
+		d.ID, d.Status, d.FailureType, d.FailedStep = stubRun, status, failure, step
 		return d
 	}
 	declined := func(outcome string, last bool) inbox.RunDetail {
@@ -381,6 +381,7 @@ func TestHowARunEnded(t *testing.T) {
 		{declined(engine.OutcomeTimedOut, true), nil, "Run ended: nobody answered *ok* in time."},
 		{declined(engine.OutcomeRejected, false), alice, "Run completed."},
 		{run("Failed", engine.ErrRejected, "ok"), alice, "Run failed: <@UALICE> rejected *ok*."},
+		{run("Failed", engine.ErrRejected, "ok"), map[string]string{task: "<@UALICE>", stubRun + "/s/ok/v1/h": "<@UBOB>"}, "Run failed: *ok* was rejected."},
 		{run("Failed", engine.ErrRejected, "review"), alice, "Run failed: *review* was rejected."},
 		{run("Failed", engine.ErrHumanDeadline, "ok"), alice, "Run failed: nobody answered *ok* in time."},
 		{run("Failed", engine.ErrAgentFailed, "ok"), alice, "Run failed at step *ok*."},
@@ -577,4 +578,23 @@ func TestAnApproverIsNoRejecter(t *testing.T) {
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "Run failed: *approve_plan* was rejected."}, visible(fs))
+}
+
+// TestAFailedItemNamesNobody has alice reject one item of a forEach and the run fail on a
+// rejection, while another item's task is open. Either item may have failed the run.
+func TestAFailedItemNamesNobody(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	item := func(i int) string { return fmt.Sprintf("%s/s/each/%d/s/ok/h", stubRun, i) }
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = atStage("each", ir.KindForEach, 1, approval(item(0), "One?"), approval(item(1), "Two?"))
+	})
+	b.pollOnce(t.Context())
+	clickOn(b, t, taskMessage(t, fs, "One?"), "UALICE", 1)
+	end := closedAt(time.Now())
+	end.Status, end.FailureType, end.FailedStep = "Failed", engine.ErrRejected, "ok"
+	s.update(func() { s.details[stubRun] = end })
+	b.pollOnce(t.Context())
+	require.Equal(t, []string{"Working on *each*.", "*One?* <@UALICE> rejected.",
+		"*Two?* No longer open, because the run ended.", "Run failed: *ok* was rejected."}, visible(fs))
 }

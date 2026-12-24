@@ -111,9 +111,10 @@ type taskPosts struct {
 	body slack.Block
 	ts   []string
 	// tries counts the failed updates, and ending says that postNote is at work. noted says
-	// that the thread has the note as a message of its own.
-	tries         int
-	ending, noted bool
+	// that a message in the thread has the note, and missed that the last poll didn't list the
+	// task or say how it ended.
+	tries                 int
+	ending, noted, missed bool
 }
 
 func (p *taskPosts) at(ts string) {
@@ -577,7 +578,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
-			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Reply in this thread to discuss this with the *%s* agent. A reply closes this approval while the agent answers.", escape(task.DiscussWith)))))
+			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Not ready to decide? Reply here to ask the *%s* agent a question or request changes.", escape(task.DiscussWith)))))
 		}
 		posts = append(posts, taskPost(task, blocks))
 	}
@@ -792,28 +793,35 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 
 // decidedElsewhere notes how each task the thread posted ended, when run no longer lists it
 // and no click in the thread noted it, as TestTaskDecidedInTheInbox shows. A task a click is
-// still answering waits for the next poll, or for answered when the run closed. So does the
-// approval of the stage the run was still in, because the inbox reads the run before its
-// tasks and the run's next move says how it ended. The caller holds b.mu.
+// still answering waits for the next poll, or for answered when the run closed. The inbox
+// reads the run before its tasks, so a poll can miss a task before the run says how it ended.
+// Such a task waits for one more poll, as TestADecisionAPollLate shows. The caller holds b.mu.
 func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
-	for task := range t.tasks {
-		if b.answering[task] > 0 || run.Close == nil && run.Stage != "" && task == currentTask(run) || hasTask(run, task) {
+	for task, p := range t.tasks {
+		missed := p.missed
+		p.missed = false
+		if b.answering[task] > 0 || hasTask(run, task) {
 			continue
 		}
-		gone(t, task, howItEnded(task, run))
+		text := howItEnded(task, run)
+		if text == noLongerOpen && !missed {
+			p.missed = true
+			continue
+		}
+		gone(t, task, text)
 	}
 }
 
 // The notes on a task that ended in a way the bridge can't tell.
 const (
 	noLongerOpen = "No longer open."
-	endedWithRun = "No longer open, because the run ended."
+	endedWithRun = "No longer open. The run ended."
 )
 
 // howItEnded is the note on a task that run says is over.
 func howItEnded(task string, run inbox.RunDetail) string {
 	if i := slices.IndexFunc(run.Transitions, func(m engine.Transition) bool { return m.RepliedTask == task }); i >= 0 {
-		return fmt.Sprintf("A reply closed this. The *%s* agent answers it.", escape(run.Transitions[i].To))
+		return fmt.Sprintf("Sent to the *%s* agent to answer.", escape(run.Transitions[i].To))
 	}
 	if i := slices.IndexFunc(run.Decisions, func(d engine.TaskDecision) bool { return d.Task == task }); i >= 0 {
 		d := run.Decisions[i]
@@ -829,12 +837,7 @@ func howItEnded(task string, run inbox.RunDetail) string {
 		}
 		return verb + "."
 	}
-	switch {
-	case run.FailureType == engine.ErrRejected && failedAt(run, task):
-		return "Rejected."
-	case run.FailureType == engine.ErrHumanDeadline && failedAt(run, task):
-		return "Nobody answered in time."
-	case run.Close != nil:
+	if run.Close != nil {
 		return endedWithRun
 	}
 	return noLongerOpen
@@ -866,7 +869,8 @@ const maxUpdates = 3
 // postNote puts the note on task in place of its buttons, or in a message of its own when
 // Slack doesn't take that. It keeps the note to try again when both fail, as
 // TestFailedNoteIsPostedLater, TestAnUpdateSlackRefuses and TestConcurrentClicksPostOneNote
-// show.
+// show. It returns no error for a 429 on a change, because an agent's replies don't wait for
+// it, as TestALimitedChangeHoldsUpNoReply shows.
 func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	key := "answer/" + task
 	b.mu.Lock()
@@ -876,21 +880,23 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 		return nil
 	}
 	p.ending, t.posted[key] = true, true
-	at, tries := slices.Clone(p.ts), p.tries
+	at, tries, noted, limited := slices.Clone(p.ts), p.tries, p.noted, false
 	b.mu.Unlock()
 	full := "*" + escape(oneLine(p.title)) + "*\n" + text
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {
-			err = errors.Join(err, b.update(ctx, t, ts, key, truncate(p.title, maxTitle),
-				slack.MsgOptionText(full, false), slack.MsgOptionBlocks(p.body, slack.NewContextBlock("", mrkdwn(text)))))
+			refused := b.update(ctx, t, ts, key, truncate(p.title, maxTitle),
+				slack.MsgOptionText(full, false), slack.MsgOptionBlocks(p.body, slack.NewContextBlock("", mrkdwn(text))))
+			noted = noted || refused == nil
+			err = errors.Join(err, refused)
 		}
-		if _, limited := errors.AsType[*slack.RateLimitedError](err); err != nil && !limited {
+		if _, limited = errors.AsType[*slack.RateLimitedError](err); err != nil && !limited {
 			tries++
 		}
 	}
 	if len(at) == 0 || tries >= maxUpdates {
-		if p.noted {
+		if noted {
 			mark(ctx, giveUp, "task_not_updated", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 			err = nil
 		} else {
@@ -899,12 +905,15 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	p.ending, p.tries = false, tries
+	p.ending, p.tries, p.noted = false, tries, noted
 	if err != nil {
-		if !p.noted {
+		if !noted {
 			delete(t.posted, key)
 		}
 		b.logger.ErrorContext(ctx, "post a decision", "channel", t.channel, "task", task, "error", err)
+		if limited {
+			return nil
+		}
 		return err
 	}
 	delete(t.notes, task)

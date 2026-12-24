@@ -99,7 +99,7 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 
 	texts := threadTexts(fs)
 	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, ended("One?", "No longer open, because the run ended."))+count(texts, ended("One?", "<@UALICE> approved.")),
+	require.Equal(t, 1, count(texts, ended("One?", "No longer open. The run ended."))+count(texts, ended("One?", "<@UALICE> approved.")),
 		"the inbox applied alice's decision, so the thread says the task was decided: %q", texts)
 }
 
@@ -128,7 +128,7 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 
 	texts := threadTexts(fs)
 	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, ended("One?", "No longer open, because the run ended.")), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("One?", "No longer open. The run ended.")), "%q", texts)
 }
 
 // TestClickOnATaskWhosePostErrored is a task post Slack stores while its call errors. Alice

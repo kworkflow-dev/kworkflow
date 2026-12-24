@@ -1089,6 +1089,69 @@ func TestTheBridgeWaitsAsLongAsSlackAsks(t *testing.T) {
 	require.Equal(t, []string{"Hi." + directHint}, textsIn(fs, root))
 }
 
+// Slack limits changes to messages for an hour after alice answers a task. Her reply comes at
+// the next poll.
+func TestALimitedChangeHoldsUpNoReply(t *testing.T) {
+	s, _, b, fs, _ := newTalkStub(t)
+	root := write(t, b, fs, "D1", "", "UALICE", "clean up")
+	s.update(func() {
+		s.tasks["alice"] = []inbox.TaskItem{approval("conv/team-a/helper/abc/r1/t1/h", "Sure?")}
+	})
+	b.followOnce(t.Context())
+	b.mu.Lock()
+	b.updateWait = time.Now().Add(time.Hour)
+	b.mu.Unlock()
+	click := approveOn(fs.sent(func(p post) bool { return p.text == "Sure?" })[0])
+	click.Container.ChannelID = "D1"
+	b.HandleInteraction(t.Context(), click)
+	s.update(func() { s.tasks = nil })
+	b.followOnce(t.Context())
+	s.end(says("Done."))
+	b.followOnce(t.Context())
+	require.Equal(t, []string{"Sure?", "Done." + directHint}, textsIn(fs, root))
+
+	b.mu.Lock()
+	b.updateWait = time.Time{}
+	b.mu.Unlock()
+	settle(t, b)
+	require.Equal(t, []string{ended("Sure?", "<@UALICE> approved."), "Done." + directHint}, textsIn(fs, root))
+}
+
+// Alice answers a task while the bridge reads the thread again after a failed post, from pages
+// that Slack made before her click.
+func TestAClickDuringAReload(t *testing.T) {
+	s, _, b, fs, _ := newTalkStub(t)
+	root := write(t, b, fs, "D1", "", "UALICE", "clean up")
+	first := approval("conv/team-a/helper/abc/r1/t1/h", "Sure?")
+	s.update(func() { s.tasks["alice"] = []inbox.TaskItem{first} })
+	b.followOnce(t.Context())
+	click := approveOn(fs.sent(func(p post) bool { return p.text == "Sure?" })[0])
+	click.Container.ChannelID = "D1"
+
+	fs.refuse(func(p post) bool { return p.text == "Second?" })
+	s.update(func() {
+		s.tasks["alice"] = []inbox.TaskItem{first, approval("conv/team-a/helper/abc/r1/t1/z/h", "Second?")}
+	})
+	b.followOnce(t.Context())
+	fs.refuse(nil)
+	pages := 0
+	fs.mu.Lock()
+	fs.pageCap = 1
+	fs.stuck = func(string) {
+		// The third page comes after the one that has the task.
+		if pages++; pages == 3 {
+			b.HandleInteraction(t.Context(), click)
+			s.update(func() { s.tasks = nil })
+		}
+	}
+	fs.mu.Unlock()
+	fs.add(post{channel: "D1", thread: root, user: "UALICE", text: "hm", bot: human})
+	s.end(says("Done."))
+	settle(t, b)
+	require.GreaterOrEqual(t, pages, 3, "the click came during a read")
+	require.Contains(t, textsIn(fs, root), ended("Sure?", "<@UALICE> approved."))
+}
+
 // The fake fails the test when a block lets Slack look for names in it, or a post lets Slack
 // show previews.
 func TestAHostileTaskIsOnlyText(t *testing.T) {

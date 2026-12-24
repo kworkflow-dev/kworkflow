@@ -647,6 +647,10 @@ func (b *Bridge) load(ctx context.Context, t *talk) error {
 	}
 	for task, p := range had.tasks {
 		if t.tasks[task] == nil {
+			// A click answered the task after reuse read it, as TestAClickDuringAReload shows.
+			if t.posted["answer/"+task] && had.notes[task] == "" {
+				continue
+			}
 			t.tasks[task] = p
 		}
 		if t.notes[task] == "" && had.notes[task] != "" {

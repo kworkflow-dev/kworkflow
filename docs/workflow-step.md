@@ -344,8 +344,8 @@ the parent goes on.
 parent reads the history's size before each fan-out and offers it part of what is left, so an
 early wave leaves room for later ones. The shares shrink, and then the parent refuses calls with
 a message that says to start a new run. In a test, a parent ran four waves of 200 near these
-limits, refused the fifth, and completed with 42 MiB and 4,012 events. Small inputs last much
-longer: a wave of 200 that passes and returns a link adds about 0.4 MiB. Continue-as-new would
+limits, refused the fifth, and completed with 42 MiB and 4,012 to 4,318 events over four runs.
+Small inputs last much longer. A wave of 200 that passes and returns a link adds about 0.4 MiB. Continue-as-new would
 remove the limit.
 
 **The list and the inputs go in separate requests.** A `forEach` list may be 1.5 MiB, and it was

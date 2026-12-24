@@ -1117,6 +1117,12 @@ does when it times out. The old code failed the run, and the new code goes on. I
 in the few milliseconds in which an old worker closes such a run, the run stays `Running` with
 `[TMPRL1100]` until you terminate it or roll the worker back.
 
+The first release after 0.31.0 sends an agent in Slack what its thread says. Upgrade the worker
+before the bridge and the inbox, or together with them, as the chart does. An older worker
+drops the thread of each message it takes, and the agent doesn't get that part later. After a
+rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
+release is stuck with `[TMPRL1100]` until you terminate it.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1648,7 +1654,7 @@ The bridge's spans are:
 | Span | When | Attributes besides the channel and the thread |
 |---|---|---|
 | `slack poll` | Each `slack.pollInterval`, with a `GET` for each channel's list and each run it reads | Error status when the inbox fails or refuses a read. Its events name the channel or run |
-| `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn` |
+| `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn`. `slack.context.messages` and `slack.context.omitted` count the messages of the thread and of links that the bridge sent along and left out |
 | `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |

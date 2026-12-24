@@ -13,6 +13,9 @@
 {{- if not (and ($agent | default dict).namespace ($agent | default dict).name) }}
 {{- fail (printf "slack.agents.%s needs a namespace and a name" $where) }}
 {{- end }}
+{{- if not (has ($agent.context | default "thread") (list "thread" "none")) }}
+{{- fail (printf "slack.agents.%s.context must be thread or none" $where) }}
+{{- end }}
 {{- end }}
 {{- $users := list }}
 {{- $groups := list }}

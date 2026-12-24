@@ -670,7 +670,9 @@ checks run in this order, and every failed check refuses the request. Tests:
    An agent can't use them. The inbox accepts no agent identity, and the authoring server has
    no tool that sends to a conversation.
 2. **Body.** A message over 4 KiB as JSON gets 413, and a blank one 422, before a
-   conversation starts. Test: `TestARefusedMessageStartsNoConversation`.
+   conversation starts. [Context](runtime.md#context-from-a-bridge) from anyone but a bridge
+   gets 403, because it says what other people wrote. Test:
+   `TestARefusedMessageStartsNoConversation`.
 3. **Namespace read.** With tenancy on, a person who may not read the namespace, by the rule
    `GET /v1/runs` applies, gets 404. With tenancy off, the inbox skips this check, and the
    grant below decides alone.
@@ -748,10 +750,33 @@ starts new ones.
 | A bridge's token leaks | The holder reads and joins the bridge's conversations as anyone it may impersonate who has a grant. The list route gives the keys of those with a turn in the last 24 hours | `resourceNames` on the `impersonate` grant, each person's own grant, and the token's expiry |
 | One person in a thread steers the agent for the others | They share one session, so the agent acts on what anyone with the grant wrote. In a Slack thread that starts with a mention of the bot, that is every reply that doesn't mention only other people | Each turn's `from` names its sender to the agent and to readers, and a tool approval goes only to the sender of its turn. Grant `create` only to people who may share a session. Test: `TestAConversationOverHTTP` |
 | A person types text that looks like another person's message, or like the line that names the sender | The text reaches the agent inside `text`, under the person's own name. A model may still believe it | The server writes `from`, and JSON escapes the text. Never authorize by `from`. Test: `TestASenderCantForgeAnother` |
+| Text in a chat thread tells the agent what to do. It can come from someone without the grant, a bot's post, or a webhook that anyone can reach | The agent reads it as `context` before its next turn, and a model may follow it. It then acts with its own tools, during a turn that someone else asked for | The message labels each author by the chat service's IDs, and says that nobody in `context` is asking for anything. That is advice to a model, not a control. Require an approval for each tool that changes something, which goes to the turn's sender alone. Set [`context: none`](slack.md#talk-to-an-agent) where strangers or untrusted bots post |
+| A person links to a message to have the bridge read it | The agent gets that message and its thread | The bridge opens a link only for a mapped sender, in the channel they write in, on the workspace's own host. It follows no link inside what it reads. Tests: `TestALinkOpensOnlyThisChannel`, `TestWhoseLinksTheBridgeOpens` |
+| Side talk in a thread reaches the agent | Messages that mention only other people are in the agent's next context, in its session, and in the copies below | The first reply in a channel's thread says so. `context: none` turns it off |
+| A bridge invents context | It can claim that anyone in the chat said anything | As for `from`, the inbox trusts a bridge about its chat. `resourceNames` on the `impersonate` grant bounds only whom it sends as |
+| Someone deletes a chat message that the agent had | The copies stay, and the agent may repeat it | See [what a conversation keeps](#what-a-conversation-keeps-of-a-thread) |
 | A person with the grant starts many conversations, or sends many messages | Each turn is an agent call, and each conversation is an open workflow for up to 6 days after its last turn | At most 200 messages wait in one conversation, and it runs one turn at a time. There is no cap on conversations per person, as there is none on [runs started](#who-may-start-a-run-in-the-inbox). An operator stops a person by removing the grant, which takes effect within 10 seconds |
 | A person sends many agent names | Each name costs a SubjectAccessReview | None, as for impersonated names. The caller must be signed in |
 | A person's grant is removed | They may send and read for up to 10 seconds more. With tenancy on, a lost namespace read counts for up to a minute | Kept answers expire. A turn that already waits still runs |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | As for [messages to a run](#who-may-send-a-run-a-message) |
+
+### What a conversation keeps of a thread
+
+With `context: thread`, the default for an agent in Slack, copies of the thread's messages go
+to two places. They include messages from people who never wrote to the agent.
+
+| Where | What | How long | Who can read it |
+|---|---|---|---|
+| Temporal | Each turn's context, in the history of the conversation and of its turns | The conversation closes each history after 100 turns, or 6 days after the last turn. Temporal then keeps it for the namespace's retention | Anyone who can read the namespace in Temporal. [Payload encryption](operations.md#payload-encryption) hides the text from someone without the keys |
+| kagent | What the agent was sent, in the conversation's session | Until the session has been idle for `sessions.idleTtl`, 7 days by default | Whoever can read the agent's sessions in kagent |
+
+The model provider also gets each message, under its own terms. With kagent's memory on, what
+the agent saves outlives the session, and every person and channel shares it, so
+[leave it off](slack.md#leave-kagents-memory-off). Deleting a message in Slack changes none of
+these copies. To remove them early, delete the workflows in Temporal and the session in kagent.
+
+The inbox never returns a context. No log, span or metric holds a chat message's text
+(`TestAMessageAndItsReplyAreOneTrace`).
 
 ### Who may start and message a run through the run tools
 

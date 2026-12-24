@@ -146,6 +146,8 @@ var errNoMoreMessages = httpx.Error(http.StatusConflict, "the run takes no more 
 type messageRequest struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
+	// Context is only for a conversation. A run's messages ignore it.
+	Context *engine.MessageContext `json:"context"`
 }
 
 // actAs is the person the caller sends as: the caller, or the person the Impersonate-User

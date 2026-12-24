@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -287,12 +288,10 @@ func TestNothingAnswersWithoutAnAgent(t *testing.T) {
 }
 
 func TestTheAgentGetsOnlyWhatPeopleWrite(t *testing.T) {
-	s, _, b, _, _ := newTalkStub(t)
+	s, _, b, fs, _ := newTalkStub(t)
 	message := func(more map[string]any) map[string]any {
 		m := map[string]any{"type": "message", "channel": "D1", "user": "UALICE", "text": "hi", "ts": "1700000001.000001"}
-		for k, v := range more {
-			m[k] = v
-		}
+		maps.Copy(m, more)
 		return m
 	}
 	inner := map[string]any{"type": "message", "user": "UALICE", "text": "hi", "ts": "1700000001.000001"}
@@ -309,6 +308,7 @@ func TestTheAgentGetsOnlyWhatPeopleWrite(t *testing.T) {
 	} {
 		b.HandleEvent(t.Context(), event(t, fields))
 		require.Empty(t, s.got(), name)
+		require.Empty(t, fs.sent(func(post) bool { return true }), name)
 	}
 	b.HandleEvent(t.Context(), event(t, message(map[string]any{"subtype": "file_share"})))
 	require.Len(t, s.got(), 1, "the text beside a file")

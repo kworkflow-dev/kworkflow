@@ -189,7 +189,7 @@ var innerStepRE = regexp.MustCompile(`\.(forEach|parallel\.branches\[\])\.steps\
 
 // stageStepRE matches the path to a step field of a stage. A stage has the fields of a
 // step but its name, so the reference documents them once, under spec.steps[].
-var stageStepRE = regexp.MustCompile(`^spec\.stages\.<name>\.(if|timeout|retry|agent|approval|waitEvent|parallel|forEach)\b`)
+var stageStepRE = regexp.MustCompile(`^spec\.stages\.<name>\.(if|timeout|retry|agent|approval|waitEvent|workflow|parallel|forEach)\b`)
 
 // TestSkillReferenceCoversEveryField fails when a CRD field is missing from the skill's
 // schema reference, or when the reference calls a field Required and the CRD doesn't, or the

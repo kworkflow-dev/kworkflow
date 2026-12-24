@@ -28,7 +28,8 @@ can't check it. Keep it off in a cluster that runs kworkflow.
 
 | Layer | Rule |
 |---|---|
-| Compiler | A workflow references agents, policies and event sources in its own namespace only. |
+| Compiler | A workflow references agents, policies, event sources and the workflows it calls in its own namespace only. |
+| Called run | A run that [another run called](auth.md#who-may-call-a-workflow) takes its namespace from the calling run, and calls agents as that namespace's invoker. |
 | Worker | With `tenancy.invokerServiceAccount` set, the worker calls each namespace's agents as that namespace's invoker ServiceAccount. It mints one-hour `kagent-invocation` tokens for it through the TokenRequest API, and mints a new one for a namespace after four fifths of the last one's life. A slow mint delays only that namespace's agent steps. |
 | kagent | Sees one caller per namespace, so sessions and agent memory are per tenant. |
 
@@ -179,6 +180,9 @@ metadata:
   kagent's port 8083 with a NetworkPolicy.
 - A namespace that runs workflows but is not in `server.namespaces` has no invoker, so its
   agent steps fail with `mint a token for <namespace>/<invoker>`.
+- In a namespace that is not in `server.namespaces`, a call to another Workflow fails with
+  `WorkflowUnavailable`, because the worker may not read Workflows there. With an empty list, the
+  worker may read them in every namespace.
 - With tenancy on, the inbox lists runs only from the namespaces in the server's
   `--event-namespaces`, which the chart sets from `server.namespaces`. The server refuses
   to start with `--tenancy` and an empty list, because the runs list would show nothing.

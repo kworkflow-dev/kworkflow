@@ -48,7 +48,7 @@ Picking kworkflow also means accepting an alpha API and running Temporal.
 | Area | Argo Workflows | kworkflow |
 |---|---|---|
 | Built for | Container pipelines, DAGs, CI, data and ML jobs | Runs across kagent agents and people, started by events and schedules |
-| Unit of work | A pod per step, or HTTP and plugin steps in one agent pod per workflow | An A2A task on a kagent agent, an approval, or a `waitEvent` |
+| Unit of work | A pod per step, or HTTP and plugin steps in one agent pod per workflow | An A2A task on a kagent agent, an approval, a `waitEvent`, or a run of another Workflow |
 | Run state | The Workflow object's status, offloaded to SQL when large, archived to SQL when done | Temporal's workflow history |
 | Human input | A `suspend` step, resumed by a person or after a `duration` | Approval steps and agent questions with policies: assignees, deadlines, reminders, `excludeInitiator` |
 | Events | Argo Events sensors, or Argo's own event API to submit a template | `EventSource` and `WorkflowTrigger` in the same API, with correlation keys for running workflows |
@@ -72,8 +72,8 @@ plugin call, and `steps` and `dag` templates arrange them
 Steps pass parameters and files to each other, so a build, a test and a deploy fit in
 one workflow.
 
-kworkflow has no step that runs a container. A step is an `agent` step, an
-`approval` step or a `waitEvent` step, or a `parallel` or `forEach` step that holds those
+kworkflow has no step that runs a container. A step is an `agent`, `approval`,
+`waitEvent` or `workflow` step, or a `parallel` or `forEach` step that holds those
 ([design](design.md#resources)). Anything that runs code does so inside a kagent agent,
 through the agent's tools. The engine adds what a single kagent session lacks: event and
 schedule triggers, several agents in one durable run, human decisions with audit, and

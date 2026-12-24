@@ -102,15 +102,29 @@ else as before.
 
 A run's ID is `run/<namespace>/<name>/<suffix>`. `<name>` is the WorkflowTrigger that started
 the run, or the Workflow for a run that `/kw start` or `POST /v1/runs/{namespace}/{workflow}`
-started. Each item in `slack.channels` takes the runs whose namespace and name match it. An
-item without `name` takes the namespace's runs that no other item names. A run that no item
-matches gets no thread. Two items can't have the same namespace and name, so each run has
-one reader. To show a channel the tasks of several groups, give its one reader all of them.
+started, or that another run called. Each item in `slack.channels` takes the runs whose
+namespace and name match it. An item without `name` takes the namespace's runs that no other
+item names. A run that no item matches gets no thread. Two items can't have the same namespace
+and name, so each run has one reader. To show a channel the tasks of several groups, give its
+one reader all of them.
 
 The mapping lives in the bridge's config, not in the Workflow, because the inbox shows a
 run's ID and not its Workflow. Reading the Workflow behind a trigger would need the bridge
 to read WorkflowTriggers in every namespace. A channel per trigger also lets one Workflow
 post its scheduled runs and its runs from GitHub to different channels.
+
+### Runs that another run called
+
+Each run that [another run called](runtime.md#calling-another-workflow) gets a thread of its
+own, so people can steer it and answer its tasks there. The thread goes to the channel for the
+called Workflow's name. An item without `name` takes these runs too, so give a Workflow that is
+called many times an item and a channel of its own. The calling run's thread shows only its own
+stages.
+
+The bridge opens threads for the 50 newest called runs that are open and that the channel's
+reader may read, counted across every calling run. A run past the 50 gets no thread until newer
+ones close. Its tasks are in the inbox all along. To keep every run in reach, keep the
+`concurrency` of the waves that are open at once under 50 together.
 
 ## Talk to an agent
 
@@ -352,7 +366,7 @@ trace of their own:
 - **Answered buttons stay.** After a task is answered, its buttons stay in the thread. A
   second click on the same button by the same person gets a note, which only they see, that
   the task is already decided. Any other click gets the inbox's refusal.
-- **One page of runs.** For each channel, the bridge reads one page of runs from the inbox,
+- **One list of runs.** For each channel, the bridge reads one list of runs from the inbox,
   as [`GET /v1/runs`](auth.md#who-sees-run-data) describes. When the inbox says the list is
   cut short, the bridge logs a warning and opens no thread for a run past the end of the
   page. When a run that already has a thread drops off the page, the bridge reads that run

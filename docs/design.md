@@ -57,7 +57,7 @@ be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 | Resource | Holds |
 |---|---|
-| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names who may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
+| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
 | `EventSource` | A shared ingress: a signed webhook or an Alertmanager webhook with a bearer token, a CloudEvents endpoint (`direct`), a NATS JetStream stream or a Kafka topic, with correlation keys for `waitEvent`. |
 | `WorkflowTrigger` | Which sources or cron schedules start a workflow, with a CEL filter, an input mapping, and a concurrency key that queues, skips or replaces runs about the same thing. |
 
@@ -75,12 +75,14 @@ flowchart LR
 	schedule -- "starts" --> run
 	starters(["People and agents that allowedStarters names"]) -- "inbox API or startRun" --> run
 	run -- "carries its own copy" --> definition
+	run -- "workflow step" --> called["Run of another Workflow"]
 ```
 
 For an event, the server compiles the Workflow when the event arrives. For a schedule, the
 controller compiles it when it reconciles the trigger. For a run that a person starts in the
 inbox or an agent starts with `startRun`, the server that takes the request compiles it then.
-Each way, the run carries that copy.
+A run that [another run called](runtime.md#calling-another-workflow) compiles its own when it
+starts. Each way, the run carries that copy.
 
 ### Runtime
 

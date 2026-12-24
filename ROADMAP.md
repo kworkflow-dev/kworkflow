@@ -18,8 +18,6 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 **Checks on step results.** A step can't verify an agent's output and fail when it is wrong. Add CEL `checks` on every step that see the step's own `output`, fail the attempt with a message when a rule is false, and so trigger `retry`. The same idea covers an output contract on agent steps, such as required JSON fields.
 
-**A step that runs another Workflow.** A Workflow can't start another and use its result, so shared sequences get copied between Workflows. Add a `workflow` step that runs a Workflow in the same namespace as a Temporal child, waits for it and returns its `output`, with a run-time depth limit. Calling through the child's WorkflowTrigger would keep its filter, input mapping, concurrency lane and approval.
-
 **State shared between runs.** Each run starts empty, so Workflows that need state across runs keep it in PR comments, labels or agent memory. One direction is engine-owned stores declared in the Workflow, keyed by a template, read once when a run starts and written only by an explicit `remember` step, with provenance, a size cap and a TTL. Check first whether kagent's memory can carry this instead of building a store here.
 
 **A "case" construct.** A pull request or an alert goes through several Workflows over its life (review, reply, fix, merge), and they share state outside the engine. Before designing anything, write a few real lifecycles with today's API and measure the friction. If it is real, add a layer over `Workflow` with a key, a set of event handlers, per-case state and agent session reuse.

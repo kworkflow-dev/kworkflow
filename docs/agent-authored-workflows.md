@@ -293,6 +293,7 @@ these:
 - No human policy's `remind` agent needs tool approvals.
 - Every step and stage, including steps inside `parallel` and `forEach`, and every human
   policy's `remind` runs only agents in `authoring.policy.agents`.
+- No step or stage [calls another Workflow](auth.md#who-may-call-a-workflow).
 - The trigger, and every `waitEvent` step and stage, use only event sources in
   `authoring.policy.eventSources`.
 - Every human policy, `conversation.allowedSenders` and `allowedStarters` name only users

@@ -512,11 +512,12 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 	defer func() {
 		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err, "decided"))))
 	}()
+	body, err := httpx.ReadBody(w, r, 1<<20, errResponseTooBig)
+	if err != nil {
+		return err
+	}
 	var req respondRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ID == "" {
-		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-			return errResponseTooBig
-		}
+	if err := json.Unmarshal(body, &req); err != nil || req.ID == "" {
 		return httpx.Error(http.StatusBadRequest, "id is required")
 	}
 	response := engine.Response{

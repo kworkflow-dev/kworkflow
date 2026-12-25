@@ -1369,9 +1369,16 @@ series' first count. For an `abandoned` series, the alert catches that count.
 
 ### Many triggers on one source
 
-The gateway answers each delivery within 8 seconds. It runs the filter of every trigger
-that listens on the source. For each trigger whose filter keeps the event, it reads the
-trigger's Workflow, then runs the trigger's inputs and concurrency key.
+The gateway answers each delivery within 8 seconds of reading its body. On every HTTP port of
+kworkflow, a request with its body has 10 seconds to arrive. After that the server answers,
+with a 408 if it was waiting for the body, and closes the connection. A 25 MiB body needs
+about 2.6 MB a second. The server also closes a connection that sends no new request for 2
+minutes. If a proxy in front of kworkflow keeps its connections open, set its idle timeout
+below that.
+
+The gateway runs the filter of every trigger that listens on the source. For each trigger
+whose filter keeps the event, it reads the trigger's Workflow, then runs the trigger's
+inputs and concurrency key.
 The expressions share 4 of the 8 seconds. The reads and the durable start don't count
 against those 4 seconds, but everything must fit in the 8. Once the 4 seconds are gone,
 each filter, input or concurrency key left fails at once with the deadline. A call already

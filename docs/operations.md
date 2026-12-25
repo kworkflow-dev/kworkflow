@@ -1373,8 +1373,9 @@ The gateway answers each delivery within 8 seconds of reading its body. On every
 kworkflow, a request with its body has 10 seconds to arrive. After that the server answers,
 with a 408 if it was waiting for the body, and closes the connection. A 25 MiB body needs
 about 2.6 MB a second. The server also closes a connection that sends no new request for 2
-minutes. If a proxy in front of kworkflow keeps its connections open, set its idle timeout
-below that.
+minutes. A client or proxy that keeps its connections open must not reuse one that has been
+idle that long, or the request fails with a connection reset. Set its idle timeout below 2
+minutes.
 
 The gateway runs the filter of every trigger that listens on the source. For each trigger
 whose filter keeps the event, it reads the trigger's Workflow, then runs the trigger's

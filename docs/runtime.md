@@ -1001,9 +1001,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   - `declined` is true when nobody approved the last approval and the run did nothing after it,
     so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
   - `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those
-    that no agent has got. Messages are read in order, so the message with `number`
+    that wait for an agent. Messages are read in order, so the message with `number`
     3 is read once `messages` less `unread` is 3 or more (test
-    `TestAClosedRunCountsItsUnreadMessages`).
+    `TestAClosedRunCountsItsUnreadMessages`). When a [turn for messages](#a-message-while-an-agent-works)
+    fails, its messages wait again.
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
   /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
@@ -1040,7 +1041,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
-| `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn |
+| `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `back` | On a stage that the run returned to: the step it came `from`, the `status` that step had, and its `failed` and `of`. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue`, or an `unlisted` one that ended well |
 
@@ -1103,8 +1104,8 @@ the run's queue empties:
   that a message closes an approval stage with `discussWith` and sends the run to the agent
   stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
-- When a step retries, the new session gets the task, every message that the step took before,
-  and those that wait. Test: `TestARetryGetsEveryMessage`.
+- When an agent fails its task and the step retries, the new session gets the task, every message
+  that the step took before, and those that wait. Test: `TestARetryGetsEveryMessage`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
   message waits for its own next agent step. The called run's agent doesn't get it, and an
   approval in the called run stays open. To reach the called run, send the message to its ID.
@@ -1124,7 +1125,8 @@ the run's queue empties:
 Each message lands in the run's history twice: in its update, and in the input of the agent
 step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
-32 KiB of messages, and a retry's input also repeats those that the step took before. A run's 200
+32 KiB of messages, or 64 KiB after a turn for messages failed, and a retry's input also repeats those
+that the step took before. A run's 200
 messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about nine
 events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
 out of the run's result, which only counts them.
@@ -1136,13 +1138,34 @@ messages that arrived meanwhile, as another turn in the same kagent session. The
 that. So "use the helper instead" reaches the coder that is writing the code, and not only the
 reviewer after it. Test: `TestAMessageReachesTheAgentThatWorks`.
 
-The agent gets fixed text with the messages in its `data`. The text says that people sent them
-while it worked, that it should do what they ask if it fits the task, and that its work so far
-counts. It then asks for the complete final reply again, in the form the task asked for.
+The first turn's reply is the step's result. A turn for messages can add to it or change it. It
+can't erase it, fail the step or start the task over.
 
-- **Output.** The step's `output` is the last turn's reply, with its `taskId`. The first reply stays
-  in the kagent session, and no later step or condition sees it. When the last reply is blank, the
-  step keeps the text of the reply before it. Test: `TestABlankReplyToAMessageKeepsTheReplyBefore`.
+The agent gets fixed text with the messages in its `data`. The text says that people sent them
+while it worked, that it should do what they ask if it fits the task, and that its work and its last
+reply still count. It then asks for only what changed. For a task that asked for a JSON object, that
+is an object with the changed keys.
+
+- **`output.data`.** The top-level keys of a later reply's JSON object replace those of the reply
+  before. After `{"verdict": "approve", "findings": []}`, the reply `{"verdict": "changes"}` changes
+  the verdict and keeps `findings`. A reply such as "ok, done" changes no key. A list is one value,
+  so a later `findings` replaces the whole list. Test: `TestAReplyToAMessageAddsToTheResult`.
+- **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
+  reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
+  two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
+  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
+- **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
+  value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
+  the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit
+  and review it. Take such a fact from its source when you can, such as the commit from a CI event.
+- **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
+  say who may answer, or loses its session, the step succeeds with the result it had. It does so too
+  when a reply would make the text longer than
+  [a step or the run keeps](operations.md#large-payloads). The messages go back to the front of
+  the queue, count as `unread` again, and go to the next agent step, which can repeat what the failed
+  turn already did. The worker logs `a turn for messages failed`, and the run's trace has a
+  `messages not handled` span. Tests: `TestAFailedTurnForMessagesKeepsTheResult`,
+  `TestAFailedTurnForMessagesIsInTheTrace`.
 - **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit
   or a posted comment. The agent may change it, undo it or repeat it. Only the text asks it not to
   repeat work, so make such work safe to repeat, or put it behind a tool approval.
@@ -1150,9 +1173,6 @@ counts. It then asks for the complete final reply again, in the form the task as
   `timeout`. No turn starts with less than five minutes of it left, or a tenth of a `timeout` under
   50 minutes. A message that comes too late for a turn waits for the next agent step. Tests:
   `TestAnAgentGetsFiveTurnsForMessages`, `TestATurnForMessagesKeepsTheStepsTimeout`.
-- **Failures.** When a turn for messages fails or times out, the attempt fails, although the agent
-  had replied before. `retry` then starts a new session, which does the task again. Without
-  `retry`, the step fails.
 - **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
   with `continueFrom`, a later visit continues the same session, with these turns in it.
 - **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,

@@ -333,8 +333,13 @@ Each rule prevents a failure that the schema alone does not catch.
    that fit the task." A message sent while an agent works doesn't interrupt it. When the
    agent's turn ends, it gets the message as another turn in its session. It gets up to five
    such turns in each attempt, and none with under five minutes of the step's `timeout` left,
-   or a tenth of a shorter one. kworkflow's own text then asks for the complete reply again,
-   and the step's output is that last reply. So say the reply's exact form in `message`, set a
+   or a tenth of a shorter one. The step already has its result by then, and such a turn
+   only adds to it. A later JSON object's top-level keys replace those in `output.data`, and
+   `output.text` holds every reply, one after the other. A turn that fails leaves the result as it
+   was, and the next agent step gets the messages. So read `output.data`, never
+   `json.parse(output.text)`, and put a `data` key in an approval's `title`. An agent that does new
+   work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
+   take such a fact from its source, such as a CI event, when you can. Set a
    `timeout` with room for a second turn, and make side effects safe to repeat. In a
    `parallel` or `forEach`, a message waits for the next agent step to start. `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step

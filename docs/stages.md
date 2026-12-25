@@ -407,8 +407,9 @@ opens again as a new task with the new plan.
 - **Several messages.** The planner gets every message that arrived before its step starts,
   in order. A message sent while it works goes to it
   [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
-  with the changed plan. A message that comes too late for a turn closes the approval before it
-  opens, and the run goes back to the planner. So no one is asked about a plan that is about to
+  after that. The title above then shows the plan and, below it, what the planner replied to the
+  message. A message that comes too late for a turn, or whose turn fails, closes the approval
+  before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
   change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
@@ -424,7 +425,9 @@ opens again as a new task with the new plan.
 - **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
   wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so put the agent's answer there.
+The approver sees only the `title`, so put the agent's answer there. When a message can change a long
+plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
+later reply replaces a key and only adds to `output.text`.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

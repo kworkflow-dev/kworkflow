@@ -39,7 +39,8 @@ stage's `description` is its row there and in lines such as "Now: *Write the fix
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
 run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
 gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
-finishes, and `ci` waits for the commit that this turn's reply names. Otherwise the next agent
+finishes, and `ci` waits for the commit that this turn's reply names. When that reply names none,
+`ci` waits for the coder's first commit, and the approval names that one. Otherwise the next agent
 stage to start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s

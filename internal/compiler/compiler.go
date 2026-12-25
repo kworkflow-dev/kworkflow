@@ -319,7 +319,7 @@ const (
 // LaneGroup is the group whose lanes the runs of obj, a trigger or a Workflow, take turns in, where
 // group is the one its spec names. An agent's object gets a group under the agent's name. The slash
 // keeps it apart from every group a spec can name and from other agents' groups
-// (TestAnAgentsGroupIsItsOwn).
+// (TestAnAgentsGroupIsItsOwn for a trigger, TestStartRun for a Workflow).
 func LaneGroup(obj metav1.Object, group string) string {
 	if group == "" {
 		group = defaultGroup(obj.GetName())

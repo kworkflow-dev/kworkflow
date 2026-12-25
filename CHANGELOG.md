@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.36.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.35.0...v0.36.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** an agent step's data no longer has `droppedMessages`, and POST /v1/runs/{namespace}/{id}/messages answers 429 when 50 messages or 32 KiB wait.
+* **engine:** an agent step's data no longer has `droppedMessages`, and POST /v1/runs/{namespace}/{id}/messages answers 429 when 50 messages or 32 KiB wait.
+
+### Bug Fixes
+
+* **ci:** look up example schemas locally before asking GitHub ([b408210](https://github.com/kworkflow-dev/kworkflow/commit/b40821067a0c2a739debf5555fa5a1b7ed9a0a54))
+* **ci:** look up example schemas locally before asking GitHub ([c680fb5](https://github.com/kworkflow-dev/kworkflow/commit/c680fb52b8af2bd99cfb579b253e783d2651e334))
+* **engine:** refuse a message that doesn't fit in the queue ([5d937e6](https://github.com/kworkflow-dev/kworkflow/commit/5d937e657115bfa433936cc48de1600111bcdcf8))
+* **engine:** refuse a message that doesn't fit in the queue ([7b461ad](https://github.com/kworkflow-dev/kworkflow/commit/7b461adbf6c152a58449c3994f64d777ba85343c))
+* **engine:** say why a run went back when a fan-out partly failed ([d2e8cba](https://github.com/kworkflow-dev/kworkflow/commit/d2e8cbaed88a581adea2a11274525b9f8d1a234a))
+* **slackbridge:** keep a status within 50 characters ([aafc743](https://github.com/kworkflow-dev/kworkflow/commit/aafc7430989829073f46c59a3914325840b268e2))
+* **slackbridge:** keep a status within 50 characters ([326381b](https://github.com/kworkflow-dev/kworkflow/commit/326381b300c1cc09966a650ebca7f04069cf93b0))
+* **slackbridge:** make a run's thread true and plain at every point ([8cc1fde](https://github.com/kworkflow-dev/kworkflow/commit/8cc1fde498c3d2612e021556230ca88815f4eed5))
+* **slackbridge:** post nothing old after an upgrade, and take discussWith from the run ([a73f94d](https://github.com/kworkflow-dev/kworkflow/commit/a73f94d5642d401788626baba1b725bcdd9e8f93))
+* **slackbridge:** say whether a reply closes an approval from the run's state ([7d2aa86](https://github.com/kworkflow-dev/kworkflow/commit/7d2aa86a4d84bcdbdc0504c9df27d07b9a07fcda))
+* **slackbridge:** say whether a reply closes an approval from the run's state ([20b7f45](https://github.com/kworkflow-dev/kworkflow/commit/20b7f45f8dec1e1381dce4f5aba530b33c8dca73))
+* **slackbridge:** tell the truth after a restart and about who stopped a run ([8efce60](https://github.com/kworkflow-dev/kworkflow/commit/8efce60dec8d06db7cdb092a100832af0674874e))
+* **slackbridge:** tell the truth after a restart and about who stopped a run ([7809387](https://github.com/kworkflow-dev/kworkflow/commit/78093875e27df6416bf815879d5c6286bcbaa64f))
+* **test:** bound CPU time, not wall time, in the expression cost tests ([3ae7342](https://github.com/kworkflow-dev/kworkflow/commit/3ae73426b49d3e294d1667d218cfb9602a6bb3ea))
+* **test:** make the deadline tests deterministic and bound CPU time in the limit tests ([7031aad](https://github.com/kworkflow-dev/kworkflow/commit/7031aada843b1c25e8df8d0bca01edd5f4029318))
+
 ## [0.35.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.34.0...v0.35.0) (2026-12-25)
 
 

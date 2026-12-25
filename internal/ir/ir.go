@@ -41,6 +41,8 @@ type Definition struct {
 	Stages []Stage `json:",omitempty"`
 	// Title is a template that says what a run is about, or "".
 	Title string `json:",omitempty"`
+	// Place says when a run gets a thread. "" and any value without a constant here mean at its start.
+	Place Place `json:",omitempty"`
 	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
 	// them.
 	Checklist []string `json:",omitempty"`
@@ -59,6 +61,15 @@ type Definition struct {
 	// (TestWhoMayCall).
 	AgentWritten bool `json:",omitempty"`
 }
+
+// Place is a Workflow's conversation.place.
+type Place string
+
+const (
+	// PlaceWhenNeeded gives a run a thread when it needs a person or fails.
+	PlaceWhenNeeded Place = "whenNeeded"
+	PlaceNone       Place = "none"
+)
 
 // Result is what a run leaves for a person. A Definition has templates in Text and in each link's
 // URL, and a run's status has what they gave. Quote names a step with a Report.

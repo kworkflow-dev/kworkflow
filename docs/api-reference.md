@@ -114,11 +114,31 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `place` _[ConversationPlace](#conversationplace)_ | Place says where people see the run's work. thread, the default, gives the run a thread when it<br />starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it<br />ends well before that. none gives it no thread, so its human tasks show only in the inbox. When<br />someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with<br />allowedStarters.requests. |  | Enum: [thread whenNeeded none] <br />Optional: \{\} <br /> |
 | `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
 | `checklist` _string array_ | Checklist names the top-level steps or stages that the checklist in the run's Slack thread<br />shows, in the order it shows them. Put a stage after the stages that lead to it, because<br />when the run returns to a stage, the ones listed after it are to do again. A step left out<br />has no row, and its questions and failures are still posted. When it is unset, the<br />checklist shows every step, each after the ones that lead to it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
 | `agent` _[LocalRef](#localref)_ | Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.<br />Everyone who may send the run a message may talk to it. With each message it gets where the<br />run is: its title, what each step does, did and waits for, the steps' reports and the run's<br />result. It also gets what the thread shows, such as the title of each approval, and nothing<br />else of what a step produced.<br />The message still goes to the run, except while an approval with discussWith is open: then a<br />button under the answer sends it. Name an agent without tools, because it does what the<br />people in the thread ask of it. When it is unset, or doesn't answer within a minute, the<br />thread gets a fixed answer. |  | Optional: \{\} <br /> |
 | `result` _[ConversationResult](#conversationresult)_ | Result is what the last message in the run's Slack thread adds to how the run ended. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
+
+
+#### ConversationPlace
+
+_Underlying type:_ _string_
+
+ConversationPlace is where people see a run's work.
+
+_Validation:_
+- Enum: [thread whenNeeded none]
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description |
+| --- | --- |
+| `thread` |  |
+| `whenNeeded` |  |
+| `none` |  |
 
 
 #### ConversationResult

@@ -6,6 +6,10 @@ metadata:
   name: cost-review
   namespace: kagent
 spec:
+  # A week below the threshold stays silent. A sign-off or a failure opens a Slack thread.
+  conversation:
+    place: whenNeeded
+    title: Cost Report ${{ input.costReport }}
   humanPolicies:
     finance:
       groups: [finance]

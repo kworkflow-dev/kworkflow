@@ -209,6 +209,18 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: set
+                  place:
+                    description: |-
+                      Place says where people see the run's work. thread, the default, gives the run a thread when it
+                      starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it
+                      ends well before that. none gives it no thread, so its human tasks show only in the inbox. When
+                      someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with
+                      allowedStarters.requests.
+                    enum:
+                    - thread
+                    - whenNeeded
+                    - none
+                    type: string
                   result:
                     description: Result is what the last message in the run's Slack
                       thread adds to how the run ended.

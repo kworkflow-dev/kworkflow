@@ -20,6 +20,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -120,6 +121,9 @@ func TestRefactorInWavesThroughTheBinaries(t *testing.T) {
 	wave, _ := bob.Run(detail.Parent)
 	if !strings.HasPrefix(detail.Parent, "run/"+testNS+"/refactor-wave/call") || wave.Parent != root {
 		t.Errorf("%s has parent %q, whose parent is %q, want a wave of %s", change, detail.Parent, wave.Parent, root)
+	}
+	if detail.Place != "" || wave.Place != ir.PlaceWhenNeeded || len(wave.Tasks) > 0 || wave.Elsewhere {
+		t.Errorf("places %q and %q with the wave's tasks %+v, want only the change to have a thread", detail.Place, wave.Place, wave.Tasks)
 	}
 	approve(alice, "Wave 1 of 2 left 0 repositories open. Start the next wave?")
 	merge("acme/orders", 41)

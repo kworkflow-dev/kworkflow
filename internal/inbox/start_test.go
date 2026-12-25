@@ -103,6 +103,7 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-a", name, allowed),
 		startable(t, "team-a", name+"-keyed", "  allowedStarters: {policies: [maintainers], agents: [factory], concurrencyKey: \"${{ 'issue ' + string(input.issue) }}\"}\n"),
 		authored,
+		startable(t, "team-a", name+"-quiet", allowed+"  conversation: {place: whenNeeded}\n"),
 		startable(t, "team-a", name+"-closed", ""),
 		startable(t, "team-a", name+"-closed-broken", broken),
 		startable(t, "team-a", name+"-closed-gated", "", v1alpha1.ApprovalGatedAnnotation),
@@ -193,6 +194,15 @@ func TestStartRun(t *testing.T) {
 		run, err := ib.StartRun(t.Context(), Person(Identity{User: "alice"}, ""), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1", Version: "old/0"})
 		require.NoError(t, err)
 		require.Equal(t, Started{ID: id}, run)
+	})
+
+	t.Run("the answer says that the run gets no thread yet", func(t *testing.T) {
+		w := call(mux, http.MethodPost, path+"-quiet", "alice-token", `{"id": "q", "input": {"issue": 7}}`)
+		var out Started
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), out.ID, "", "test over") })
+		require.Equal(t, http.StatusCreated, w.Code)
+		require.Equal(t, ir.PlaceWhenNeeded, out.Place)
 	})
 
 	t.Run("a second start with a concurrency key gets the open run", func(t *testing.T) {

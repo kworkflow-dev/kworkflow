@@ -32,7 +32,9 @@ flowchart LR
   the reason.
 - `refactor-wave.yaml` calls `change-repo` for each repository. With `onFailure: continue`, a
   repository that fails doesn't stop the others, and the wave returns it in `open` with its
-  status and its run's ID.
+  status and its run's ID. Nobody decides anything in a wave, so its `conversation.place` is
+  `whenNeeded`, and a wave gets a Slack thread only when the wave itself fails. The refactor and
+  each repository have threads of their own.
 - `change-repo.yaml` does the work on one repository. `coder` opens the pull request, and an
   owner approves it. `separationOfDuties: excludeInitiator` keeps the person who started the
   refactor from approving, though they started `refactor` and not this run.

@@ -100,6 +100,14 @@ spec:
   stages:
     b: {approval: {policy: p, title: t}, maxVisits: 51, next: [{to: end}]}
 `, "spec.stages.b.maxVisits: Invalid value"},
+		{"unknown place for the conversation", `
+kind: Workflow
+spec:
+  conversation: {place: nowhere}
+  steps:
+    - name: a
+      approval: {policy: p, title: t}
+`, `spec.conversation.place: Unsupported value: "nowhere"`},
 		{"step is both agent and approval", `
 kind: Workflow
 spec:

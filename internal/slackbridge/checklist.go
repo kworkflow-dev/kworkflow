@@ -80,7 +80,7 @@ func (l bits) elements() []slack.RichTextSectionElement {
 			out = append(out, slack.NewRichTextSectionLinkElement(s.url, s.text, nil))
 		case s.bold || s.code:
 			out = append(out, slack.NewRichTextSectionTextElement(s.text, &slack.RichTextSectionTextStyle{Bold: s.bold, Code: s.code}))
-		default:
+		case s.text != "":
 			out = append(out, slack.NewRichTextSectionTextElement(s.text, nil))
 		}
 	}

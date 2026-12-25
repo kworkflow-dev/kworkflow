@@ -64,8 +64,11 @@ const (
 	askNoCard  = "Slack didn't take my question, so I started nothing. Ask again in a minute."
 	askUnsure  = "I don't know whether that started. If nothing shows up in this thread in a few minutes, it didn't."
 	askOver    = "This is already settled. To start something, ask again."
-	askTaken   = "This thread already has a run. To start another, ask outside this thread."
-	joined     = "From here on, replies in this thread go to this run."
+	// cardOver doesn't say that nothing started, because an earlier press can have started it without
+	// the bridge getting the answer (TestAStartNobodyConfirmed).
+	cardOver = "This can't be started any more."
+	askTaken = "This thread already has a run. To start another, ask outside this thread."
+	joined   = "From here on, replies in this thread go to this run."
 )
 
 // shows says whether channel shows the runs of the Workflow namespace/name.
@@ -316,7 +319,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		return
 	}
 	if button.ActionID == cancelAction {
-		if err := settle("<@" + user + "> cancelled this. Nothing started."); err != nil {
+		if err := settle("<@" + user + "> cancelled this."); err != nil {
 			tell(failed, causeOf(err), "Slack didn't take that. Try again in a minute.")
 			return
 		}
@@ -324,7 +327,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		return
 	}
 	if !b.config.shows(channel, r.Namespace, r.Workflow) {
-		_ = settle("Nothing started.")
+		_ = settle(cardOver)
 		tell(refused, "not_shown_here", "This channel no longer shows this workflow's runs, so I started nothing.")
 		return
 	}
@@ -336,7 +339,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		b.tell(ctx, channel, root, user, "I don't know whether that started. Press Start again. It can't start twice.")
 	default:
 		b.refusedBy(ctx, "start a run", user, err)
-		_ = settle("Nothing started.")
+		_ = settle(cardOver)
 		b.tell(ctx, channel, root, user, startRefusal(err))
 	}
 }

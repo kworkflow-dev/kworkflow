@@ -686,6 +686,23 @@ _Appears in:_
 | `maxVisits` _integer_ | MaxVisits is how many times the stage may run in one run. Defaults to 10. A<br />transition into a stage that has run maxVisits times fails the run. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 
 
+#### StartRequest
+
+
+
+StartRequest is a way to ask for a run, and the input that the run gets.
+
+
+
+_Appears in:_
+- [Starters](#starters)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text is the phrase, such as "fix issue <issue:number>". It starts with a word. Each value<br />in angle brackets becomes a key of the run's input. <name> takes one word, <name:number> a<br />whole number with or without a # before it, and <name:text> the rest of the message, so it<br />goes last. Case and punctuation around the words don't matter. |  | MaxLength: 200 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `input` _object (keys:string, values:string)_ | Input is the rest of the run's input: a fixed text for each key that no value in text sets.<br />It can't hold a $\{\{ \}\} expression. |  | Optional: \{\} <br /> |
+
+
 #### Starters
 
 
@@ -708,6 +725,7 @@ _Appears in:_
 | `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
 | `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
 | `workflows` _string array_ | Workflows in this Workflow's namespace that may call it with a workflow step. Naming one<br />trusts everyone who can edit it, start it, answer its tasks, send it messages or send the<br />events it reads, and the same for each Workflow that calls it. Such a call isn't checked<br />against policies, users, groups or agents. |  | items:Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `requests` _[StartRequest](#startrequest) array_ | Requests are the phrases by which the people in policies, users and groups ask for a run<br />in Slack, in the channel that shows this Workflow's runs. A message that is one of them<br />and nothing more starts a run at once. A message that begins with one and says more gets a<br />card to confirm. No model reads them. |  | MaxItems: 10 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 
 
 #### Step

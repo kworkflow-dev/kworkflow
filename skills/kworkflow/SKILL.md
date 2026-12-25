@@ -361,6 +361,12 @@ Each rule prevents a failure that the schema alone does not catch.
    Such a run has no event, so the compiler refuses `allowedStarters` on a workflow whose
    expressions read `event` outside a `waitEvent` filter. Read `input` instead. The person
    becomes a verified initiator, so `starter` and `excludeInitiator` match them.
+   To let those people ask for a run in Slack, add a phrase for it, such as
+   `requests: [{text: 'fix issue <issue:number>', input: {repo: acme/shop}}]`. The phrase and
+   `input` together must give every key the expressions read, because nobody is asked for more.
+   Read a key they leave out as optional, with `has(input.title)` or `input.?title.orValue('')`.
+   A message that is the phrase starts a run without a further question, so don't add one
+   that people use in passing.
    To let an agent start runs with the `startRun` tool, list it in `allowedStarters.agents`.
    A name in `users` never matches an agent. The agent becomes the initiator in the system
    `agent`, so `starter` lets it message the run with `sendToRun`. `listRuns` and

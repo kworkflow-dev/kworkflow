@@ -30,6 +30,11 @@ A maintainer can also start a run without the trigger, through the inbox, as
 [starting a run](../../docs/runtime.md#starting-a-run) describes. The body carries the input
 the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
 
+In Slack, a maintainer writes `@kworkflow fix issue 6 in o/r` in the channel that shows this
+Workflow's runs. `allowedStarters.requests` declares that phrase, and the run and its checklist
+are in the thread of the message. The phrase gives no title, so the Workflow does without one. See
+[ask for a run](../../docs/slack.md#ask-for-a-run).
+
 While a run is open, a maintainer can read which stage it is in, what is done and what is left, how
 its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID

@@ -3,6 +3,9 @@ package slackbridge
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -290,7 +293,7 @@ func TestAClickOnASettledCard(t *testing.T) {
 	root := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
 	card := cards(fs)[0]
 	press(t, b, fs, card, "UALICE", cancelAction)
-	require.Contains(t, textsIn(fs, root), "<@UALICE> cancelled this. Nothing started.")
+	require.Contains(t, textsIn(fs, root), "<@UALICE> cancelled this.")
 	press(t, restart(b), fs, card, "UALICE", startAction)
 	require.Equal(t, askOver, lastTold(t, fs, "UALICE"))
 	require.Empty(t, runs.began())
@@ -310,24 +313,51 @@ func TestAClickOnASettledCard(t *testing.T) {
 	require.Empty(t, runs.began())
 }
 
-// TestAStartNobodyConfirmed is a start whose answers the bridge never gets.
+// TestAStartNobodyConfirmed starts a run whose answers the bridge never gets. A second press starts
+// no other run, and what the card says next stays true with the run in the thread.
 func TestAStartNobodyConfirmed(t *testing.T) {
-	_, runs, b, fs := newAskStub(t)
-	lost := 0
-	wrapInbox(t, b, func(r *http.Request) int {
-		if r.Method == http.MethodPost && strings.Count(r.URL.Path, "/") == 4 && lost < sendTries {
-			lost++
-			return http.StatusServiceUnavailable
-		}
-		return 0
-	})
-	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
-	card := cards(fs)[0]
-	press(t, b, fs, card, "UALICE", startAction)
-	require.Len(t, cards(fs), 1, "alice can press again")
-	press(t, b, fs, card, "UALICE", startAction)
-	require.Len(t, runs.began(), 1)
-	require.Empty(t, cards(fs))
+	for name, tt := range map[string]struct {
+		next string
+		edit bool
+		card string
+	}{
+		"start again":                      {next: startAction, card: "<@UALICE> started this."},
+		"start again after a change to it": {next: startAction, edit: true, card: cardOver},
+		"cancel":                           {next: cancelAction, card: "<@UALICE> cancelled this."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, runs, b, fs := newAskStub(t)
+			target, err := url.Parse(b.inbox.URL)
+			require.NoError(t, err)
+			lost := 0
+			proxy := httputil.NewSingleHostReverseProxy(target)
+			proxy.ModifyResponse = func(r *http.Response) error {
+				if r.Request.Method == http.MethodPost && lost < sendTries {
+					lost++
+					r.StatusCode = http.StatusServiceUnavailable
+				}
+				return nil
+			}
+			srv := httptest.NewServer(proxy)
+			t.Cleanup(srv.Close)
+			b.inbox.URL = srv.URL
+
+			root := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
+			card := cards(fs)[0]
+			press(t, b, fs, card, "UALICE", startAction)
+			require.Equal(t, sendTries, lost)
+			require.Len(t, cards(fs), 1, "alice can press again")
+			if tt.edit {
+				runs.update(func() { runs.requests["alice"][0].Version = "v2" })
+			}
+			press(t, b, fs, card, "UALICE", tt.next)
+			require.Empty(t, cards(fs))
+			require.Contains(t, textsIn(fs, root), tt.card)
+			b.pollOnce(t.Context())
+			require.Len(t, runs.began(), 1)
+			require.Equal(t, root, firstMessages(fs)[0].thread)
+		})
+	}
 }
 
 // TestAThreadOutlivesItsRun forgets a run that ended a day ago. Its thread is still no

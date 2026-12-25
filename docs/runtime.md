@@ -919,7 +919,8 @@ sets the deadline, so keep both synced with NTP.
 ## Starting a run
 
 A person, or a bridge acting for one, starts a run of a Workflow with
-`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. A
+`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. In Slack,
+a person can [ask for it](slack.md#ask-for-a-run) in a phrase that the Workflow declares. A
 trigger isn't needed, and a Workflow's triggers keep working beside it. The inbox answers
 `{"id": "run/<namespace>/<workflow>/api<hash>"}`, the run's workflow ID, which
 [`GET /v1/runs/{namespace}/{id}`](#where-a-run-is) and the messages route take without
@@ -936,9 +937,15 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   `run.initiatorSystem` is `inbox`. When a bridge starts a run for a person, the inbox
   records the bridge as the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
   match the person by inbox user name, exactly.
-- **Body.** The body is one JSON object with an `input` object and an optional `id`, at
-  most 1 MiB. A missing or `null` `input`, an unknown field, or data after the object gets
-  400.
+- **Body.** The body is one JSON object with an `input` object and an optional `id`, `version`
+  and `thread`, at most 1 MiB. A missing or `null` `input`, an unknown field, or data after the
+  object gets 400.
+- **Phrases.** `GET /v1/requests/{namespace}` lists the phrases in `allowedStarters.requests` of the
+  Workflows that the person may start now, each with its fixed `input` and the Workflow's
+  `version`. A start that sends this `version` gets 409 when the Workflow has changed since.
+- **Thread.** Only a bridge may send `thread`, at most 256 bytes that say where the person asked.
+  The run keeps it in its memo, and `GET /v1/runs` gives it back, so a bridge that restarts
+  still knows. Expressions don't see it.
 - **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
   most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
   bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that

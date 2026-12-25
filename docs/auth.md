@@ -321,7 +321,7 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
 `POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/cancel`,
-`POST /v1/runs/{namespace}/{workflow}`,
+`POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`,
 `GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` each require an identity
@@ -599,8 +599,9 @@ order. Test: `TestStartRun`.
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
    ServiceAccount can't start a run as itself.
 2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
-   object and an optional `id`, and nothing else. A missing or `null` `input`, an unknown
-   field, or data after the object gets 400. An `input` over 64 KiB gets 413. The inbox
+   object and an optional `id`, `version` and `thread`, and nothing else. A missing or `null`
+   `input`, an unknown field, or data after the object gets 400. A `thread` from anyone but a bridge
+   gets 403, and one over 256 bytes gets 400. An `input` over 64 KiB gets 413. The inbox
    measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
    bytes.
 3. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
@@ -616,6 +617,11 @@ order. Test: `TestStartRun`.
    gets 409.
 7. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
    of a group it lists, or a user or group of a policy it names. Anyone else gets 403.
+8. **Version.** With a `version` that isn't the Workflow's current one, the start gets 409.
+
+`GET /v1/requests/{namespace}` runs checks 1 and 3 to 7 and lists the phrases of the Workflows that
+pass (`internal/inbox/start.go:Inbox.listRequests`). It leaves out the others without saying so.
+A namespace the person may not read gets 404.
 
 The run's initiator is the person's inbox user name, in the system `inbox`, and the run
 records the bridge, if any, as `via` in its start input. The server logs each start with the
@@ -627,6 +633,7 @@ Without one, every request starts a run and gets 201.
 |---|---|---|
 | A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
 | An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. Concurrency lanes don't apply to these runs |
+| Text in a Slack thread starts a run | Someone who may not start it, or an agent, gets one started in another person's name | The bridge matches only the message that a person just wrote, and starts the run as that person. No model takes part, and an agent's or a bot's message asks for nothing. Only the person who asked can press the card's buttons. Tests: `TestWhatAnAskGets`, `TestACardStartsWhatItShows` |
 | A starter writes instructions into the input | An agent step may follow them | The input is data, as an event is. Put it in a step's `data`, which is labelled as content. Approval gates and least-privilege tools bound what the agent can do |
 | An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
 | A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |

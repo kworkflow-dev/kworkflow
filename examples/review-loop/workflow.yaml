@@ -34,12 +34,15 @@ spec:
   humanPolicies:
     maintainers:
       users: [alice, bob]
-  # A maintainer can also start a run through the inbox, with the input the trigger maps.
+  # A maintainer can also start a run through the inbox, with the input the trigger maps, or by
+  # writing to the bot in the Slack channel that shows this Workflow's runs.
   allowedStarters:
     policies: [maintainers]
+    requests:
+      - text: fix issue <issue:number> in <repo>
   conversation:
     # The first line of the run's Slack thread.
-    title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    title: 'issue #${{ input.issue }}${{ has(input.title) ? ": " + input.title : "" }}'
     # The rows of the thread's checklist. Few runs reach stuck, so it has none.
     checklist: [implement, ci, review, approve]
     allowedSenders:
@@ -65,7 +68,7 @@ spec:
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
-          title: ${{ input.title }}
+          title: ${{ input.?title.orValue('') }}
           feedback: >-
             ${{ steps.implement.visits == 1 ? '' :
             steps.ci.output.event.data.workflow_run.conclusion in ['failure', 'timed_out'] ?

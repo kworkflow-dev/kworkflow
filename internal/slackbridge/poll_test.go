@@ -64,16 +64,15 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 		t.Errorf("decode a start: %v", err)
 	}
 	body.as = r.Header.Get("Impersonate-User")
+	if !slices.ContainsFunc(s.requests[body.as], func(q inbox.RequestItem) bool {
+		return "team-a/"+q.Workflow == r.PathValue("rest") && q.Version == body.Version
+	}) {
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]string{"error": "the workflow changed since then"})
+		return
+	}
 	run := "run/" + r.PathValue("rest") + "/api" + ids.Short(body.as+body.ID)
 	if _, dup := s.starts[run]; !dup {
-		i := slices.IndexFunc(s.requests[body.as], func(q inbox.RequestItem) bool {
-			return "team-a/"+q.Workflow == r.PathValue("rest") && q.Version == body.Version
-		})
-		if i < 0 {
-			w.WriteHeader(http.StatusConflict)
-			writeJSON(w, map[string]string{"error": "the workflow changed since then"})
-			return
-		}
 		s.starts[run] = body
 		s.details[run] = running("review")
 		s.list = append([]inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: time.Now().UTC().Format(startLayout), Thread: body.Thread}}, s.list...)

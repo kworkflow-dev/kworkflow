@@ -40,7 +40,7 @@ type stubInbox struct {
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
 	texts    map[string]map[string]string
 	canceled []string
-	// oldReceipts leaves the number out of the answer to a message, as 0.34.0 did.
+	// oldReceipts leaves the number out of the answer to a message, as 0.35.0 did.
 	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()

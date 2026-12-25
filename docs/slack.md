@@ -49,7 +49,7 @@ the replies since its last answer. Several quick replies get one answer:
 
 ```text
 @alice     What's the status?
-kworkflow  I'm on Write the plan (2nd time). Passed to the run. The agent reads it when it finishes what it's doing, if there's time.
+kworkflow  I'm on Write the plan (2nd time). The agent gets your message when it finishes what it's doing, if there's time.
 ```
 
 The bridge writes the answer from the run's state. No model reads the reply, so a question gets
@@ -66,16 +66,17 @@ the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
 
 | What became of the reply | When |
 |---|---|
-| "Passed to the run. The agent reads it when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). When the step's `timeout` is too close, the next agent step gets it |
-| "Passed to the run. The next agent step will read it, if there is one." | No agent can take the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages. The run can end before another agent step starts |
-| "Passed to the run, and an agent step has it." | An agent has got the message since |
-| "Passed to the run, but it starts no more agent steps to read it." | Someone stopped the run after it took the message |
+| "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works) |
+| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. The run can end before another agent starts |
+| "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
+| "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message is about to close it |
+| "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
 | "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for an agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
 When the run ends with messages that no agent step read, its last line counts them, such as "2
-messages never reached an agent step." (`TestARunEndsWithRepliesToAnswer`). That holds for a run
+messages never reached an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run
 that completed, failed or was cancelled.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
@@ -103,7 +104,7 @@ The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names w
 
 ```text
 @alice asked me to stop, so I'm stopping. An agent can keep working for a while.
-I've stopped, as @alice asked. 1 message never reached an agent step.
+I've stopped, as @alice asked. 1 message never reached an agent.
 ```
 
 An agent can keep working for a while, because kagent can refuse or delay the cancel. The first
@@ -147,8 +148,8 @@ The second line says what the run does now:
 |---|---|
 | "Now: *Write the fix*, since today at 10:16 AM." | An agent works, or a step runs that has no deadline of its own |
 | "Now: *Wait for the tests*, until today at 1:16 PM." | The run is at a `waitEvent` step, which gives up at that time. Without a description, the line says "Waiting for *ci*" |
-| "Waiting for a decision: *Approve the plan*, until tomorrow at 9:05 AM." | An approval is open |
-| "Waiting for an answer: *Write the fix*, until tomorrow at 9:05 AM." | An agent asked a person |
+| "Waiting for a decision: *Approve the plan*, until tomorrow at 9:05 AM. Answer here" | An approval is open. "Answer here" links to its post, and the line leaves it out when the thread doesn't show the task |
+| "Waiting for an answer: *Write the fix*, until tomorrow at 9:05 AM. Answer here" | An agent asked a person |
 | "Now: choosing what to do next." or "Starting." | The run is between two steps, or before its first |
 | "Stopping." | Someone asked the run to stop |
 | "Done, today at 11:20 AM.", "Stopped at *Write the fix*, today at 11:20 AM." or "Stopped, today at 11:20 AM." | The run ended |
@@ -164,9 +165,14 @@ rows and their order.
 | `○` | is still to do. "to do again" says that it ran in an earlier round |
 | `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
 | `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round |
-| `–` | was skipped, was stopped, or waited for an event that never came |
+| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait. "nothing came" marks a `waitEvent` step that gave up with `onTimeout: continue` |
+| `–` | was skipped, was stopped, or wasn't needed |
 | `✗` | failed, ran out of time or got a no, or some of its items failed |
+
+Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under
+"Stopped", it keeps the `○`, so the list shows how far the run got. If the step ran in an earlier
+round, its row says "not needed again" or "not reached again". Test:
+`TestTheChecklistOfAClosedRun`.
 
 The marks are of the current round. When a run goes back to a stage, the rows after it are to do
 again, so list the steps in the order they run. A checklist with more than 20 rows shows the 20
@@ -194,13 +200,16 @@ post:
   give it in the inbox." Test: `TestADecisionTheThreadCannotTake`.
 - **A step back.** The line names the step the run came from and says what the run knows of it:
   "The answer to *Approve the plan* was no, so I've gone back to *Write a plan* (2nd time)." The
-  others are "*Review the fix* failed, so", "*Review the fix* ran out of time, so", "Nothing came
-  for *Wait for the tests*, so" and "Nobody answered *Approve the plan*, so". After a step that
+  others are "*Review the fix* failed, so", "*Review the fix* ran out of time, so", "1 of 2 failed
+  in *Check each file*, so" and "Nobody answered *Approve the plan*, so". After a step that
   ended well, the line says only "After *Wait for the tests*,", because the run doesn't know
-  what the Workflow's `next` made of the result. A reply in the thread that sends a run back
+  what the Workflow's `next` made of the result. The line never names a `waitEvent` step that gave
+  up with `onTimeout: continue`, because its author planned for that
+  (`TestAWaitThatGivesUpIsNoReasonToGoBack`). It names a step that the checklist leaves out only
+  when that step didn't end well. A reply in the thread that sends a run back
   makes no such post. Test: `TestSetbacks`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or
-  "*Check each file* had 2 of 5 fail, and I went on."
+  "2 of 5 failed in *Check each file*, and I went on."
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).
 
 The bridge marks its messages with what they are about, so it posts nothing twice after a
@@ -712,7 +721,7 @@ trace of their own:
     answered task in place of the task's buttons, and leaves the old note where it is. It
     reads the threads of open runs and of runs that closed in the last 24 hours. Test:
     `TestAThreadFromAnOlderBridge`.
-  - **Threads from 0.34.0 or older.** The bridge changes their first message to the checklist,
+  - **Threads from 0.35.0 or older.** The bridge changes their first message to the checklist,
     with its Stop button (`TestTheFirstMessageOfAnOlderBridge`). It doesn't answer the replies
     that the run already has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`), and says nothing of
     those the run refuses, because the older bridge told their writers in private

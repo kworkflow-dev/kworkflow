@@ -159,7 +159,7 @@ func drawn(blocks []slack.Block) string {
 				slices.Sort(letters)
 				fmt.Fprintf(&out, "{%s:%s}", letters, e.Text)
 			case *slack.RichTextSectionLinkElement:
-				out.WriteString("<" + e.URL + ">")
+				out.WriteString("<" + strings.TrimPrefix(e.Text+": "+e.URL, ": ") + ">")
 			case *slack.RichTextSectionDateElement:
 				fmt.Fprintf(&out, "<%s, or %s>", time.Unix(e.Timestamp.Time().Unix(), 0).UTC().Format("15:04"), *e.Fallback)
 			}

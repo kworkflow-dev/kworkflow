@@ -103,11 +103,15 @@ code you aren't changing.
    case, a second path or a wrapper beside the old one. Before 1.0 the refactor may break an
    API, a CRD field or open runs. Prefer that to a compatibility path, and say what breaks in
    a `BREAKING CHANGE:` footer.
-3. Add unit tests for new logic, and an end-to-end test in `test/e2e` for new CRD fields,
+3. Look for the simpler version: code to delete, a helper to reuse, a branch or an option that
+   nothing needs. Leave each function and test file you change simpler than you found it. Fix a
+   confusing name, a dead branch or a wrong comment there in a commit of its own. Work outside
+   the code you touch goes in its own pull request.
+4. Add unit tests for new logic, and an end-to-end test in `test/e2e` for new CRD fields,
    endpoints, and run lifecycle behavior.
-4. Regenerate what the change affects, and update the README, docs, `kworkflow` skill and
+5. Regenerate what the change affects, and update the README, docs, `kworkflow` skill and
    examples, as [Sources of truth](#sources-of-truth) says.
-5. Run the checks below.
+6. Run the checks below.
 
 Keep each pull request to one change. A large refactor goes in a pull request of its own,
 before the change that needs it. In a dirty tree, leave unrelated changes as they are.
@@ -266,6 +270,14 @@ the checklist.
 - Invoke each skill. Reading its rules and editing by hand doesn't count as a run. If a
   skill isn't installed in your session, stop and ask the user before you continue.
 - Run both again on anything you change after the first push.
+- Get an adversarial review of every change to code, charts, workflows or scripts from at least
+  two different models before you ask to merge. `/pstack:interrogate` runs one. Reviewers start
+  fresh, don't see each other's findings, and try to break the change. The agent that wrote the
+  change doesn't count as a reviewer. A finding counts when a run proves it. Ask the reviewers
+  also what the change could delete or simplify, and keep those suggestions apart from the bugs.
+- Fix each proven bug with a test that fails without the fix. After a fix that changes more than
+  the review proposed, have one model review the new part. In the pull request, name the models,
+  what they found and what you did about it. A change to prose alone needs no such review.
 - Run `hack/check.sh` before every push, and don't push while it fails.
 - Copy the checklist from `.github/pull_request_template.md` into the pull request body.
   `gh pr create --body` skips the template. Fill in what each skill changed, and keep the

@@ -613,7 +613,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		} else {
 			t = newThread(run, channel, "")
 			t.since = b.started
-			first := firstMessage(detail, t.since)
+			first := firstMessage(detail, t.since, "")
 			ts, err := b.send(ctx, t, first)
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
@@ -633,7 +633,6 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		status = workingOn(named(detail.Descriptions, step.Name))
 	}
 	b.statuses.want(ctx, t, status)
-	b.checklists.want(ctx, t, firstMessage(detail, t.since))
 	var posts []threadPost
 	b.mu.Lock()
 	over := t.posted[closedKey]
@@ -662,6 +661,24 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	}
 	b.mu.Unlock()
 	_ = b.post(ctx, t, posts)
+	b.checklists.want(ctx, t, firstMessage(detail, t.since, b.askedAt(t, detail)))
+}
+
+// askedAt is the link to the post in t with the first of run's open tasks that it has, or "" when
+// it has none or run is stopping.
+func (b *Bridge) askedAt(t *thread, run inbox.RunDetail) string {
+	me := b.me.Load()
+	if me == nil || run.Stopping {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, task := range run.Tasks {
+		if p := t.tasks[task.ID]; p != nil && len(p.ts) > 0 {
+			return fmt.Sprintf("%sarchives/%s/p%s?thread_ts=%s&cid=%s", me.URL, t.channel, strings.ReplaceAll(p.ts[0], ".", ""), t.ts, t.channel)
+		}
+	}
+	return ""
 }
 
 func ordinal(n int) string {

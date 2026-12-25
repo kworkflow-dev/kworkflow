@@ -140,7 +140,7 @@ func (c *checklists) change(ctx context.Context, t *thread) {
 	c.wait = now.Add(updateSpacing)
 	switch {
 	case isLimited:
-		c.wait = now.Add(limited.RetryAfter)
+		c.wait = now.Add(max(limited.RetryAfter, updateSpacing))
 	case err != nil:
 		// Slack may have taken a change that got no answer.
 		st.shown = ""

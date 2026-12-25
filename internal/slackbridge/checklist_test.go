@@ -106,17 +106,17 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 	}{
 		{"no step yet", issueToPR(), "Starting.\n\n○ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
 		{"the plan", planning, "Now: {b:Write a plan}, since <09:00, or Jan 2 09:00 UTC>.\n\n▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
-		{"the approval", approving, "Waiting for a decision: {b:Approve the plan}, until <12:05, or Jan 2 12:05 UTC>.\n\n✓ Write a plan\n◷ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
+		{"the approval", approving, "Waiting for a decision: {b:Approve the plan}, until <12:05, or Jan 2 12:05 UTC>. <Answer here: LINK>\n\n✓ Write a plan\n◷ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
 		{"the fix", fixing, "Now: {b:Write the fix}, since <09:30, or Jan 2 09:30 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n▸ Write the fix\n○ Wait for the tests\n○ Review the fix"},
 		{"the tests", tests, "Now: {b:Wait for the tests}, until <13:00, or Jan 2 13:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n◷ Wait for the tests\n○ Review the fix"},
 		{"an unlisted step", checking, "Now: {b:Check for a newer commit}, until <13:15, or Jan 2 13:15 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n✓ Wait for the tests\n○ Review the fix"},
 		{"between two steps", between, "Now: choosing what to do next.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n✓ Wait for the tests\n○ Review the fix"},
 		{"the second fix", refixing, "Now: {b:Write the fix} (2nd time), since <10:16, or Jan 2 10:16 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n▸ Write the fix · 2nd time\n○ Wait for the tests · to do again\n○ Review the fix"},
 		{"the second tests", retesting, "Now: {b:Wait for the tests} (2nd time), until <13:40, or Jan 2 13:40 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n◷ Wait for the tests · 2nd time\n○ Review the fix"},
-		{"the review", reviewing, "Now: {b:Review the fix}, since <11:00, or Jan 2 11:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n▸ Review the fix"},
-		{"a question", asking, "Waiting for an answer: {b:Review the fix}, until <12:00, or Jan 2 12:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n◷ Review the fix"},
+		{"the review", reviewing, "Now: {b:Review the fix}, since <11:00, or Jan 2 11:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n▸ Review the fix"},
+		{"a question", asking, "Waiting for an answer: {b:Review the fix}, until <12:00, or Jan 2 12:00 UTC>. <Answer here: LINK>\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n◷ Review the fix"},
 		{"the end", finished, fmt.Sprintf("Done, <%s, or %s>.", finished.Close.UTC().Format("15:04"), bit{at: *finished.Close}.fallback()) +
-			"\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n✓ Review the fix"},
+			"\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n✓ Review the fix"},
 	}
 	for _, restarts := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restarts=%t", restarts), func(t *testing.T) {
@@ -131,7 +131,9 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 					b.pollOnce(t.Context())
 					b.settleChecklists(t)
 				}
-				want := head + point.want + foot
+				posts := fs.sent(func(p post) bool { return p.method == "chat.postMessage" })
+				link := fmt.Sprintf("https://team.slack.com/archives/C1/p%s?thread_ts=%s&cid=C1", strings.ReplaceAll(posts[len(posts)-1].ts, ".", ""), posts[0].ts)
+				want := head + strings.ReplaceAll(point.want, "LINK", link) + foot
 				if point.run.Close == nil {
 					want += "\n[Stop]"
 				}
@@ -155,6 +157,25 @@ func TestTheFirstMessageAsText(t *testing.T) {
 		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
 }
 
+// TestAStoppingRunAsksNothing has a decision that is still open while the run stops.
+func TestAStoppingRunAsksNothing(t *testing.T) {
+	run := runs(issueToPR(), "approve_plan", clock(9, 0))
+	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	b, fs := threadFor(t, run)
+	b.settleChecklists(t)
+	require.Contains(t, bridgeThreads(fs)[0].text, "|Answer here>")
+	run.Stopping = true
+	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
+	b.settleChecklists(t)
+	require.Contains(t, bridgeThreads(fs)[0].text, "\nStopping.\n")
+}
+
+// TestTheLinkAsText has the link to a decision as a notification gets it.
+func TestTheLinkAsText(t *testing.T) {
+	text := bits{raw("x "), {text: "Answer here", url: "https://team.slack.com/archives/C1/p11?thread_ts=1.0&cid=C1"}}.mrkdwn()
+	require.Equal(t, "x <https://team.slack.com/archives/C1/p11?thread_ts=1.0&amp;cid=C1|Answer here>", text)
+}
+
 // threadFor is a bridge that opened a thread for run.
 func threadFor(t *testing.T, run inbox.RunDetail) (*Bridge, *fakeSlack) {
 	s, b, fs, _ := newStub(t)
@@ -170,14 +191,15 @@ func TestARowOfTheChecklist(t *testing.T) {
 		"▸ x · 3 of 5 done, 1 failed": {Status: engine.StatusRunning, Kind: ir.KindForEach, Agents: 1, Times: 1, Of: 5, Done: 3, Failed: 1},
 		"▸ x · 2nd time, 0 of 2 done": {Status: engine.StatusRunning, Kind: ir.KindParallel, Times: 2, Of: 2},
 		"▸ x":                         {Status: engine.StatusRunning, Kind: ir.KindWorkflow, Times: 1},
-		"✓ x":                         {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 5},
 		"✗ x · 4 of 5 done, 1 failed": {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 4, Failed: 1},
 		"– x · skipped":               {Status: engine.StatusSkipped},
 		"– x · stopped":               {Status: engine.StatusCanceled, Times: 1},
-		"– x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
+		"✓ x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
 		"✗ x · ran out of time":       {Status: engine.StatusTimedOut, Kind: ir.KindAgent, Times: 1},
 		"✗ x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
 		"✗ late · nobody answered":    {Name: "late", Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
+		"✓ x · ran 2 times":           {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 2},
+		"✓ x":                         {Status: engine.StatusSucceeded, Kind: ir.KindApproval, Times: 2},
 		"✗ x · failed":                {Status: engine.StatusFailed, Times: 3},
 		"○ x · to do again":           {Status: engine.StatusPending, Times: 1},
 		"○ &lt;!here&gt;":             {Name: "<!here>", Status: engine.StatusPending},
@@ -188,6 +210,39 @@ func TestARowOfTheChecklist(t *testing.T) {
 		run.Steps = []engine.StepState{step}
 		require.Equal(t, want, checklist(run)[0].mrkdwn())
 	}
+}
+
+// TestTheChecklistOfAClosedRun has the rows a run didn't reach, for each way it can end.
+func TestTheChecklistOfAClosedRun(t *testing.T) {
+	const finished = "Done|✓ a · ran 2 times|– b · not needed again|– c · not needed"
+	const stopped = "|✓ a · ran 2 times|○ b · not reached again|○ c"
+	for name, tt := range map[string]struct {
+		end  func(*inbox.RunDetail)
+		want string
+	}{
+		"it completed":                {func(d *inbox.RunDetail) { d.Status = statusCompleted }, finished},
+		"a no ended it":               {func(d *inbox.RunDetail) { d.Status, d.Declined = statusCompleted, true }, "Stopped" + stopped},
+		"a step failed":               {func(d *inbox.RunDetail) { d.Status, d.FailedStep = statusFailed, "x" }, "Stopped at x" + stopped},
+		"a person or Temporal did it": {func(d *inbox.RunDetail) { d.Status = string(statusCanceled) }, "Stopped" + stopped},
+	} {
+		var run inbox.RunDetail
+		run.Close = clock(9, 0)
+		run.Steps = []engine.StepState{{Name: "a", Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 2},
+			{Name: "b", Status: engine.StatusPending, Times: 1}, {Name: "c", Status: engine.StatusPending}}
+		tt.end(&run)
+		var got strings.Builder
+		for _, b := range howClosed(run)[:len(howClosed(run))-2] {
+			got.WriteString(b.text)
+		}
+		for _, row := range checklist(run) {
+			got.WriteString("|" + row.mrkdwn())
+		}
+		require.Equal(t, tt.want, got.String(), name)
+	}
+
+	gaveUp := inbox.RunDetail{Status: statusFailed, FailedStep: "ci",
+		Steps: []engine.StepState{{Name: "ci", Kind: ir.KindWaitEvent, Status: engine.StatusTimedOut, Times: 1}}}
+	require.Equal(t, "✗ ci · nothing came", checklist(gaveUp)[0].mrkdwn(), "a wait whose timeout failed the run")
 }
 
 // TestALongChecklist shows a window of a run's steps, with a failure from before it.
@@ -215,6 +270,8 @@ func TestALongChecklist(t *testing.T) {
 	require.Equal(t, []string{"✓ 5 more done", "✗ s5 · failed", "✓ 13 more done, – 1 more passed by", "✓ s20"}, rows[:4])
 	require.Equal(t, "▸ s30", rows[13])
 	require.Equal(t, []string{"○ s39", "○ 10 more to do"}, rows[22:])
+	run.Close = clock(9, 0)
+	require.Equal(t, "○ 10 more not reached", checklist(run)[23].mrkdwn())
 }
 
 // TestSetbacks has the post for each way a run went back or went on after a failure.
@@ -223,7 +280,7 @@ func TestSetbacks(t *testing.T) {
 		"After *Review the fix*, I've gone back to *Write the fix*.":                     {From: "review", Status: engine.StatusSucceeded},
 		"*Review the fix* failed, so I've gone back to *Write the fix*.":                 {From: "review", Status: engine.StatusFailed},
 		"*Review the fix* ran out of time, so I've gone back to *Write the fix*.":        {From: "review", Status: engine.StatusTimedOut},
-		"Nothing came for *Wait for the tests*, so I've gone back to *Write the fix*.":   {From: "ci", Status: engine.StatusTimedOut},
+		"1 of 2 failed in *Review the fix*, so I've gone back to *Write the fix*.":       {From: "review", Status: engine.StatusSucceeded, Failed: 1, Of: 2},
 		"The answer to *Approve the plan* was no, so I've gone back to *Write the fix*.": {From: "approve_plan", Status: engine.StatusRejected},
 		"": {From: "approve_plan", Status: engine.StatusReplied},
 	} {
@@ -247,7 +304,7 @@ func TestSetbacks(t *testing.T) {
 			with(runs(issueToPR(), "review", clock(9, 30)), "ci", func(s *engine.StepState) {
 				s.Kind, s.Status, s.Times, s.Ended, s.Of, s.Done, s.Failed = ir.KindForEach, engine.StatusSucceeded, 1, clock(9, 20), 5, 3, 2
 			}),
-			[]string{"*Wait for the tests* had 2 of 5 fail, and I went on."},
+			[]string{"2 of 5 failed in *Wait for the tests*, and I went on."},
 		},
 	} {
 		b, fs := threadFor(t, tt.run)
@@ -419,6 +476,22 @@ func TestALimitedChangeWaits(t *testing.T) {
 	c.want(t.Context(), one, threadPost{shown: "b"})
 	require.True(t, c.forget(one))
 	require.False(t, c.forget(two))
+}
+
+// TestALimitWithNoWait gets a 429 that asks for no wait. The change isn't tried again at once.
+func TestALimitWithNoWait(t *testing.T) {
+	tries := 0
+	c := newChecklists(func(context.Context, *thread, string, threadPost) error {
+		tries++
+		return &slack.RateLimitedError{}
+	})
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.want(t.Context(), newThread(stubRun, "C1", "1.1"), threadPost{shown: "a"})
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.Equal(t, updateSpacing, c.settle(ctx))
+	require.Equal(t, 1, tries)
 }
 
 // TestTheFirstMessageOfAnOlderBridge has other words and no digest. The new bridge changes it

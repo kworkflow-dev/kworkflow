@@ -43,6 +43,8 @@ const (
 	noNote   = "Slack didn't let me answer you in private."
 	noAsk    = "Slack didn't let me ask you in private whether to stop, so I'm going on. Write `stop` again, or press Stop on this thread's first message if it has the button."
 	unsure   = "I restarted, so I can't tell whether the last messages here reached the run."
+	// askAgain follows what became of a reply that closed an approval.
+	askAgain = " After that, I'll ask for the decision again."
 	// maxAnswered bounds the replies one post answers, because Slack bounds a post's metadata.
 	maxAnswered = 100
 )
@@ -138,7 +140,7 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text st
 		err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, map[string]string{"text": unescape(text), "id": channel + "/" + r.ts}, &sent)
 		if err == nil {
 			conclude(ctx, accepted, "")
-			// A bridge from 0.34.0 or older sent this reply and ticked it, and its receipt has no number.
+			// A bridge from 0.35.0 or older sent this reply and ticked it, and its receipt has no number.
 			if r.number = sent.Number; r.number == 0 {
 				return
 			}
@@ -207,7 +209,7 @@ func messageRefusal(err error) string {
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case http.StatusTooManyRequests:
-		return "too many messages wait for the next agent step, so I didn't pass yours on. Send it again once that step has started."
+		return "too many messages wait for the next agent, so I didn't pass yours on. Send it again once that agent has started."
 	case http.StatusRequestEntityTooLarge:
 		return "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages."
 	}
@@ -247,7 +249,7 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
-		// A bridge from 0.34.0 or older, whose first message has no checklist, refused in private.
+		// A bridge from 0.35.0 or older, whose first message has no checklist, refused in private.
 		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.shown == ""}
 		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Text, person)
 		span.End()
@@ -361,26 +363,36 @@ func became(run inbox.RunDetail, replies []reply) string {
 	if lost {
 		out = " " + unsure + out
 	}
-	passed := func(n int, one, more string) {
+	yours := func(n int) string {
 		switch {
-		case n == 1 && read+waiting == 1:
-			out = " Passed to the run" + one + out
+		case n < read+waiting:
+			return fmt.Sprintf("%d of your messages", n)
 		case n == 1:
-			out = " Passed 1 message to the run" + one + out
-		case n > 1:
-			out = fmt.Sprintf(" Passed %d messages to the run%s", n, more) + out
+			return "your message"
+		}
+		return fmt.Sprintf("your %d messages", n)
+	}
+	step := cmp.Or(run.Current(), &engine.StepState{})
+	var had, next string
+	if read > 0 {
+		had = " The agent has " + yours(read) + "."
+		if step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping {
+			had += askAgain
 		}
 	}
-	switch {
-	case run.Close != nil:
-		passed(waiting, ", but it may have ended before an agent step read it.", ", but it may have ended before an agent step read them.")
-	case run.Stopping:
-		passed(waiting, ", but it starts no more agent steps to read it.", ", but it starts no more agent steps to read them.")
-	default:
-		passed(waiting, ". The next agent step will read it, if there is one.", ". The next agent step will read them, if there is one.")
+	if waiting > 0 {
+		switch {
+		case run.Close != nil:
+			next = " I may have ended before an agent read " + yours(waiting) + "."
+		case run.Stopping:
+			next = " I start no more agents, so none will read " + yours(waiting) + "."
+		case step.DiscussWith != "":
+			next = " The agent for " + bold(named(run.Descriptions, step.DiscussWith)) + " gets " + yours(waiting) + "." + askAgain
+		default:
+			next = " I'll pass " + yours(waiting) + " to the next agent that starts."
+		}
 	}
-	passed(read, ", and an agent step has it.", ", and an agent step has them.")
-	return out
+	return had + next + out
 }
 
 // closingPost says how run ended, and answers replies. How many messages no agent step read is
@@ -389,9 +401,9 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	text := ending(run, t.rejecters, t.stopper)
 	switch {
 	case run.Unread == 1:
-		text += " 1 message never reached an agent step."
+		text += " 1 message never reached an agent."
 	case run.Unread > 1:
-		text += fmt.Sprintf(" %d messages never reached an agent step.", run.Unread)
+		text += fmt.Sprintf(" %d messages never reached an agent.", run.Unread)
 	}
 	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })))
 	p.replies = replies

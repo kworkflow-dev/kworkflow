@@ -1,0 +1,404 @@
+package slackbridge
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+)
+
+const bot = "<@" + fakeBotUser + "> "
+
+// newAskStub is newTalkStub where alice may start fix and audit, and bob may start audit.
+func newAskStub(t *testing.T) (*stubTalks, *stubInbox, *Bridge, *fakeSlack) {
+	talks, runs, b, fs, _ := newTalkStub(t)
+	fix := inbox.RequestItem{Workflow: "fix", Version: "v1", Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}}
+	audit := inbox.RequestItem{Workflow: "audit", Version: "v1", Text: "audit <repo>"}
+	runs.requests = map[string][]inbox.RequestItem{"alice": {fix, audit}, "bob": {audit}}
+	return talks, runs, b, fs
+}
+
+func (s *stubInbox) began() []startBody {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []startBody
+	for _, body := range s.starts {
+		out = append(out, body)
+	}
+	return out
+}
+
+// cards are the bridge's messages with a Start button, as Slack shows them now.
+func cards(fs *fakeSlack) []post {
+	return fs.sent(func(p post) bool { return cardButton(p, startAction) != nil })
+}
+
+func cardButton(p post, action string) *slack.ButtonBlockElement {
+	for _, block := range p.blocks.BlockSet {
+		if actions, ok := block.(*slack.ActionBlock); ok {
+			for _, e := range actions.Elements.ElementSet {
+				if button, ok := e.(*slack.ButtonBlockElement); ok && button.ActionID == action {
+					return button
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// press is user pressing a button of card, which can be from an old screen.
+func press(t *testing.T, b *Bridge, fs *fakeSlack, card post, user, action string) {
+	button := cardButton(card, action)
+	fs.mu.Lock()
+	fs.next++
+	at := fs.stamp()
+	fs.mu.Unlock()
+	var cb slack.InteractionCallback
+	cb.Type, cb.Team.ID, cb.User.ID = slack.InteractionTypeBlockActions, "T1", user
+	cb.Container.ChannelID, cb.Container.MessageTs, cb.Container.ThreadTs = card.channel, card.ts, card.thread
+	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: action, Value: button.Value, ActionTs: at}}
+	b.HandleInteraction(t.Context(), cb)
+}
+
+// firstMessages are the bridge's first messages of runs, by where they are.
+func firstMessages(fs *fakeSlack) []post {
+	return fs.sent(func(p post) bool {
+		return p.method == "chat.postMessage" && p.bot == "" && p.metadata.EventPayload["key"] == openKey
+	})
+}
+
+// lastTold is the last note only user sees.
+func lastTold(t *testing.T, fs *fakeSlack, user string) string {
+	told := toldTo(fs, user)
+	require.NotEmpty(t, told)
+	return told[len(told)-1].text
+}
+
+func TestAClearRequestStartsARun(t *testing.T) {
+	talks, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"Please fix issue #78.")
+	began := runs.began()
+	require.Len(t, began, 1)
+	require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
+	require.Equal(t, "alice", began[0].as)
+	require.Equal(t, "v1", began[0].Version)
+	require.Empty(t, talks.got(), "the agent has nothing to answer")
+	require.Equal(t, []string{starting}, statusesNow(t, b, fs))
+
+	b.pollOnce(t.Context())
+	first := firstMessages(fs)
+	require.Len(t, first, 1)
+	require.Equal(t, root, first[0].thread, "the checklist is in the thread where alice asked")
+	require.NotContains(t, textsIn(fs, root), joined, "nobody else used the thread")
+	require.Empty(t, runs.texts, "the request isn't a message to the run")
+
+	// The thread is the run's.
+	write(t, b, fs, "C1", root, "UALICE", "the plan is on the issue")
+	require.Equal(t, 1, len(runs.texts))
+	runs.update(func() {
+		for id, d := range runs.details {
+			d.Title = "issue #78"
+			runs.details[id] = d
+		}
+	})
+	b.pollOnce(t.Context())
+	b.settleChecklists(t)
+	first = firstMessages(fs)
+	require.Len(t, first, 1)
+	require.Contains(t, first[0].text, "issue #78", "the bridge changes the checklist and not alice's message")
+	require.Contains(t, last(textsIn(fs, root)), "Passed to the run.")
+}
+
+func statusesNow(t *testing.T, b *Bridge, fs *fakeSlack) []string {
+	b.statuses.settle(t.Context())
+	return fs.shownStatuses()
+}
+
+func TestACardStartsWhatItShows(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78, the plan is in <https://example.com/1>")
+	require.Empty(t, runs.began(), "the request says more than the phrase")
+	shown := cards(fs)
+	require.Len(t, shown, 1)
+	require.Equal(t, root, shown[0].thread)
+	require.Equal(t, "<@UALICE>, shall I start this?\nteam-a/fix\nissue: 78\nrepo: a/b", shown[0].text)
+
+	press(t, b, fs, shown[0], "UBOB", startAction)
+	press(t, b, fs, shown[0], "UBOB", cancelAction)
+	require.Equal(t, "Only <@UALICE> can answer this.", lastTold(t, fs, "UBOB"))
+	require.Empty(t, runs.began())
+	require.Len(t, cards(fs), 1, "bob's click leaves the card open")
+
+	press(t, b, fs, shown[0], "UALICE", startAction)
+	began := runs.began()
+	require.Len(t, began, 1)
+	require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
+	require.Empty(t, cards(fs))
+	b.pollOnce(t.Context())
+	require.Equal(t, root, firstMessages(fs)[0].thread)
+	require.Contains(t, textsIn(fs, root), "<@UALICE> started this.")
+	require.Empty(t, runs.texts, "what alice wrote before the run isn't a message to it")
+}
+
+// TestWhatAnAskGets lists the asks that start nothing, and who answers each.
+func TestWhatAnAskGets(t *testing.T) {
+	for name, tt := range map[string]struct {
+		channel, user, text string
+		change              func(*stubInbox, *Bridge)
+		note                string
+		toAgent, card       bool
+	}{
+		"a value is missing":     {text: "fix issue", note: "I need a number for issue. Write it like this: `fix issue &lt;issue&gt;`"},
+		"a value is wrong":       {text: "fix issue seven", note: "I need a number for issue. Write it like this: `fix issue &lt;issue&gt;`"},
+		"a question":             {text: "can you fix issue 78?", card: true},
+		"something else":         {text: "did you fix issue 78?", toAgent: true},
+		"no right to start it":   {user: "UBOB", text: "fix issue 78", toAgent: true},
+		"a channel without runs": {channel: "D1", text: "fix issue 78", toAgent: true},
+		"another channel's request": {text: "fix issue 78", toAgent: true, change: func(_ *stubInbox, b *Bridge) {
+			b.config.Channels = append(b.config.Channels, Channel{Namespace: "team-a", Name: "fix", Channel: "C2"})
+		}},
+		"two workflows take it": {text: "fix issue 78", change: func(s *stubInbox, _ *Bridge) {
+			s.requests["alice"] = append(s.requests["alice"], inbox.RequestItem{Workflow: "repair", Text: "fix issue <n>"})
+		}, note: "More than one workflow takes that. Start the one you mean:\n`/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}`\n`/kw start team-a/repair {\"n\":\"78\"}`"},
+		"too long for a card": {text: "could you audit " + strings.Repeat("a", maxValue), note: askTooLong},
+		"no agent": {text: "hello", change: func(_ *stubInbox, b *Bridge) { delete(b.config.Agents, "C1") },
+			note: "I don't know what to start for that. You can ask me one of these:\n`fix issue &lt;issue&gt;`\n`audit &lt;repo&gt;`"},
+		"the inbox fails": {text: "fix issue 78", note: askUnread, change: func(_ *stubInbox, b *Bridge) { b.inbox.URL = "http://127.0.0.1:1" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			talks, runs, b, fs := newAskStub(t)
+			if tt.change != nil {
+				tt.change(runs, b)
+			}
+			if tt.user == "" {
+				tt.user = "UALICE"
+			}
+			if tt.channel == "" {
+				tt.channel = "C1"
+			}
+			write(t, b, fs, tt.channel, "", tt.user, bot+tt.text)
+			require.Empty(t, runs.began())
+			require.Equal(t, tt.card, len(cards(fs)) == 1)
+			require.Equal(t, tt.toAgent, len(talks.got()) == 1)
+			if tt.note != "" {
+				require.Equal(t, tt.note, lastTold(t, fs, tt.user))
+			} else {
+				require.Empty(t, toldTo(fs, tt.user))
+			}
+		})
+	}
+}
+
+// TestOneAskStartsOneRun delivers a request again, and presses Start twice at once and once more
+// from an old screen.
+func TestOneAskStartsOneRun(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	again := event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "fix issue 78", "ts": root})
+	b.HandleEvent(t.Context(), again)
+	b.pollOnce(t.Context())
+	b.HandleEvent(t.Context(), again)
+	b.pollOnce(t.Context())
+	require.Len(t, runs.began(), 1)
+	require.Len(t, firstMessages(fs), 1)
+
+	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 79?")
+	card := cards(fs)[0]
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "can you fix issue 79?", "ts": card.thread}))
+	require.Len(t, cards(fs), 1, "Slack delivered the message again")
+	var clicks sync.WaitGroup
+	for range 2 {
+		clicks.Go(func() { press(t, b, fs, card, "UALICE", startAction) })
+	}
+	clicks.Wait()
+	press(t, b, fs, card, "UALICE", cancelAction)
+	require.Len(t, runs.began(), 2)
+	require.Equal(t, askOver, lastTold(t, fs, "UALICE"))
+	b.pollOnce(t.Context())
+	require.Len(t, firstMessages(fs), 2)
+}
+
+// TestABridgeStopsAfterTheStart stops the bridge between the start and all it would have posted.
+func TestABridgeStopsAfterTheStart(t *testing.T) {
+	talks, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UBOB", bot+"what broke?")
+	talks.end(says("Issue 78."))
+	settle(t, b)
+	write(t, b, fs, "C1", root, "UALICE", "can you fix issue 78?")
+	card := cards(fs)[0]
+	fs.refuse(func(p post) bool { return p.method == "chat.update" })
+	press(t, b, fs, card, "UALICE", startAction)
+	fs.refuse(nil)
+	require.Len(t, runs.began(), 1)
+	require.Len(t, cards(fs), 1, "Slack didn't take the change to the card")
+
+	b = restart(b)
+	write(t, b, fs, "C1", root, "UALICE", "and be quick")
+	b.pollOnce(t.Context())
+	first := firstMessages(fs)
+	require.Len(t, first, 1)
+	require.Equal(t, root, first[0].thread)
+	require.Contains(t, textsIn(fs, root), joined)
+	for _, texts := range runs.texts {
+		require.Len(t, texts, 1, "the run gets what was said since the click, and not the conversation")
+	}
+	require.Len(t, runs.texts, 1)
+
+	press(t, b, fs, card, "UALICE", startAction)
+	require.Equal(t, askTaken, lastTold(t, fs, "UALICE"))
+	require.Len(t, runs.began(), 1)
+	require.Empty(t, cards(fs))
+
+	restart(b).pollOnce(t.Context())
+	require.Len(t, firstMessages(fs), 1)
+	require.Equal(t, 1, count(textsIn(fs, root), joined))
+}
+
+// TestARunStartsInAConversation asks for a run while the agent works on a reply. The reply still
+// comes, and later messages go to the run.
+func TestARunStartsInAConversation(t *testing.T) {
+	talks, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"what broke?")
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 78")
+	require.Len(t, runs.began(), 1)
+	b.pollOnce(t.Context())
+	talks.end(says("Issue 78."))
+	settle(t, b)
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 79")
+	require.Len(t, runs.began(), 1, "a thread has one run")
+	require.Len(t, talks.got(), 1)
+	require.Len(t, runs.texts, 1)
+	texts := textsIn(fs, root)
+	require.Contains(t, texts, joined)
+	require.True(t, slices.ContainsFunc(texts, func(s string) bool { return strings.HasPrefix(s, "Issue 78.") }), "%q", texts)
+}
+
+func TestAClickOnASettledCard(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
+	card := cards(fs)[0]
+	press(t, b, fs, card, "UALICE", cancelAction)
+	require.Contains(t, textsIn(fs, root), "<@UALICE> cancelled this. Nothing started.")
+	press(t, restart(b), fs, card, "UALICE", startAction)
+	require.Equal(t, askOver, lastTold(t, fs, "UALICE"))
+	require.Empty(t, runs.began())
+
+	// The Workflow changed after the card.
+	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 79?")
+	runs.update(func() { runs.requests["alice"][0].Version = "v2" })
+	press(t, b, fs, cards(fs)[0], "UALICE", startAction)
+	require.Equal(t, "I didn't start that: the workflow changed since then.", lastTold(t, fs, "UALICE"))
+	require.Empty(t, runs.began())
+	require.Empty(t, cards(fs))
+
+	// The channel shows the Workflow's runs no more.
+	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 80?")
+	b.config.Channels = nil
+	press(t, b, fs, cards(fs)[0], "UALICE", startAction)
+	require.Empty(t, runs.began())
+}
+
+// TestAStartNobodyConfirmed is a start whose answers the bridge never gets.
+func TestAStartNobodyConfirmed(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	lost := 0
+	wrapInbox(t, b, func(r *http.Request) int {
+		if r.Method == http.MethodPost && strings.Count(r.URL.Path, "/") == 4 && lost < sendTries {
+			lost++
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
+	card := cards(fs)[0]
+	press(t, b, fs, card, "UALICE", startAction)
+	require.Len(t, cards(fs), 1, "alice can press again")
+	press(t, b, fs, card, "UALICE", startAction)
+	require.Len(t, runs.began(), 1)
+	require.Empty(t, cards(fs))
+}
+
+// TestAThreadOutlivesItsRun forgets a run that ended a day ago. Its thread is still no
+// conversation, and starts no second run.
+func TestAThreadOutlivesItsRun(t *testing.T) {
+	talks, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	runs.update(func() {
+		for id := range runs.details {
+			runs.details[id] = closedAt(time.Now().Add(-2 * forgetAfter))
+			runs.list[0].Status = engine.StatusOf(2)
+		}
+	})
+	b.pollOnce(t.Context())
+	runs.update(func() { runs.list = nil })
+	b.pollOnce(t.Context())
+	require.Zero(t, b.tracked())
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 79")
+	require.Equal(t, talkRun, lastTold(t, fs, "UALICE"))
+	require.Len(t, runs.began(), 1)
+	require.Empty(t, talks.got())
+}
+
+// TestTheAskIsDeleted deletes the message that asked before the run's first message is in its
+// thread. The run gets one thread of its own.
+func TestTheAskIsDeleted(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	ask := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	fs.mu.Lock()
+	fs.posts = slices.DeleteFunc(fs.posts, func(p post) bool { return p.ts == ask })
+	fs.mu.Unlock()
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	b = restart(b)
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Len(t, runs.began(), 1)
+	first := firstMessages(fs)
+	require.Len(t, first, 1)
+	require.Empty(t, first[0].thread)
+}
+
+// TestAnAskIsOneTrace follows an ask and a press from the bridge's span to its calls, and finds
+// the run in each.
+func TestAnAskIsOneTrace(t *testing.T) {
+	e := newTraced(t)
+	e.runs.requests = map[string][]inbox.RequestItem{"alice": {{Workflow: "fix", Version: "v1", Text: "fix issue <issue:number>"}}}
+	write(t, e.Bridge, e.slack, "C1", "", "UALICE", bot+"fix issue 78")
+	write(t, e.Bridge, e.slack, "C1", "", "UALICE", bot+"can you fix issue 79?")
+	press(t, e.Bridge, e.slack, cards(e.slack)[0], "UALICE", startAction)
+	require.Len(t, e.runs.began(), 2)
+
+	spans := map[trace.SpanID]sdktrace.ReadOnlySpan{}
+	for _, span := range e.rec.Ended() {
+		spans[span.SpanContext().SpanID()] = span
+	}
+	var starters []string
+	for _, span := range spans {
+		attrs := attribute.NewSet(span.Attributes()...)
+		if method, _ := attrs.Value("http.request.method"); span.SpanKind() != trace.SpanKindClient || method.AsString() != http.MethodPost || !strings.Contains(fmt.Sprint(span.Attributes()), "/v1/runs/team-a/fix") {
+			continue
+		}
+		top := span
+		for up, ok := spans[top.Parent().SpanID()]; ok; up, ok = spans[top.Parent().SpanID()] {
+			top = up
+		}
+		starters = append(starters, top.Name())
+		of := attribute.NewSet(top.Attributes()...)
+		run, has := of.Value("kworkflow.run")
+		require.True(t, has, top.Name())
+		require.Contains(t, run.AsString(), "run/team-a/fix/")
+	}
+	require.ElementsMatch(t, []string{"slack event", "slack interaction"}, starters)
+}

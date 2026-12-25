@@ -22,8 +22,8 @@ import (
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	b.pollOnce(ctx)
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return b.every(ctx, b.pollOnce) })
-	g.Go(func() error { return b.every(ctx, b.followOnce) })
+	g.Go(func() error { return b.every(ctx, b.polls, b.pollOnce) })
+	g.Go(func() error { return b.every(ctx, nil, b.followOnce) })
 	g.Go(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
 	g.Go(func() error { return keepSettling(ctx, b.checklists.wake, b.checklists.settle) })
 	g.Go(func() error {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
@@ -86,6 +88,7 @@ func TestStartRun(t *testing.T) {
 	// The workflow's name is unique to the test, because Temporal keeps run IDs.
 	name := strings.ToLower(queue)
 	allowed := "  allowedStarters: {policies: [maintainers]}\n"
+	asked := "  allowedStarters: {policies: [maintainers], requests: [{text: 'fix issue <issue:number>', input: {repo: a/b}}, {text: ship it}]}\n"
 	broken := "  output: {x: '${{ nope.a }}'}\n"
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(
 		startable(t, "team-a", name, allowed),
@@ -94,7 +97,10 @@ func TestStartRun(t *testing.T) {
 		startable(t, "team-a", name+"-closed-gated", "", v1alpha1.ApprovalGatedAnnotation),
 		startable(t, "team-a", name+"-broken", allowed+broken),
 		startable(t, "team-a", name+"-gated", allowed, v1alpha1.ApprovalGatedAnnotation),
-		startable(t, "team-b", name, allowed),
+		startable(t, "team-a", name+"-asked", asked),
+		startable(t, "team-a", name+"-asked-broken", asked+broken),
+		startable(t, "team-a", name+"-asked-gated", asked, v1alpha1.ApprovalGatedAnnotation),
+		startable(t, "team-b", name, asked),
 		startable(t, "team-a", name+"-agents", "  allowedStarters: {users: [alice], agents: [alice]}\n"),
 		startable(t, "team-a", name+"-only-agents", "  allowedStarters: {agents: [alice]}\n"),
 		startable(t, "team-a", name+"-only-workflows", "  allowedStarters: {workflows: [alice]}\n"),
@@ -193,6 +199,60 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short(bridge+"\x00alice\x00k1")), viaBridge, "the id is scoped to the caller")
 		in := started(viaBridge)
 		require.Equal(t, [3]string{"alice", engine.SystemInbox, bridge}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
+	})
+
+	t.Run("a person gets the phrases of what they may start", func(t *testing.T) {
+		ask := func(ns, token, person string) (int, []RequestItem) {
+			r := httptest.NewRequest(http.MethodGet, "/v1/requests/"+ns, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			if person != "" {
+				r.Header.Set("Impersonate-User", person)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			var out struct{ Requests []RequestItem }
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+			return w.Code, out.Requests
+		}
+		var wf v1alpha1.Workflow
+		require.NoError(t, kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "team-a", Name: name + "-asked"}, &wf))
+		version := compiler.WorkflowVersion(&wf)
+		for _, person := range [][2]string{{"alice-token", ""}, {"bridge-token", "alice"}} {
+			code, got := ask("team-a", person[0], person[1])
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, []RequestItem{
+				{Workflow: wf.Name, Version: version, Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}},
+				{Workflow: wf.Name, Version: version, Text: "ship it"},
+			}, got, "not those that StartRun refuses")
+		}
+		code, got := ask("team-a", "bridge-token", "eve")
+		require.Equal(t, http.StatusOK, code)
+		require.Empty(t, got)
+		code, _ = ask("team-b", "alice-token", "")
+		require.Equal(t, http.StatusNotFound, code)
+	})
+
+	t.Run("a start for an earlier version of the workflow", func(t *testing.T) {
+		code, body := start(path+"-asked", "alice-token", `{"input": {}, "version": "old/0"}`, "")
+		require.Equal(t, http.StatusConflict, code, body)
+		require.Contains(t, body, "the workflow changed since then")
+	})
+
+	t.Run("a bridge says which thread a run was asked for in", func(t *testing.T) {
+		code, asked := start(path+"-asked", "bridge-token", `{"input": {}, "thread": "C1:17.1:17.1"}`, "alice")
+		require.Equal(t, http.StatusCreated, code, asked)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			var out struct{ Runs []RunItem }
+			assert.NoError(c, json.Unmarshal(call(mux, http.MethodGet, "/v1/runs?limit=500", "alice-token", "").Body.Bytes(), &out))
+			i := slices.IndexFunc(out.Runs, func(r RunItem) bool { return r.ID == asked })
+			if assert.GreaterOrEqual(c, i, 0) {
+				assert.Equal(c, "C1:17.1:17.1", out.Runs[i].Thread)
+			}
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+		code, body := start(path+"-asked", "alice-token", `{"input": {}, "thread": "C1:17.1:17.1"}`, "")
+		require.Equal(t, http.StatusForbidden, code, body)
+		code, body = start(path+"-asked", "bridge-token", `{"input": {}, "thread": "`+strings.Repeat("a", maxThread+1)+`"}`, "alice")
+		require.Equal(t, http.StatusBadRequest, code, body)
 	})
 
 	t.Run("a caller can't choose its initiator", func(t *testing.T) {

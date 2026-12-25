@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -36,16 +37,22 @@ const maxStartBody = 1 << 20
 const RunIDPrefix = "api"
 
 var (
+	errNoNamespace  = httpx.Error(http.StatusNotFound, "no such namespace")
 	errNoWorkflow   = httpx.Error(http.StatusNotFound, "no such workflow")
 	errBodyTooBig   = httpx.Error(http.StatusRequestEntityTooLarge, "the body is over 1 MiB")
-	errBadStart     = httpx.Error(http.StatusBadRequest, `the body must be one JSON object with an "input" object and an optional "id"`)
+	errBadStart     = httpx.Error(http.StatusBadRequest, `the body must be one JSON object with an "input" object and an optional "id", "version" and "thread"`)
 	errInputTooBig  = httpx.Error(http.StatusRequestEntityTooLarge, "the input is over 64 KiB as stored JSON, where each <, > and & counts 6 bytes")
 	errStartRefused = httpx.Error(http.StatusForbidden, "not allowed to start this workflow")
 )
 
+// maxThread bounds a thread's name, which the run's memo holds.
+const maxThread = 256
+
 type startRequest struct {
-	Input map[string]any `json:"input"`
-	ID    string         `json:"id"`
+	Input   map[string]any `json:"input"`
+	ID      string         `json:"id"`
+	Version string         `json:"version"`
+	Thread  string         `json:"thread"`
 }
 
 // startRun starts a run of a Workflow for person, who becomes its initiator in
@@ -61,8 +68,14 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil || dec.Decode(&req) != nil || dec.Decode(&json.RawMessage{}) != io.EOF || req.Input == nil {
 		return errBadStart
 	}
+	if req.Thread != "" && via == "" {
+		return httpx.Error(http.StatusForbidden, "only a bridge may say which thread a run was asked for in")
+	}
+	if len(req.Thread) > maxThread {
+		return httpx.Error(http.StatusBadRequest, fmt.Sprintf("the thread is over %d bytes", maxThread))
+	}
 	id, created, err := b.StartRun(r.Context(), Person(person, via), Start{
-		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID})
+		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID, Version: req.Version, Thread: req.Thread})
 	if err != nil {
 		return err
 	}
@@ -80,6 +93,10 @@ type Start struct {
 	Input               map[string]any
 	// Key, when set, names the run, so a retry with it starts no second one.
 	Key string
+	// Version, when set, is the only version of the Workflow to start, as a RequestItem has it.
+	Version string
+	// Thread is where a bridge's person asked for the run. GET /v1/runs gives it back.
+	Thread string
 }
 
 // StartRun starts s for c, who becomes the run's initiator. The Workflow's spec.allowedStarters
@@ -116,6 +133,9 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, cre
 	if err != nil {
 		return "", false, err
 	}
+	if s.Version != "" && s.Version != compiler.WorkflowVersion(&wf) {
+		return "", false, httpx.Error(http.StatusConflict, "the workflow changed since then")
+	}
 	if c.agent != "" && def.ExcludesInitiator() {
 		return "", false, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
 	}
@@ -133,7 +153,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, cre
 		TaskQueue:                                engine.TaskQueue,
 		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 		WorkflowExecutionErrorWhenAlreadyStarted: true,
-		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system()}},
+		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system(), Thread: s.Thread}},
 	}, engine.RunInput{
 		Definition:      *def,
 		Input:           s.Input,
@@ -171,4 +191,45 @@ func (b *Inbox) admit(c Caller, wf *v1alpha1.Workflow) (*ir.Definition, error) {
 		return nil, errStartRefused
 	}
 	return def, nil
+}
+
+// RequestItem is a phrase that asks for a run of a Workflow, as its allowedStarters.requests has
+// it. Version names the Workflow as it was read, for Start.
+type RequestItem struct {
+	Workflow string            `json:"workflow"`
+	Version  string            `json:"version"`
+	Text     string            `json:"text"`
+	Input    map[string]string `json:"input,omitempty"`
+}
+
+// listRequests lists the phrases of the Workflows in a namespace that person may start now
+// (TestStartRun).
+func (b *Inbox) listRequests(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
+	ctx, ns := r.Context(), r.PathValue("namespace")
+	if err := b.checkNamespace(ctx, person, ns, errNoNamespace); err != nil {
+		return err
+	}
+	var list v1alpha1.WorkflowList
+	if err := b.Workflows.List(ctx, &list, ctrlclient.InNamespace(ns)); err != nil {
+		// The server's Role may not reach the namespace.
+		if apierrors.IsForbidden(err) {
+			return errNoNamespace
+		}
+		b.Logger.ErrorContext(ctx, "list workflows", "namespace", ns, "error", err)
+		return errUnavailable
+	}
+	items := []RequestItem{}
+	for _, wf := range list.Items {
+		if wf.Spec.AllowedStarters == nil || len(wf.Spec.AllowedStarters.Requests) == 0 {
+			continue
+		}
+		if _, err := b.admit(Person(person, via), &wf); err != nil {
+			continue
+		}
+		for _, req := range wf.Spec.AllowedStarters.Requests {
+			items = append(items, RequestItem{Workflow: wf.Name, Version: compiler.WorkflowVersion(&wf), Text: req.Text, Input: req.Input})
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"requests": items})
+	return nil
 }

@@ -120,7 +120,7 @@ func (c *checklists) change(ctx context.Context, t *thread) {
 	ctx = trace.ContextWithSpanContext(ctx, st.cause)
 	c.mu.Unlock()
 
-	err := c.update(ctx, t, t.ts, p)
+	err := c.update(ctx, t, t.first, p)
 	if ctx.Err() != nil {
 		return
 	}

@@ -175,16 +175,19 @@ func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
 	}
 }
 
-// converse sends msg to the agent that answers in its channel. In a channel that takes a
-// mention of the bot, or a reply in a thread that a mention started. The conversation is the
-// message's thread, by the channel and timestamp in Slack's event.
+// converse starts the run that msg asks for, or sends msg to the agent that answers in its
+// channel. In a channel that takes a mention of the bot, or a reply in a thread that a mention
+// started. The conversation is the message's thread, by the channel and timestamp in Slack's event.
 func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.MessageEvent) {
-	agent, ok := b.config.agent(msg.Channel)
-	if !ok {
+	agent, answers := b.config.agent(msg.Channel)
+	starts := len(b.config.namespaces(msg.Channel)) > 0
+	if !answers && !starts {
 		conclude(ctx, ignored, "no_agent")
 		return
 	}
-	trace.SpanFromContext(ctx).SetAttributes(agent.attributes()...)
+	if answers {
+		trace.SpanFromContext(ctx).SetAttributes(agent.attributes()...)
+	}
 	me, err := b.self(ctx)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "ask Slack who the bot is", "channel", msg.Channel, "error", err)
@@ -199,6 +202,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		mentioned = true
 		return ""
 	})
+	if !mentioned && !answers {
+		conclude(ctx, ignored, "no_agent")
+		return
+	}
 	if !mentioned {
 		reason, err := b.aside(ctx, team, msg, me.UserID)
 		if err != nil {
@@ -218,11 +225,17 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why)
 	}
 	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
+	if !ok && !answers {
+		conclude(ctx, unmapped, "")
+		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
+		return
+	}
 	if !ok {
 		refuse(unmapped, "", talkUnmapped)
 		return
 	}
-	if text = strings.TrimSpace(unescape(text)); text == "" {
+	request := asTyped(text)
+	if text = strings.TrimSpace(unescape(text)); text == "" && answers {
 		refuse(refused, "no_text", talkNoText)
 		return
 	}
@@ -242,7 +255,11 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 			return
 		}
 		thread = read.all
-	} else if msg.ThreadTimeStamp != "" && agent.Context != contextNone {
+	}
+	if starts && b.asked(ctx, msg, person, request, answers) {
+		return
+	}
+	if msg.ThreadTimeStamp != "" && known && agent.Context != contextNone {
 		thread, unread = b.readAround(ctx, msg.Channel, ts)
 	}
 	var around *engine.MessageContext

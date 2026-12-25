@@ -242,7 +242,7 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 	}
 	for _, msg := range thread {
 		person, mapped := b.config.person(cmp.Or(msg.Team, me.TeamID), msg.User)
-		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || t.posted[heardKey+msg.Timestamp] ||
+		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || msg.Timestamp <= t.after || t.posted[heardKey+msg.Timestamp] ||
 			msg.Timestamp < last && b.command(msg.Text) != "" {
 			continue
 		}

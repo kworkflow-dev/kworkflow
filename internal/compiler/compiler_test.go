@@ -96,6 +96,16 @@ func TestCompileAllowedSenders(t *testing.T) {
 	}
 }
 
+// requested sets allowedStarters to starters, or to alice, with requests.
+func requested(starters *v1alpha1.Starters, requests ...v1alpha1.StartRequest) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) {
+		if w.Spec.AllowedStarters = starters; starters == nil {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}
+		w.Spec.AllowedStarters.Requests = requests
+	}
+}
+
 func titled(title string) func(*v1alpha1.Workflow) {
 	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{Title: title} }
 }
@@ -110,6 +120,24 @@ func TestCompileTitle(t *testing.T) {
 	}
 	if def.Title != title || def.Senders != nil {
 		t.Errorf("title = %q, senders = %+v, want the template and the default senders", def.Title, def.Senders)
+	}
+}
+
+// TestRequestsAreNotInTheDefinition shows that a new phrase leaves the digest of a Workflow alone.
+func TestRequestsAreNotInTheDefinition(t *testing.T) {
+	wf := valid()
+	requested(nil)(wf)
+	plain, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested(nil, v1alpha1.StartRequest{Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}})(wf)
+	with, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Digest != with.Digest {
+		t.Errorf("digests %s and %s, want one", plain.Digest, with.Digest)
 	}
 }
 
@@ -743,6 +771,10 @@ func TestCompileErrors(t *testing.T) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Policies: []string{"nope"}}
 		}, `allowedStarters: unknown policy "nope"`},
 		{"allowedStarters names no one", func(w *v1alpha1.Workflow) { w.Spec.AllowedStarters = &v1alpha1.Starters{} }, "allowedStarters: name at least one person"},
+		{"a request that isn't a phrase", requested(nil, v1alpha1.StartRequest{Text: "<issue>"}), "allowedStarters.requests[0].text: a phrase starts with a word"},
+		{"a request's input repeats a value", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"issue": "7"}}), `allowedStarters.requests[0].input: text sets "issue" too`},
+		{"a request's input holds an expression", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"repo": "${{ input.repo }}"}}), `allowedStarters.requests[0].input: "repo" is a fixed text`},
+		{"requests for agents only", requested(&v1alpha1.Starters{Agents: []string{"factory"}}, v1alpha1.StartRequest{Text: "fix <issue>"}), "allowedStarters.requests: only a person asks this way"},
 		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
 			w.Spec.Steps[0].Agent.Message = "Review ${{ event.data.pr }}"

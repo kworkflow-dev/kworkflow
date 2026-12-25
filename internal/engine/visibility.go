@@ -54,6 +54,8 @@ const RunMemoField = "run"
 type RunMemo struct {
 	Initiator       string `json:"initiator"`
 	InitiatorSystem string `json:"initiatorSystem"`
+	// Thread is where a bridge's person asked for the run, in the bridge's own words.
+	Thread string `json:"thread,omitempty"`
 }
 
 // maxTitle is the most characters of a run's title.

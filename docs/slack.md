@@ -83,7 +83,9 @@ it says "Waiting for a decision at *approve_plan*". Tests: `TestAThreadTellsARun
 "Skipped *triage*." says that the `if` of a step or a stage was false, so it didn't run. One
 line names all that the run skipped since the bridge last read it, up to five and then "and
 others". A stage that the run skips at one visit after another is named once. A step skipped
-inside a `parallel` or a `forEach` has no line. Test: `TestSkippedSteps`.
+inside a `parallel` or a `forEach` has no line. After a run
+has skipped 20 times, only a stage's first visit gets such a line, and "Working on" no longer
+counts visits. Test: `TestSkippedSteps`.
 
 How a task ended is one of these lines (`TestHowATaskEnded`):
 

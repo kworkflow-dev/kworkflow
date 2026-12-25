@@ -689,7 +689,8 @@ const maxSkipNames = 5
 
 // skips is one line for the steps skipped since the last such line in posted, and its key,
 // which names the last of them. A stage that the run skips each time it comes back gets no
-// second line.
+// second line, as TestSkippedSteps shows. A full list may have dropped the visit before, so
+// then only a stage's first visit gets one.
 func skips(skipped []engine.Skip, posted map[string]bool) (key, line string) {
 	var names []string
 	for _, s := range skipped {
@@ -698,7 +699,7 @@ func skips(skipped []engine.Skip, posted map[string]bool) (key, line string) {
 		switch {
 		case posted[key]:
 			names = nil
-		case s.Visit > 1 && slices.Contains(skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1}):
+		case s.Visit > 1 && (len(skipped) == engine.MaxSkipped || slices.Contains(skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1})):
 		case !slices.Contains(names, name):
 			names = append(names, name)
 		}

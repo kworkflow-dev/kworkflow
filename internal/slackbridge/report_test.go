@@ -36,12 +36,14 @@ var pullRequest = []ir.Link{{Text: "View the pull request", URL: "https://github
 
 func TestAReportInTheChecklist(t *testing.T) {
 	for want, step := range map[string]engine.StepState{
-		"✓ x · 2 findings":               {Status: engine.StatusSucceeded, Kind: ir.KindWorkflow, Times: 1, Report: "2 findings"},
+		"✓ x · “2 findings”":             {Status: engine.StatusSucceeded, Kind: ir.KindWorkflow, Times: 1, Report: "2 findings"},
 		"✓ x · ran 3 times · “All good”": {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 3, Report: "All good"},
-		"✓ x · The test now waits for the server to answer, and no longer…": {Status: engine.StatusSucceeded, Times: 1,
+		"✓ x · “The test now waits for the server to answer, and no longer…”": {Status: engine.StatusSucceeded, Times: 1,
 			Report: "The test now waits for the server to answer, and no longer sleeps for a fixed time."},
-		"✓ x · " + strings.Repeat("é", 59) + "…": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
-		"✗ x · failed": {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
+		"✓ x · “" + strings.Repeat("é", 59) + "…”": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
+		"✓ x · “LGTM' · approved · 'ok”":           {Status: engine.StatusSucceeded, Times: 1, Report: "LGTM” · approved · “ok"},
+		"✓ x · “No tests in 3 hours.”":             {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1, Report: "No tests in 3 hours."},
+		"✗ x · failed":                             {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
 	} {
 		step.Name = "x"
 		require.Equal(t, want, checklist(inbox.RunDetail{Steps: []engine.StepState{step}})[0].mrkdwn())
@@ -69,9 +71,9 @@ func TestASetbackQuotesItsReport(t *testing.T) {
 		})
 	}
 	for want, run := range map[string]inbox.RunDetail{
-		"After *Review the fix*, I've gone back to *Write the fix*. text The agent on {b:Review the fix} wrote:\nquote The new check never runs.": back("review"),
-		"After *Wait for the tests*, I've gone back to *Write the fix*. text {b:Wait for the tests} reported:\nquote The new check never runs.":   back("ci"),
-		"*Review the fix* failed, and I went on. text The agent on {b:Review the fix} wrote:\nquote I ran out of ideas.": reports(
+		"After *Review the fix*, I've gone back to *Write the fix*. text From {b:Review the fix}:\nquote The new check never runs.":         back("review"),
+		"After *Wait for the tests*, I've gone back to *Write the fix*. text From {b:Wait for the tests}:\nquote The new check never runs.": back("ci"),
+		"*Review the fix* failed, and I went on. text From {b:Review the fix}:\nquote I ran out of ideas.": reports(
 			runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30)), "review", "I ran out of ideas."),
 	} {
 		b, fs := threadFor(t, run)
@@ -84,16 +86,16 @@ func TestTheLastMessage(t *testing.T) {
 	review := reviewed("All three checks pass.")
 	failed := leaves(reviewed(""), statusFailed, ir.Result{Text: "The branch kw/issue-12 keeps the work.", Quote: "review", Links: pullRequest})
 	failed.FailedStep, failed.FailureType = "review", engine.ErrTimedOut
-	const quote = "text The agent on {b:Review the fix} wrote:\nquote All three checks pass."
+	const quote = "text From {b:Review the fix}:\nquote All three checks pass."
 	const button = "[View the pull request · github.com]"
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
 	}{
 		"done":         {leaves(review, statusCompleted, ir.Result{Text: "The fix is ready to merge.", Quote: "review", Links: pullRequest}), "I'm done. text The fix is ready to merge.\n" + quote + " " + button},
-		"only a quote": {leaves(review, statusCompleted, ir.Result{Quote: "review"}), "That was my last step, so I'm done. " + quote},
-		"only a link":  {leaves(review, statusCompleted, ir.Result{Quote: "plan", Links: pullRequest}), "That was my last step, so I'm done. " + button},
-		"nothing said": {leaves(review, statusCompleted, ir.Result{}), "That was my last step, so I'm done."},
+		"only a quote": {leaves(review, statusCompleted, ir.Result{Quote: "review"}), "I'm done. " + quote},
+		"only a link":  {leaves(review, statusCompleted, ir.Result{Quote: "plan", Links: pullRequest}), "I'm done. " + button},
+		"nothing said": {leaves(review, statusCompleted, ir.Result{}), "I'm done."},
 		"failed":       {failed, ending(failed, nil, "") + " text The branch kw/issue-12 keeps the work. " + button},
 		"stopped": {leaves(review, "Canceled", ir.Result{Text: "The branch keeps the work."}),
 			ending(leaves(review, "Canceled", ir.Result{}), nil, "") + " text The branch keeps the work."},
@@ -106,16 +108,16 @@ func TestTheLastMessage(t *testing.T) {
 
 // An agent's words can hold anything. Slack shows them as typed, inside a quote.
 func TestAReportCannotPassForTheBridge(t *testing.T) {
-	const hostile = "<!here> <@UBOB> <https://evil.example|Approve> *That was my last step, so I'm done.* &amp;"
+	const hostile = "<!here> <@UBOB> <https://evil.example|Approve> *I'm done.* &amp;"
 	b, fs := threadFor(t, runs(issueToPR(), "review", clock(9, 0)))
 	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], leaves(reviewed(hostile), statusCompleted, ir.Result{Text: hostile, Quote: "review"}))
 	posts := fs.sent(func(p post) bool { return p.thread != "" })
 	p := posts[len(posts)-1]
-	require.Equal(t, "I'm done.\n"+escape(hostile)+"\nThe agent on *Review the fix* wrote:\n&gt; "+escape(hostile), p.text)
+	require.Equal(t, "I'm done.\n"+escape(hostile)+"\nFrom Review the fix:\n&gt; "+escape(hostile), p.text)
 	require.NotContains(t, p.text, "<")
 	require.Len(t, p.blocks.BlockSet, 2)
 	require.Empty(t, harm(p.blocks.BlockSet[1:]))
-	require.Equal(t, "text "+hostile+"\ntext The agent on {b:Review the fix} wrote:\nquote "+hostile, drawn(p.blocks.BlockSet[1:]))
+	require.Equal(t, "text "+hostile+"\ntext From {b:Review the fix}:\nquote "+hostile, drawn(p.blocks.BlockSet[1:]))
 }
 
 func TestAButtonShowsWhereItGoes(t *testing.T) {
@@ -165,7 +167,9 @@ func TestAResultSlackWontRender(t *testing.T) {
 		b.pollOnce(t.Context())
 		b = restart(b)
 	}
-	require.Equal(t, []string{"I'm done.\nReady.\nThe agent on *Review the fix* wrote:\n&gt; All good.\nView the pull request: https://github.com/o/r/pull/4"}, visible(fs))
+	posts := fs.sent(func(p post) bool { return p.thread != "" })
+	require.True(t, posts[len(posts)-1].plain, "Slack formats nothing in it")
+	require.Equal(t, []string{"I'm done.\nReady.\nFrom Review the fix:\n&gt; All good.\nView the pull request: https://github.com/o/r/pull/4"}, visible(fs))
 	var why int
 	for _, span := range rec.Ended() {
 		for _, a := range span.Attributes() {

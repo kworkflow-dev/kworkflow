@@ -294,7 +294,7 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 			note = fmt.Sprintf("ran %d times", step.Times)
 		}
 		if step.Report != "" {
-			note = strings.TrimPrefix(note+" · "+gist(step), " · ")
+			note = strings.TrimPrefix(note+" · "+gist(step.Report), " · ")
 		}
 		return done, note
 	case engine.StatusSkipped:
@@ -307,6 +307,8 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 			return wentWrong, "ran out of time"
 		case run.FailedStep == step.Name:
 			return wentWrong, "nothing came"
+		case step.Report != "":
+			return done, gist(step.Report)
 		}
 		return done, "nothing came"
 	case engine.StatusRejected:

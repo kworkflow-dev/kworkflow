@@ -735,8 +735,6 @@ func ending(run inbox.RunDetail, rejecters map[string]string, stopper string) st
 		return "This wasn't approved, so I've stopped."
 	case engine.ExecutionStatus(run.Status) == statusCanceled && stopper != "":
 		return fmt.Sprintf("I've stopped, as <@%s> asked.", stopper)
-	case run.Status == statusCompleted && run.Result != nil && run.Result.Text != "":
-		return "I'm done."
 	case run.Status != statusFailed:
 		return cmp.Or(endings[engine.ExecutionStatus(run.Status)], "I've stopped.")
 	}

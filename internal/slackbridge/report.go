@@ -25,10 +25,10 @@ const (
 	linkKey = "link/"
 )
 
-// gist is the start of a step's report, cut between two words where it can be. An agent's words
-// are in quotation marks.
-func gist(step engine.StepState) string {
-	out := step.Report
+// gist is the start of a report in quotation marks, cut between two words where it can be. The
+// report's own quotation marks become ', so it can't end the quote (TestAReportInTheChecklist).
+func gist(report string) string {
+	out := strings.NewReplacer("“", "'", "”", "'", `"`, "'").Replace(report)
 	if r := []rune(out); len(r) > maxGist {
 		out = string(r[:maxGist-1])
 		if i := strings.LastIndexByte(out, ' '); i > maxGist/2 {
@@ -36,10 +36,7 @@ func gist(step engine.StepState) string {
 		}
 		out = strings.TrimRight(out, " .,;:") + "…"
 	}
-	if step.Kind == ir.KindAgent {
-		return "“" + out + "”"
-	}
-	return out
+	return "“" + out + "”"
 }
 
 // withoutReports is run with no report in its checklist.
@@ -51,17 +48,13 @@ func withoutReports(run inbox.RunDetail) inbox.RunDetail {
 	return run
 }
 
-// quoted is a report of step as a quote, under a line that says whose words it has. The quote
-// shows its text as typed, so nothing in it mentions anyone or passes for a line of the bridge
+// quoted is a report of step as a quote, under a line that names the step. The quote shows its
+// text as typed, so nothing in it mentions anyone or passes for a line of the bridge
 // (TestAReportCannotPassForTheBridge). text is the same for notifications and screen readers.
 func quoted(run inbox.RunDetail, step, report string) (text string, elements []slack.RichTextElement) {
-	name := strong(named(run.Descriptions, step))
-	by := bits{name, raw(" reported:")}
-	if slices.ContainsFunc(run.Steps, func(s engine.StepState) bool { return s.Name == step && s.Kind == ir.KindAgent }) {
-		by = bits{raw("The agent on "), name, raw(" wrote:")}
-	}
-	return by.mrkdwn() + "\n&gt; " + escape(report), []slack.RichTextElement{
-		slack.NewRichTextSection(by.elements()...),
+	name := named(run.Descriptions, step)
+	return escape("From " + name + ":\n> " + report), []slack.RichTextElement{
+		slack.NewRichTextSection(bits{raw("From "), strong(name), raw(":")}.elements()...),
 		&slack.RichTextQuote{Type: slack.RTEQuote, Elements: bits{raw(report)}.elements()},
 	}
 }
@@ -72,8 +65,18 @@ func reportPost(key, line string, run inbox.RunDetail, step, report string) thre
 		return linePost(key, line)
 	}
 	text, elements := quoted(run, step, report)
-	p := linePost(key, line+"\n"+text)
-	p.styled = []slack.Block{slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...)}
+	return styledPost(key, []string{unbold(line), text}, slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...))
+}
+
+// unbold is a line of the bridge without the marks that bold makes.
+func unbold(line string) string { return strings.ReplaceAll(line, "*", "") }
+
+// styledPost is a post whose blocks say what text says. Slack shows text as typed where it shows
+// it at all, which is in notifications and when it refuses the blocks (TestAResultSlackWontRender).
+func styledPost(key string, text []string, blocks ...slack.Block) threadPost {
+	p := linePost(key, strings.Join(text, "\n"))
+	p.opts = append(p.opts, slack.MsgOptionDisableMarkdown())
+	p.styled = blocks
 	return p
 }
 
@@ -82,7 +85,7 @@ func resultPost(key, line string, run inbox.RunDetail) threadPost {
 	if run.Result == nil {
 		return linePost(key, line)
 	}
-	text := []string{line}
+	text := []string{unbold(line)}
 	var elements []slack.RichTextElement
 	if run.Result.Text != "" {
 		text, elements = append(text, escape(run.Result.Text)), append(elements, slack.NewRichTextSection(bits{raw(run.Result.Text)}.elements()...))
@@ -103,9 +106,7 @@ func resultPost(key, line string, run inbox.RunDetail) threadPost {
 	if len(buttons) > 0 {
 		blocks = append(blocks, slack.NewActionBlock("", buttons...))
 	}
-	p := linePost(key, strings.Join(text, "\n"))
-	p.styled = blocks
-	return p
+	return styledPost(key, text, blocks...)
 }
 
 // opens is what the button of l says: the author's words and the host that l goes to. A host too

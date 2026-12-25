@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.39.0-alpha.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.38.1...v0.39.0-alpha.1) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slackbridge:** a run's Slack thread shows the whole report of each step that conversation.checklist has, when the step ends. Before, it showed the first 60 characters or so unless the run went back or failed.
+
+### Features
+
+* **slackbridge:** say what came out of a step and what comes next ([d1e991a](https://github.com/kworkflow-dev/kworkflow/commit/d1e991a2e4bc2ad140de78def3bb4fffca00fa9f))
+* **slackbridge:** say what came out of a step and what comes next ([d176731](https://github.com/kworkflow-dev/kworkflow/commit/d176731083c600ae1eaa117854bd04337871f792))
+
+
+### Bug Fixes
+
+* **compiler:** reject unknown fields on a step result ([1712e00](https://github.com/kworkflow-dev/kworkflow/commit/1712e00f2d8220f8ad3f3547ada9f7f3d13c3148)), refs [#78](https://github.com/kworkflow-dev/kworkflow/issues/78)
+* **compiler:** reject unknown fields on step results ([6b88882](https://github.com/kworkflow-dev/kworkflow/commit/6b8888206a19690fd6092568f1d3bac79218500e))
+* **slackbridge:** post text when Slack refuses a message's blocks ([ad402fb](https://github.com/kworkflow-dev/kworkflow/commit/ad402fb477f652efeb659f98ec414bc770752e56))
+* **slackbridge:** refuse a click only when the message is gone ([a02c2b5](https://github.com/kworkflow-dev/kworkflow/commit/a02c2b57b93458c979e9b1f7987859834256493c))
+* **slackbridge:** say a report once when its step ran again ([0c72cff](https://github.com/kworkflow-dev/kworkflow/commit/0c72cff1329b88239606e0b1710d27ec8131682f))
+* **slackbridge:** say once that a step without a report is done ([2bc9fc0](https://github.com/kworkflow-dev/kworkflow/commit/2bc9fc05c3078df63341113fef0b0cff96f17751))
+* **slackbridge:** show text when Slack refuses a message's blocks ([4e276ca](https://github.com/kworkflow-dev/kworkflow/commit/4e276ca564b4c7c5af6148bdca59cd4fbe403275))
+* **slackbridge:** start nothing from a card whose message changed ([d370e55](https://github.com/kworkflow-dev/kworkflow/commit/d370e55768db1d7815cc00a0da2f5ca22d4db5c2))
+* **slackbridge:** take back a card after a restart too ([2129f26](https://github.com/kworkflow-dev/kworkflow/commit/2129f26bf8d4905fee0a7d4c3b96d0e5271cb8ca))
+
 ## [0.38.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.38.0...v0.38.1) (2026-12-25)
 
 

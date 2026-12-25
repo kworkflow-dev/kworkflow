@@ -37,6 +37,9 @@ type StepState struct {
 	DiscussWith string `json:"discussWith,omitempty"`
 	// Back is set on a stage that the run returned to from a later one.
 	Back *Return `json:"back,omitempty"`
+	// Report is what the step's Workflow says came out of its latest visit in this round, on one
+	// line. Return has the report of the step the run came back from.
+	Report string `json:"report,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
 }
@@ -46,6 +49,7 @@ type StepState struct {
 type Return struct {
 	From   string     `json:"from"`
 	Status StepStatus `json:"status"`
+	Report string     `json:"report,omitempty"`
 }
 
 // checklist is the run's steps in the order of def's Checklist, then the rest. The rest of a
@@ -148,7 +152,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	row := &r.rows[i]
 	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
 	if !row.Unlisted && status != StatusSkipped {
-		r.last = &Return{From: step, Status: status}
+		r.last = &Return{From: step, Status: status, Report: row.Report}
 	}
 }
 

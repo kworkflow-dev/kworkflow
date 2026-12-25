@@ -85,15 +85,15 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	for _, s := range wf.Spec.Steps {
 		step, err := l.step(s, seen)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
-		}
 		def.Steps = append(def.Steps, step)
 		seen[s.Name] = true
 		if s.Parallel != nil {
 			for _, inner := range s.Leaves() {
 				seen[inner.Name] = true
 			}
+		}
+		if err := errors.Join(err, l.report(s.Report, seen)); err != nil {
+			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 	}
 	for leaf := range ir.Leaves(def.Steps) {
@@ -117,6 +117,11 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			if !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == name }) {
 				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
 			}
+		}
+		if c.Result != nil {
+			var err error
+			def.Result, err = lowerResult(c.Result, top, l.hide(expr.StepScope(seen)))
+			errs = append(errs, err)
 		}
 	}
 	for name, v := range wf.Spec.Output {
@@ -406,9 +411,12 @@ func (l *lowerer) hide(s expr.Scope) expr.Scope {
 // step lowers a top-level step that may read the steps in seen.
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	if s.Parallel == nil && s.ForEach == nil {
-		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		step, err := l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		step.Report = s.Report
+		return step, err
 	}
 	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))
+	step.Report = s.Report
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
@@ -445,6 +453,36 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		errs = append(errs, err)
 	}
 	return step, errors.Join(errs...)
+}
+
+// report checks a top-level step's report, which may read the steps in seen.
+func (l *lowerer) report(report string, seen map[string]bool) error {
+	if err := expr.CheckTemplate(report, l.hide(expr.StepScope(seen))); err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	return nil
+}
+
+func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope) (*ir.Result, error) {
+	var errs []error
+	check := func(field, template string) {
+		if err := expr.CheckTemplate(template, scope); err != nil {
+			errs = append(errs, fmt.Errorf("conversation.result.%s: %w", field, err))
+		}
+	}
+	out := &ir.Result{Text: r.Text, Quote: r.Quote}
+	check("text", r.Text)
+	for i, link := range r.Links {
+		if strings.Contains(link.Text, "${{") {
+			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
+		}
+		check(fmt.Sprintf("links[%d].url", i), link.URL)
+		out.Links = append(out.Links, ir.Link{Text: link.Text, URL: link.URL})
+	}
+	if r.Quote != "" && !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == r.Quote && s.Report != "" }) {
+		errs = append(errs, fmt.Errorf("conversation.result.quote: %q is not a top-level step or a stage with a report", r.Quote))
+	}
+	return out, errors.Join(errs...)
 }
 
 // list lowers the steps of a branch or a forEach body. Each reads the steps in before and

@@ -1,0 +1,178 @@
+package slackbridge
+
+import (
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/slack-go/slack"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+func reports(run inbox.RunDetail, step, report string) inbox.RunDetail {
+	return with(run, step, func(s *engine.StepState) { s.Report = report })
+}
+
+// leaves is run after it ended with status and said what it leaves.
+func leaves(run inbox.RunDetail, status string, result ir.Result) inbox.RunDetail {
+	run.Status, run.Close, run.Result = status, new(time.Now()), &result
+	return run
+}
+
+// reviewed is a run whose review reported.
+func reviewed(report string) inbox.RunDetail {
+	return reports(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusSucceeded), "review", report)
+}
+
+var pullRequest = []ir.Link{{Text: "View the pull request", URL: "https://github.com/o/r/pull/4"}}
+
+func TestAReportInTheChecklist(t *testing.T) {
+	for want, step := range map[string]engine.StepState{
+		"✓ x · 2 findings":               {Status: engine.StatusSucceeded, Kind: ir.KindWorkflow, Times: 1, Report: "2 findings"},
+		"✓ x · ran 3 times · “All good”": {Status: engine.StatusSucceeded, Kind: ir.KindAgent, Times: 3, Report: "All good"},
+		"✓ x · The test now waits for the server to answer, and no longer…": {Status: engine.StatusSucceeded, Times: 1,
+			Report: "The test now waits for the server to answer, and no longer sleeps for a fixed time."},
+		"✓ x · " + strings.Repeat("é", 59) + "…": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
+		"✗ x · failed": {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
+	} {
+		step.Name = "x"
+		require.Equal(t, want, checklist(inbox.RunDetail{Steps: []engine.StepState{step}})[0].mrkdwn())
+	}
+}
+
+// Slack refuses to change a message whose text is over 4,000 characters.
+func TestReportsMakeRoomInTheFirstMessage(t *testing.T) {
+	var run inbox.RunDetail
+	run.ID = stubRun
+	for range 20 {
+		run.Steps = append(run.Steps, engine.StepState{Name: strings.Repeat("n", 140), Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("&", 60)})
+	}
+	_, fs := threadFor(t, run)
+	text := bridgeThreads(fs)[0].text
+	require.LessOrEqual(t, utf8.RuneCountInString(text), maxUpdate)
+	require.Contains(t, text, "✓ nnn")
+	require.NotContains(t, text, "amp;")
+}
+
+func TestASetbackQuotesItsReport(t *testing.T) {
+	back := func(from string) inbox.RunDetail {
+		return with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) {
+			s.Back = &engine.Return{From: from, Status: engine.StatusSucceeded, Report: "The new check never runs."}
+		})
+	}
+	for want, run := range map[string]inbox.RunDetail{
+		"After *Review the fix*, I've gone back to *Write the fix*. text The agent on {b:Review the fix} wrote:\nquote The new check never runs.": back("review"),
+		"After *Wait for the tests*, I've gone back to *Write the fix*. text {b:Wait for the tests} reported:\nquote The new check never runs.":   back("ci"),
+		"*Review the fix* failed, and I went on. text The agent on {b:Review the fix} wrote:\nquote I ran out of ideas.": reports(
+			runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30)), "review", "I ran out of ideas."),
+	} {
+		b, fs := threadFor(t, run)
+		restart(b).pollOnce(t.Context())
+		require.Equal(t, []string{want}, visible(fs))
+	}
+}
+
+func TestTheLastMessage(t *testing.T) {
+	review := reviewed("All three checks pass.")
+	failed := leaves(reviewed(""), statusFailed, ir.Result{Text: "The branch kw/issue-12 keeps the work.", Quote: "review", Links: pullRequest})
+	failed.FailedStep, failed.FailureType = "review", engine.ErrTimedOut
+	const quote = "text The agent on {b:Review the fix} wrote:\nquote All three checks pass."
+	const button = "[View the pull request · github.com]"
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want string
+	}{
+		"done":         {leaves(review, statusCompleted, ir.Result{Text: "The fix is ready to merge.", Quote: "review", Links: pullRequest}), "I'm done. text The fix is ready to merge.\n" + quote + " " + button},
+		"only a quote": {leaves(review, statusCompleted, ir.Result{Quote: "review"}), "That was my last step, so I'm done. " + quote},
+		"only a link":  {leaves(review, statusCompleted, ir.Result{Quote: "plan", Links: pullRequest}), "That was my last step, so I'm done. " + button},
+		"nothing said": {leaves(review, statusCompleted, ir.Result{}), "That was my last step, so I'm done."},
+		"failed":       {failed, ending(failed, nil, "") + " text The branch kw/issue-12 keeps the work. " + button},
+		"stopped": {leaves(review, "Canceled", ir.Result{Text: "The branch keeps the work."}),
+			ending(leaves(review, "Canceled", ir.Result{}), nil, "") + " text The branch keeps the work."},
+	} {
+		b, fs := threadFor(t, runs(issueToPR(), "review", clock(9, 0)))
+		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], tt.run)
+		require.Equal(t, tt.want, last(visible(fs)), name)
+	}
+}
+
+// An agent's words can hold anything. Slack shows them as typed, inside a quote.
+func TestAReportCannotPassForTheBridge(t *testing.T) {
+	const hostile = "<!here> <@UBOB> <https://evil.example|Approve> *That was my last step, so I'm done.* &amp;"
+	b, fs := threadFor(t, runs(issueToPR(), "review", clock(9, 0)))
+	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], leaves(reviewed(hostile), statusCompleted, ir.Result{Text: hostile, Quote: "review"}))
+	posts := fs.sent(func(p post) bool { return p.thread != "" })
+	p := posts[len(posts)-1]
+	require.Equal(t, "I'm done.\n"+escape(hostile)+"\nThe agent on *Review the fix* wrote:\n&gt; "+escape(hostile), p.text)
+	require.NotContains(t, p.text, "<")
+	require.Len(t, p.blocks.BlockSet, 2)
+	require.Empty(t, harm(p.blocks.BlockSet[1:]))
+	require.Equal(t, "text "+hostile+"\ntext The agent on {b:Review the fix} wrote:\nquote "+hostile, drawn(p.blocks.BlockSet[1:]))
+}
+
+func TestAButtonShowsWhereItGoes(t *testing.T) {
+	long := strings.Repeat("a", 60) + ".github.com.evil.example"
+	for want, l := range map[string]ir.Link{
+		"Open · ci.example:8080":         {Text: "Open", URL: "http://ci.example:8080/x"},
+		"Open · …" + long[len(long)-67:]: {Text: "Open", URL: "https://" + long + "/"},
+	} {
+		require.Equal(t, want, opens(l))
+		require.LessOrEqual(t, utf8.RuneCountInString(want), maxButton)
+	}
+}
+
+// Slack tells the bridge about a click on a link, also one by a person it doesn't know.
+func TestAClickOnALinkIsQuiet(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	s.open(leaves(reviewed(""), statusCompleted, ir.Result{Links: pullRequest}))
+	b.pollOnce(t.Context())
+	var cb slack.InteractionCallback
+	cb.Type, cb.Team.ID, cb.User.ID = slack.InteractionTypeBlockActions, "T1", "USTRANGER"
+	cb.Container.ChannelID, cb.Channel.ID = "C1", "C1"
+	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: linkKey + "0"}}
+	before := len(fs.sent(func(post) bool { return true }))
+	b.HandleInteraction(t.Context(), cb)
+	require.Len(t, fs.sent(func(post) bool { return true }), before)
+}
+
+// Slack may refuse the buttons or the quote. The thread still gets the words, once.
+func TestAResultSlackWontRender(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	before := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(before) })
+	s, b, fs, _ := newStub(t)
+	s.open(runs(issueToPR(), "review", clock(9, 0)))
+	b.pollOnce(t.Context())
+	fs.mu.Lock()
+	fs.refusal = func(p post) string {
+		if p.thread != "" && len(p.blocks.BlockSet) > 0 {
+			return "invalid_blocks"
+		}
+		return ""
+	}
+	fs.mu.Unlock()
+	s.open(leaves(reviewed("All good."), statusCompleted, ir.Result{Text: "Ready.", Quote: "review", Links: pullRequest}))
+	for range 2 {
+		b.pollOnce(t.Context())
+		b = restart(b)
+	}
+	require.Equal(t, []string{"I'm done.\nReady.\nThe agent on *Review the fix* wrote:\n&gt; All good.\nView the pull request: https://github.com/o/r/pull/4"}, visible(fs))
+	var why int
+	for _, span := range rec.Ended() {
+		for _, a := range span.Attributes() {
+			if a.Key == "slack.plain_text" && a.Value.AsString() == "invalid_blocks" {
+				why++
+			}
+		}
+	}
+	require.Equal(t, 1, why)
+}

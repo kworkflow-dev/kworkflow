@@ -137,6 +137,21 @@ func TestCompileChecklist(t *testing.T) {
 	}
 }
 
+func TestCompileReportsAndResult(t *testing.T) {
+	wf := valid()
+	wf.Spec.Steps[0].Report = "${{ steps.analyze.output.text }}"
+	wf.Spec.Conversation = &v1alpha1.Conversation{Result: &v1alpha1.ConversationResult{
+		Text: "${{ steps.approve.status }}", Quote: "analyze", Links: []v1alpha1.ResultLink{{Text: "View", URL: "${{ input.url }}"}}}}
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &ir.Result{Text: "${{ steps.approve.status }}", Quote: "analyze", Links: []ir.Link{{Text: "View", URL: "${{ input.url }}"}}}
+	if def.Steps[0].Report != "${{ steps.analyze.output.text }}" || !reflect.DeepEqual(def.Result, want) {
+		t.Errorf("report = %q, result = %+v, want the templates", def.Steps[0].Report, def.Result)
+	}
+}
+
 func TestCompileAllowedStarters(t *testing.T) {
 	def, err := Compile(valid(), 0)
 	if err != nil {
@@ -693,6 +708,10 @@ func TestADescriptionIsInTheDigest(t *testing.T) {
 	}
 }
 
+func resulting(r v1alpha1.ConversationResult) func(*v1alpha1.Workflow) {
+	return func(wf *v1alpha1.Workflow) { wf.Spec.Conversation = &v1alpha1.Conversation{Result: &r} }
+}
+
 func TestCompileErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -733,6 +752,15 @@ func TestCompileErrors(t *testing.T) {
 		{"checklist names no step", func(wf *v1alpha1.Workflow) {
 			wf.Spec.Conversation = &v1alpha1.Conversation{Checklist: []string{"analyze", "nope"}}
 		}, `conversation.checklist: "nope" is not a top-level step or a stage`},
+		{"a report reads a later step", func(wf *v1alpha1.Workflow) { wf.Spec.Steps[0].Report = "${{ steps.approve.status }}" }, `step "analyze": report: `},
+		{"allowedStarters with a report that reads event", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Steps[0].Report = "${{ event.data.pr }}"
+			wf.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `step "analyze": report: "event.data.pr": event is not available here`},
+		{"a result reads no step", resulting(v1alpha1.ConversationResult{Text: "${{ steps.nope.status }}"}), "conversation.result.text: "},
+		{"a link's address doesn't parse", resulting(v1alpha1.ConversationResult{Links: []v1alpha1.ResultLink{{Text: "View", URL: "${{ input. }}"}}}), "conversation.result.links[0].url: "},
+		{"a link's text is an expression", resulting(v1alpha1.ConversationResult{Links: []v1alpha1.ResultLink{{Text: "${{ input.a }}", URL: "https://x.example"}}}), "conversation.result.links[0].text: it is plain text"},
+		{"a quote of a step without a report", resulting(v1alpha1.ConversationResult{Quote: "analyze"}), `conversation.result.quote: "analyze" is not a top-level step or a stage with a report`},
 		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
 		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
 		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {

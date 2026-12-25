@@ -134,8 +134,13 @@ func TestCaseFoldingFitsLargeDiffs(t *testing.T) {
 		"input.diff.upperAscii().contains('PASSWORD')",
 		"input.diff.trim().size() > 0",
 	} {
-		if _, err := Bool(src, map[string]any{"input": map[string]any{"diff": diff}}); err != nil {
+		start := cpuStart()
+		_, err := Bool(src, map[string]any{"input": map[string]any{"diff": diff}})
+		if err != nil {
 			t.Errorf("%s: %v", src, err)
+		}
+		if took := testutil.CPUTime() - start; took > elapsedBound {
+			t.Errorf("%s: took %v of CPU time", src, took)
 		}
 	}
 }
@@ -210,12 +215,13 @@ func TestTemplateHolesShareOneBudget(t *testing.T) {
 	}
 	timeout := EvalTimeout
 	EvalTimeout = time.Millisecond
-	t.Cleanup(func() { EvalTimeout = timeout })
+	Overrun = func(string) { time.Sleep(20 * time.Millisecond) }
+	t.Cleanup(func() { EvalTimeout, Overrun = timeout, nil })
 	_, err = Value(strings.Repeat(hole+" ", 12), costVars)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want the deadline", err)
 	}
-	EvalTimeout = timeout
+	EvalTimeout, Overrun = timeout, nil
 	if _, err := Value("${{ 1 + 1 }} and ${{ 'a' + 'b' }}", nil); err != nil {
 		t.Error(err)
 	}

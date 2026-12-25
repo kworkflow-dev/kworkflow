@@ -360,7 +360,8 @@ func TestDeadlineStopsARunaway(t *testing.T) {
 	}
 	timeout := EvalTimeout
 	EvalTimeout = time.Millisecond
-	t.Cleanup(func() { EvalTimeout = timeout })
+	Overrun = func(string) { time.Sleep(20 * time.Millisecond) }
+	t.Cleanup(func() { EvalTimeout, Overrun = timeout, nil })
 	start := cpuStart()
 	_, err := Bool(src, costVars)
 	if elapsed := testutil.CPUTime() - start; elapsed > elapsedBound/10 {

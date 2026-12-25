@@ -21,8 +21,10 @@ func TestMain(m *testing.M) {
 		envelopeBound *= 4
 	}
 	EvalTimeout = time.Minute
-	debug.SetGCPercent(-1)
-	debug.SetMemoryLimit(1 << 30)
+	if !raceEnabled {
+		debug.SetGCPercent(-1)
+		debug.SetMemoryLimit(1 << 30)
+	}
 	os.Exit(m.Run())
 }
 

@@ -61,7 +61,7 @@ func news(run inbox.RunDetail, since time.Time, told map[string]bool) threadPost
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
 			if s.Back.Report != "" {
-				add(s.Since, cameOut(leftBy(run, s)), reported(run, s.Back.From, s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0), s.Back.Report)
+				add(s.Since, cameOut(s.Back.Visit), reported(run, s.Back.From, s.Back.Status == engine.StatusSucceeded && s.Back.Failed == 0), s.Back.Report)
 			}
 			add(s.Since, isOn(&s), append(because(run, *s.Back), raw(" I've gone back to "), name, raw(again(s)+".")), "")
 		}
@@ -148,19 +148,6 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 		line = append(line, raw(" I'll wait until "), bit{at: *now.Until}, raw(" at the latest."))
 	}
 	return append(moved, happening{at: *now.Since, says: isOn(now), line: line})
-}
-
-// leftBy is the visit that run came back to s from. That step may have started again since.
-func leftBy(run inbox.RunDetail, s engine.StepState) string {
-	for _, from := range run.Steps {
-		if from.Name == s.Back.From {
-			if from.Since != nil && from.Since.After(*s.Since) {
-				from.Times--
-			}
-			return from.Visit()
-		}
-	}
-	return s.Back.From
 }
 
 // repeats says whether the report of s is what its agent answered to a message, which has a line of

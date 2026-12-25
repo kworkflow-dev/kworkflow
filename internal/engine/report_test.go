@@ -395,7 +395,7 @@ func TestReportsFollowTheRounds(t *testing.T) {
 	env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, time.Hour+5*time.Second)
 	_, err := run(t, env, def, map[string]any{"v": "1"})
 	require.NoError(t, err)
-	back := &engine.Return{From: "ok", Status: engine.StatusRejected, Report: "no: too long"}
+	back := &engine.Return{From: "ok", Visit: "ok/1", Status: engine.StatusRejected, Report: "no: too long"}
 	wantRows(t, second, "implement running x2 after ok rejected", "ok pending x1")
 	require.Equal(t, back, second.Steps[0].Back)
 	require.Empty(t, second.Steps[0].Report+second.Steps[1].Report)

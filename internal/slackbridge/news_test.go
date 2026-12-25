@@ -31,10 +31,11 @@ func pushing() inbox.RunDetail {
 	return run
 }
 
-// moves is run after its step from ended well with report and the step to began, a minute later.
+// moves is run after its step from ended well with report and the step to began, a second later.
 func moves(run inbox.RunDetail, from, report, to string) inbox.RunDetail {
 	run = reports(ends(run, from, engine.StatusSucceeded), from, report)
-	return runs(run, to, run.Steps[slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == from })].Ended)
+	ended := run.Steps[slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == from })].Ended
+	return runs(run, to, new(ended.Add(time.Second)))
 }
 
 // TestTheThreadOfAnIssueToPRRun is a run's whole thread after its first message, as people read it.
@@ -170,7 +171,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 			})
 		}
 		back = with(back, "implement", func(s *engine.StepState) {
-			s.Times, s.Back = 2, &engine.Return{From: "ci", Status: engine.StatusSucceeded, Report: "The tests failed."}
+			s.Times, s.Back = 2, &engine.Return{From: "ci", Visit: "ci/1", Status: engine.StatusSucceeded, Report: "The tests failed."}
 		})
 		again := moves(moves(back, "implement", "", "ci"), "ci", "The tests failed.", "review")
 		require.Equal(t, []string{
@@ -183,10 +184,29 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		fixing := moves(moves(planning, "plan", "", "approve_plan"), "approve_plan", "", "implement")
 		onCI := moves(fixing, "implement", "", "ci")
 		require.Equal(t, []string{
-			"text {b:Write a plan} is done. Approved. I'm on to the next step: {b:Write the fix}.",
+			"text Approved. I'm on to the next step: {b:Write the fix}.",
 			"text {b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait until <12:03, or Jan 2 12:03 UTC> at the latest.",
 			"text {b:Wait for the tests} is done. I'm on to the next step: {b:Review the fix}.",
 		}, follow(t, planning, fixing, onCI, moves(onCI, "ci", "", "review")))
+	})
+	t.Run("a stage runs again on its own after the run came back", func(t *testing.T) {
+		reviewing := moves(runs(issueToPR(), "ci", clock(9, 0)), "ci", "", "review")
+		fixing := runs(ends(reviewing, "review", engine.StatusSucceeded), "implement", clock(9, 5))
+		fixing = with(fixing, "implement", func(s *engine.StepState) {
+			s.Times, s.Back = 2, &engine.Return{From: "review", Visit: "review/1", Status: engine.StatusSucceeded, Report: planned}
+		})
+		for _, name := range []string{"ci", "review"} {
+			fixing = with(fixing, name, func(s *engine.StepState) {
+				*s = engine.StepState{Name: s.Name, Kind: s.Kind, Status: engine.StatusPending, Times: s.Times}
+			})
+		}
+		second := moves(moves(fixing, "implement", "", "ci"), "ci", "", "review")
+		third := runs(second, "review", clock(9, 20))
+		require.Equal(t, []string{
+			"text {b:Review the fix} is done:\nquote " + planned + "\ntext After {b:Review the fix}, I've gone back to {b:Write the fix} (2nd time).",
+			"text {b:Write the fix} is done. {b:Wait for the tests} is done. I'm on to {b:Review the fix} (2nd time).",
+			"text I'm on to {b:Review the fix} (3rd time).",
+		}, follow(t, reviewing, fixing, second, third))
 	})
 	t.Run("the end quotes it", func(t *testing.T) {
 		reviewing := runs(issueToPR(), "review", clock(9, 0))

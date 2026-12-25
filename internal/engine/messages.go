@@ -29,8 +29,8 @@ const (
 	maxQueued      = 50
 	maxQueuedSize  = 32 << 10
 	// MaxMessages is how many messages a run accepts in its life. Each costs about five
-	// history events, and nine more when it gets a turn of its own, so 200 add at most about
-	// 2,800. A stage graph at its 8,000-event budget can then pass Temporal's 10,240-event
+	// history events, and ten more when it gets a turn of its own, so 200 add at most about
+	// 3,000. A stage graph at its 8,000-event budget can then pass Temporal's 10,240-event
 	// warning, but not its limit of 51,200. shortcut: a run that needs more must
 	// continue-as-new to reset its history; raise this then.
 	MaxMessages = 200

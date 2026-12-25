@@ -38,7 +38,8 @@ line of the run's Slack thread. `conversation.checklist` is the list of stages u
 stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
 `implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
 the address of a failed CI run when they send the run back. `approve` has none, because a reason
-typed in the inbox is private.
+typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
+sees there what the agent said back, because the thread shows the `report` on that reply.
 `conversation.result` ends the thread with what the maintainer can do next, buttons for the pull
 request and the branch, and the reviewer's last words. It does so for a run that failed or was
 stopped too. Everyone in the channel reads these texts, so the agents must keep secrets out of them.

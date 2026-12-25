@@ -1005,6 +1005,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     3 is read once `messages` less `unread` is 3 or more (test
     `TestAClosedRunCountsItsUnreadMessages`). When a [turn for messages](#a-message-while-an-agent-works)
     fails, its messages wait again.
+  - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
+    `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
+    agent's reply to them alone. A turn whose report comes out empty isn't listed (test
+    `TestTheReportOnAReplyToAMessage`). An agent that calls `runStatus` doesn't get it.
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
   and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
   /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
@@ -1198,7 +1202,7 @@ step that receives it. Its update adds at most about 4.7 KB and five events. Wit
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
 32 KiB of messages, or 64 KiB after a turn for messages failed, and a retry's input also repeats those
 that the step took before. A run's 200
-messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about nine
+messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about ten
 events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
 out of the run's result, which only counts them.
 
@@ -1226,10 +1230,20 @@ is an object with the changed keys.
   reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
+- **`output.replies`.** It is the same replies as a list, so an expression can tell where each ends.
+  It has one entry when nobody wrote. `steps.x.output.replies[size(steps.x.output.replies) - 1]` is
+  the last. The run's result has the text, so it leaves out `replies` as it does `data`.
+- **What the thread shows.** After each such turn, the engine evaluates the step's
+  [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
+  Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
+  the agent said back, and not its first reply again. A step without a `report`, or whose report comes
+  out empty or fails, shows no reply in the thread. Test: `TestTheReportOnAReplyToAMessage`.
 - **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
   value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
   the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit
   and review it. Take such a fact from its source when you can, such as the commit from a CI event.
+  Before a step that can't be undone, check that the last of `output.replies` still has the key. A
+  reviewer that approves and then answers "X is broken" leaves `verdict` at `approve`.
 - **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
   say who may answer, or loses its session, the step succeeds with the result it had. It does so too
   when a reply would make the text longer than

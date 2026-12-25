@@ -195,18 +195,20 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 		replies []string
 		text    string
 		data    map[string]any
+		// kept are the replies in the output, when they aren't all of replies.
+		kept []string
 	}{
-		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve")},
-		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes")},
-		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}},
-		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}},
-		"the same reply":     {[]string{review, review + "\n"}, review, object("approve")},
-		"a blank reply":      {[]string{review, "\n"}, review, object("approve")},
-		"fenced replies":     {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"}},
-		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", map[string]any{}},
-		"prose, then object": {[]string{"The plan.", `{"n": 1}`}, "The plan.\n\n{\"n\": 1}", map[string]any{"n": 1.0}},
-		"two more turns":     {[]string{review, `{"verdict": "changes"}`, "Bye."}, review + "\n\n{\"verdict\": \"changes\"}\n\nBye.", object("changes")},
-		"a blank first":      {[]string{" ", "Hello."}, "Hello.", map[string]any{}},
+		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve"), nil},
+		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes"), nil},
+		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, nil},
+		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, nil},
+		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []string{review}},
+		"a blank reply":      {[]string{review, "\n"}, review, object("approve"), []string{review}},
+		"fenced replies":     {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"}, nil},
+		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", map[string]any{}, nil},
+		"prose, then object": {[]string{"The plan.", `{"n": 1}`}, "The plan.\n\n{\"n\": 1}", map[string]any{"n": 1.0}, nil},
+		"two more turns":     {[]string{review, `{"verdict": "changes"}`, "Bye."}, review + "\n\n{\"verdict\": \"changes\"}\n\nBye.", object("changes"), nil},
+		"a blank first":      {[]string{" ", "Hello."}, "Hello.", map[string]any{}, []string{"", "Hello."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(nil)
@@ -218,16 +220,26 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 				return busy(reply(tt.replies[i]))
 			}
 			def := definition(agentStep("a", "go"))
-			def.Output = map[string]string{"text": "${{ steps.a.output.text }}", "data": "${{ steps.a.output.data }}"}
+			def.Output = map[string]string{"text": "${{ steps.a.output.text }}", "data": "${{ steps.a.output.data }}", "replies": "${{ steps.a.output.replies }}"}
 			res, err := run(t, env, def, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := map[string]any{"text": tt.text, "data": tt.data}; !reflect.DeepEqual(res.Output, want) {
+			replies := []any{}
+			if tt.kept == nil {
+				tt.kept = tt.replies
+			}
+			for _, r := range tt.kept {
+				replies = append(replies, r)
+			}
+			if want := map[string]any{"text": tt.text, "data": tt.data, "replies": replies}; !reflect.DeepEqual(res.Output, want) {
 				t.Errorf("the step's output reads %v, want %v", res.Output, want)
 			}
 			if got, want := res.Steps["a"].Output["taskId"], fmt.Sprintf("task-%d", len(tt.replies)-1); got != want {
 				t.Errorf("taskId = %v, want %s", got, want)
+			}
+			if _, ok := res.Steps["a"].Output["replies"]; ok {
+				t.Error("the run's result repeats the text as replies")
 			}
 		})
 	}

@@ -682,7 +682,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	turns := b.turnsOf(ctx, t, detail)
 	var posts []threadPost
 	if !over {
-		posts = append(setbacks(detail, t.since), askedElsewhere(detail)...)
+		posts = slices.Concat(setbacks(detail, t.since), messageReports(detail, t.since), askedElsewhere(detail))
 	}
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)

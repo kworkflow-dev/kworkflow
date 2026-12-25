@@ -381,6 +381,17 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 	return out
 }
 
+// messageReports are the posts about what agents replied to messages after since, oldest first.
+func messageReports(run inbox.RunDetail, since time.Time) []threadPost {
+	var out []threadPost
+	for _, m := range run.MessageReports {
+		if !m.At.Before(since) {
+			out = append(out, reportPost(fmt.Sprintf("message/%d", m.Number), "The agent read what you wrote, and answered.", run, m.Step, m.Report))
+		}
+	}
+	return out
+}
+
 // partly says how many branches or items of the fan-out called name failed.
 func partly(failed, of int, name string) string {
 	return fmt.Sprintf("%d of %d failed in %s", failed, of, name)

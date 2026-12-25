@@ -417,7 +417,8 @@ type runner struct {
 	now  *StepState
 	last *Return
 	// round has the steps that started or were skipped in the current round, in that order.
-	round []string
+	round          []string
+	messageReports []MessageReport
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
@@ -568,8 +569,14 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	return result, nil
 }
 
-// dropReplyData removes each agent step's data, which its text has too, from the run's result,
-// forEach items included.
+// dropRepeats removes from an agent step's output what its text has too.
+func dropRepeats(output map[string]any) {
+	delete(output, "data")
+	delete(output, "replies")
+}
+
+// dropReplyData removes the repeats of each agent step from the run's result, forEach items
+// included.
 func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 	all := slices.Clone(def.Steps)
 	for _, st := range def.Stages {
@@ -581,7 +588,7 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 	}
 	for name, sr := range steps {
 		if agents[name] {
-			delete(sr.Output, "data")
+			dropRepeats(sr.Output)
 		}
 		items, _ := sr.Output["items"].([]any)
 		for _, it := range items {
@@ -590,7 +597,7 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 			for n, v := range inner {
 				result, _ := v.(map[string]any)
 				if out, _ := result["output"].(map[string]any); agents[n] {
-					delete(out, "data")
+					dropRepeats(out)
 				}
 			}
 		}
@@ -598,11 +605,11 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 }
 
 // keptSize is the JSON size of a step's output as the run's result keeps it, without an
-// agent's data.
+// agent's data and replies.
 func keptSize(kind ir.StepKind, output map[string]any) int {
 	if kind == ir.KindAgent {
 		output = maps.Clone(output)
-		delete(output, "data")
+		dropRepeats(output)
 	}
 	b, _ := json.Marshal(output)
 	return len(b)
@@ -652,7 +659,9 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		}
 		sc.steps[step.Name] = sr
 		if sc == r.top {
-			r.report(ctx, step)
+			if sr.Status != StatusSkipped {
+				r.row(step.Name).Report = r.report(ctx, step)
+			}
 			r.end(ctx, step.Name, sr.Status)
 			if sr.Status != StatusSkipped {
 				r.declined = sr.Status == StatusRejected
@@ -871,7 +880,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
 		res, err := r.turn(ctx, id, input)
 		if err == nil {
-			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
@@ -892,27 +901,34 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	}
 }
 
+// agentOutput is a step's output when res is its agent's only reply.
+func agentOutput(res AgentStepResult) map[string]any {
+	return map[string]any{"text": res.Text, "replies": []string{res.Text}, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+}
+
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails changes nothing there and
-// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
-// run's own cancel returns an error.
+// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). While the
+// step's report on a reply is evaluated, that reply stands in for the step's result
+// (TestTheReportOnAReplyToAMessage). Only the run's own cancel returns an error.
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
-	text, data := output["text"].(string), output["data"].(map[string]any)
-	last := text
+	replies, data := output["replies"].([]string), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
 	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
 		if in.Turn > maxMessageTurns {
 			r.now.messagesUntil = time.Time{}
 		}
-		taken, began := r.messages.queued, workflow.Now(ctx)
+		taken, number, began := r.messages.queued, r.messages.accepted, workflow.Now(ctx)
 		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
 		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
-		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(last) {
-			text, last = strings.TrimSpace(text+"\n\n"+res.Text), res.Text
+		text := output["text"].(string)
+		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(replies[len(replies)-1]) {
+			replies = append(replies, res.Text)
+			text = strings.TrimSpace(strings.Join(replies, "\n\n"))
 			err = r.keeps(step.Name, text)
 		}
 		if err != nil {
@@ -922,10 +938,16 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			return nil
 		}
+		alone := maps.Clone(output)
+		maps.Copy(alone, agentOutput(res))
+		sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
+		if report := r.report(ctx, step); report != "" {
+			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
+		}
 		changed := jsonData(res.Text)
 		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
 		maps.Copy(data, changed)
-		output["text"], output["taskId"] = text, res.TaskID
+		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
 	}
 	return nil
 }

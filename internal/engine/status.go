@@ -25,6 +25,10 @@ const StatusQuery = "kw-status"
 // MaxDecisions is how many of a run's latest approval decisions it keeps.
 const MaxDecisions = 20
 
+// maxMessageReports is how many of a run's latest MessageReports it keeps. shortcut: a bridge that
+// is down for more turns than this never shows the oldest; let it page them then.
+const maxMessageReports = 20
+
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
 
@@ -55,8 +59,20 @@ type RunStatus struct {
 	// for an agent.
 	Messages int `json:"messages,omitempty"`
 	Unread   int `json:"unread,omitempty"`
+	// MessageReports are what came of the latest turns that agents had for messages, oldest first.
+	MessageReports []MessageReport `json:"messageReports,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
 	Stopping bool `json:"stopping,omitempty"`
+}
+
+// MessageReport is the step's report on what its agent replied to messages, and on that reply alone
+// (TestTheReportOnAReplyToAMessage).
+type MessageReport struct {
+	Step string `json:"step"`
+	// Number is the MessageReceipt's of the last message that the agent had in that turn.
+	Number int       `json:"number"`
+	At     time.Time `json:"at"`
+	Report string    `json:"report"`
 }
 
 // The outcomes of a TaskDecision.
@@ -86,7 +102,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), MessageReports: slices.Clone(r.messageReports), Stopping: ctx.Err() != nil}
 		if now := s.Current(); now != nil {
 			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
 			// of time.Now. No history records what a query reads.

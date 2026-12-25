@@ -183,6 +183,10 @@ review:
   [message](runtime.md#a-message-while-an-agent-works) too, after the first reply, as in "Fixed it. ok,
   done". A first reply of 500 characters or more leaves no room for it (test
   `TestTheReportAfterAMessage`).
+- When a person writes while the agent works, the thread also shows the report on the agent's reply to
+  them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so
+  fall back to the text, as in `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`.
+  Without a `report`, the person sees no reply (test `TestTheReportOnAReplyToAMessage`).
 - For a step that needs a look, put the page's address at the end, such as "The tests failed:
   https://github.com/acme/shop/actions/runs/1".
 - To say nothing in some runs, let the expression give an empty string, as in
@@ -502,8 +506,8 @@ opens again as a new task with the new plan.
 The approver sees only the `title`, so put the agent's answer there. When a message can change a long
 plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
 later reply replaces a key and only adds to `output.text`. An agent can also answer a message only in
-prose, and then the key keeps its old value. So show what follows the last `}` in `output.text` too, and
-give it to the agent that does the approved work.
+prose, and then the key keeps its old value. So when `output.replies` has more than one entry, show the
+last one too, and give it to the agent that does the approved work.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

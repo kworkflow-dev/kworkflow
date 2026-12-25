@@ -520,7 +520,7 @@ func TestVisitsCountTheCurrentVisitAndAStageNotRunIsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := messages(fake)
-	want := []string{"a 1, b 0 pending 0", "b 1, a 1 succeeded", "a 2, b 1 succeeded 4"}
+	want := []string{"a 1, b 0 pending 0", "b 1, a 1 succeeded", "a 2, b 1 succeeded 5"}
 	if !slices.Equal(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)
 	}

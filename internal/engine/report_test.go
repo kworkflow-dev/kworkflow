@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -51,12 +52,55 @@ func TestTheReportAfterAMessage(t *testing.T) {
 		"Fixed it.":              "Fixed it. ok, done",
 		strings.Repeat("é", 500): strings.Repeat("é", 499) + "…",
 	} {
-		fake := fakea2a.New(func(i int) []fakea2a.Stage { return busy(reply([]string{first, "ok, done"}[i])) })
-		env := newEnv(t, fake)
-		tell(env, 2*time.Second, "thanks")
-		_, err := run(t, env, definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.text }}")), nil)
-		require.NoError(t, err)
-		require.Equal(t, want, queryStatus(t, env).Steps[0].Report)
+		require.Equal(t, want, afterMessages(t, "${{ steps.a.output.text }}", first, "ok, done").Steps[0].Report)
+	}
+}
+
+// afterMessages is where a run is after its only step gave each of replies, the first to its task
+// and each other to a message.
+func afterMessages(t *testing.T, report string, replies ...string) engine.RunStatus {
+	t.Helper()
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i < len(replies)-1 {
+			tell(env, 2*time.Second, fmt.Sprint("message ", i))
+		}
+		return busy(reply(replies[i]))
+	}
+	_, err := run(t, env, definition(reporting(agentStep("a", "Go."), report)), nil)
+	require.NoError(t, err)
+	return queryStatus(t, env)
+}
+
+// The person who wrote reads what the agent said to them, and not the step's result again.
+func TestTheReportOnAReplyToAMessage(t *testing.T) {
+	const summary = "${{ steps.a.output.data.?summary.orValue(steps.a.output.text) }}"
+	first := `{"summary": "` + strings.Repeat("x", 600) + `"}`
+	for name, tt := range map[string]struct {
+		report  string
+		replies []string
+		want    []string
+	}{
+		"the reply":                {"${{ steps.a.output.text }}", []string{first, "I use the helper now.", "You're welcome!"}, []string{"1 I use the helper now.", "2 You're welcome!"}},
+		"the last of the replies":  {"${{ steps.a.output.replies[size(steps.a.output.replies) - 1] }}", []string{first, "ok"}, []string{"1 ok"}},
+		"a key that the reply has": {summary, []string{first, `{"summary": "Use the helper."}`}, []string{"1 Use the helper."}},
+		"no key in the reply":      {summary, []string{first, "I use the helper now."}, []string{"1 I use the helper now."}},
+		"the same reply again":     {"${{ steps.a.output.text }}", []string{"ok", "ok", "ok"}, []string{"1 ok", "2 ok"}},
+		"a blank reply":            {"${{ steps.a.output.text }}", []string{first, "\n"}, nil},
+		"a report that fails":      {"${{ steps.a.output.data.summary }}", []string{first, "ok"}, nil},
+		"no report":                {"", []string{first, "a secret"}, nil},
+		"no message":               {"${{ steps.a.output.text }}", []string{first}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, m := range afterMessages(t, tt.report, tt.replies...).MessageReports {
+				require.Equal(t, "a", m.Step)
+				require.NotZero(t, m.At)
+				got = append(got, fmt.Sprint(m.Number, " ", m.Report))
+			}
+			require.Equal(t, tt.want, got)
+		})
 	}
 }
 
@@ -289,7 +333,7 @@ func TestALinksAddress(t *testing.T) {
 func TestAStatusWithoutQuotes(t *testing.T) {
 	const secret = "secret"
 	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
-		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}}
+		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}}}
 	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())
 	require.Equal(t, secret, s.Steps[0].Back.Report, "the status itself is as it was")
 }

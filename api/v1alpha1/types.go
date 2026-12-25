@@ -315,9 +315,10 @@ type Step struct {
 	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
 	// run. The engine drops invisible format characters, folds the report to one line and cuts it
 	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
-	// the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
-	// in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
-	// on without it.
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone. Everyone who
+	// may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -365,9 +366,10 @@ type Stage struct {
 	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
 	// run. The engine drops invisible format characters, folds the report to one line and cuts it
 	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
-	// the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
-	// in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
-	// on without it.
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone. Everyone who
+	// may read the run and everyone in its Slack channel sees it, and Temporal stores it. When it
+	// fails to evaluate, the run goes on without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional

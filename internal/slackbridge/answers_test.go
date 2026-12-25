@@ -152,6 +152,45 @@ func TestAMessageToAnAgentThatWorks(t *testing.T) {
 	require.Equal(t, "I'm done. 2 messages still waited for an agent.", last(said(fs)))
 }
 
+// The person who wrote to a working agent sees what it said back, once.
+func TestWhatAWorkingAgentAnswers(t *testing.T) {
+	const line = "The agent read what you wrote, and answered. text From {b:implement}:\nquote "
+	for name, restarts := range map[string]bool{"one bridge": false, "a restart before each poll": true} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, root := replied(t)
+			poll := func() {
+				for range 2 {
+					if restarts {
+						b = restart(b)
+					}
+					b.pollOnce(t.Context())
+				}
+			}
+			answers := func(number int, at time.Time, report string) {
+				s.change(func(d *inbox.RunDetail) {
+					d.Unread = 0
+					d.MessageReports = append(d.MessageReports, engine.MessageReport{Step: "implement", Number: number, At: at, Report: report})
+				})
+			}
+			answers(1, time.Now().Add(-time.Hour), "from before the thread")
+			write(t, b, fs, "C1", root, "UALICE", "use the helper instead")
+			b.pollOnce(t.Context())
+			answers(2, time.Now().Add(time.Second), "I use the helper now. <!here>")
+			poll()
+			answers(3, time.Now().Add(time.Second), "The docs are done too.")
+			s.close(completed)
+			poll()
+			require.Equal(t, []string{
+				"use the helper instead",
+				"I'm on *implement*. " + passedOn,
+				line + "I use the helper now. <!here>",
+				line + "The docs are done too.",
+				"I'm done.",
+			}, visible(fs))
+		})
+	}
+}
+
 func TestAReplyWithoutAnAnswerFromTheAgent(t *testing.T) {
 	const fixed = "I couldn't answer that. I'm on implement.\n\n" + passedOn
 	for name, silent := range map[string]func(*stubInbox, *Bridge){

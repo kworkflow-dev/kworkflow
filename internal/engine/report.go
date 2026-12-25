@@ -96,12 +96,12 @@ func (r *runner) public(ctx workflow.Context, field string, in publicInput) stri
 	return out.Text
 }
 
-// report evaluates what a top-level step that ended says came out of it.
-func (r *runner) report(ctx workflow.Context, step ir.Step) {
-	if step.Report == "" || r.top.steps[step.Name].Status == StatusSkipped {
-		return
+// report evaluates what a top-level step says came out of it, from its result in r.top.
+func (r *runner) report(ctx workflow.Context, step ir.Step) string {
+	if step.Report == "" {
+		return ""
 	}
-	r.row(step.Name).Report = r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Vars: r.vars(r.top)})
+	return r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Vars: r.vars(r.top)})
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled
@@ -132,7 +132,7 @@ func (r *runner) conclude(ctx workflow.Context) {
 
 // WithoutQuotes is s without the texts that can quote a run's input or output.
 func (s RunStatus) WithoutQuotes() RunStatus {
-	s.Title, s.Result, s.Steps = "", nil, slices.Clone(s.Steps)
+	s.Title, s.Result, s.MessageReports, s.Steps = "", nil, nil, slices.Clone(s.Steps)
 	for i := range s.Steps {
 		s.Steps[i] = s.Steps[i].withoutReports()
 	}

@@ -104,7 +104,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: interrupted.Load}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf(`{"sha": %q}`, sha(9, 1))}}
 		}
 		if strings.HasPrefix(text, "People sent you the messages") {
-			reply = fmt.Sprintf(`{"sha": %q}`, sha(9, 2))
+			reply = fmt.Sprintf(`{"sha": %q, "answer": "I use the helper now."}`, sha(9, 2))
 		} else if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
 			mu.Lock()
 			implemented[issue]++
@@ -402,6 +402,9 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		decide(t, "Merge the fix for issue 9 at "+sha(9, 2)+"?", map[string]any{"approved": true})
 		if got, want := visits(finish(t, run)), map[string]int{"implement": 1, "ci": 1, "review": 1, "approve": 1}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
+		}
+		if v, _ := alice.Run(run.GetID()); len(v.MessageReports) != 1 || v.MessageReports[0].Report != "I use the helper now." {
+			t.Errorf("the run reports %+v to alice, want the coder's answer", v.MessageReports)
 		}
 		turns := opens("People sent you the messages")
 		if len(turns) != 1 || turns[0]["contextId"] == "" || !strings.Contains(turns[0]["parts"].([]map[string]any)[0]["text"].(string), `"text": "use the helper instead"`) {

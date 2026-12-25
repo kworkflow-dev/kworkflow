@@ -2106,7 +2106,7 @@ that limit:
   `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
 
 The result holds an agent reply once, as `text`. Expressions still read
-`steps.<name>.output.data`, which the worker parses from the reply. After a
+`steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`. After a
 [turn for messages](runtime.md#a-message-while-an-agent-works), `text` has every reply, and the 256
 KiB limit counts them together.
 

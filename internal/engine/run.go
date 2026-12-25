@@ -381,7 +381,11 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
 	}
 	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
-	return result, err
+	if err != nil {
+		return nil, r.withRecord(err)
+	}
+	result.Unread = r.messages.unread()
+	return result, nil
 }
 
 // count adds one to a counter. The workflow handler is replay-aware, so a replayed run
@@ -421,11 +425,9 @@ type runner struct {
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
-	// gates are the open approval steps that a message leaves open. repliedTask is the task
-	// the last reply closed, or "" when the reply came before its approval opened one.
-	// replies counts the replies. visited holds the stages visited since the last, and free
-	// how many of a stage's visits don't count toward its maxVisits.
-	gates       []string
+	// repliedTask is the task the last reply closed, or "" when the reply came before its
+	// approval opened one. replies counts the replies. visited holds the stages visited since
+	// the last, and free how many of a stage's visits don't count toward its maxVisits.
 	repliedTask string
 	replies     int
 	visited     map[string]bool
@@ -481,8 +483,7 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 	if r.in.Call != nil {
 		run = r.called
 	}
-	res, err := run(ctx)
-	return res, r.withRecord(err)
+	return run(ctx)
 }
 
 func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
@@ -915,10 +916,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		task.DiscussWith = with
 		d, err = r.discuss(ctx, opts, task)
 	} else {
-		r.gates = append(r.gates, step.Name)
 		d, err = ExecuteHumanTask(ctx, opts, task)
-		i := slices.Index(r.gates, step.Name)
-		r.gates = slices.Delete(r.gates, i, i+1)
 	}
 	if err != nil {
 		return StepResult{}, err

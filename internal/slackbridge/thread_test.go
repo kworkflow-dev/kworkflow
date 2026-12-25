@@ -132,7 +132,7 @@ func TestAThreadTellsARunsStory(t *testing.T) {
 			require.Equal(t, want, visible(fs))
 			step(end)
 			require.Equal(t, want, visible(fs))
-			require.Equal(t, 2, fs.updated(), "one change for each task")
+			require.Equal(t, 3, fs.updated(), "one change for each task and one for the Stop button")
 			require.Len(t, bridgeThreads(fs), 1)
 		})
 	}
@@ -473,7 +473,7 @@ func failedRun(failure string) inbox.RunDetail {
 func TestEveryFailureTypeHasAReason(t *testing.T) {
 	for _, failure := range failureTypes(t) {
 		// StepFailed is the type of an error that has none.
-		require.Equal(t, failure == engine.ErrStepFailed, strings.Contains(ending(failedRun(failure), nil), unknownFailure), failure)
+		require.Equal(t, failure == engine.ErrStepFailed, strings.Contains(ending(failedRun(failure), nil, ""), unknownFailure), failure)
 	}
 }
 
@@ -521,7 +521,8 @@ func TestAThreadSaysWhatItIsAbout(t *testing.T) {
 			slack.NewRichTextSectionTextElement(tt.about, &slack.RichTextSectionTextStyle{Bold: true}),
 			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
 			slack.NewRichTextSectionTextElement(stubRun, &slack.RichTextSectionTextStyle{Code: true}),
-		))}, threads[0].blocks.BlockSet)
+		))}, threads[0].blocks.BlockSet[:1])
+		require.Equal(t, stubRun, stopOn(threads[0]).Value)
 	}
 }
 
@@ -652,7 +653,7 @@ func TestHowARunEnded(t *testing.T) {
 		{run("TimedOut", "", ""), nil, "I ran out of time before I could finish."},
 		{run("ContinuedAsNew", "", ""), nil, "I've stopped."},
 	} {
-		require.Equal(t, tt.want, ending(tt.run, tt.rejecters))
+		require.Equal(t, tt.want, ending(tt.run, tt.rejecters, ""))
 	}
 }
 

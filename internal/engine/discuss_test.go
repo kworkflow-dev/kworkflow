@@ -294,7 +294,9 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := make([]engine.MessageReceipt, tt.visit+1)
-			want[tt.visit-1].WaitsAt = "ok"
+			for i := range want {
+				want[i].Number = i + 1
+			}
 			if !slices.Equal(got, want) {
 				t.Errorf("receipts = %+v, want %+v", got, want)
 			}

@@ -497,7 +497,14 @@ never started, or leave out runs it did start.
 
 ## Cancelling a run
 
-A run that you cancel with `temporal workflow cancel`, or that a lane cancels under
+`POST /v1/runs/{namespace}/{id}/cancel`, without a body, asks a run to stop, for
+[anyone who may send it a message](auth.md#who-may-stop-a-run). `id` is the run's workflow ID
+without `run/<namespace>/`. The answer is 202 with the run's ID in `id`, also when the run is
+already stopping, and 409 once it has closed. A cancelled run can't be resumed. Cancelling a run
+that [another run called](#calling-another-workflow) stops that run alone. The calling step fails, as
+it does when a called run is cancelled any other way. Test: `TestCancelRun`.
+
+A run that you cancel this way or with `temporal workflow cancel`, or that a lane cancels under
 `replace`, ends `Canceled`, whatever its last step reported, and `kw_runs_total` counts it as
 `canceled`. This includes a cancel that arrives after a step has timed out, failed or
 succeeded, while the run is still open. `kw_steps_total` can still count that step as
@@ -506,6 +513,9 @@ succeeded, while the run is still open. `kw_steps_total` can still count that st
 If the cancel arrives in the few milliseconds in which the worker closes a failed run,
 `kw_runs_total` can count the run as `failed` too, and `KworkflowRunsFailing` can fire.
 [Metrics](operations.md#metrics) says why.
+
+From the cancel on, the run takes no messages, and the inbox answers 409. The messages it already
+holds stay unread, and [`unread`](#where-a-run-is) counts them.
 
 A cancel doesn't cut off an agent step's opening, because kagent may have created a task and
 lost the reply. The step finishes the opening. If the opening failed, the step sends it again
@@ -1000,6 +1010,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   [`description`](stages.md#describe-each-stage) to that text, also for steps the run hasn't reached
   and steps inside a `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`). A client shows
   it for any step name in the response, such as `stage`, `failedStep` or one in `skipped`.
+  `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those that no
+  agent step has started with. Messages are read in order, so the message with `number` 3 is read
+  once `messages` less `unread` is 3 or more. `stopping` is true after someone asked the run to
+  cancel (test `TestCancelRun`).
 - **A completed run.** It adds each stage's `visits` and the same `decisions`, `skipped` and
   `descriptions` as an open run. `declined` is true when nobody approved the last approval and
   the run did nothing after it, so the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
@@ -1008,8 +1022,10 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
 - **A failed run.** It adds `failedStep`, `failureType`, `decisions`, `skipped` and `descriptions`
   (test `TestAFailedRunKeepsItsDecisions`).
 
-A cancelled, terminated or timed-out run has no `decisions`, `skipped` or `descriptions`, and
-neither has a run that closed on a worker older than those fields.
+Each of the two also has `unread`, the messages that no agent step got. So has a cancelled run
+(test `TestAClosedRunCountsItsUnreadMessages`). A cancelled, terminated or timed-out run has no
+`decisions`, `skipped` or `descriptions`, and neither has a run that closed on a worker older than
+those fields.
 
 The response never holds a run's output, a step's input or output, or a failure message,
 because any of them can carry step data. Only the users in `server.codecAccess` read
@@ -1046,9 +1062,9 @@ wrote it.
 was already used on the same run, the inbox returns 202 with the same response as the first
 message, even if the text differs, and the run does not receive the new text. Use a new `id`
 for each new message, and the same `id` only to retry one. The answer is 202 once the run
-has queued the message, with the body `{"id": "..."}`. When the run waits at an approval
-that the message doesn't close, the body also has `waitsAt`, the approval's step name,
-because no agent reads the message until someone decides.
+has queued the message, with the body `{"id": "...", "number": 1}`. `number` is the message's place
+among all that the run has taken. With the run's [`messages` and `unread`](#where-a-run-is), it says
+whether an agent step has the message.
 [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
 
@@ -1093,7 +1109,7 @@ the step's input, a message adds at most about 9 KB. One agent step's input carr
 32 KiB of messages. A
 run's 200 messages add about 1 MB and 1,000 events to its history
 (`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
-Messages that no agent step takes stay out of the run's result.
+Messages that no agent step takes stay out of the run's result, which only counts them.
 
 ## Conversations with an agent
 

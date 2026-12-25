@@ -2,13 +2,18 @@ package engine_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -115,6 +120,52 @@ func TestTheQueueDropsTheOldestMessages(t *testing.T) {
 			}
 			if data["droppedMessages"] != float64(tt.n-tt.kept) {
 				t.Errorf("droppedMessages = %v, want %d", data["droppedMessages"], tt.n-tt.kept)
+			}
+		})
+	}
+}
+
+// TestAClosedRunCountsItsUnreadMessages sends one message before an agent step and one while a
+// last approval waits. TestCancelRun in internal/inbox has a canceled run.
+func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
+	for name, approved := range map[string]bool{"completed": true, "failed": false} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, in engine.TaskInput) (*engine.Decision, error) {
+				if err := workflow.Sleep(ctx, time.Hour); err != nil {
+					return nil, err
+				}
+				return &engine.Decision{Responder: "alice", Approved: in.Step == "first" || approved}, nil
+			})
+			send(env, time.Minute, engine.Message{From: "alice", Text: "use pkg/foo"})
+			send(env, 90*time.Minute, engine.Message{From: "alice", Text: "too late"})
+			seen := map[time.Duration][2]int{}
+			for _, at := range []time.Duration{2 * time.Minute, 80 * time.Minute, 100 * time.Minute} {
+				env.RegisterDelayedCallback(func() {
+					var s engine.RunStatus
+					v, err := env.QueryWorkflow(engine.StatusQuery)
+					if err == nil {
+						err = v.Get(&s)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					seen[at] = [2]int{s.Messages, s.Unread}
+				}, at)
+			}
+			def := definition(named("first", approvalStep(false)), agentStep("a", "go"), named("last", approvalStep(false)))
+			res, err := run(t, env, def, map[string]any{"v": "1"})
+			unread := 0
+			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
+				err = app.Details(new([]engine.CallEnd), new([]engine.TaskDecision), new([]engine.Skip), &unread)
+			} else if err == nil {
+				unread = res.Unread
+			}
+			if err != nil || unread != 1 {
+				t.Errorf("the run ended with %d unread messages and %v, want 1", unread, err)
+			}
+			if want := map[time.Duration][2]int{2 * time.Minute: {1, 1}, 80 * time.Minute: {1, 0}, 100 * time.Minute: {2, 1}}; !maps.Equal(seen, want) {
+				t.Errorf("messages and unread ones = %v, want %v", seen, want)
 			}
 		})
 	}

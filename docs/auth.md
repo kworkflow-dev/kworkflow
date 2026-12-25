@@ -490,6 +490,23 @@ With an `id`, the update ID is a hash of the caller, the sender and the `id`. Te
 applies an update ID once per run, so a retry with the same `id` is delivered once. Without
 an `id`, each send is a new message. Test: `TestSendMessage`.
 
+#### Who may stop a run
+
+Whoever may send a run a message may stop it with `POST /v1/runs/{namespace}/{id}/cancel`
+(`internal/inbox/cancel.go:Inbox.CancelRun`). The inbox runs checks 1, 2, 4 and 5 above, as the
+impersonated person and not as the bridge. So `spec.conversation.allowedSenders` also says who
+may stop the run, and a person it leaves out gets 403. A run in a namespace the person may not read
+gets 404, and so does a step of a run, because only a run can be cancelled here. For a run that
+another run called, the called run's own definition decides. Test: `TestCancelRun`.
+
+Stopping can't be undone, and it ends the run's open approvals without a decision. If a workflow
+must not end that way, list in `allowedSenders` only the people who may do so. The workflow can't
+allow messages and forbid the stop.
+
+The inbox logs each request that passes check 2, with `audit`, the run, the person and `via`. The message is "run cancel requested" or, for a refusal, "run not cancelled". The run's
+history has a cancel request whose cause names the person and `via`.
+`kw_inbox_cancels_total` counts the requests by outcome.
+
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
 ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and
 mount the token with the inbox's audience:
@@ -564,6 +581,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
+| A sender stops a run that others need | The run ends, and nobody can resume it | `allowedSenders` says who may. The audit line and the run's history name who did. Test: `TestCancelRun` |
 | A sender floods a run's queue | The agent misses older messages | 4 KiB per message as JSON. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |

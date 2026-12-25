@@ -157,9 +157,9 @@ func TestSendMessage(t *testing.T) {
 	}
 	// A retry that spans an upgrade gets the same message only while these IDs don't change.
 	_, sent := send("alice-token", `{"id": "m1", "text": "again"}`)
-	require.JSONEq(t, fmt.Sprintf(`{"id": %q, "waitsAt": "first"}`, ids.Short("alice\x00alice\x00m1")), sent)
+	require.JSONEq(t, fmt.Sprintf(`{"id": %q, "number": 1}`, ids.Short("alice\x00alice\x00m1")), sent)
 	_, sent = send("bridge-token", `{"id": "s1", "text": "again"}`, "alice", "eng")
-	require.JSONEq(t, fmt.Sprintf(`{"id": %q, "waitsAt": "first"}`, ids.Short(bridge+"\x00alice\x00s1")), sent)
+	require.JSONEq(t, fmt.Sprintf(`{"id": %q, "number": 4}`, ids.Short(bridge+"\x00alice\x00s1")), sent)
 	unknown := strings.Replace(path, "/1/", "/unknown/", 1)
 	r := call(mux, http.MethodPost, unknown, "alice-token", `{"text": "hi"}`)
 	require.Equal(t, http.StatusNotFound, r.Code, r.Body.String())

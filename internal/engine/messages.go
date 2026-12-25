@@ -69,9 +69,9 @@ type QueuedMessage struct {
 
 // MessageReceipt is what a run says of a message it accepted.
 type MessageReceipt struct {
-	// WaitsAt is an approval step that is open and stays open, so that the message waits for
-	// an agent step after it.
-	WaitsAt string `json:"waitsAt,omitempty"`
+	// Number counts the messages the run has accepted, this one included. RunStatus says how
+	// many of them still wait for an agent step.
+	Number int `json:"number"`
 }
 
 // Size is the length of m's JSON, which MaxMessageSize limits.
@@ -87,6 +87,9 @@ type queue struct {
 	dropped  int
 	accepted int
 }
+
+// unread is how many accepted messages no agent step took, those the queue dropped included.
+func (q queue) unread() int { return len(q.queued) + q.dropped }
 
 // setMessageHandlers answers MaySendQuery and accepts MessageUpdate. The inbox asks the
 // query before it sends the update. Registering a handler issues no command, so runs that
@@ -111,15 +114,14 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 				r.messages.queued = r.messages.queued[1:]
 				r.messages.dropped++
 			}
-			var receipt MessageReceipt
-			if len(r.gates) > 0 {
-				receipt.WaitsAt = r.gates[0]
-			}
-			return receipt, nil
+			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
-		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, m Message) error {
-			if err := checkMessage(ctx, m); err != nil {
+		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
+			if err := checkMessage(vctx, m); err != nil {
 				return err
+			}
+			if ctx.Err() != nil {
+				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)

@@ -349,16 +349,70 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			},
 			want: [][]string{{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=refused", "slack.reason=inbox_403"}},
 		},
-		"the inbox fails on a reply, and Slack refuses to say so": {
+		"the inbox fails on a reply": {
 			do: func(e *traced) {
 				root := e.waiting()
 				e.status = inboxSays(503)
-				e.refuse("chat.postEphemeral")
 				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
 			},
+			want: [][]string{{"slack event", "error=inbox_503", "slack.outcome=unconfirmed", "slack.reason=inbox_503"}},
+		},
+		"Slack refuses to tell a stranger": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.refuse("chat.postEphemeral")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UEVE", "hunter2")
+			},
 			want: [][]string{
-				{"slack event", "error=internal_error", "slack.outcome=unconfirmed", "slack.reason=inbox_503"},
+				{"slack event", "error=internal_error", "slack.outcome=unmapped"},
 				{"POST", "in slack event", "error=internal_error"},
+			},
+		},
+		"the bridge's words": {
+			do: func(e *traced) {
+				root := e.waiting()
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "stop")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
+				e.runs.update(func() { e.runs.details = nil })
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
+			},
+			want: [][]string{
+				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted", "slack.reason=asked_to_confirm"},
+				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
+				{"slack event", "error=inbox_404", "slack.outcome=failed", "slack.reason=inbox_404"},
+			},
+		},
+		"a click on Stop": {
+			do: func(e *traced) { e.waiting(); clickStop(e.T, e.Bridge, bridgeThreads(e.slack)[0], "UALICE") },
+			want: [][]string{
+				{"slack interaction", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
+				{"POST", "in slack interaction"},
+			},
+		},
+		"a reply that no bridge got": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.slack.add(post{channel: "C1", thread: root, user: "UALICE", text: "hunter2", bot: human})
+				again := restart(e.Bridge)
+				again.pollOnce(e.Context())
+				again.pollOnce(e.Context())
+			},
+			want: [][]string{{"slack missed reply", "in slack poll", "kworkflow.run=" + stubRun, "slack.outcome=accepted"}},
+		},
+		"Slack refuses an answer after the run's end": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.runs.update(func() { e.runs.details[stubRun] = closedAt(time.Now()) })
+				e.pollOnce(e.Context())
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
+				e.refuse("chat.postMessage")
+				for range maxCloseTries {
+					e.pollOnce(e.Context())
+				}
+			},
+			want: [][]string{
+				{"slack event", "slack.outcome=refused", "slack.reason=inbox_409"},
+				{"slack give up", "in slack poll", "error=internal_error", "kworkflow.run=" + stubRun},
 			},
 		},
 		"a reply from a stranger": {

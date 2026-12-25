@@ -62,6 +62,13 @@ type RunStatus struct {
 	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
 	// one is left out.
 	Descriptions map[string]string `json:"descriptions,omitempty"`
+	// Messages is how many messages the run has accepted, and Unread how many of those no agent
+	// step took. A message the queue dropped counts until a step hears of it. A closed run has
+	// only Unread.
+	Messages int `json:"messages,omitempty"`
+	Unread   int `json:"unread,omitempty"`
+	// Stopping says that someone or something canceled the run and it hasn't closed yet.
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 // Skip is a top-level step, or one visit of a stage, that didn't run because its if was false.
@@ -103,7 +110,8 @@ type Transition struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		s := RunStatus{Workflow: def.Name, Title: r.title, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped), Descriptions: def.Descriptions()}
+		s := RunStatus{Workflow: def.Name, Title: r.title, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped), Descriptions: def.Descriptions(),
+			Messages: r.messages.accepted, Unread: r.messages.unread(), Stopping: ctx.Err() != nil}
 		steps := def.AllSteps()
 		if i := slices.IndexFunc(steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
 			s.Kind = steps[i].Kind
@@ -171,6 +179,7 @@ var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
 // RunView is where a run stands: an open run's RunStatus, a completed run's visits,
 // decisions, skips and descriptions, or how a failed run failed and the same without the visits.
+// A closed run also has the messages no agent step took.
 // It holds no step input or output, except what the Workflow's author puts in Title.
 type RunView struct {
 	ID     string     `json:"id"`
@@ -229,7 +238,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
 			return RunView{}, err
 		}
-		v.Decisions, v.Declined, v.Skipped, v.Descriptions = res.Decisions, res.Declined, res.Skipped, res.Descriptions
+		v.Decisions, v.Declined, v.Skipped, v.Descriptions, v.Unread = res.Decisions, res.Declined, res.Skipped, res.Descriptions, res.Unread
 		v.Visits = map[string]int{}
 		for name, sr := range res.Steps {
 			if sr.Visits > 0 {
@@ -248,10 +257,21 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 			return RunView{}, err
 		}
 		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.HasDetails() {
-			record := []any{new([]CallEnd), &v.Decisions, &v.Skipped, &v.Descriptions}
+			record := []any{new([]CallEnd), &v.Decisions, &v.Skipped, &v.Unread, &v.Descriptions}
 			// A called run leaves out the last details that don't fit.
 			for len(record) > 0 && app.Details(record...) != nil {
 				record = record[:len(record)-1]
+			}
+		}
+	case enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED:
+		err := c.GetWorkflow(ctx, id, run).Get(ctx, nil)
+		canceled, ok := errors.AsType[*temporal.CanceledError](err)
+		if !ok {
+			return RunView{}, err
+		}
+		if canceled.HasDetails() {
+			if err := canceled.Details(&v.Unread); err != nil {
+				return RunView{}, err
 			}
 		}
 	}

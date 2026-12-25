@@ -276,6 +276,8 @@ type RunResult struct {
 	// after it.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
 	Declined  bool           `json:"declined,omitempty"`
+	// Unread is how many messages the run accepted that no agent step took.
+	Unread int `json:"unread,omitempty"`
 	// Skipped are the run's latest MaxSkipped skips, oldest first, when they fit.
 	Skipped []Skip `json:"skipped,omitempty"`
 	// Descriptions are the definition's, when they fit.

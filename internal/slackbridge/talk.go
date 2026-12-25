@@ -88,7 +88,7 @@ const working = "eyes"
 const (
 	talkUnmapped = "I can't match your Slack account to a kworkflow user, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
 	talkNoText   = "The agent takes only text, and your message has none for it. Write what you want to say in the same message."
-	talkRun      = "I'm not following this thread right now, so your message went nowhere. Start a new thread to talk to the agent."
+	talkRun      = "This thread is about a run, and I'm not following it right now. To talk to the agent, start a new thread."
 	talkGone     = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
 	talkBlind    = "Slack doesn't show me what I already posted in this thread, so the agent didn't get your message. Tell an operator to check the Slack app's scopes."
 	talkUnread   = "Slack didn't let me read this thread, so the agent didn't get your message. Send it again in a minute."
@@ -637,7 +637,7 @@ func (b *Bridge) readTalk(ctx context.Context, t *talk, after int) (inbox.Conver
 
 // load reads from Slack what t's thread has already had.
 func (b *Bridge) load(ctx context.Context, t *talk) error {
-	had, err := b.reuse(ctx, t.channel, t.run, t.ts)
+	had, _, err := b.reuse(ctx, t.channel, t.run, t.ts)
 	if err != nil {
 		return err
 	}
@@ -790,13 +790,16 @@ type replyPost struct {
 // after which Slack may have stored the post, because a second post would repeat the text
 // (TestAReplyKeepsItsBlocks).
 func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
-	text := slack.MsgOptionText(part.text, false)
-	_, err := b.send(ctx, t.thread, key, title, text, slack.MsgOptionBlocks(part.blocks...))
+	p := linePost(key, part.text)
+	p.title = title
+	styled := p
+	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(part.blocks...))
+	_, err := b.send(ctx, t.thread, styled)
 	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
 	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
 		return err
 	}
-	if _, err := b.send(ctx, t.thread, key, title, text); err != nil {
+	if _, err := b.send(ctx, t.thread, p); err != nil {
 		return err
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))

@@ -128,18 +128,22 @@ type CallEnd struct {
 	Status StepStatus `json:"status"`
 }
 
-// withRecord adds the calls that ended, the latest decisions, the latest skips and the
-// descriptions to a run's failure, because a failed run returns no result
+// withRecord adds the calls that ended, the latest decisions, the latest skips, the number of
+// unread messages and the descriptions to a run's failure, because a failed run returns no result
 // (TestARunStopsBeforeItsHistoryIsFull, TestAFailedRunKeepsItsDecisions). A called run's failure
 // goes into its caller's history, so what passes the caller's bound stays out, the last of these
-// first.
+// first. A canceled run keeps only the number of unread messages.
 func (r *runner) withRecord(err error) error {
+	unread := r.messages.unread()
+	if temporal.IsCanceledError(err) && unread > 0 {
+		return temporal.NewCanceledError(unread)
+	}
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
 	descriptions := r.in.Definition.Descriptions()
-	if !ok || len(r.ended)+len(r.decisions)+len(r.skipped)+len(descriptions) == 0 {
+	if !ok || len(r.ended)+len(r.decisions)+len(r.skipped)+len(descriptions)+unread == 0 {
 		return err
 	}
-	details := []any{r.ended, r.decisions, r.skipped, descriptions}
+	details := []any{r.ended, r.decisions, r.skipped, unread, descriptions}
 	for r.in.Call != nil && len(details) > 0 && encodedSize(details) > r.in.Call.MaxOutput {
 		details = details[:len(details)-1]
 	}

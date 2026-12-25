@@ -290,7 +290,7 @@ func TestAFailedRunKeepsItsDecisions(t *testing.T) {
 			var skips []engine.Skip
 			var does map[string]string
 			if app.HasDetails() {
-				if err := app.Details(&calls, &got, &skips, &does); err != nil {
+				if err := app.Details(&calls, &got, &skips, new(int), &does); err != nil {
 					t.Fatal(err)
 				}
 			}

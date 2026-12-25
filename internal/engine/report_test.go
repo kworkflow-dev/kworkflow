@@ -26,7 +26,7 @@ func TestAStepsReport(t *testing.T) {
 	for name, tt := range map[string]struct{ says, report, want string }{
 		"the reply":               {"I fixed it.", "${{ steps.a.output.text }}", "I fixed it."},
 		"words around the data":   {`{"n": 2}`, "${{ steps.a.output.data.n }} findings in ${{ input.repo }}", "2 findings in o/r"},
-		"one line":                {"Done.\n\n@alice approved.‮", "${{ steps.a.output.text }}", "Done. @alice approved."},
+		"one line":                {"Done.\n\n@alice approved.\u202e", "${{ steps.a.output.text }}", "Done. @alice approved."},
 		"cut to 500 characters":   {strings.Repeat("é", 501), "${{ steps.a.output.text }}", strings.Repeat("é", 499) + "…"},
 		"nothing worth reporting": {"ok", "${{ steps.a.output.text == 'ok' ? '' : 'odd' }}", ""},
 	} {
@@ -114,7 +114,7 @@ func TestALinksAddress(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://github.com/o/r/pull/4?a=b#c":            "https://github.com/o/r/pull/4?a=b#c",
 		" HTTP://ci.example:8080/x y\n":                  "http://ci.example:8080/x%20y",
-		"https://example.com/é‮":                         "https://example.com/%C3%A9",
+		"https://example.com/é\u202e":                    "https://example.com/%C3%A9",
 		"":                                               "",
 		"javascript:alert(1)":                            "",
 		"slack://channel?id=C1":                          "",

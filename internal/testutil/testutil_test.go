@@ -128,3 +128,18 @@ func (f *fatalTB) Fatalf(format string, args ...any) {
 	f.fatal = fmt.Sprintf(format, args...)
 	panic(f.fatal)
 }
+
+func TestCPUTime(t *testing.T) {
+	start := testutil.CPUTime()
+	time.Sleep(50 * time.Millisecond)
+	if idle := testutil.CPUTime() - start; idle > 25*time.Millisecond {
+		t.Errorf("sleeping used %v of CPU", idle)
+	}
+	giveUp := time.Now().Add(testutil.Scale(time.Minute))
+	start = testutil.CPUTime()
+	for testutil.CPUTime()-start < 25*time.Millisecond {
+		if time.Now().After(giveUp) {
+			t.Fatalf("spinning for %v used only %v of CPU", testutil.Scale(time.Minute), testutil.CPUTime()-start)
+		}
+	}
+}

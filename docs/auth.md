@@ -588,6 +588,28 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
 
+### Who may talk to a run's agent
+
+Whoever may send a run a message may talk to the agent in its Workflow's `conversation.agent`, and
+read its answers. They need no grant on `conversations` for that agent
+(`internal/inbox/answers.go:Inbox.answeringAgent`). Tests: `TestWhoMayTalkToARunsAgent` and
+`TestARunsConversationIsReachedOnlyThroughTheRun`.
+
+The author of the Workflow gives them that access. An author can already run any agent of the
+namespace in a step and show its reply, so naming one here reaches no agent the author couldn't. But
+a step's agent gets a sender's message as labelled data, and this agent gets it as the message to
+answer, and shows its reply to the sender. So **name an agent without tools**. kworkflow doesn't check
+that. An agent with tools does what its senders ask, with its own access.
+
+| Threat | Effect | Control |
+|---|---|---|
+| A sender persuades the agent to do something else | An agent without tools can only write a wrong sentence. The line under its words and the buttons are kworkflow's, and the agent's text can't make one | The run, the stop words and the approvals don't read the agent's answer. An agent that asks for a tool approval fails its turn. Test: `TestAFailedTurnAboutARun` |
+| The text of an issue is in the run's title | The agent reads it with the run's state, and can repeat a link or an instruction from it | The state and the messages are JSON that the message calls data. That reduces prompt injection and doesn't prevent it. The bridge turns off link previews |
+| A person who may not send writes in the thread | The agent reads their text as context when someone else sends a message | The context marks them as `unmapped` or by name, and the preamble says that nobody in it asks for anything. Only the inbox's bridges may send a context |
+| The agent tells a sender something from the run | Everyone who may send already reads the title and the steps, in the thread or with `GET /v1/runs`. The agent gets no output, failure text, assignee or approval title | `TestTheStateHoldsNoStepOutput` |
+| A sender floods the agent | Turns run one at a time, a minute each at most, and hold the model | At most 200 wait. A message that has waited a minute starts no turn. Messages that an open approval holds back don't count toward the run's 200. Test: `TestAnAnswerNobodyWaitsForAsksNoAgent` |
+| An agent authors a Workflow that names a stronger agent | Its senders would talk to that agent | The authoring server and the admission policy hold `conversation.agent` to `authoring.policy.agents`. Test: `TestAdmissionOfAuthoredObjects` |
+
 ### Who may start a run in the inbox
 
 `POST /v1/runs/{namespace}/{workflow}` takes `{"input": {...}, "id": "..."}` and starts a

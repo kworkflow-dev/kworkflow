@@ -1082,6 +1082,24 @@ whether an agent step has the message.
 [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
 
+With `"answer": true`, the agent in the Workflow's `conversation.agent` answers the message too. The
+body of the 202 then also has `turn`, the number of the agent's turn, or `held: true`:
+
+- `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
+  [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
+  while the run is open. A turn has a minute from when the message arrived.
+- `held` says that the run didn't take the message, because an approval with `discussWith` is open and
+  the message would have closed it. The same request without `answer` sends it. A held message adds
+  nothing to the run's history.
+- Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
+  the message all the same, unless it is `held`.
+- A bridge can add the `context` that a conversation's message takes.
+
+A run has one conversation, and its turns run one at a time. An agent that works on a step
+doesn't hold them up, even when the worker runs one activity at a time
+(`TestARunsAgentOnTheDevServer`). Tests: `TestARunsAgentAnswersAMessage`,
+`TestARunWithoutAnAnsweringAgent`.
+
 The run holds the messages until an agent step starts, in a stage or in a list of steps.
 That step receives them in its `data`, and the run's queue empties:
 

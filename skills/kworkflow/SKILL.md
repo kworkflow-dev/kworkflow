@@ -350,7 +350,12 @@ Each rule prevents a failure that the schema alone does not catch.
    waiting or to do. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
-   runs never need. A gate
+   runs never need. To have replies in the thread answered in an agent's words, set
+   `spec.conversation.agent: {name: coordinator}`. It gets the title and each step's description
+   and state with every reply, but no step's output, so good descriptions make good answers. It can't
+   change the run. Name an agent without tools and without tool approvals, because everyone who may
+   send can direct it. At an approval with `discussWith`, a reply then leaves the approval open, and
+   a button under the answer sends it to the stage. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to

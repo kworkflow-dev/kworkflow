@@ -52,8 +52,8 @@ the replies since its last answer. Several quick replies get one answer:
 kworkflow  I'm on Write the plan (2nd time). Passed to the run. The next agent step will read it, if there is one.
 ```
 
-The bridge writes the answer from the run's state. No model reads the reply, so a question gets
-the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
+The bridge writes this answer from the run's state. No model reads the reply, so a question gets
+the same answer as a request, unless the Workflow names [an agent that answers](#an-agent-that-answers). Tests: `TestEveryReplyGetsAnAnswer` and
 `TestQuickRepliesGetOneAnswer`. The answer has two parts:
 
 | Where the run is | When |
@@ -86,6 +86,62 @@ it sees. The run doesn't get the word. When Slack refuses the note, the bridge a
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
+
+### An agent that answers
+
+`conversation.agent` in a Workflow names an Agent in its namespace that answers the replies in its
+runs' threads:
+
+```yaml
+conversation:
+  agent:
+    name: coordinator
+```
+
+```text
+@alice     Why is there no triage?
+kworkflow  I skipped it, because a condition of the workflow said it isn't needed this time. I'm writing the fix now, for 4 minutes.
+           Passed to the run. The next agent step will read it, if there is one.
+```
+
+The agent's words come first. The small line under them is kworkflow's, and says what became of the
+reply. No agent decides that: the reply goes to the run whatever the agent says. Test:
+`TestTheRunsAgentAnswersAReply`.
+
+**What the agent knows.** With each reply it gets what the run's title says, what the run does now,
+and what each step of the [checklist](#the-first-message) does and how it stands, such as "waits for
+a person to approve or reject, started 4 minutes ago". It also gets
+[what else was said in the thread](#what-the-agent-knows-of-a-thread). It doesn't get what a step
+produced, why one failed, or who may approve, so it can't say whether CI passed. Tests:
+`TestDescribeARun` and `TestTheStateHoldsNoStepOutput`. Each reply starts a new session, so the agent
+never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
+
+**When it doesn't answer.** After a minute, or as soon as its turn fails, the thread gets the fixed
+answer above. It gets one answer, never both (`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails
+when the agent asks a person something, because nobody would see the question. When the run ends
+first, its last line answers the replies that wait (`TestARunEndsWhileItsAgentThinks`). A bridge that
+restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
+
+**At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, a reply goes
+only to the agent, so a question doesn't close the approval:
+
+```text
+@alice     Does the plan touch the API?
+kworkflow  I can't see the plan's text from here. It has waited 4 minutes for your decision.
+           Not passed on, so the decision is still open.
+           [Ask for changes with this]
+```
+
+The button sends the reply to the run, which closes the approval and goes back to the agent that made
+the work. Only the person who wrote the reply can press it. It sends the message as it reads then, so
+an edit counts, and a deleted message isn't sent. Tests: `TestAskingForChanges` and
+`TestTheButtonOfADeletedMessage`. A reply that waited since before the approval opened still closes
+it.
+
+The word `status`, and the words that stop a run, work without the agent. The agent can't stop,
+approve or change a run. Give it no tools, as
+[who may talk to a run's agent](auth.md#who-may-talk-to-a-runs-agent) explains. An edit after the
+reply was sent doesn't reach the run or the agent.
 
 ### Stop a run
 

@@ -29,6 +29,9 @@ const MaxTransitions = 20
 // MaxDecisions is how many of a run's latest approval decisions it keeps.
 const MaxDecisions = 20
 
+// MaxSkipped is how many of a run's latest skips it keeps.
+const MaxSkipped = 20
+
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
 
@@ -53,6 +56,16 @@ type RunStatus struct {
 	Transitions []Transition `json:"transitions,omitempty"`
 	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
+	// Skipped are the latest MaxSkipped top-level steps or stage visits whose if was false,
+	// oldest first. A step skipped inside a parallel or a forEach isn't one.
+	Skipped []Skip `json:"skipped,omitempty"`
+}
+
+// Skip is a top-level step, or one visit of a stage, that didn't run because its if was false.
+type Skip struct {
+	Step string `json:"step"`
+	// Visit is the stage's visit, from 1, and 0 for a step of a linear run.
+	Visit int `json:"visit,omitempty"`
 }
 
 // The outcomes of a TaskDecision.
@@ -87,13 +100,13 @@ type Transition struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		if len(r.in.Definition.Stages) == 0 {
-			s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Step: r.at, Decisions: slices.Clone(r.decisions)}
+			s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Step: r.at, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped)}
 			if i := slices.IndexFunc(r.in.Definition.Steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
 				s.Kind = r.in.Definition.Steps[i].Kind
 			}
 			return s, nil
 		}
-		s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions), Decisions: slices.Clone(r.decisions)}
+		s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions), Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped)}
 		if i := slices.IndexFunc(r.in.Definition.Stages, func(st ir.Stage) bool { return st.Name == r.at }); i >= 0 {
 			s.Kind = r.in.Definition.Stages[i].Kind
 		}
@@ -107,10 +120,13 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 }
 
 func (r *runner) moved(t Transition) {
-	r.transitions = append(r.transitions, t)
-	if len(r.transitions) > MaxTransitions {
-		r.transitions = slices.Delete(r.transitions, 0, 1)
-	}
+	r.transitions = latest(r.transitions, t, MaxTransitions)
+}
+
+// latest is list with v added and at most n elements, the oldest dropped first.
+func latest[T any](list []T, v T, n int) []T {
+	list = append(list, v)
+	return slices.Delete(list, 0, max(0, len(list)-n))
 }
 
 // decided records how the approval task of step ended. A message that ends an approval
@@ -126,10 +142,7 @@ func (r *runner) decided(task, step string, d Decision) {
 	case d.Approved:
 		outcome = OutcomeApproved
 	}
-	r.decisions = append(r.decisions, TaskDecision{Task: task, Step: step, Outcome: outcome, Bridged: d.Via != ""})
-	if len(r.decisions) > MaxDecisions {
-		r.decisions = slices.Delete(r.decisions, 0, 1)
-	}
+	r.decisions = latest(r.decisions, TaskDecision{Task: task, Step: step, Outcome: outcome, Bridged: d.Via != ""}, MaxDecisions)
 }
 
 // RunClient is the part of the Temporal client ReadRun uses.
@@ -153,9 +166,9 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 // ExecutionRunning is an open run's ExecutionStatus.
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
-// RunView is where a run stands: an open run's RunStatus, a completed run's visits and
-// decisions, or how a failed run failed and its decisions. It holds no step input or output,
-// except what the Workflow's author puts in Title.
+// RunView is where a run stands: an open run's RunStatus, a completed run's visits,
+// decisions and skips, or how a failed run failed, its decisions and its skips. It holds no
+// step input or output, except what the Workflow's author puts in Title.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
@@ -213,7 +226,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
 			return RunView{}, err
 		}
-		v.Decisions, v.Declined = res.Decisions, res.Declined
+		v.Decisions, v.Declined, v.Skipped = res.Decisions, res.Declined, res.Skipped
 		v.Visits = map[string]int{}
 		for name, sr := range res.Steps {
 			if sr.Visits > 0 {
@@ -233,8 +246,12 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		}
 		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.HasDetails() {
 			var calls []CallEnd
-			if app.Details(&calls, &v.Decisions) != nil {
-				v.Decisions = nil
+			// A called run leaves out the last details that don't fit.
+			if app.Details(&calls, &v.Decisions, &v.Skipped) != nil {
+				v.Skipped = nil
+				if app.Details(&calls, &v.Decisions) != nil {
+					v.Decisions = nil
+				}
 			}
 		}
 	}

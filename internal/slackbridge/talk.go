@@ -279,6 +279,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 				// A retry of an old message, or a new conversation that counts from 1.
 				t.after = 0
 			}
+			// The agent may still wait for the answer to an earlier turn's question.
+			if len(t.tasks) == 0 {
+				b.statuses.want(ctx, t.thread, answering)
+			}
 		}
 	case t.sending == 0 && t.sent == 0:
 		delete(b.talks, key)
@@ -567,7 +571,15 @@ func (b *Bridge) follow(ctx context.Context, t *talk) {
 			}
 		}
 	}
+	status := ""
+	if running >= 0 && tasksKnown && len(posts) == 0 {
+		status = answering
+	}
 	b.mu.Lock()
+	// The message of a newer turn has said what the thread shows.
+	if t.sent == sent && t.sending == 0 {
+		b.statuses.want(ctx, t.thread, status)
+	}
 	if tasksKnown {
 		b.decidedElsewhere(t.thread, inbox.RunDetail{Tasks: detail.Tasks})
 	}
@@ -686,6 +698,7 @@ func (b *Bridge) fail(ctx context.Context, t *talk, sent int, err error) {
 	asked, slackUser := slices.Collect(maps.Values(t.asked)), t.slackUser
 	if drop {
 		delete(b.talks, t.run)
+		b.statuses.want(ctx, t.thread, "")
 	}
 	b.mu.Unlock()
 	b.logger.ErrorContext(ctx, "follow a conversation", "channel", t.channel, "thread", t.ts, "gave_up", drop, "error", err)

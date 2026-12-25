@@ -680,8 +680,11 @@ const maxRunTasks = 20
 
 // RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
 // tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
+// Working says that an agent works on a step of the run now. An agent that waits for a
+// person's answer doesn't, whoever the task is assigned to.
 type RunDetail struct {
 	engine.RunView
+	Working   bool       `json:"working,omitempty"`
 	Tasks     []TaskItem `json:"tasks,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
 }
@@ -711,9 +714,32 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 		if run.Tasks, run.Truncated, err = b.tasksUnder(ctx, id, runID); err != nil {
 			return err
 		}
+		if run.Working, err = b.working(ctx, v); err != nil {
+			return err
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)
 	return nil
+}
+
+// working says whether run has an open agent step that waits for no human task. A task's ID
+// starts with its agent step's. Visibility can still list the last stage's agent for a moment, so
+// a stage that can't have an agent of its own has none.
+func (b *Inbox) working(ctx context.Context, run engine.RunView) (bool, error) {
+	if !slices.Contains([]ir.StepKind{ir.KindAgent, ir.KindParallel, ir.KindForEach}, run.Kind) {
+		return false, nil
+	}
+	open, err := b.executions(ctx, fmt.Sprintf("WorkflowType IN ('%s', '%s') AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s",
+		engine.AgentStepWorkflowName, engine.HumanTaskWorkflowName, engine.Quote(run.ID+"/")))
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "list agent steps", "run", run.ID, "error", err)
+		return false, errUnavailable
+	}
+	return slices.ContainsFunc(open, func(agent *workflowpb.WorkflowExecutionInfo) bool {
+		return agent.GetType().GetName() == engine.AgentStepWorkflowName && !slices.ContainsFunc(open, func(task *workflowpb.WorkflowExecutionInfo) bool {
+			return strings.HasPrefix(task.Execution.WorkflowId, agent.Execution.WorkflowId+"/")
+		})
+	}), nil
 }
 
 // tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a run or a

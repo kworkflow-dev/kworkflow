@@ -39,6 +39,7 @@ type Bridge struct {
 	interval time.Duration
 	logger   *slog.Logger
 	started  time.Time
+	statuses *statuses
 
 	mu sync.Mutex
 	// threads are the runs with a thread, by run ID, and runs the run ID of each thread, by
@@ -125,7 +126,7 @@ func (p *taskPosts) at(ts string) {
 
 // New returns a bridge that polls the inbox every interval.
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
-	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(),
+	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, answering: map[string]int{},
 		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]string{}}
 }
@@ -326,6 +327,7 @@ func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	}
 	delete(b.threads, run)
 	delete(b.runs, t.channel+"/"+t.ts)
+	b.statuses.want(ctx, t, "")
 }
 
 // owns says whether ch is the channel item that takes run.
@@ -565,7 +567,18 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
 		b.mu.Unlock()
 	}
+	status := ""
+	if name, _ := place(detail); detail.Working {
+		status = workingOn(name)
+	}
+	b.statuses.want(ctx, t, status)
 	var posts []threadPost
+	b.mu.Lock()
+	key, text := skips(detail.Skipped, t.posted)
+	b.mu.Unlock()
+	if key != "" {
+		posts = append(posts, linePost(key, text))
+	}
 	if key, text := where(detail); key != "" {
 		b.mu.Lock()
 		// An approval's task says where the run is. It can reach the inbox's list a moment
@@ -575,7 +588,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		t.held = key
 		b.mu.Unlock()
 		if !skip {
-			posts = append(posts, threadPost{key, []slack.MsgOption{slack.MsgOptionText(text, false)}, "", nil})
+			posts = append(posts, linePost(key, text))
 		}
 	}
 	for _, task := range detail.Tasks {
@@ -598,7 +611,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.mu.Lock()
 		text := ending(detail, t.rejecters)
 		b.mu.Unlock()
-		posts = append(posts, threadPost{closedKey, []slack.MsgOption{slack.MsgOptionText(text, false)}, "", nil})
+		posts = append(posts, linePost(closedKey, text))
 	}
 	_ = b.post(ctx, t, posts)
 }
@@ -632,13 +645,14 @@ func opening(id string, run inbox.RunDetail) slack.MsgOption {
 
 // where is the line that says what an open run works on, and its key in thread.posted.
 func where(run inbox.RunDetail) (key, line string) {
-	name, visit := run.Stage, run.Visits[run.Stage]
-	key = fmt.Sprintf("stage/%s/%d", name, visit)
-	if name == "" {
-		name, visit, key = run.Step, 0, "step/"+run.Step
-	}
-	if name == "" {
+	name, visit := place(run)
+	// The run is about to leave a step it skipped.
+	if name == "" || slices.Contains(run.Skipped, engine.Skip{Step: name, Visit: visit}) {
 		return "", ""
+	}
+	key = "step/" + name
+	if visit > 0 {
+		key = fmt.Sprintf("stage/%s/%d", name, visit)
 	}
 	line = "Working on *%s*"
 	switch run.Kind {
@@ -648,10 +662,59 @@ func where(run inbox.RunDetail) (key, line string) {
 		line = "Waiting for *%s*"
 	}
 	line = fmt.Sprintf(line, escape(name))
-	if visit > 1 {
-		line += fmt.Sprintf(" again (%s time)", ordinal(visit))
+	// A skipped visit isn't a time the run worked on the stage. A full list may lack some, so
+	// the line then doesn't count.
+	times := visit
+	for _, s := range run.Skipped {
+		if s.Step == name {
+			times--
+		}
+	}
+	if times > 1 && len(run.Skipped) < engine.MaxSkipped {
+		line += fmt.Sprintf(" again (%s time)", ordinal(times))
 	}
 	return key, line + "."
+}
+
+// place is the stage run is in and its visit, or the step of a linear run and 0.
+func place(run inbox.RunDetail) (name string, visit int) {
+	if run.Stage != "" {
+		return run.Stage, run.Visits[run.Stage]
+	}
+	return run.Step, 0
+}
+
+// maxSkipNames is how many steps one line about skipped steps names.
+const maxSkipNames = 5
+
+// skips is one line for the steps skipped since the last such line in posted, and its key,
+// which names the last of them. A stage that the run skips each time it comes back gets no
+// second line, as TestSkippedSteps shows. A full list may have dropped the visit before, so
+// then only a stage's first visit gets one.
+func skips(skipped []engine.Skip, posted map[string]bool) (key, line string) {
+	var names []string
+	for _, s := range skipped {
+		key = fmt.Sprintf("skip/%s/%d", s.Step, s.Visit)
+		name := "*" + escape(s.Step) + "*"
+		switch {
+		case posted[key]:
+			names = nil
+		case s.Visit > 1 && (len(skipped) == engine.MaxSkipped || slices.Contains(skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1})):
+		case !slices.Contains(names, name):
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "", ""
+	}
+	if len(names) > maxSkipNames {
+		names = append(names[:maxSkipNames], "others")
+	}
+	line = strings.Join(names, ", ")
+	if last := len(names) - 1; last > 0 {
+		line = strings.Join(names[:last], ", ") + " and " + names[last]
+	}
+	return key, "Skipped " + line + "."
 }
 
 func ordinal(n int) string {
@@ -750,6 +813,10 @@ type threadPost struct {
 	body  slack.Block
 }
 
+func linePost(key, text string) threadPost {
+	return threadPost{key: key, opts: []slack.MsgOption{slack.MsgOptionText(text, false)}}
+}
+
 func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 	return threadPost{"task/" + task.ID, []slack.MsgOption{slack.MsgOptionText(escape(task.Title), false), slack.MsgOptionBlocks(blocks...)}, cmp.Or(task.Title, task.Step), blocks[0]}
 }
@@ -767,6 +834,7 @@ func (b *Bridge) send(ctx context.Context, t *thread, key, title string, opts ..
 		opts = append(opts, slack.MsgOptionTS(t.ts))
 	}
 	_, ts, err := b.slack.PostMessageContext(ctx, t.channel, opts...)
+	b.statuses.posted(ctx, t)
 	if err != nil {
 		fail(span, causeOf(err))
 		return "", err

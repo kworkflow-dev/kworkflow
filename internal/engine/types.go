@@ -276,6 +276,8 @@ type RunResult struct {
 	// after it.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
 	Declined  bool           `json:"declined,omitempty"`
+	// Skipped are the run's latest MaxSkipped skips, oldest first, when they fit.
+	Skipped []Skip `json:"skipped,omitempty"`
 }
 
 // AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may

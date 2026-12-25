@@ -54,6 +54,7 @@ allowedStarters:
   requests:
     - text: fix issue <issue:number>
       input: {repo: acme/shop}
+  concurrencyKey: ${{ input.repo + '#' + string(input.issue) }}
 ```
 
 A maintainer then writes this in the channel that shows the Workflow's runs. The checklist and
@@ -66,18 +67,30 @@ all else about the run are in the thread of the message:
 ```
 
 The bridge compares the message with the phrases. No model reads it. Case, extra spaces,
-punctuation and "please" don't matter. The run starts as the person who wrote the message, by the same
+"please", bold, code formatting, and dots, commas, colons, semicolons or exclamation marks around the words don't matter. The run starts as the person who wrote the message, by the same
 [checks](auth.md#who-may-start-a-run-in-the-inbox) as `/kw start`. What the person gets:
 
 | The message | What happens |
 |---|---|
 | is a phrase and nothing more, and one Workflow takes it | The run starts at once |
-| begins with a phrase and says more, has a file, or asks "can you" | A card in the thread shows the Workflow and all of its input, with Start and Cancel. Start starts exactly that. Only the person who asked can press them. What else the message said isn't passed on, and the card says so |
-| is a phrase with a value missing or of the wrong kind | A private note: "I need a number for issue. Write it like this: `fix issue <issue>`" |
+| begins with a phrase and says more, or has a file | A card in the thread shows the Workflow and all of its input, with Start and Cancel. Start starts exactly that. Only the person who asked can press them. The card says what it leaves out, such as `Left out: "in other/repo"` |
+| asks "can you", or has a question mark, a strikethrough, quotes or parentheses around its words | The same card, because its writer may not mean it |
+| asks for work that is [already under way](#the-same-work-asked-for-twice) | A private note with a link to that run's thread |
+| is a phrase with a value missing or of the wrong kind | A private note: "I need a number for issue, so I started nothing. Write it like this: `fix issue <issue>`" |
 | is a phrase of several Workflows | A private note with the `/kw start` line for each |
 | is anything else | The channel's [agent](#talk-to-an-agent) answers it. In a channel without one, a private note lists the phrases the person can use |
 
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
+
+- **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78` counts as
+  `fix issue 78` when the link's path begins with a text of the run's input, here `acme/shop`. A link
+  to anywhere else starts nothing, and a private note names the link and the input. The bridge
+  doesn't compare the host. When the word before the number in the link doesn't begin with the value's name,
+  as in `/pull/78` for `<issue:number>`, the person gets a card (`TestAnIssueLinkIsItsNumber`).
+- **Almost a phrase.** `fix issus 78` goes to the agent. Under its reply, the bridge adds "I
+  started nothing for that message. To start a run, write `fix issue <issue>`", whatever the agent
+  says. The agent also gets the phrases that the person can use, unless its `context` is `none`, and is told
+  that it can't start a run (`TestANearMissGoesToTheAgent`).
 
 - **Where.** Asking works in the channel that `slack.channels` gives the Workflow's runs, and only
   for Workflows the person may start. Mention the bot, or reply in a conversation with the
@@ -86,10 +99,15 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   that started it, and the thread says "From here on, replies in this thread go to this
   run." The agent still posts a reply it was working on, and answers nothing later in the thread
   (`TestARunStartsInAConversation`). What was said before isn't sent to the run.
-- **One thread, one run.** In a run's thread, even one that is over, a request starts nothing.
-  Ask outside the thread to start another.
+- **One thread, one run.** In a run's thread, even one that is over, a request starts nothing, and
+  a private note says so. Ask outside the thread to start another. A reply that is a phrase and nothing more
+  doesn't go to the run either. One that says more, or that ends in a `<name:text>` value, does, because it may be about the run's work
+  (`TestARequestInARunsThread`).
 - **One request, one run.** A message that Slack delivers twice, a second press or a bridge that
   restarts starts no second run (`TestOneAskStartsOneRun`, `TestABridgeStopsAfterTheStart`).
+- **When nobody knows whether it started.** The inbox can start a run and its answer can get lost.
+  The person gets a private note that says so, and until the bridge knows, a request from anyone
+  else in that thread starts nothing (`TestOneThreadKeepsOneRunAfterALostAnswer`).
 - **When the inbox doesn't answer.** The bridge can't tell a request from a message to the agent, so
   it does nothing with a mention or a reply in a conversation, and a private note says to send it
   again.
@@ -97,10 +115,19 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).
 
+#### The same work asked for twice
+
+Without `concurrencyKey`, two messages that say "fix issue 78" start two runs, which can push to one
+branch. With it, the second person gets a private note, "This is already under way, so I started
+nothing new", with a link to the thread of the run that is open. A card and `/kw start` say the same
+(`TestASecondAskGetsTheOpenRun`), also when a trigger with the same key started that run.
+[Concurrency keys](runtime.md#runs-that-people-and-agents-ask-for) says how to share a key with a
+trigger.
+
 ### What a reply gets back
 
-Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone
-and a [request to stop](#stop-a-run). At its next poll, the bridge says in one post where the run is and what became of
+Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone,
+a [request to stop](#stop-a-run) and a [request for another run](#ask-for-a-run). At its next poll, the bridge says in one post where the run is and what became of
 the replies since its last answer. Several quick replies get one answer:
 
 ```text
@@ -551,7 +578,7 @@ next one.
 
 **Runs and conversations.** A thread belongs to a run or to a conversation. A conversation's
 thread becomes a run's when someone [asks for a run](#ask-for-a-run) in it. In a run's thread
-every reply goes to the run, even one that mentions the bot. When someone mentions the bot in
+replies go to the run, even one that mentions the bot. When someone mentions the bot in
 the thread of a run that the bridge no longer follows, the bridge says so, and nobody gets the
 message. It knows such a thread by its own first message, or by its other posts when someone
 deleted that one. The bridge can't yet link a run that the agent starts to the conversation it
@@ -585,7 +612,8 @@ started the thread, and Alice asks partway:
 ```
 
 Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is
-background, and that nobody in it asks for anything. It also tells the agent to say what it
+background, and that nobody in it asks for anything. `requests` in `context` lists the phrases by
+which that person can [ask for a run](#ask-for-a-run), at most 20 of them. It also tells the agent to say what it
 doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
@@ -745,8 +773,8 @@ trace of their own:
   - Slack's preview of a link is not in the context.
   - A forwarded message starts no turn unless the person adds text of their own. The bridge
     tells them so in a note. With `context: none`, the agent gets their text alone.
-- **Requests for a run.** The bridge reads one page of the thread before it posts a card and one
-  when someone presses a button. When two people ask for a run in one thread within the same
+- **Requests for a run.** The bridge reads one page of the thread before it posts a card or starts a
+  run in it, and one when someone presses a button. When two people ask for a run in one thread within the same
   poll, just after a restart, both runs can use the thread. Replies go to one of them. If the
   message that asked is deleted before the run's first message is posted, the run opens its own
   thread (`TestTheAskIsDeleted`).

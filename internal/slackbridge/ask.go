@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -57,17 +58,24 @@ const (
 	overKey = "asked/"
 
 	starting = "is starting..."
+	// maxLeft is how many characters of what a card leaves out it shows.
+	maxLeft = 200
 
-	askUnread  = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
-	askTooLong = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
-	askNoCard  = "Slack didn't take my question, so I started nothing. Ask again in a minute."
-	askUnsure  = "I don't know whether that started. If nothing shows up in this thread in a few minutes, it didn't."
-	askOver    = "This is already settled. To start something, ask again."
-	// cardOver doesn't say that nothing started, because an earlier press can have started it without
-	// the bridge getting the answer (TestAStartNobodyConfirmed).
+	askUnread   = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
+	askTooLong  = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
+	askNoCard   = "Slack didn't take my question, so I started nothing. Ask again in a minute."
+	askNoThread = "Slack didn't let me read this thread, so I did nothing. Try again in a minute."
+	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
+	// askWaits is for another request in the thread of one that got askUnsure.
+	askWaits = "An earlier request in this thread may still be starting, so I didn't start yours. Ask outside this thread."
+	askOver  = "This is already settled. To start something, ask again."
 	cardOver = "This can't be started any more."
-	askTaken = "This thread already has a run. To start another, ask outside this thread."
-	joined   = "From here on, replies in this thread go to this run."
+	askTaken = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
+	// askOther and askNotSent answer a request in a run's thread. The run gets the message for
+	// askOther, which may be about its work.
+	askOther   = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread."
+	askNotSent = askOther + " The run here didn't get your message. If you meant it for this run, say it in other words."
+	joined     = "From here on, replies in this thread go to this run."
 )
 
 // shows says whether channel shows the runs of the Workflow namespace/name.
@@ -76,46 +84,120 @@ func (c Config) shows(channel, namespace, name string) bool {
 	return ok && ch.Channel == channel
 }
 
-// asked starts or proposes the run that text asks for. It returns false for a message that asks
-// for none, when an agent can answer it instead.
-func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string, agent bool) bool {
+// asked starts or proposes the run that text asks for. done is false for a message that asks for
+// none, when an agent can answer it instead, and heard is then what the bridge read in it.
+func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string, agent bool) (heard heard, done bool) {
 	at := place{msg.Channel, cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp), msg.TimeStamp}
 	// Slack hides a private note in a thread that has no replies, so an ask outside a thread gets
 	// its note in the channel.
 	note := func(why string) { b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why) }
-	tell := func(outcome, reason, why string) bool {
-		conclude(ctx, outcome, reason)
-		note(why)
-		return true
-	}
-	heard, err := b.match(ctx, msg, person, text)
+	heard, err := b.match(ctx, msg.Channel, msg.TimeStamp, msg.User, person, text)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "list requests", "channel", msg.Channel, "error", err)
-		return tell(failed, causeOf(err), askUnread)
+		conclude(ctx, failed, causeOf(err))
+		note(askUnread)
+		return heard, true
 	}
-	extra := len(msg.Message.Files) > 0 || slices.ContainsFunc(msg.Message.Attachments, func(a slack.Attachment) bool { return a.IsShare })
+	refuse := func(reason, why string) {
+		conclude(ctx, refused, reason)
+		note(why)
+	}
+	attached := len(msg.Message.Files) > 0 || slices.ContainsFunc(msg.Message.Attachments, func(a slack.Attachment) bool { return a.IsShare })
 	switch {
 	case len(heard.fits) > 1:
-		return tell(refused, "several_workflows", which(heard.fits))
-	case len(heard.fits) == 1 && heard.fits[0].Fit == phrase.Whole && !extra:
-		if err := b.start(ctx, heard.fits[0].request, at, person); err != nil {
-			b.refusedBy(ctx, "start a run", msg.User, err)
-			note(startRefusal(err))
-		}
+		refuse("several_workflows", which(heard.fits))
 	case len(heard.fits) == 1:
-		if why := b.propose(ctx, heard.fits[0].request, at, heard.fits[0].Rest != "" || extra); why != "" {
-			note(why)
+		f := heard.fits[0]
+		switch why := elsewhere(f); {
+		case why != "":
+			refuse("link_elsewhere", why)
+		case f.Fit == phrase.Whole && !attached:
+			if why := b.startAsked(ctx, f.request, at, person); why != "" {
+				note(why)
+			}
+		default:
+			if why := b.propose(ctx, f.request, at, f.Rest, attached); why != "" {
+				note(why)
+			}
 		}
 	case heard.lacks != "":
-		return tell(refused, "lacks_a_value", heard.lacks)
+		refuse("lacks_a_value", heard.lacks)
 	case agent:
-		return false
+		return heard, false
 	case len(heard.phrases) == 0:
 		conclude(ctx, ignored, "no_agent")
 	default:
-		return tell(refused, "no_request", "I don't know what to start for that. You can ask me one of these:\n"+strings.Join(heard.phrases, "\n"))
+		refuse("no_request", "I don't know what to start for that. You can ask me one of these:\n"+quoted(heard.phrases, "\n"))
 	}
-	return true
+	return heard, true
+}
+
+// startAsked starts r for a message that is a clear request, and says what the person must know.
+func (b *Bridge) startAsked(ctx context.Context, r request, at place, person Person) (why string) {
+	if at.ts != at.after {
+		read, err := b.readThread(ctx, at.channel, at.ts)
+		if reason, why := b.taken(ctx, at, r.Key, read, err); why != "" {
+			conclude(ctx, refused, reason)
+			return why
+		}
+	}
+	open, err := b.start(ctx, r, at, person)
+	if err != nil {
+		b.refusedBy(ctx, "start a run", r.User, err)
+		return startRefusal(err)
+	}
+	return open
+}
+
+// taken says why the thread at can't take a run for the request with key, for a span and for a
+// person, or "" when it can. read and err are what readThread returned.
+func (b *Bridge) taken(ctx context.Context, at place, key string, read threadRead, err error) (reason, why string) {
+	thread := at.channel + "/" + at.ts
+	b.mu.Lock()
+	run, other := b.runs[thread], b.asks[thread]
+	b.mu.Unlock()
+	if run != "" {
+		return "thread_of_a_run", askTaken
+	}
+	reason, why = b.notATalk(ctx, at.channel, at.ts, read, err)
+	switch {
+	case reason == "thread_of_a_run":
+		why = askTaken
+	case reason != "" && err != nil:
+		why = askNoThread
+	case reason == "" && other != "" && other != key:
+		return "unconfirmed_start", askWaits
+	}
+	return reason, why
+}
+
+// elsewhere refuses a link to an issue outside what the run works on, or returns "". A link says
+// which repository its writer means, and a fixed input can't follow it.
+func elsewhere(f fit) string {
+	for _, link := range f.Links {
+		var uses []string
+		same := false
+		for _, name := range slices.Sorted(maps.Keys(f.Input)) {
+			if v, ok := f.Input[name].(string); ok {
+				uses = append(uses, name+": "+v)
+				same = same || len(v) < len(link.In) && strings.EqualFold(v+"/", link.In[:len(v)+1])
+			}
+		}
+		if !same {
+			return fmt.Sprintf("I started nothing, because I can't tell that %s belongs to what I'd work on (%s). If it does, write the number instead of the link.",
+				escape(link.URL), escape(cmp.Or(strings.Join(uses, ", "), f.Namespace+"/"+f.Workflow)))
+		}
+	}
+	return ""
+}
+
+// quoted shows phrases as code.
+func quoted(phrases []string, sep string) string {
+	var out []string
+	for _, p := range phrases {
+		out = append(out, "`"+escape(p)+"`")
+	}
+	return strings.Join(out, sep)
 }
 
 // fit is a Workflow's best match for a message.
@@ -125,29 +207,33 @@ type fit struct {
 }
 
 // heard is what a message asks for: the Workflows that fit it best, or what it lacks. phrases are
-// all that the person can ask for in the channel.
+// all that the person can ask for in the channel, and near those that the message may have meant.
 type heard struct {
-	fits    []fit
-	lacks   string
-	phrases []string
+	fits          []fit
+	lacks         string
+	phrases, near []string
 }
 
-func (b *Bridge) match(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string) (heard, error) {
+// match reads text, which user wrote in channel at ts, by the phrases of person.
+func (b *Bridge) match(ctx context.Context, channel, ts, user string, person Person, text string) (heard, error) {
 	var h heard
-	for _, ns := range b.config.namespaces(msg.Channel) {
+	for _, ns := range b.config.namespaces(channel) {
 		items, err := b.requests(ctx, ns, person)
 		if err != nil {
 			return heard{}, err
 		}
 		for _, item := range items {
 			p, err := phrase.Parse(item.Text)
-			if err != nil || !b.config.shows(msg.Channel, ns, item.Workflow) {
+			if err != nil || !b.config.shows(channel, ns, item.Workflow) {
 				continue
 			}
-			h.phrases = append(h.phrases, "`"+escape(p.String())+"`")
+			h.phrases = append(h.phrases, p.String())
 			m := p.Match(text)
+			if m.Fit == phrase.Near {
+				h.near = append(h.near, p.String())
+			}
 			if m.Fit == phrase.Lacks && h.lacks == "" {
-				h.lacks = fmt.Sprintf("I need %s. Write it like this: `%s`", m.Need, escape(p.String()))
+				h.lacks = fmt.Sprintf("I need %s, so I started nothing. Write it like this: %s", m.Need, quoted([]string{p.String()}, ""))
 			}
 			if m.Fit < phrase.Begins {
 				continue
@@ -155,8 +241,8 @@ func (b *Bridge) match(ctx context.Context, msg *slackevents.MessageEvent, perso
 			for name, v := range item.Input {
 				m.Values[name] = v
 			}
-			h.fits = append(h.fits, fit{request{User: msg.User, Namespace: ns, Workflow: item.Workflow, Version: item.Version, Input: m.Values,
-				Key: msg.Channel + "/" + msg.TimeStamp}, m})
+			h.fits = append(h.fits, fit{request{User: user, Namespace: ns, Workflow: item.Workflow, Version: item.Version, Input: m.Values,
+				Key: channel + "/" + ts}, m})
 		}
 	}
 	// The longest phrase that begins the message takes the most of it.
@@ -198,7 +284,7 @@ func (b *Bridge) requests(ctx context.Context, namespace string, person Person) 
 // which asks a person to choose between Workflows that take the same words. It has no buttons,
 // because each could start a run.
 func which(fits []fit) string {
-	lines := []string{"More than one workflow takes that. Start the one you mean:"}
+	lines := []string{"More than one workflow takes that, so I started nothing. Start the one you mean:"}
 	for _, r := range fits {
 		input, _ := json.Marshal(r.Input)
 		lines = append(lines, "`"+escape(strings.ReplaceAll(fmt.Sprintf("/kw start %s/%s %s", r.Namespace, r.Workflow, input), "`", "\\u0060"))+"`")
@@ -210,36 +296,63 @@ func startRefusal(err error) string {
 	if unconfirmedBy(err) {
 		return askUnsure
 	}
-	return refusal("I didn't start that", err)
+	return refusal("I can't start that", err)
 }
 
 // start starts r as person, and gives the run the thread at. The next poll takes it up, or the
 // first one after a restart, because the run says where it was asked for
-// (TestABridgeStopsAfterTheStart).
-func (b *Bridge) start(ctx context.Context, r request, at place, person Person) error {
-	var started struct{ ID string }
+// (TestABridgeStopsAfterTheStart). When a run with the same concurrency key is open, nothing starts
+// and open says which one it is.
+func (b *Bridge) start(ctx context.Context, r request, at place, person Person) (open string, err error) {
+	thread := at.channel + "/" + at.ts
+	var started inbox.Started
 	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
 	path := "/v1/runs/" + url.PathEscape(r.Namespace) + "/" + url.PathEscape(r.Workflow)
-	err := b.untilConfirmed(ctx, func() error { return b.inbox.call(ctx, http.MethodPost, path, person, body, &started) })
+	err = b.untilConfirmed(ctx, func() error { return b.inbox.call(ctx, http.MethodPost, path, person, body, &started) })
+	b.mu.Lock()
+	began := err == nil && !started.AlreadyOpen
+	if began || err != nil && unconfirmedBy(err) {
+		b.asks[thread] = r.Key
+	} else if b.asks[thread] == r.Key {
+		delete(b.asks, thread)
+	}
+	if began {
+		if b.runs[thread] == "" {
+			b.runs[thread] = started.ID
+		}
+		b.begun[started.ID] = at
+	}
+	b.mu.Unlock()
 	if err != nil {
-		return err
+		return "", err
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", started.ID))
+	if started.AlreadyOpen {
+		conclude(ctx, refused, "already_open")
+		return b.alreadyOpen(started.ID), nil
+	}
 	conclude(ctx, accepted, "")
-	b.mu.Lock()
-	b.runs[at.channel+"/"+at.ts] = started.ID
-	b.begun[started.ID] = at
-	b.mu.Unlock()
 	b.statuses.want(ctx, newThread(started.ID, at.channel, at.ts), starting)
 	b.polls.now()
-	return nil
+	return "", nil
 }
 
-// propose posts a card with exactly what r would start, or says why it can't. more says that the
-// message has something the card leaves out.
-func (b *Bridge) propose(ctx context.Context, r request, at place, more bool) (why string) {
+// alreadyOpen says that run was there first, with a link to its thread when the bridge has one.
+func (b *Bridge) alreadyOpen(run string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for thread, id := range b.runs {
+		if channel, ts, _ := strings.Cut(thread, "/"); id == run && b.me.Load() != nil {
+			return "This is <" + b.permalink(channel, ts, ts) + "|already under way>, so I started nothing new."
+		}
+	}
+	return "This is already under way in the run `" + escape(run) + "`, so I started nothing new."
+}
+
+// propose posts a card with exactly what r would start, or says why it can't. rest is what the
+// message says after the request, and attached that it has a file or a forwarded message.
+func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, attached bool) (why string) {
 	value, _ := json.Marshal(r)
-	who, _ := json.Marshal(request{User: r.User})
 	lines := []string{r.Namespace + "/" + r.Workflow}
 	for _, name := range slices.Sorted(maps.Keys(r.Input)) {
 		lines = append(lines, fmt.Sprintf("%s: %v", name, r.Input[name]))
@@ -262,14 +375,25 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, more bool) (w
 		conclude(ctx, ignored, "already_asked")
 		return ""
 	}
+	if reason, why := b.taken(ctx, at, r.Key, read, nil); why != "" {
+		conclude(ctx, refused, reason)
+		return why
+	}
 	question := "<@" + r.User + ">, shall I start this?"
 	blocks := []slack.Block{slack.NewSectionBlock(mrkdwn(question), nil, nil), slack.NewSectionBlock(plainText(what), nil, nil)}
-	if more {
-		blocks = append(blocks, slack.NewContextBlock("", plainText("Only what's above goes in. Once it has started, reply here with the rest.")))
+	var left []string
+	if rest != "" {
+		left = append(left, strconv.Quote(truncate(rest, maxLeft)))
+	}
+	if attached {
+		left = append(left, "what you attached")
+	}
+	if len(left) > 0 {
+		blocks = append(blocks, slack.NewContextBlock("", plainText("Left out: "+strings.Join(left, ", and ")+". Once it has started, reply here with anything it should know.")))
 	}
 	blocks = append(blocks, slack.NewActionBlock("ask",
 		slack.NewButtonBlockElement(startAction, string(value), plainText("Start")).WithStyle(slack.StylePrimary),
-		slack.NewButtonBlockElement(cancelAction, string(who), plainText("Cancel"))))
+		slack.NewButtonBlockElement(cancelAction, string(value), plainText("Cancel"))))
 	_, err = b.send(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), threadPost{key: cardKey + r.Key,
 		opts: []slack.MsgOption{slack.MsgOptionText(question+"\n"+escape(what), false), slack.MsgOptionBlocks(blocks...)}})
 	if err != nil {
@@ -289,6 +413,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		conclude(ctx, outcome, reason)
 		b.tell(ctx, channel, root, user, why)
 	}
+	at := place{channel, root, cmp.Or(button.ActionTs, ts)}
 	var r request
 	if err := json.Unmarshal([]byte(button.Value), &r); err != nil {
 		conclude(ctx, ignored, "no_request_in_button")
@@ -304,7 +429,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 	read, err := b.readThread(ctx, channel, root)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "read a card", "channel", channel, "thread", root, "error", err)
-		tell(failed, causeOf(err), "Slack didn't let me read this thread, so I did nothing. Try again in a minute.")
+		tell(failed, causeOf(err), askNoThread)
 		return
 	}
 	i := slices.IndexFunc(read.ours, func(m slack.Message) bool { return m.Timestamp == ts })
@@ -324,13 +449,10 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		blocks := append(slices.Clone(card.Blocks.BlockSet[:min(2, len(card.Blocks.BlockSet))]), slack.NewContextBlock("", mrkdwn(note)))
 		return b.update(ctx, t, ts, threadPost{key: overKey + name, opts: []slack.MsgOption{slack.MsgOptionText(note, false), slack.MsgOptionBlocks(blocks...)}})
 	}
-	b.mu.Lock()
-	run := b.runs[channel+"/"+root]
-	b.mu.Unlock()
-	reason, _ := b.notATalk(ctx, channel, root, read, nil)
-	if run != "" || reason == "thread_of_a_run" {
+	reason, why := b.taken(ctx, at, r.Key, read, nil)
+	if reason == "thread_of_a_run" {
 		_ = settle("This thread has a run.")
-		tell(refused, "thread_of_a_run", askTaken)
+		tell(refused, reason, why)
 		return
 	}
 	if button.ActionID == cancelAction {
@@ -346,7 +468,15 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		tell(refused, "not_shown_here", "This channel no longer shows this workflow's runs, so I started nothing.")
 		return
 	}
-	switch err := b.start(ctx, r, place{channel, root, cmp.Or(button.ActionTs, ts)}, person); {
+	if why != "" {
+		tell(refused, reason, why)
+		return
+	}
+	switch open, err := b.start(ctx, r, at, person); {
+	case open != "":
+		if err := settle(open); err != nil {
+			b.tell(ctx, channel, root, user, open)
+		}
 	case err == nil:
 		_ = settle("<@" + user + "> started this.")
 	case unconfirmedBy(err):

@@ -52,6 +52,9 @@ type Bridge struct {
 	owed map[string][]reply
 	// begun are the runs that people here just asked for, by run ID, which the next poll takes up.
 	begun map[string]place
+	// asks holds the key of the request that started a run or may have, by the thread it asked in.
+	// Nothing else starts there (TestOneThreadKeepsOneRunAfterALostAnswer).
+	asks map[string]string
 	// answering counts the clicks on each task that wait on the inbox, by task ID.
 	answering map[string]int
 	// talks are the conversations with a turn, a task or a note the thread hasn't had yet,
@@ -147,7 +150,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, gone: map[string]bool{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]string{}, gone: map[string]bool{}, polls: make(wake, 1)}
 	b.checklists = newChecklists(b.update)
 	return b
 }
@@ -376,6 +379,7 @@ func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	delete(b.threads, run)
 	if key := t.channel + "/" + t.ts; b.runs[key] == run {
 		delete(b.runs, key)
+		delete(b.asks, key)
 	}
 	b.statuses.want(ctx, t, "")
 	if b.checklists.forget(t) {
@@ -738,18 +742,22 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 // askedAt is the link to the post in t with the first of run's open tasks that it has, or "" when
 // it has none or run is stopping.
 func (b *Bridge) askedAt(t *thread, run inbox.RunDetail) string {
-	me := b.me.Load()
-	if me == nil || run.Stopping {
+	if b.me.Load() == nil || run.Stopping {
 		return ""
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, task := range run.Tasks {
 		if p := t.tasks[task.ID]; p != nil && len(p.ts) > 0 {
-			return fmt.Sprintf("%sarchives/%s/p%s?thread_ts=%s&cid=%s", me.URL, t.channel, strings.ReplaceAll(p.ts[0], ".", ""), t.ts, t.channel)
+			return b.permalink(t.channel, t.ts, p.ts[0])
 		}
 	}
 	return ""
+}
+
+// permalink is the link to the message at ts in a thread, once b.me is known.
+func (b *Bridge) permalink(channel, thread, ts string) string {
+	return fmt.Sprintf("%sarchives/%s/p%s?thread_ts=%s&cid=%s", b.me.Load().URL, channel, strings.ReplaceAll(ts, ".", ""), thread, channel)
 }
 
 func ordinal(n int) string {
@@ -1492,13 +1500,18 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		}
 		body["input"] = in
 	}
-	var started struct{ ID string }
+	var started inbox.Started
 	if err := b.inbox.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(ns)+"/"+url.PathEscape(workflow), person, body, &started); err != nil {
 		conclude(ctx, outcomeOf(err), causeOf(err))
 		reply(refusal("The inbox didn't start the run", err))
 		return
 	}
 	span.SetAttributes(attribute.String("kworkflow.run", started.ID))
+	if started.AlreadyOpen {
+		conclude(ctx, refused, "already_open")
+		reply(b.alreadyOpen(started.ID))
+		return
+	}
 	conclude(ctx, accepted, "")
 	reply(fmt.Sprintf("Started run `%s`.", escape(started.ID)))
 }

@@ -509,7 +509,7 @@ func TestSplit(t *testing.T) {
 			"as long as can be":  {strings.Repeat("x", maxParts*(maxPart-2)), maxParts, false},
 			"one character more": {strings.Repeat("x", maxParts*(maxPart-2)+1), maxParts, true},
 		} {
-			posts := new(Bridge).replyPosts(t.Context(), talk, engine.Turn{N: 1, State: engine.TurnDone, NewSession: true, Reply: tc.text})
+			posts := new(Bridge).replyPosts(t.Context(), talk, engine.Turn{N: 1, State: engine.TurnDone, NewSession: true, Reply: tc.text}, nil)
 			require.Len(t, posts, tc.posts, name)
 			want := directHint
 			if tc.cut {
@@ -532,9 +532,9 @@ func TestSplit(t *testing.T) {
 func TestHintsMoveNoCut(t *testing.T) {
 	turn := engine.Turn{N: 1, State: engine.TurnDone, Reply: strings.Repeat("a line of the reply\n", 500)}
 	talk := newTalk(Agent{}, "C1", "1")
-	before := new(Bridge).replyPosts(t.Context(), talk, turn)
+	before := new(Bridge).replyPosts(t.Context(), talk, turn, nil)
 	talk.called, turn.NewSession = true, true
-	after := new(Bridge).replyPosts(t.Context(), talk, turn)
+	after := new(Bridge).replyPosts(t.Context(), talk, turn, nil)
 	require.Len(t, after, len(before))
 	for i := range before {
 		require.Equal(t, withoutHints(before[i].text), withoutHints(after[i].text))
@@ -563,7 +563,7 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 	}
 	for name, text := range texts {
 		start := time.Now()
-		new(Bridge).replyPosts(t.Context(), newTalk(Agent{}, "D1", "1"), engine.Turn{N: 1, State: engine.TurnDone, Reply: text})
+		new(Bridge).replyPosts(t.Context(), newTalk(Agent{}, "D1", "1"), engine.Turn{N: 1, State: engine.TurnDone, Reply: text}, nil)
 		took := time.Since(start)
 		t.Logf("%-20q %v", name, took)
 		require.Less(t, took, testutil.Scale(5*time.Second), name)

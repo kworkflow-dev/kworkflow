@@ -88,9 +88,13 @@ type Fit int
 const (
 	// No means the message asks for something else.
 	No Fit = iota
+	// Near means the message may be a slip of the phrase: it starts with the phrase's first word, or
+	// has all the others in their places.
+	Near
 	// Lacks means the message is the phrase with a value missing or of the wrong kind.
 	Lacks
-	// Begins means the message begins with the phrase and says more, or asks "can you".
+	// Begins means the message begins with the phrase and says more, or leaves a doubt whether its
+	// writer asks for a run, as "can you", a question mark, a strikethrough, quotes and parentheses do.
 	Begins
 	// Whole means the message is the phrase and nothing else but "please".
 	Whole
@@ -107,18 +111,29 @@ type Match struct {
 	Need string
 	// Words is how many words the phrase has.
 	Words int
+	// Text means that a value took the rest of the message, whatever that says.
+	Text bool
+	// Links are the links that gave a number, for Begins and Whole.
+	Links []Link
 }
+
+// Link is a link to a numbered page, such as an issue. In is the path that holds it, such as a/b/.
+type Link struct{ URL, In string }
 
 const (
 	// around is what may stand around a word, and after what may follow a value.
 	around = ".,!?;:\"'()*_~`"
 	after  = ".,!?;:"
+	// doubt is what makes a request unclear around one of its words.
+	doubt = "?~\"'()"
 )
 
 var (
 	// spaced finds the words of a message. Slack sends some spaces as U+00A0.
 	spaced = regexp.MustCompile(`[^\s\p{Z}]+`)
 	digits = regexp.MustCompile(`^#?[0-9]{1,15}$`)
+	// page finds the path, the kind and the number in a link such as https://github.com/a/b/issues/78.
+	page = regexp.MustCompile(`^https?://[^/?#]+/((?:[^/?#]+/)*)([^/?#]+)/([0-9]{1,15})/?(?:[?#].*)?$`)
 )
 
 // isPolite says whether w stands before a request without changing it.
@@ -128,6 +143,38 @@ func isPolite(w string) bool {
 
 func is(w, want string) bool {
 	return strings.EqualFold(strings.Trim(w, around), strings.Trim(want, around))
+}
+
+// doubtful says whether the punctuation around w leaves a doubt.
+func doubtful(w string) bool {
+	left := strings.TrimLeft(w, around)
+	return strings.ContainsAny(w[:len(w)-len(left)]+left[len(strings.TrimRight(left, around)):], doubt)
+}
+
+// near is the Match for a message of so many words that isn't the phrase.
+func (p Phrase) near(words int, at func(int) string) Match {
+	fits := func(i int) bool {
+		if i >= words {
+			return false
+		}
+		switch part := p.parts[i]; {
+		case part.name == "":
+			return is(at(i), part.word)
+		case part.kind == number:
+			return digits.MatchString(strings.Trim(at(i), around))
+		}
+		return true
+	}
+	// A value of any word says nothing, so another word of the phrase has to be there.
+	others, word := true, false
+	for i := 1; i < len(p.parts); i++ {
+		others = others && fits(i)
+		word = word || p.parts[i].name == ""
+	}
+	if fits(0) || others && word {
+		return Match{Fit: Near}
+	}
+	return Match{}
 }
 
 // Match reads message, which is plain text. It ignores case, the spaces between words and the
@@ -148,18 +195,34 @@ func (p Phrase) Match(message string) Match {
 			w = at(i)
 		}
 		bare := strings.Trim(w, around)
+		if part.kind != text && doubtful(w) {
+			clearly = false
+		}
+		link := page.FindStringSubmatch(bare)
 		switch {
 		case part.name == "":
 			if !is(w, part.word) {
-				return Match{}
+				return p.near(len(words), at)
 			}
 			continue
 		case part.kind == text && w != "":
+			// Quotes and parentheses belong to the text.
+			for j := i; j < len(words); j++ {
+				clearly = clearly && strings.Trim(at(j), "~") == at(j)
+			}
+			clearly = clearly && !strings.HasSuffix(strings.TrimRight(at(len(words)-1), "*_`"), "?")
 			m.Values[part.name] = message[words[i][0]:words[len(words)-1][1]]
+			m.Text = true
 			words = words[:i+1]
 			continue
-		case part.kind == number && digits.MatchString(bare):
-			// digits bounds the number, so it fits.
+		case part.kind == number && (digits.MatchString(bare) || link != nil):
+			if link != nil {
+				m.Links = append(m.Links, Link{URL: bare, In: link[1]})
+				// A link to another kind of page can have another meaning for its number.
+				clearly = clearly && strings.HasPrefix(strings.ToLower(link[2]), strings.ToLower(part.name))
+				bare = link[3]
+			}
+			// digits and page bound the number, so it fits.
 			m.Values[part.name], _ = strconv.ParseInt(strings.TrimPrefix(bare, "#"), 10, 64)
 			continue
 		case part.kind == word && strings.TrimRight(w, after) != "":
@@ -167,17 +230,21 @@ func (p Phrase) Match(message string) Match {
 			continue
 		case len(words) > len(p.parts):
 			// The message goes on where the phrase ends, so it is about something else.
-			return Match{}
+			return p.near(len(words), at)
 		}
 		kinds := map[kind]string{word: "a word", number: "a number", text: "some text"}
 		return Match{Fit: Lacks, Need: kinds[part.kind] + " for " + part.name, Words: len(p.parts)}
 	}
-	m.Fit = Begins
 	if len(words) > len(p.parts) {
 		m.Rest = message[words[len(p.parts)][0]:words[len(words)-1][1]]
 	}
-	if clearly && (m.Rest == "" || is(m.Rest, "please")) {
-		m.Fit, m.Rest = Whole, ""
+	if is(m.Rest, "") || is(m.Rest, "please") {
+		clearly = clearly && !doubtful(m.Rest)
+		m.Rest = ""
+	}
+	m.Fit = Begins
+	if clearly && m.Rest == "" {
+		m.Fit = Whole
 	}
 	return m
 }

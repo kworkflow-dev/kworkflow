@@ -57,10 +57,7 @@ const (
 
 // command is the word that text stands for, or "" when text is for the run.
 func (b *Bridge) command(text string) string {
-	if me := b.me.Load(); me != nil {
-		text = strings.ReplaceAll(text, "<@"+me.UserID+">", "")
-	}
-	word := strings.ToLower(strings.Trim(text, " \t\r\n.!?"))
+	word := strings.ToLower(strings.Trim(b.unmentioned(text), " \t\r\n.!?"))
 	switch word {
 	case statusWord:
 		return statusWord
@@ -97,8 +94,49 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, t
 			b.owe(run, r)
 		}
 	default:
-		b.take(ctx, run, channel, r, text, person)
+		if b.otherWork(ctx, channel, root, r, text, person) {
+			b.take(ctx, run, channel, r, text, person)
+		}
 	}
+}
+
+// otherWork answers a reply that asks for a run of its own, and says whether the reply is still for
+// the run. It is unless it is such a request and nothing more. A read of the phrases that fails
+// leaves it to the run.
+func (b *Bridge) otherWork(ctx context.Context, channel, root string, r reply, text string, person Person) (pass bool) {
+	heard, err := b.match(ctx, channel, r.ts, r.user, person, asTyped(b.unmentioned(text)))
+	if err != nil {
+		b.logger.WarnContext(ctx, "list requests", "channel", channel, "error", err)
+	}
+	if len(heard.fits) == 0 {
+		return true
+	}
+	b.mu.Lock()
+	again := b.asks[channel+"/"+root] == heard.fits[0].Key
+	b.mu.Unlock()
+	if again {
+		conclude(ctx, ignored, "already_asked")
+		return false
+	}
+	why := askNotSent
+	if pass = heard.fits[0].Rest != "" || heard.fits[0].Text; pass {
+		why = askOther
+	} else {
+		conclude(ctx, refused, "request_in_a_runs_thread")
+	}
+	// The bridge before a restart has told the writer of an old reply (TestOldRefusalsStayPrivate).
+	if !r.old {
+		b.tell(ctx, channel, root, r.user, why)
+	}
+	return pass
+}
+
+// unmentioned is text without its mentions of the bot.
+func (b *Bridge) unmentioned(text string) string {
+	if me := b.me.Load(); me != nil {
+		text = strings.ReplaceAll(text, "<@"+me.UserID+">", "")
+	}
+	return text
 }
 
 // status is where run is, as its channel's reader sees it, and whether it is over or stopping.

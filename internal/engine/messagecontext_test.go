@@ -171,6 +171,22 @@ func TestAMessageInContextReachesTheAgentAsSent(t *testing.T) {
 	}
 }
 
+// The agent hears with every message what the person can start, and that it can't start it itself.
+func TestTheAgentKnowsWhatStartsARun(t *testing.T) {
+	const cannot = "The chat service starts those, and you can't."
+	ask := func(text string, at int) engine.Message {
+		m := inThread(text, at)
+		m.Context.Requests = []string{"fix issue"}
+		return m
+	}
+	got := talkInOrder(t, replies, ask("one", 1), ask("two", 3), inThread("three", 5, person(4, "side")))
+	for i, opening := range got {
+		if told := strings.Contains(opening, cannot) && strings.Contains(opening, `"requests":["fix issue"]`); told != (i < 2) {
+			t.Errorf("message %d: %s", i+1, opening)
+		}
+	}
+}
+
 // After a turn fails, the agent may not have had its context, so the next turn repeats it.
 func TestAFailedTurnsContextComesAgain(t *testing.T) {
 	got := talkInOrder(t, func(i int) []fakea2a.Stage {

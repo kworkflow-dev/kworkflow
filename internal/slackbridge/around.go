@@ -83,11 +83,15 @@ func when(ts string) time.Time {
 	return time.Unix(s, us*1000).UTC()
 }
 
+// maxRequests bounds the phrases in a context. One takes up to about 200 bytes.
+const maxRequests = 20
+
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
-// linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel).
-func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.MessageEvent, thread []slack.Message, unread error) (around *engine.MessageContext, elsewhere bool) {
-	around = &engine.MessageContext{At: when(msg.TimeStamp), Files: fileNames(msg.Message.Files)}
+// linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
+// are the phrases by which the person can start a run.
+func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.MessageEvent, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, elsewhere bool) {
+	around = &engine.MessageContext{At: when(msg.TimeStamp), Files: fileNames(msg.Message.Files), Requests: requests[:min(len(requests), maxRequests)]}
 	missing := func(what string, err error) {
 		if err != nil {
 			b.logger.WarnContext(ctx, "read context", "channel", msg.Channel, "thread", threadOf(msg), "missing", what, "error", err)

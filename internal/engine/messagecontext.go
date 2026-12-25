@@ -58,7 +58,9 @@ type MessageContext struct {
 	// Missing lists what the bridge couldn't read.
 	Missing []string `json:"missing,omitempty"`
 	// Files names the message's own files.
-	Files    []string         `json:"files,omitempty"`
+	Files []string `json:"files,omitempty"`
+	// Requests are the phrases by which the person can start a run in the chat.
+	Requests []string         `json:"requests,omitempty"`
 	Messages []ContextMessage `json:"messages,omitempty"`
 }
 
@@ -107,6 +109,7 @@ type turnContext struct {
 	Omitted  int              `json:"omitted"`
 	Missing  []string         `json:"missing,omitempty"`
 	Files    []string         `json:"files,omitempty"`
+	Requests []string         `json:"requests,omitempty"`
 	Messages []ContextMessage `json:"messages"`
 }
 
@@ -116,7 +119,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 	if c == nil {
 		return nil
 	}
-	out := &turnContext{Omitted: c.LinkedOmitted, Missing: c.Missing, Files: c.Files, Messages: []ContextMessage{}}
+	out := &turnContext{Omitted: c.LinkedOmitted, Missing: c.Missing, Files: c.Files, Requests: c.Requests, Messages: []ContextMessage{}}
 	fresh := heard.IsZero()
 	if fresh {
 		out.Omitted += c.OmittedReplies
@@ -136,7 +139,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 		}
 		out.Messages = append(out.Messages, m)
 	}
-	if out.Omitted == 0 && len(out.Missing) == 0 && len(out.Files) == 0 && len(out.Messages) == 0 {
+	if out.Omitted == 0 && len(out.Missing) == 0 && len(out.Files) == 0 && len(out.Requests) == 0 && len(out.Messages) == 0 {
 		return nil
 	}
 	return out
@@ -144,7 +147,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 
 // dropped is c without its content, which it says is missing.
 func (c *MessageContext) dropped() *MessageContext {
-	out := &MessageContext{At: c.At, Missing: []string{MissingThread}}
+	out := &MessageContext{At: c.At, Missing: []string{MissingThread}, Requests: c.Requests}
 	if slices.Contains(c.Missing, MissingLink) || slices.ContainsFunc(c.Messages, func(m ContextMessage) bool { return m.Linked != "" }) {
 		out.Missing = append(out.Missing, MissingLink)
 	}

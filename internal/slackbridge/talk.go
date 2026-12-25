@@ -67,6 +67,8 @@ type talk struct {
 type ask struct {
 	ts   string
 	span trace.SpanContext
+	// near are the phrases that the message may have meant, which its reply names.
+	near []string
 }
 
 func newTalk(agent Agent, channel, ts string) *talk {
@@ -88,7 +90,7 @@ const working = "eyes"
 const (
 	talkUnmapped = "I can't match your Slack account to a kworkflow user, so the agent didn't get your message. Ask an operator to add you to the bridge's people."
 	talkNoText   = "The agent takes only text, and your message has none for it. Write what you want to say in the same message."
-	talkRun      = "This thread is about a run, and I'm not following it right now. To talk to the agent, start a new thread."
+	talkRun      = "This thread is about a run, and I'm not following it right now, so I did nothing with your message. For anything new, write outside this thread."
 	talkGone     = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
 	talkBlind    = "Slack doesn't show me what I already posted in this thread, so the agent didn't get your message. Tell an operator to check the Slack app's scopes."
 	talkUnread   = "Slack didn't let me read this thread, so the agent didn't get your message. Send it again in a minute."
@@ -256,8 +258,12 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		}
 		thread = read.all
 	}
-	if starts && b.asked(ctx, msg, person, request, answers) {
-		return
+	var heard heard
+	if starts {
+		var done bool
+		if heard, done = b.asked(ctx, msg, person, request, answers); done {
+			return
+		}
 	}
 	if msg.ThreadTimeStamp != "" && known && agent.Context != contextNone {
 		thread, unread = b.readAround(ctx, msg.Channel, ts)
@@ -265,7 +271,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg, thread, unread)
+		around, elsewhere = b.around(ctx, team, msg, thread, unread, heard.phrases)
 	}
 
 	b.mu.Lock()
@@ -291,7 +297,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		t.sent++
 		t.sender, t.slackUser = person, msg.User
 		if err == nil {
-			t.asked[turn] = ask{msg.TimeStamp, trace.SpanContextFromContext(ctx)}
+			t.asked[turn] = ask{msg.TimeStamp, trace.SpanContextFromContext(ctx), heard.near}
 			if turn <= t.after {
 				// A retry of an old message, or a new conversation that counts from 1.
 				t.after = 0
@@ -762,7 +768,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := b.replyPosts(ctx, t, turn)
+	parts := b.replyPosts(ctx, t, turn, asked.near)
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
@@ -837,8 +843,8 @@ func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part
 var rendering sync.Mutex
 
 // replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
-// its own.
-func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
+// its own. near are the phrases that the turn's message may have meant.
+func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn, near []string) []replyPost {
 	rendering.Lock()
 	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
@@ -869,6 +875,9 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []re
 	if !whole || read != text {
 		add(cutShort)
 	}
+	if len(near) > 0 {
+		add(hintNear + quoted(near, " or ") + "._")
+	}
 	switch {
 	case turn.N != 1:
 	case direct(t.channel):
@@ -894,13 +903,19 @@ const (
 	hintCalledAlone  = "\n\n_Reply in this thread to go on. You don't need to mention me again. I don't get a message that mentions only other people._"
 	hintPartway      = "\n\n_Mention me again in this thread to go on. I answer only the messages that mention me, and read the others along with them._"
 	hintPartwayAlone = "\n\n_Mention me again in this thread to go on. The agent gets only the messages that mention me._"
-	cutShort         = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
+	// hintNear stands under the agent's reply whatever that says, because the agent can claim to
+	// have started a run.
+	hintNear = "\n\n_I started nothing for that message. To start a run, write "
+	cutShort = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
 )
 
 // withoutHints is a reply the bridge posted without what the bridge added.
 func withoutHints(text string) string {
 	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone} {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
+	}
+	if i := strings.LastIndex(text, hintNear); i >= 0 {
+		text = text[:i]
 	}
 	return text
 }

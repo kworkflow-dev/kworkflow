@@ -16,29 +16,47 @@ func TestMatch(t *testing.T) {
 		{fix, "fix issue 78", Match{Fit: Whole, Values: seven}},
 		{fix, " Please  FIX issue #78, please! ", Match{Fit: Whole, Values: seven}},
 		{fix, "*fix issue 78*", Match{Fit: Whole, Values: seven}},
+		{fix, "`fix issue 78`!", Match{Fit: Whole, Values: seven}},
 		{fix, "can you fix issue 78?", Match{Fit: Begins, Values: seven}},
+		{fix, "fix issue 78?", Match{Fit: Begins, Values: seven}},
+		{fix, "fix issue 78 ?", Match{Fit: Begins, Values: seven}},
+		{fix, "fix issue 78 please?", Match{Fit: Begins, Values: seven}},
+		{fix, "~fix issue 78~", Match{Fit: Begins, Values: seven}},
+		{fix, "~fix~ issue 78", Match{Fit: Begins, Values: seven}},
+		{fix, `"fix issue 78"`, Match{Fit: Begins, Values: seven}},
+		{fix, "(fix issue 78)", Match{Fit: Begins, Values: seven}},
+		{fix, "fix issue https://github.com/a/b/issues/78#issuecomment-1", Match{Fit: Whole, Values: seven, Links: []Link{{"https://github.com/a/b/issues/78#issuecomment-1", "a/b/"}}}},
+		{fix, "fix issue https://github.com/a/b/actions/runs/78", Match{Fit: Begins, Values: seven, Links: []Link{{"https://github.com/a/b/actions/runs/78", "a/b/actions/"}}}},
+		{fix, "fix issue https://github.com/a/b", Match{Fit: Lacks, Need: "a number for issue"}},
+		{fix, "fix https://github.com/a/b/issues/78", Match{Fit: Near}},
+		{fix, "fix issus 78", Match{Fit: Near}},
+		{fix, "fx issue 78", Match{Fit: Near}},
+		{fix, "an issue came back", Match{}},
 		{fix, "fix issue 78, the plan is in\nhttps://example.com/1", Match{Fit: Begins, Values: seven, Rest: "the plan is in\nhttps://example.com/1"}},
 		{fix, "fix issue 78 and 79", Match{Fit: Begins, Values: seven, Rest: "and 79"}},
 		{fix, "fix issue", Match{Fit: Lacks, Need: "a number for issue"}},
 		{fix, "please fix issue seven.", Match{Fit: Lacks, Need: "a number for issue"}},
 		{fix, "fix issue 1234567890123456", Match{Fit: Lacks, Need: "a number for issue"}},
-		{fix, "fix issue descriptions in the docs", Match{}},
+		{fix, "fix issue descriptions in the docs", Match{Fit: Near}},
 		{fix, "did you fix issue 78?", Match{}},
 		{fix, "don't fix issue 78", Match{}},
-		{fix, "fix", Match{}},
+		{fix, "fix", Match{Fit: Near}},
 		{fix, "", Match{}},
 		{fix, "please", Match{}},
 		{"review the release", "Review the release.", Match{Fit: Whole, Values: map[string]any{}}},
 		{"review the release", "review the release notes", Match{Fit: Begins, Values: map[string]any{}, Rest: "notes"}},
 		{"review <repo> at <tag>", "review a/b at v1.2.", Match{Fit: Whole, Values: map[string]any{"repo": "a/b", "tag": "v1.2"}}},
+		{"review <repo>", "revue a/b", Match{}},
 		{"review <repo>", "review ?", Match{Fit: Lacks, Need: "a word for repo"}},
-		{"research <topic:text>", "Research how TLS works,  and why?", Match{Fit: Whole, Values: map[string]any{"topic": "how TLS works,  and why?"}}},
+		{"research <topic:text>", "Research how TLS works,  and why?", Match{Fit: Begins, Text: true, Values: map[string]any{"topic": "how TLS works,  and why?"}}},
+		{"research <topic:text>", `Research "TLS" (1.3).`, Match{Fit: Whole, Text: true, Values: map[string]any{"topic": `"TLS" (1.3).`}}},
+		{"research <topic:text>", "research ~TLS~ QUIC", Match{Fit: Begins, Text: true, Values: map[string]any{"topic": "~TLS~ QUIC"}}},
 		{"research <topic:text>", "research", Match{Fit: Lacks, Need: "some text for topic"}},
 	} {
 		p, err := Parse(tt.phrase)
 		require.NoError(t, err)
 		got := p.Match(tt.message)
-		if got.Fit != No {
+		if got.Fit > Near {
 			require.Equal(t, len(p.parts), got.Words)
 			got.Words = 0
 		}

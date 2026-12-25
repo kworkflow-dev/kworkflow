@@ -43,6 +43,25 @@ func (s *stubInbox) began() []startBody {
 	return out
 }
 
+// lose makes the inbox take the next n POSTs and lose its answers.
+func lose(t *testing.T, b *Bridge, n int) {
+	target, err := url.Parse(b.inbox.URL)
+	require.NoError(t, err)
+	lost := 0
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.Request.Method == http.MethodPost && lost < n {
+			lost++
+			r.StatusCode = http.StatusServiceUnavailable
+		}
+		return nil
+	}
+	srv := httptest.NewServer(proxy)
+	t.Cleanup(srv.Close)
+	b.inbox.URL = srv.URL
+	t.Cleanup(func() { require.Equal(t, n, lost, "lost answers") })
+}
+
 // cards are the bridge's messages with a Start button, as Slack shows them now.
 func cards(fs *fakeSlack) []post {
 	return fs.sent(func(p post) bool { return cardButton(p, startAction) != nil })
@@ -137,6 +156,8 @@ func TestACardStartsWhatItShows(t *testing.T) {
 	require.Len(t, shown, 1)
 	require.Equal(t, root, shown[0].thread)
 	require.Equal(t, "<@UALICE>, shall I start this?\nteam-a/fix\nissue: 78\nrepo: a/b", shown[0].text)
+	require.Equal(t, `Left out: "the plan is in https://example.com/1". Once it has started, reply here with anything it should know.`,
+		shown[0].blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject).Text)
 
 	press(t, b, fs, shown[0], "UBOB", startAction)
 	press(t, b, fs, shown[0], "UBOB", cancelAction)
@@ -163,9 +184,18 @@ func TestWhatAnAskGets(t *testing.T) {
 		note                string
 		toAgent, card       bool
 	}{
-		"a value is missing":     {text: "fix issue", note: "I need a number for issue. Write it like this: `fix issue &lt;issue&gt;`"},
-		"a value is wrong":       {text: "fix issue seven", note: "I need a number for issue. Write it like this: `fix issue &lt;issue&gt;`"},
+		"a value is missing":     {text: "fix issue", note: "I need a number for issue, so I started nothing. Write it like this: `fix issue &lt;issue&gt;`"},
+		"a value is wrong":       {text: "fix issue seven", note: "I need a number for issue, so I started nothing. Write it like this: `fix issue &lt;issue&gt;`"},
 		"a question":             {text: "can you fix issue 78?", card: true},
+		"a question mark":        {text: "fix issue 78?", card: true},
+		"struck out":             {text: "~fix issue 78~", card: true},
+		"quoted":                 {text: `"fix issue 78"`, card: true},
+		"in parentheses":         {text: "(fix issue 78)", card: true},
+		"a link to another page": {text: "fix issue <https://github.com/a/b/actions/runs/78>", card: true},
+		"a link to another repository": {text: "fix issue <https://github.com/x/y/issues/78>",
+			note: "I started nothing, because I can't tell that https://github.com/x/y/issues/78 belongs to what I'd work on (repo: a/b). If it does, write the number instead of the link."},
+		"a link to a longer name": {text: "fix issue <https://github.com/a/bc/issues/78>",
+			note: "I started nothing, because I can't tell that https://github.com/a/bc/issues/78 belongs to what I'd work on (repo: a/b). If it does, write the number instead of the link."},
 		"something else":         {text: "did you fix issue 78?", toAgent: true},
 		"no right to start it":   {user: "UBOB", text: "fix issue 78", toAgent: true},
 		"a channel without runs": {channel: "D1", text: "fix issue 78", toAgent: true},
@@ -174,7 +204,7 @@ func TestWhatAnAskGets(t *testing.T) {
 		}},
 		"two workflows take it": {text: "fix issue 78", change: func(s *stubInbox, _ *Bridge) {
 			s.requests["alice"] = append(s.requests["alice"], inbox.RequestItem{Workflow: "repair", Text: "fix issue <n>"})
-		}, note: "More than one workflow takes that. Start the one you mean:\n`/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}`\n`/kw start team-a/repair {\"n\":\"78\"}`"},
+		}, note: "More than one workflow takes that, so I started nothing. Start the one you mean:\n`/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}`\n`/kw start team-a/repair {\"n\":\"78\"}`"},
 		"too long for a card": {text: "could you audit " + strings.Repeat("a", maxValue), note: askTooLong},
 		"no agent": {text: "hello", change: func(_ *stubInbox, b *Bridge) { delete(b.config.Agents, "C1") },
 			note: "I don't know what to start for that. You can ask me one of these:\n`fix issue &lt;issue&gt;`\n`audit &lt;repo&gt;`"},
@@ -282,7 +312,8 @@ func TestARunStartsInAConversation(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "fix issue 79")
 	require.Len(t, runs.began(), 1, "a thread has one run")
 	require.Len(t, talks.got(), 1)
-	require.Len(t, runs.texts, 1)
+	require.Empty(t, runs.texts, "nor does the run take a request for another")
+	require.Equal(t, askNotSent, lastTold(t, fs, "UALICE"))
 	texts := textsIn(fs, root)
 	require.Contains(t, texts, joined)
 	require.True(t, slices.ContainsFunc(texts, func(s string) bool { return strings.HasPrefix(s, "Issue 78.") }), "%q", texts)
@@ -302,7 +333,7 @@ func TestAClickOnASettledCard(t *testing.T) {
 	write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 79?")
 	runs.update(func() { runs.requests["alice"][0].Version = "v2" })
 	press(t, b, fs, cards(fs)[0], "UALICE", startAction)
-	require.Equal(t, "I didn't start that: the workflow changed since then.", lastTold(t, fs, "UALICE"))
+	require.Equal(t, "I can't start that: the workflow changed since then.", lastTold(t, fs, "UALICE"))
 	require.Empty(t, runs.began())
 	require.Empty(t, cards(fs))
 
@@ -322,30 +353,15 @@ func TestAStartNobodyConfirmed(t *testing.T) {
 		card string
 	}{
 		"start again":                      {next: startAction, card: "<@UALICE> started this."},
-		"start again after a change to it": {next: startAction, edit: true, card: cardOver},
+		"start again after a change to it": {next: startAction, edit: true, card: "<@UALICE> started this."},
 		"cancel":                           {next: cancelAction, card: "<@UALICE> cancelled this."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, runs, b, fs := newAskStub(t)
-			target, err := url.Parse(b.inbox.URL)
-			require.NoError(t, err)
-			lost := 0
-			proxy := httputil.NewSingleHostReverseProxy(target)
-			proxy.ModifyResponse = func(r *http.Response) error {
-				if r.Request.Method == http.MethodPost && lost < sendTries {
-					lost++
-					r.StatusCode = http.StatusServiceUnavailable
-				}
-				return nil
-			}
-			srv := httptest.NewServer(proxy)
-			t.Cleanup(srv.Close)
-			b.inbox.URL = srv.URL
-
+			lose(t, b, sendTries)
 			root := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
 			card := cards(fs)[0]
 			press(t, b, fs, card, "UALICE", startAction)
-			require.Equal(t, sendTries, lost)
 			require.Len(t, cards(fs), 1, "alice can press again")
 			if tt.edit {
 				runs.update(func() { runs.requests["alice"][0].Version = "v2" })
@@ -431,4 +447,169 @@ func TestAnAskIsOneTrace(t *testing.T) {
 		require.Contains(t, run.AsString(), "run/team-a/fix/")
 	}
 	require.ElementsMatch(t, []string{"slack event", "slack interaction"}, starters)
+}
+
+// TestAnIssueLinkIsItsNumber starts a run for a link to an issue of the repository it would use.
+func TestAnIssueLinkIsItsNumber(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	write(t, b, fs, "C1", "", "UALICE", bot+"fix issue <https://github.com/A/b/issues/78|#78>")
+	began := runs.began()
+	require.Len(t, began, 1)
+	require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
+}
+
+// TestANearMissGoesToTheAgent sends what is almost a request. The agent knows the phrases, and its
+// reply says which one was meant and that nothing started, even if the agent claims a start.
+func TestANearMissGoesToTheAgent(t *testing.T) {
+	const near = hintNear + "`fix issue &lt;issue&gt;`._"
+	talks, runs, b, fs := newAskStub(t)
+	for text, hint := range map[string]string{
+		"fix issus 78":                           near,
+		"fix <https://github.com/a/b/issues/78>": near,
+		"can you fix 78 please":                  near,
+		"why is the build red?":                  "",
+	} {
+		root := write(t, b, fs, "C1", "", "UALICE", bot+text)
+		require.Equal(t, []string{"fix issue <issue>", "audit <repo>"}, talks.around[len(talks.around)-1].Requests)
+		talks.end(says("I started a run."))
+		settle(t, b)
+		require.Equal(t, []string{"I started a run." + hint + hintCalled}, textsIn(fs, root), text)
+	}
+	require.Empty(t, runs.began())
+	require.Empty(t, toldTo(fs, "UALICE"))
+}
+
+// TestOneThreadKeepsOneRunAfterALostAnswer has two people ask in one thread. The inbox started a run
+// for the first, and its answers got lost.
+func TestOneThreadKeepsOneRunAfterALostAnswer(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	lose(t, b, sendTries)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	require.Equal(t, askUnsure, lastTold(t, fs, "UALICE"))
+	write(t, b, fs, "C1", root, "UBOB", bot+"audit a/b")
+	require.Equal(t, askWaits, lastTold(t, fs, "UBOB"))
+	write(t, b, fs, "C1", root, "UBOB", bot+"can you audit a/b?")
+	require.Empty(t, cards(fs))
+	require.Len(t, runs.began(), 1)
+
+	// Slack delivers alice's request again, after the Workflow changed.
+	runs.update(func() { runs.requests["alice"][0].Version = "v2" })
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "fix issue 78", "ts": root}))
+	require.Len(t, toldTo(fs, "UALICE"), 1, "a note that it didn't start would be false")
+	b.pollOnce(t.Context())
+	require.Len(t, runs.began(), 1)
+	require.Equal(t, root, firstMessages(fs)[0].thread)
+}
+
+// TestAConversationKeepsOneRun asks for a second run after the first one is over and forgotten,
+// while the bridge still follows the conversation.
+func TestAConversationKeepsOneRun(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"what broke?")
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 78")
+	b.pollOnce(t.Context())
+	runs.update(func() {
+		for id := range runs.details {
+			runs.details[id] = closedAt(time.Now().Add(-2 * forgetAfter))
+			runs.list[0].Status = completed
+		}
+	})
+	b.pollOnce(t.Context())
+	runs.update(func() { runs.list = nil })
+	b.pollOnce(t.Context())
+	require.Zero(t, b.tracked())
+	require.NotZero(t, b.following())
+	for _, text := range []string{"fix issue 79", "can you fix issue 79?"} {
+		write(t, b, fs, "C1", root, "UALICE", text)
+		require.Equal(t, askTaken, lastTold(t, fs, "UALICE"))
+	}
+	require.Len(t, runs.began(), 1)
+	require.Empty(t, cards(fs))
+}
+
+// TestASecondAskGetsTheOpenRun asks three ways for work that is under way.
+func TestASecondAskGetsTheOpenRun(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	runs.keyed = true
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	link := "This is <" + b.permalink("C1", root, root) + "|already under way>, so I started nothing new."
+
+	second := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	require.Equal(t, link, lastTold(t, fs, "UALICE"))
+	asked := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
+	press(t, b, fs, cards(fs)[0], "UALICE", startAction)
+	require.Empty(t, cards(fs))
+	require.Contains(t, textsIn(fs, asked), link)
+	b.pollOnce(t.Context())
+	require.Len(t, runs.began(), 1)
+	require.Len(t, firstMessages(fs), 1)
+	var cmd slack.SlashCommand
+	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", `start team-a/fix {"issue": 78, "repo": "a/b"}`, "/kw", fs.server.URL+"/response"
+	runs.update(func() { runs.requests["alice"][0].Version = "" })
+	b.HandleCommand(t.Context(), cmd)
+	require.Contains(t, last(fs.commandReplies()), link)
+	runs.update(func() { runs.requests["alice"][0].Version = "v1" })
+
+	// The second thread isn't the run's.
+	write(t, b, fs, "C1", second, "UALICE", bot+"fix issue 79")
+	require.Len(t, runs.began(), 2)
+}
+
+// TestARedeliveredReplyIsNoOtherWork delivers a reply that started a run again.
+func TestARedeliveredReplyIsNoOtherWork(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UBOB", "the build is red")
+	ask := write(t, b, fs, "C1", root, "UALICE", bot+"fix issue 78")
+	b.pollOnce(t.Context())
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": bot + "fix issue 78", "ts": ask, "thread_ts": root}))
+	require.Len(t, runs.began(), 1)
+	require.Empty(t, runs.texts)
+	require.Empty(t, toldTo(fs, "UALICE"))
+}
+
+// TestARequestInARunsThread asks for other work where a run already is. The run gets only what may
+// be about its own work.
+func TestARequestInARunsThread(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	b.pollOnce(t.Context())
+	runs.requests["alice"] = append(runs.requests["alice"], inbox.RequestItem{Workflow: "look", Version: "v1", Text: "research <topic:text>"})
+	for text, tt := range map[string]struct {
+		note string
+		pass bool
+	}{
+		"research the second option":      {askOther, true},
+		"fix issue 79":                    {askNotSent, false},
+		bot + "can you fix issue 79?":     {askNotSent, false},
+		"fix issue 79 has the same cause": {askOther, true},
+		"fix issues like this one too":    {"", true},
+		"fix issue":                       {"", true},
+	} {
+		told, passed := len(toldTo(fs, "UALICE")), 0
+		for _, texts := range runs.texts {
+			passed += len(texts)
+		}
+		write(t, b, fs, "C1", root, "UALICE", text)
+		if tt.note != "" {
+			require.Equal(t, tt.note, lastTold(t, fs, "UALICE"), text)
+			told++
+		}
+		require.Len(t, toldTo(fs, "UALICE"), told, text)
+		if tt.pass {
+			passed++
+		}
+		now := 0
+		for _, texts := range runs.texts {
+			now += len(texts)
+		}
+		require.Equal(t, passed, now, text)
+	}
+	require.Len(t, runs.began(), 1)
+
+	// A restart tells alice nothing again, and sends the run nothing.
+	b.pollOnce(t.Context())
+	told := len(toldTo(fs, "UALICE"))
+	b = restart(b)
+	b.pollOnce(t.Context())
+	require.Len(t, toldTo(fs, "UALICE"), told)
 }

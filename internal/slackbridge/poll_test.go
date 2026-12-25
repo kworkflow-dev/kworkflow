@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type stubInbox struct {
 	// start a run, by the run's ID.
 	requests map[string][]inbox.RequestItem
 	starts   map[string]startBody
+	// keyed makes the input the concurrency key.
+	keyed bool
 }
 
 type startBody struct {
@@ -64,6 +67,11 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 		t.Errorf("decode a start: %v", err)
 	}
 	body.as = r.Header.Get("Impersonate-User")
+	run := "run/" + r.PathValue("rest") + "/api" + ids.Short(body.as+body.ID)
+	if _, dup := s.starts[run]; dup {
+		writeJSON(w, inbox.Started{ID: run})
+		return
+	}
 	if !slices.ContainsFunc(s.requests[body.as], func(q inbox.RequestItem) bool {
 		return "team-a/"+q.Workflow == r.PathValue("rest") && q.Version == body.Version
 	}) {
@@ -71,13 +79,18 @@ func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, map[string]string{"error": "the workflow changed since then"})
 		return
 	}
-	run := "run/" + r.PathValue("rest") + "/api" + ids.Short(body.as+body.ID)
-	if _, dup := s.starts[run]; !dup {
-		s.starts[run] = body
-		s.details[run] = running("review")
-		s.list = append([]inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: time.Now().UTC().Format(startLayout), Thread: body.Thread}}, s.list...)
+	if s.keyed {
+		for id, open := range s.starts {
+			if s.details[id].Close == nil && reflect.DeepEqual(open.Input, body.Input) {
+				writeJSON(w, inbox.Started{ID: id, AlreadyOpen: true})
+				return
+			}
+		}
 	}
-	writeJSON(w, map[string]string{"id": run})
+	s.starts[run] = body
+	s.details[run] = running("review")
+	s.list = append([]inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: time.Now().UTC().Format(startLayout), Thread: body.Thread}}, s.list...)
+	writeJSON(w, inbox.Started{ID: run})
 }
 
 func (s *stubInbox) update(f func()) {

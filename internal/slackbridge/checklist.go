@@ -204,7 +204,7 @@ func now(run inbox.RunDetail) bits {
 // call, because "a minute ago" would be wrong a minute later.
 func toolCalls(run inbox.RunDetail) bits {
 	step := run.Current()
-	if run.Stopping || step == nil || step.Agents == 0 || step.ToolCalls == nil {
+	if run.Stopping || step == nil || step.Agents == 0 || step.ToolCalls == nil || step.ToolCalls.Count == 0 {
 		return nil
 	}
 	count := countOf(step.ToolCalls.Count, "tool call")

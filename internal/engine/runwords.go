@@ -86,15 +86,9 @@ func (a *Activities) ReadRunWords(ctx context.Context, run string, number int, h
 	if err != nil {
 		return AboutRun{}, err
 	}
-	if now := v.Current(); now != nil {
-		tasks, err := OpenTasks(ctx, a.Temporal, run)
-		if err != nil {
+	if v.Current() != nil {
+		if _, _, err := ReadAsked(ctx, a.Temporal, &v); err != nil {
 			return AboutRun{}, err
-		}
-		for _, t := range tasks {
-			if strings.HasPrefix(t.ID, run+"/s/"+now.Name+"/") {
-				v.Asked(t.ID)
-			}
 		}
 		if err := ReadToolCalls(ctx, a.Temporal, &v); err != nil {
 			activity.GetLogger(ctx).Warn("read the tool calls of a run's agents", "run", run, "error", err)
@@ -159,8 +153,8 @@ func (v RunView) words(at time.Time) RunWords {
 		}
 	}
 	for _, s := range steps[from:min(len(steps), from+maxStateSteps)] {
-		if s.Status == StatusRunning && out.Now.Step != "" {
-			out.Steps = append(out.Steps, StepWords{Step: out.Now.Step, State: "now"})
+		if s.Status == StatusRunning {
+			out.Steps = append(out.Steps, StepWords{Step: inWords(s, "").Step, State: "now"})
 			continue
 		}
 		if s.Ended != nil && !s.Ended.Equal(last) {
@@ -209,8 +203,15 @@ func (s StepState) words(at time.Time) string {
 		if s.Until != nil {
 			add("%s left", span(s.Until.Sub(at)))
 		}
-		if c := s.ToolCalls; c != nil {
+		again := s.turnSince.Sub(*s.Since) >= time.Minute
+		if again {
+			add("began again %s ago", span(at.Sub(s.turnSince)))
+		}
+		if c := s.ToolCalls; c != nil && c.Count > 0 {
 			calls := plural(c.Count, "tool call")
+			if again {
+				calls += " since then"
+			}
 			if s.Kind != ir.KindAgent {
 				calls = plural(s.Agents, "agent") + " at work, with " + calls
 			}

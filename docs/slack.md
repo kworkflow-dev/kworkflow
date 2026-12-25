@@ -256,7 +256,14 @@ it has made and how long ago the latest was, for a question such as "is it stuck
 an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago
 ```
 
-When kworkflow can't read the count, the state leaves it out. The answering agent never gets a tool's name, its
+After a retry or a message, the count starts again, and the state says when:
+
+```text
+an agent works on it, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago
+```
+
+It leaves "began again" out when that was less than a minute after the step started. When there are no
+calls yet, or kworkflow can't read the count, the state leaves the count out. The answering agent never gets a tool's name, its
 arguments or its result (`TestTheRunsAgentGetsTheCountOfToolCalls`).
 
 Each step has its latest

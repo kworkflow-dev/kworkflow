@@ -268,7 +268,7 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 		b.Logger.ErrorContext(ctx, "list conversations", "namespace", ns, "agent", agent, "error", err)
 		return errUnavailable
 	}
-	turns, err := b.executions(ctx, engine.RecentTurnsQuery(ns, agent, time.Now().Add(-ConversationsListed)))
+	turns, err := engine.Executions(ctx, b.Temporal, engine.RecentTurnsQuery(ns, agent, time.Now().Add(-ConversationsListed)))
 	if err != nil {
 		return unavailable(err)
 	}
@@ -281,7 +281,7 @@ func (b *Inbox) listConversations(w http.ResponseWriter, r *http.Request, person
 	}
 	items := []ConversationItem{}
 	for some := range slices.Chunk(slices.Sorted(maps.Keys(recent)), maxConversationIDs) {
-		open, err := b.executions(ctx, engine.OpenConversationsQuery(some))
+		open, err := engine.Executions(ctx, b.Temporal, engine.OpenConversationsQuery(some))
 		if err != nil {
 			return unavailable(err)
 		}

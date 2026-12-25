@@ -14,6 +14,12 @@ var Checklist = checklist
 
 var Describe, MaxStateSteps, Deliveries = describe, maxStateSteps, deliveries
 
+// BeganAgain is s with a turn that began at a time.
+func BeganAgain(s StepState, at time.Time) StepState {
+	s.turnSince = at
+	return s
+}
+
 var Address = address
 
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger

@@ -294,7 +294,9 @@ func TestDescribeARun(t *testing.T) {
 		"someone asked for changes": {Kind: ir.KindApproval, Status: engine.StatusReplied},
 		"nothing came in time":      {Kind: ir.KindWaitEvent, Status: engine.StatusTimedOut},
 		"stopped":                   {Kind: ir.KindAgent, Status: engine.StatusCanceled},
-		"an agent works on it, started 4 minutes ago, 3rd time, back here because a later step failed": {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Times: 3, Since: ago(4 * time.Minute), Back: &engine.Return{From: "ci", Status: engine.StatusFailed}},
+		"an agent works on it, started 4 minutes ago, 3rd time, back here because a later step failed":                              {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Times: 3, Since: ago(4 * time.Minute), Back: &engine.Return{From: "ci", Status: engine.StatusFailed}},
+		"an agent works on it, started 26 minutes ago":                                                                              engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: &engine.ToolCalls{}}, now.Add(-25*time.Minute-10*time.Second)),
+		"an agent works on it, started 26 minutes ago, began again 3 minutes ago, 1 tool call since then, the latest 2 minutes ago": engine.BeganAgain(engine.StepState{Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(1, 2*time.Minute)}, now.Add(-3*time.Minute)),
 	} {
 		if got := one(s); got != want {
 			t.Errorf("%+v in words = %q, want %q", s, got, want)
@@ -439,29 +441,13 @@ func TestTheRunsAgentGetsTheCountOfToolCalls(t *testing.T) {
 		}
 		return []fakea2a.Stage{{State: completed, Text: "It made a tool call an hour ago."}}
 	}
-	if _, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: aboutRun, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: definition(agentStep("implement", "Write the fix."))}); err != nil {
-		t.Fatal(err)
-	}
-	reads := func(tc client.Client) string {
-		a := &engine.Activities{Temporal: tc}
-		var suite testsuite.WorkflowTestSuite
-		env := suite.NewTestActivityEnvironment()
-		env.RegisterActivity(a.ReadRunWords)
-		got, err := env.ExecuteActivity(a.ReadRunWords, aboutRun, 0, "")
-		if err != nil {
-			t.Fatalf("the run's agent gets no state: %v", err)
-		}
-		var about engine.AboutRun
-		if err := got.Get(&about); err != nil {
-			t.Fatal(err)
-		}
-		return about.Run.Now.State
-	}
+	startAboutRun(t, c, agentStep("implement", "Write the fix."))
+	reads := func(tc client.Client) string { return runWords(t, tc).Now.State }
 	const known = ", 2 tool calls, the latest "
 	eventually(t, "the tool calls", func() bool {
 		return strings.Contains(reads(c.Client), known)
 	})
-	if got := reads(turnless{c.Client}); !strings.HasPrefix(got, "an agent works on it, started ") || strings.Contains(got, "tool call") {
+	if got := reads(turnless{c.Client, t}); !strings.HasPrefix(got, "an agent works on it, started ") || strings.Contains(got, "tool call") {
 		t.Errorf("when Temporal can't say, the state is %q, want it without tool calls", got)
 	}
 
@@ -476,11 +462,106 @@ func TestTheRunsAgentGetsTheCountOfToolCalls(t *testing.T) {
 	}
 }
 
-// turnless is a Temporal client that can't describe an agent's turn.
-type turnless struct{ client.Client }
+func TestTheRunsAgentGetsWhenATurnBegan(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, nil)
+	fake.Plan = always(fakea2a.Stage{State: working, Artifacts: fakea2a.ToolCalls(time.Now()), For: time.Hour})
+	startAboutRun(t, c, agentStep("implement", "Write the fix."))
+	const want = ", began again less than a minute ago, 1 tool call since then, the latest less than a minute ago"
+	eventually(t, "the turn", func() bool { return strings.HasSuffix(runWords(t, laterTurn{c.Client}).Now.State, want) })
+	if got := runWords(t, c.Client).Now.State; strings.Contains(got, "again") || strings.Contains(got, "since") {
+		t.Errorf("the state of a first turn is %q", got)
+	}
+}
+
+// Two agents work on a step. One makes a tool call and asks a person, and the other makes two and works on.
+func TestTheRunsAgentGetsNoCountOfAnAgentThatAsks(t *testing.T) {
+	parallel := ir.Step{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour,
+		Parallel: &ir.ParallelStep{Branches: [][]ir.Step{{agentStep("x", "ask")}, {agentStep("y", "work")}}}}
+	each := ir.Step{Name: "each", Kind: ir.KindForEach, MaxAttempts: 1, Timeout: time.Hour,
+		ForEach: &ir.ForEachStep{Items: "${{ ['ask', 'work'] }}", Concurrency: 2, Steps: []ir.Step{agentStep("x", "${{ item }}")}}}
+	for name, step := range map[string]ir.Step{"parallel": parallel, "forEach": each} {
+		t.Run(name, func(t *testing.T) {
+			c, fake := conversationWorker(t, worker.Options{}, nil)
+			fake.PlanText = func(text string) []fakea2a.Stage {
+				if strings.HasPrefix(text, "ask") {
+					return []fakea2a.Stage{{State: paused, Artifacts: fakea2a.ToolCalls(time.Now()), Request: fakea2a.AskUser("q1", "Which?", "A", "B")}}
+				}
+				return []fakea2a.Stage{{State: working, Artifacts: fakea2a.ToolCalls(time.Now(), time.Now()), For: time.Hour}}
+			}
+			startAboutRun(t, c, step)
+			var got string
+			eventually(t, "one agent at work", func() bool {
+				got = runWords(t, c.Client).Now.State
+				return strings.Contains(got, ", 1 agent at work, with 2 tool calls, ")
+			})
+		})
+	}
+}
+
+// Slack's Stop leaves the run open until kagent answers the cancel of the agent's task.
+func TestTheStateOfARunThatStops(t *testing.T) {
+	c, fake := conversationWorker(t, worker.Options{}, nil)
+	fake.Plan = always(fakea2a.Stage{State: working, Artifacts: fakea2a.ToolCalls(time.Now()), Locked: true, For: time.Hour})
+	startAboutRun(t, c, agentStep("implement", "Write the fix."))
+	eventually(t, "the tool call", func() bool { return strings.Contains(runWords(t, c.Client).Now.State, "1 tool call") })
+	if err := c.CancelWorkflow(t.Context(), aboutRun, ""); err != nil {
+		t.Fatal(err)
+	}
+	var got engine.RunWords
+	eventually(t, "the run to stop", func() bool { got = runWords(t, c.Client); return strings.Contains(got.Now.State, "stopping") })
+	if len(got.Steps) != 1 || got.Steps[0].Step != "implement" || got.Steps[0].State != "now" {
+		t.Errorf("the steps of a run that stops are %+v", got.Steps)
+	}
+}
+
+func startAboutRun(t *testing.T, c liveTemporal, steps ...ir.Step) {
+	t.Helper()
+	if _, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: aboutRun, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: definition(steps...)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runWords is what the agent that answers gets of aboutRun.
+func runWords(t *testing.T, tc client.Client) engine.RunWords {
+	t.Helper()
+	a := &engine.Activities{Temporal: tc}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(a.ReadRunWords)
+	got, err := env.ExecuteActivity(a.ReadRunWords, aboutRun, 0, "")
+	if err != nil {
+		t.Fatalf("the run's agent gets no state: %v", err)
+	}
+	var about engine.AboutRun
+	if err := got.Get(&about); err != nil {
+		t.Fatal(err)
+	}
+	return about.Run
+}
+
+// laterTurn is a Temporal client that says an agent's turn began two minutes later than it did.
+type laterTurn struct{ client.Client }
+
+func (c laterTurn) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	d, err := c.Client.DescribeWorkflow(ctx, id, run)
+	if err == nil && id != aboutRun {
+		d.WorkflowStartTime = d.WorkflowStartTime.Add(2 * time.Minute)
+	}
+	return d, err
+}
+
+// turnless is a Temporal client that can't describe an agent's turn. It wants the caller to give up after
+// two seconds.
+type turnless struct {
+	client.Client
+	t *testing.T
+}
 
 func (c turnless) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
 	if id != aboutRun {
+		if until, ok := ctx.Deadline(); !ok || time.Until(until) > 2*time.Second {
+			c.t.Errorf("the read of a turn may take until %v", until)
+		}
 		return nil, errors.New("temporal is busy")
 	}
 	return c.Client.DescribeWorkflow(ctx, id, run)

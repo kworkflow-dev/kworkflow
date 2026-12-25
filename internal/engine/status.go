@@ -238,8 +238,8 @@ const maxTurnReads = 10
 const toolCallsTimeout = 2 * time.Second
 
 // ReadToolCalls sets the ToolCalls of v's current step to what AwaitTask last told of each agent at
-// work. It leaves them nil when the agents made none, or when an agent's last poll failed or didn't
-// tell.
+// work. An agent whose task it hasn't polled yet counts as one without tool calls. It leaves them nil when
+// an agent's last poll failed or didn't tell. For an agent step it also sets when the turn began.
 func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 	now := v.Current()
 	if now == nil || now.Agents == 0 {
@@ -259,10 +259,13 @@ func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 	if err := g.Wait(); err != nil {
 		return err
 	}
+	if now.Kind == ir.KindAgent && len(turns) == 1 {
+		now.turnSince = turns[0].WorkflowStartTime
+	}
 	var all ToolCalls
 	for _, d := range turns {
 		for _, act := range d.RawResponse.GetPendingActivities() {
-			if act.GetActivityType().GetName() != "AwaitTask" {
+			if act.GetActivityType().GetName() != "AwaitTask" || act.GetLastFailure() == nil {
 				continue
 			}
 			last := act.GetLastFailure().GetApplicationFailureInfo()
@@ -280,17 +283,52 @@ func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 			}
 		}
 	}
-	if all.Count > 0 {
-		now.ToolCalls = &all
-	}
+	now.ToolCalls = &all
 	return nil
+}
+
+// Executions lists every execution query matches, a page at a time.
+func Executions(ctx context.Context, c RunClient, query string) ([]*workflowpb.WorkflowExecutionInfo, error) {
+	req := &workflowservice.ListWorkflowExecutionsRequest{PageSize: 100, Query: query}
+	var all []*workflowpb.WorkflowExecutionInfo
+	for {
+		resp, err := c.ListWorkflow(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, resp.Executions...)
+		if req.NextPageToken = resp.NextPageToken; len(req.NextPageToken) == 0 {
+			return all, nil
+		}
+	}
+}
+
+func openTasksUnder(run string) string {
+	return fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", HumanTaskWorkflowName, Quote(run+"/"))
+}
+
+// ReadAsked lists the open human tasks under v, and the IDs of those that its current step opened. It takes
+// the agents that asked them off the step's Agents.
+func ReadAsked(ctx context.Context, c RunClient, v *RunView) (open []*workflowpb.WorkflowExecutionInfo, current []string, err error) {
+	if open, err = Executions(ctx, c, openTasksUnder(v.ID)); err != nil {
+		return nil, nil, err
+	}
+	if now := v.Current(); now != nil {
+		for _, e := range open {
+			// Visibility can still list a task of the last step for a moment.
+			if id := e.GetExecution().GetWorkflowId(); !e.GetStartTime().AsTime().Before(*now.Since) {
+				current = append(current, id)
+				v.Asked(id)
+			}
+		}
+	}
+	return open, current, nil
 }
 
 // OpenTasks lists up to 20 open human tasks under a run, whoever they are assigned to. Each
 // task's ID starts with its run's.
 func OpenTasks(ctx context.Context, c RunClient, run string) ([]OpenTask, error) {
-	query := fmt.Sprintf("WorkflowType = '%s' AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s", HumanTaskWorkflowName, Quote(run+"/"))
-	resp, err := c.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{PageSize: maxTasks, Query: query})
+	resp, err := c.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{PageSize: maxTasks, Query: openTasksUnder(run)})
 	if err != nil {
 		return nil, err
 	}

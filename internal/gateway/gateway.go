@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -38,7 +37,11 @@ import (
 
 const (
 	defaultMaxBody = 1 << 20
-	acceptTimeout  = 8 * time.Second
+	// maxBodyLimit is the CRD's maximum of maxBodyBytes. A source stored before the CRD had
+	// one can ask for more, and any sender can make the server read a body before it is
+	// authenticated (TestMaxBodyBytesHasACeiling).
+	maxBodyLimit  = 25 << 20
+	acceptTimeout = 8 * time.Second
 	// evalTimeout is the time one event's expressions share: every trigger's filter and
 	// inputs, then the correlation keys. API reads and the durable start don't count
 	// against it, as TestSlowWorkflowReadsAreNotChargedToExpressions shows.
@@ -120,7 +123,6 @@ func (e Event) data() map[string]any {
 func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 	return httpx.Handler(g.Logger, func(w http.ResponseWriter, r *http.Request) error {
 		start := time.Now()
-		// Answer within typical sender timeouts, so an outage gets a 503 and not a hang.
 		ctx, cancel := context.WithTimeout(r.Context(), acceptTimeout)
 		defer cancel()
 		var src v1alpha1.EventSource
@@ -136,7 +138,7 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 			record(r.Context(), "", "", outcomeLabel(nil, err), start)
 			return err
 		}
-		result, err := g.accept(ctx, r, &src, kind)
+		result, err := g.accept(w, r, &src, kind)
 		record(r.Context(), src.Namespace, src.Name, outcomeLabel(result, err), start)
 		if err != nil {
 			return err
@@ -208,19 +210,24 @@ func (o Outcome) status() int {
 	return http.StatusOK
 }
 
-func (g *Gateway) accept(ctx context.Context, r *http.Request, src *v1alpha1.EventSource, kind sourceKind) (*Result, error) {
+func (g *Gateway) accept(w http.ResponseWriter, r *http.Request, src *v1alpha1.EventSource, kind sourceKind) (*Result, error) {
 	in, err := kind(src)
 	if err != nil {
 		return nil, err
 	}
 	maxBody := int64(defaultMaxBody)
 	if src.Spec.Webhook != nil && src.Spec.Webhook.MaxBodyBytes > 0 {
-		maxBody = src.Spec.Webhook.MaxBodyBytes
+		maxBody = min(src.Spec.Webhook.MaxBodyBytes, maxBodyLimit)
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBody))
+	body, err := httpx.ReadBody(w, r, maxBody, httpx.Error(http.StatusRequestEntityTooLarge, "body too large"))
 	if err != nil {
-		return nil, httpx.Error(http.StatusRequestEntityTooLarge, "body too large")
+		return nil, err
 	}
+	// Answer within typical sender timeouts, so an outage gets a 503 and not a hang. A slow
+	// body doesn't count against it, because a sender must not cause an outage's 503
+	// (TestASlowBodyIsNotAnOutage).
+	ctx, cancel := context.WithTimeout(r.Context(), acceptTimeout)
+	defer cancel()
 	var keys [][]byte
 	if in.secret != nil {
 		if keys, err = g.secrets(ctx, src, *in.secret, in.key); err != nil {

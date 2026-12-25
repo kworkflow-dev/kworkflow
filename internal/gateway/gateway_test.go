@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -708,6 +710,48 @@ func TestSignatures(t *testing.T) {
 	}
 }
 
+func TestMaxBodyBytesHasACeiling(t *testing.T) {
+	src := ciSource(0)
+	src.Spec.Webhook.MaxBodyBytes = 1 << 40
+	h := newServer(t, &fakeStarter{}, src)
+	for size, want := range map[int]int{25 << 20: http.StatusUnauthorized, 25<<20 + 1: http.StatusRequestEntityTooLarge} {
+		r := httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/ci", bytes.NewReader(make([]byte, size)))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("an unsigned body of %d bytes: status = %d, want %d", size, w.Code, want)
+		}
+	}
+}
+
+// slowBody arrives after d.
+type slowBody struct {
+	io.Reader
+	d time.Duration
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	time.Sleep(b.d)
+	b.d = 0
+	return b.Reader.Read(p)
+}
+
+// The unavailable outcome fires an alert, so a sender must not cause one with a body that
+// takes longer than acceptTimeout.
+func TestASlowBodyIsNotAnOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newServer(t, &fakeStarter{}, trigger("on-pr", "github", "review"))
+		r := httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/github", &slowBody{strings.NewReader(prBody), acceptTimeout + time.Second})
+		r.Header.Set("X-GitHub-Event", "pull_request")
+		r.Header.Set("X-Hub-Signature-256", sign("new-key", prBody))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusAccepted {
+			t.Errorf("status = %d, body = %s", w.Code, w.Body)
+		}
+	})
+}
+
 func TestWebhookRejections(t *testing.T) {
 	starter := &fakeStarter{}
 	h := newServer(t, starter, trigger("on-pr", "github", "review"))
@@ -734,6 +778,12 @@ func TestWebhookRejections(t *testing.T) {
 	big := `{"pad":"` + strings.Repeat("x", 5000) + `"}`
 	if w := webhook(h, "d", "new-key", big); w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized: status = %d", w.Code)
+	}
+	r = httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/github", io.MultiReader(strings.NewReader("{"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("a body that breaks off: status = %d", w.Code)
 	}
 
 	unknown := counted(t, "", "rejected")

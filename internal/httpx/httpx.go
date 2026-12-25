@@ -7,9 +7,11 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -19,6 +21,15 @@ import (
 // and room to spare. net/http answers a request over it, plus its own 4 KiB of slack, with
 // 431 (TestServe).
 const MaxHeaderBytes = 64 << 10
+
+const (
+	// readTimeout is how long a sender has for a whole request, and again for the body from when
+	// the handler first reads it. It cuts off no response, however long, because net/http lifts it
+	// once the body is read (TestALongResponseOutlivesTheReadTimeout).
+	readTimeout = 10 * time.Second
+	// idleTimeout is how long a connection may wait for its next request.
+	idleTimeout = 2 * time.Minute
+)
 
 // Serve listens on addr until ctx ends, then shuts down gracefully. A failure to listen
 // is returned; a shutdown is not. Once listening it logs the address, which names the
@@ -32,7 +43,19 @@ func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler
 		return err
 	}
 	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: MaxHeaderBytes}
+	return serve(ctx, l, h)
+}
+
+func serve(ctx context.Context, l net.Listener, h http.Handler) error {
+	timed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Without a body, net/http already waits for the sender to hang up, and a read deadline
+		// would cancel the request (TestALongResponseOutlivesTheReadTimeout).
+		if r.Body != http.NoBody {
+			r.Body = &timedBody{ReadCloser: r.Body, w: w}
+		}
+		h.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: timed, ReadTimeout: readTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: MaxHeaderBytes}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -43,6 +66,40 @@ func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler
 		return err
 	}
 	return nil
+}
+
+// timedBody restarts readTimeout at its first read, because a handler may first ask Kubernetes who
+// the sender is, and that can take longer (TestABodySentAtOnceOutlivesASlowCheck).
+type timedBody struct {
+	io.ReadCloser
+	w       http.ResponseWriter
+	started bool
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	if !b.started {
+		b.started = true
+		if err := http.NewResponseController(b.w).SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+			return 0, err
+		}
+	}
+	return b.ReadCloser.Read(p)
+}
+
+// ReadBody reads a request's body. One over limit bytes gets tooBig, and a body that fails to
+// arrive gets a StatusError.
+func ReadBody(w http.ResponseWriter, r *http.Request, limit int64, tooBig error) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if _, over := errors.AsType[*http.MaxBytesError](err); over {
+		return nil, tooBig
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, Error(http.StatusRequestTimeout, "the body took too long to arrive")
+	}
+	if err != nil {
+		return nil, Error(http.StatusBadRequest, "the body didn't arrive in full")
+	}
+	return body, nil
 }
 
 // StatusError is an error the sender is told about, with the status to tell them.

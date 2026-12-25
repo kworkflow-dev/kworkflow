@@ -84,8 +84,8 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	worker.addr("metrics")
 	serverURL := "http://" + server.addr("http")
 
-	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "encrypted", Digest: "sha256:encrypted", Steps: []ir.Step{{
-		Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
+	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "encrypted", Digest: "sha256:encrypted", Result: &ir.Result{Text: "${{ steps.a.output.text }}"}, Steps: []ir.Step{{
+		Name: "a", Report: "${{ steps.a.output.text }}", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
 		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
 	}}}
 	run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "run/ns/encrypted", TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
@@ -107,6 +107,9 @@ func TestPayloadsAreEncryptedAcrossTheBinaries(t *testing.T) {
 	}
 	if text, _ := res.Steps["a"].Output["text"].(string); text != reply {
 		t.Errorf("the run's output is %q, want the agent's reply", text)
+	}
+	if v, _ := alice.Run(run.GetID()); len(v.Steps) != 1 || v.Steps[0].Report != reply || v.Result == nil || v.Result.Text != reply {
+		t.Errorf("the inbox shows the steps %+v and the result %+v, want both to say the reply", v.Steps, v.Result)
 	}
 	if answers := fake.Answers(); len(answers) != 1 || !strings.Contains(fmt.Sprint(answers[0].Payload["answers"]), choice) {
 		t.Errorf("kagent got answers %+v, want alice's", answers)

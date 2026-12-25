@@ -356,12 +356,20 @@ func TestSkippedSteps(t *testing.T) {
 	linear := inbox.RunDetail{Skipped: many}
 	linear.Status, linear.Step, linear.Kind = string(engine.ExecutionRunning), "build", ir.KindAgent
 	full := slices.Repeat([]engine.Skip{skip("lint", 1)}, engine.MaxSkipped)
+	var loop []inbox.RunDetail
+	var kept []engine.Skip
+	for visit := range engine.MaxSkipped + 5 {
+		kept = append(kept, skip("design", visit+1), skip("plan", visit+1))
+		kept = kept[max(0, len(kept)-engine.MaxSkipped):]
+		loop = append(loop, atWork("implement", 1, slices.Clone(kept)...))
+	}
 	for name, tt := range map[string]struct {
 		runs []inbox.RunDetail
 		want []string
 	}{
-		"one":     {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1))}, []string{"Skipped *plan*.", "Now: *implement*."}},
-		"several": {[]inbox.RunDetail{atWork("implement", 1, skip("triage", 1), skip("design", 1), skip("plan", 1))}, []string{"Skipped *triage*, *design* and *plan*.", "Now: *implement*."}},
+		"more visits than the inbox lists": {loop, []string{"Skipped *design* and *plan*.", "Now: *implement*."}},
+		"one":                              {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1))}, []string{"Skipped *plan*.", "Now: *implement*."}},
+		"several":                          {[]inbox.RunDetail{atWork("implement", 1, skip("triage", 1), skip("design", 1), skip("plan", 1))}, []string{"Skipped *triage*, *design* and *plan*.", "Now: *implement*."}},
 		"one more after several": {
 			[]inbox.RunDetail{atWork("implement", 1, skip("design", 1), skip("plan", 1)), atWork("review", 1, skip("design", 1), skip("plan", 1), skip("lint", 1))},
 			[]string{"Skipped *design* and *plan*.", "Now: *implement*.", "Skipped *lint*.", "Now: *review*."},

@@ -306,6 +306,10 @@ type AgentStepInput struct {
 	Run     string `json:",omitempty"`
 	Visit   int    `json:",omitempty"`
 	Attempt int    `json:",omitempty"`
+	// Turn is the turn's place in its attempt's session, from 2, and 0 for the first. DeadlineAt
+	// is when a later turn's attempt times out. Without it the step has Timeout from its start.
+	Turn       int       `json:",omitempty"`
+	DeadlineAt time.Time `json:",omitzero"`
 }
 
 // AgentStepResult is a completed agent task.

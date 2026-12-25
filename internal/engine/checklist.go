@@ -35,6 +35,9 @@ type StepState struct {
 	Failed int `json:"failed,omitempty"`
 	// DiscussWith is the stage that a message to the run goes to while this approval waits.
 	DiscussWith string `json:"discussWith,omitempty"`
+	// TakesMessages says that a message to the run goes to this step's agent when its turn ends,
+	// if the step has time for another.
+	TakesMessages bool `json:"takesMessages,omitempty"`
 	// Back is set on a stage that the run returned to from a later one.
 	Back *Return `json:"back,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
@@ -155,7 +158,7 @@ func (r *runner) discussWith(step ir.Step) string {
 func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })
 	row := &r.rows[i]
-	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
+	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith, row.TakesMessages = status, nil, new(workflow.Now(ctx)), 0, "", false
 	if !row.Unlisted && status != StatusSkipped {
 		r.last = &Return{From: step, Status: status}
 	}

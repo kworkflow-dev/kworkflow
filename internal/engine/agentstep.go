@@ -72,7 +72,7 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 	return nil
 }
 
-// AgentStep runs one attempt: one session, one task, any number of human questions. When the
+// AgentStep runs one turn of an attempt: one session, one task, any number of human questions. When the
 // task's last reply may be lost, it asks the agent once, in a second task, to finish.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
@@ -84,13 +84,19 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	if in.Visit > 0 {
 		span.SetAttributes(visitAttr.Int(in.Visit))
 	}
+	if in.Turn > 0 {
+		span.SetAttributes(turnAttr.Int(in.Turn))
+	}
 	defer func() {
 		if err != nil && !temporal.IsCanceledError(err) {
 			span.SetAttributes(failureAttr.String(failureType(err)))
 		}
 	}()
 	id := workflow.GetInfo(ctx).WorkflowExecution.ID
-	deadline := workflow.Now(ctx).Add(in.Timeout)
+	deadline := in.DeadlineAt
+	if deadline.IsZero() {
+		deadline = workflow.Now(ctx).Add(in.Timeout)
+	}
 
 	opening := SendOpeningInput{
 		Namespace: in.Namespace,

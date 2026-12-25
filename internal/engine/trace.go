@@ -25,6 +25,7 @@ const (
 	stepAttr      = attribute.Key("kworkflow.step")
 	visitAttr     = attribute.Key("kworkflow.visit")
 	attemptAttr   = attribute.Key("kworkflow.attempt")
+	turnAttr      = attribute.Key("kworkflow.turn")
 	failureAttr   = attribute.Key("kworkflow.failure.type")
 	contextAttr   = attribute.Key("kworkflow.agent.context_id")
 	agentAttr     = attribute.Key("kworkflow.agent.trace_id")

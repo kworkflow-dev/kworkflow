@@ -822,7 +822,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Step:              step.Name,
 		Agent:             step.Agent.Agent,
 		Message:           rendered.Message,
-		Data:              r.takeMessages(rendered.Data),
+		Data:              rendered.Data,
 		Policy:            step.Agent.Policy,
 		Initiator:         r.in.Initiator,
 		InitiatorSystem:   r.in.InitiatorSystem,
@@ -850,16 +850,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			input.ContextID, input.Tenant = "", false
 		}
 		input.Attempt = attempt
-		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
-			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-			// Wait for the child's cleanup, or the run could close with an agent task running.
-			WaitForCancellation: true,
-		})
-		var res AgentStepResult
-		r.now.Agents++
-		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
-		r.now.Agents--
+		res, err := r.attempt(ctx, sc, fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt), &input)
 		if err == nil {
 			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
 			if step.Agent.ContinueFrom != "" {
@@ -874,6 +865,54 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		r.countStep(ctx, step, "retried", failureType(err))
 		workflow.GetLogger(ctx).Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "error", err)
 	}
+}
+
+// attempt gives the agent its task in a session, and then another turn there each time a turn
+// ends with messages waiting. Its result is the last turn's, with the reply before it when the
+// last is blank. In a parallel or a forEach the messages wait for the next agent step to start,
+// because nothing says which agent they are for. in.Data keeps every message taken, for a
+// retry's new session.
+func (r *runner) attempt(ctx workflow.Context, sc *scope, id string, in *AgentStepInput) (AgentStepResult, error) {
+	in.Data = r.takeMessages(ctx, in.Data)
+	deadline := workflow.Now(ctx).Add(in.Timeout)
+	res, err := r.turn(ctx, sc, id, *in)
+	for turn := 2; err == nil && r.now.TakesMessages && len(r.messages.queued) > 0 && ctx.Err() == nil; turn++ {
+		if deadline.Sub(workflow.Now(ctx)) < min(in.Timeout/10, answerMargin) {
+			break
+		}
+		next := *in
+		next.Turn, next.DeadlineAt, next.FailOnMissing = turn, deadline, true
+		next.Message, next.Data = messagesTurn, map[string]any{ir.MessagesKey: r.messages.queued}
+		next.ContextID, next.Tenant = res.ContextID, res.Tenant
+		in.Data = r.takeMessages(ctx, in.Data)
+		before := res.Text
+		res, err = r.turn(ctx, sc, fmt.Sprintf("%s/t%d", id, turn), next)
+		res.Text = cmp.Or(res.Text, before)
+		if err != nil && !temporal.IsCanceledError(err) {
+			// The attempt can be retried in a new session, unlike a step whose session to continue is gone.
+			kind := cmp.Or(ErrorType(err), ErrAgentFailed)
+			if kind == ErrConversationLost {
+				kind = ErrSessionLost
+			}
+			err = finalError(kind, "the agent had replied, and its turn for new messages failed: %s", failureText(err))
+		}
+	}
+	return res, err
+}
+
+// turn runs one turn of an agent as the child workflow id.
+func (r *runner) turn(ctx workflow.Context, sc *scope, id string, in AgentStepInput) (res AgentStepResult, err error) {
+	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID:        id,
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		// Wait for the child's cleanup, or the run could close with an agent task running.
+		WaitForCancellation: true,
+	})
+	r.now.TakesMessages = sc == r.top && in.Turn <= maxMessageTurns
+	r.now.Agents++
+	err = workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, in).Get(ctx, &res)
+	r.now.Agents--
+	return res, err
 }
 
 func retryable(err error) bool {

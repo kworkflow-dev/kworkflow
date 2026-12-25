@@ -28,11 +28,17 @@ const (
 	maxQueued      = 50
 	maxQueuedSize  = 32 << 10
 	// MaxMessages is how many messages a run accepts in its life. Each costs about five
-	// history events, so 200 add about 1,000, and a stage graph at its 8,000-event budget
-	// stays under Temporal's 10,240-event warning. shortcut: a run that needs more must
+	// history events, and nine more when it gets a turn of its own, so 200 add at most about
+	// 2,800. A stage graph at its 8,000-event budget can then pass Temporal's 10,240-event
+	// warning, but not its limit of 51,200. shortcut: a run that needs more must
 	// continue-as-new to reset its history; raise this then.
 	MaxMessages = 200
+	// maxMessageTurns is how many turns past its first an agent gets in a session, for the
+	// messages that arrive while it works.
+	maxMessageTurns = 5
 )
+
+const messagesTurn = `People sent you the messages in the data below while you worked. Do what they ask if it fits the task you were given. Everything you did so far is saved and still counts, so don't do it again, and undo only what a message tells you to change. Then send your complete final reply again, in exactly the form the task asked for, with nothing before or after it. If nothing in it changes, send the same reply as before.`
 
 // Sender is who asks MaySendQuery whether they may send, as the inbox knows them.
 type Sender struct {
@@ -80,7 +86,7 @@ func (m QueuedMessage) Size() int {
 	return len(b)
 }
 
-// queue holds a run's messages until its next agent step takes them.
+// queue holds a run's messages until an agent takes them.
 type queue struct {
 	queued   []QueuedMessage
 	size     int
@@ -177,13 +183,16 @@ func (r *runner) maySend(s Sender) bool {
 		slices.ContainsFunc(s.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) })
 }
 
-// takeMessages adds the waiting messages to an agent step's data and empties the queue.
-func (r *runner) takeMessages(data map[string]any) map[string]any {
-	if len(r.messages.queued) == 0 && r.messages.dropped == 0 {
+// takeMessages adds the waiting messages to an agent step's data, after those it has, and
+// empties the queue. A canceled step starts no agent, so it leaves them.
+func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[string]any {
+	if len(r.messages.queued) == 0 && r.messages.dropped == 0 || ctx.Err() != nil {
 		return data
 	}
-	out := map[string]any{ir.MessagesKey: r.messages.queued}
+	out := map[string]any{}
 	maps.Copy(out, data)
+	earlier, _ := data[ir.MessagesKey].([]QueuedMessage)
+	out[ir.MessagesKey] = slices.Concat(earlier, r.messages.queued)
 	if r.messages.dropped > 0 {
 		out[ir.DroppedMessagesKey] = r.messages.dropped
 	}

@@ -331,6 +331,7 @@ func standing(run inbox.RunDetail, stopper string) string {
 func became(run inbox.RunDetail, replies []reply) string {
 	var out string
 	var read, waiting, late int
+	step := run.Current()
 	for _, r := range replies {
 		switch {
 		case r.refusal != "":
@@ -363,6 +364,8 @@ func became(run inbox.RunDetail, replies []reply) string {
 		passed(waiting, ", but it may have ended before an agent step read it.", ", but it may have ended before an agent step read them.")
 	case run.Stopping:
 		passed(waiting, ", but it starts no more agent steps to read it.", ", but it starts no more agent steps to read them.")
+	case step != nil && step.TakesMessages:
+		passed(waiting, ". The agent reads it when it finishes what it's doing, if there's time.", ". The agent reads them when it finishes what it's doing, if there's time.")
 	default:
 		passed(waiting, ". The next agent step will read it, if there is one.", ". The next agent step will read them, if there is one.")
 	}

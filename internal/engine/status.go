@@ -179,7 +179,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	v.Stopping = v.Stopping && !closed
 	if now := v.Current(); closed && now != nil {
 		// A run that Temporal ended never saw its last step end.
-		now.Status, now.Until, now.Ended, now.Agents, now.DiscussWith = StatusCanceled, nil, v.Close, 0, ""
+		now.Status, now.Until, now.Ended, now.Agents, now.DiscussWith, now.TakesMessages = StatusCanceled, nil, v.Close, 0, "", false
 	}
 	if d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 		f, err := CloseFailure(ctx, c, id, run)

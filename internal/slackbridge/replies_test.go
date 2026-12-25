@@ -91,8 +91,9 @@ func clickStop(t *testing.T, b *Bridge, p post, user string) {
 func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	const waits = " Passed to the run. The next agent step will read it, if there is one."
 	question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/h", Kind: engine.KindQuestion, Title: "Which one?"}
-	discussed := approval(gateTask(1), "Plan A")
-	discussed.DiscussWith = "plan"
+	// The channel's reader can't see this approval's task.
+	discussed := atStage("approve_plan", ir.KindApproval, 1)
+	discussed.Steps[0].DiscussWith = "plan"
 	stopping := atWork("implement", 1)
 	stopping.Stopping = true
 	described := atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
@@ -108,7 +109,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		"it works again":             {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
 		"an agent waits for someone": {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
 		"an approval":                {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
-		"an approval that takes replies": {atStage("approve_plan", ir.KindApproval, 1, discussed),
+		"an approval that takes replies": {discussed,
 			"I'm waiting for a decision: *approve_plan*." + waits},
 		"an event":       {atStage("checks", ir.KindWaitEvent, 1), "I'm waiting for an event: *checks*." + waits},
 		"no step runs":   {between, "I'm between two steps." + waits},

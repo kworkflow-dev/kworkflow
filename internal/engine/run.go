@@ -638,13 +638,13 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 				r.keep(step.Name, 0)
 			}
 			if sc == r.top {
-				r.end(step.Name, sr.Status)
+				r.end(ctx, step.Name, sr.Status)
 			}
 			return err
 		}
 		sc.steps[step.Name] = sr
 		if sc == r.top {
-			r.end(step.Name, sr.Status)
+			r.end(ctx, step.Name, sr.Status)
 			if sr.Status != StatusSkipped {
 				r.declined = sr.Status == StatusRejected
 			}
@@ -900,11 +900,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Item:              sc.index(),
+		DiscussWith:       r.discussWith(step),
 	}
 	var d Decision
 	var err error
-	if with := step.Approval.DiscussWith; with != "" && r.replies < ir.MaxReplies {
-		task.DiscussWith = with
+	if task.DiscussWith != "" {
 		d, err = r.discuss(ctx, opts, task)
 	} else {
 		d, err = ExecuteHumanTask(ctx, opts, task)

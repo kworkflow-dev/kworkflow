@@ -430,7 +430,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, ended("Plan 1?", "A message here sent this back to the agent.")), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("Plan 1?", "A message sent this back to the agent.")), "%q", texts)
 	require.Zero(t, count(texts, ended("Plan 1?", noLongerOpen)))
 }
 

@@ -31,6 +31,9 @@ func rows(s engine.RunStatus) []string {
 		if st.Back != nil {
 			row += fmt.Sprintf(" after %s %s", st.Back.From, st.Back.Status)
 		}
+		if st.DiscussWith != "" {
+			row += " asks " + st.DiscussWith
+		}
 		if st.Unlisted {
 			row += " unlisted"
 		}
@@ -142,6 +145,9 @@ func TestAReturnMakesTheLaterStepsPending(t *testing.T) {
 	}
 	if now := got[time.Minute].Current(); now == nil || now.Until == nil || now.Until.Sub(*now.Since) != time.Hour || now.Agents != 0 {
 		t.Errorf("the current step is %+v, want an approval that ends in an hour", now)
+	}
+	if first := got[time.Minute].Steps[0]; first.Ended == nil || first.Ended.Before(*first.Since) || now.Ended != nil {
+		t.Errorf("implement ended at %v, and its next round at %v, want only the first", first.Ended, now.Ended)
 	}
 	wantRows(t, queryStatus(t, env), "implement succeeded x4 after ok rejected", "review succeeded x4", "ok rejected x2", "check succeeded x4 unlisted")
 }

@@ -644,7 +644,6 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		}
 	}
 	for _, task := range detail.Tasks {
-		task.Title = cmp.Or(task.Title, detail.Descriptions[task.Step])
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
 			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(detail.Descriptions, task.DiscussWith))))))
@@ -690,8 +689,11 @@ func where(run inbox.RunDetail) (key, line string) {
 		key = fmt.Sprintf("stage/%s/%d", name, visit)
 	}
 	line = "Now: "
-	if run.Kind == ir.KindApproval {
+	switch {
+	case run.Kind == ir.KindApproval:
 		line = "Waiting for a decision: "
+	case run.Kind == ir.KindWaitEvent && run.Descriptions[name] == "":
+		line = "Waiting for "
 	}
 	return key, line + again(run) + "."
 }

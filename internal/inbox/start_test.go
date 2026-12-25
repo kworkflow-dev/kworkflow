@@ -48,6 +48,11 @@ func (c onQueue) ExecuteWorkflow(ctx context.Context, o client.StartWorkflowOpti
 	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
 }
 
+func (c onQueue) SignalWithStartWorkflow(ctx context.Context, id, signal string, arg any, o client.StartWorkflowOptions, wf any, args ...any) (client.WorkflowRun, error) {
+	o.TaskQueue = c.queue
+	return c.Client.SignalWithStartWorkflow(ctx, id, signal, arg, o, wf, args...)
+}
+
 func (c onQueue) NewWithStartWorkflowOperation(o client.StartWorkflowOptions, wf any, args ...any) client.WithStartWorkflowOperation {
 	o.TaskQueue = c.queue
 	return c.Client.NewWithStartWorkflowOperation(o, wf, args...)
@@ -81,7 +86,7 @@ func TestStartRun(t *testing.T) {
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: tc}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
@@ -92,6 +97,7 @@ func TestStartRun(t *testing.T) {
 	broken := "  output: {x: '${{ nope.a }}'}\n"
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(
 		startable(t, "team-a", name, allowed),
+		startable(t, "team-a", name+"-keyed", "  allowedStarters: {policies: [maintainers], agents: [factory], concurrencyKey: \"${{ 'issue ' + string(input.issue) }}\"}\n"),
 		startable(t, "team-a", name+"-closed", ""),
 		startable(t, "team-a", name+"-closed-broken", broken),
 		startable(t, "team-a", name+"-closed-gated", "", v1alpha1.ApprovalGatedAnnotation),
@@ -174,6 +180,61 @@ func TestStartRun(t *testing.T) {
 		code, again := start(path, "alice-token", `{"id": "k1", "input": {"issue": 8}}`, "")
 		require.Equal(t, http.StatusOK, code, again)
 		require.Equal(t, id, again)
+	})
+
+	t.Run("a retry returns the run of a person who may no longer start one", func(t *testing.T) {
+		ib := *ib
+		ib.Access = readableBy{}
+		run, err := ib.StartRun(t.Context(), Person(Identity{User: "alice"}, ""), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1", Version: "old/0"})
+		require.NoError(t, err)
+		require.Equal(t, Started{ID: id}, run)
+	})
+
+	t.Run("a second start with a concurrency key gets the open run", func(t *testing.T) {
+		keyed := path + "-keyed"
+		code, first := start(keyed, "alice-token", `{"id": "a", "input": {"issue": 7}}`, "")
+		require.Equal(t, http.StatusCreated, code, first)
+		in := started(first)
+		require.Equal(t, [2]string{"alice", engine.SystemInbox}, [2]string{in.Initiator, in.InitiatorSystem})
+		desc, err := tc.DescribeWorkflow(t.Context(), first, "")
+		require.NoError(t, err)
+		var memo engine.RunMemo
+		require.NoError(t, desc.GetMemoValue(engine.RunMemoField, &memo))
+		require.Equal(t, engine.RunMemo{Initiator: "alice", InitiatorSystem: engine.SystemInbox}, memo)
+
+		for range 2 {
+			w := call(mux, http.MethodPost, keyed, "alice-token", `{"id": "b", "input": {"issue": 7}}`)
+			require.Equal(t, http.StatusOK, w.Code, w.Body)
+			require.JSONEq(t, `{"id": "`+first+`", "alreadyOpen": true}`, w.Body.String(), "a retry gets the same answer")
+		}
+		code, again := start(keyed, "alice-token", `{"id": "a", "input": {"issue": 7}}`, "")
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, first, again)
+
+		agent := *ib
+		agent.Access = nil
+		byAgent, err := agent.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: name + "-keyed", Input: map[string]any{"issue": 7}, Key: "k"})
+		require.NoError(t, err)
+		require.Equal(t, Started{ID: first, AlreadyOpen: true}, byAgent)
+
+		// A trigger of the Workflow's name joins the same lane.
+		lane := engine.LaneKey{Namespace: "team-a", Group: name + "-keyed", Key: "issue 7"}.ID()
+		require.Equal(t, lane, in.Lane)
+
+		code, other := start(keyed, "alice-token", `{"id": "c", "input": {"issue": 8}}`, "")
+		require.Equal(t, http.StatusCreated, code, "another key")
+		require.NotEqual(t, first, other)
+		code, body := start(keyed, "alice-token", `{"input": {}}`, "")
+		require.Equal(t, http.StatusBadRequest, code, body)
+		require.Contains(t, body, "allowedStarters.concurrencyKey")
+
+		require.NoError(t, tc.TerminateWorkflow(t.Context(), first, "", "over"))
+		require.NoError(t, tc.SignalWorkflow(t.Context(), lane, "", engine.RunClosedSignal, first))
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			code, next := start(keyed, "alice-token", `{"input": {"issue": 7}}`, "")
+			assert.Equal(c, http.StatusCreated, code)
+			assert.NotEqual(c, first, next)
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 	})
 
 	t.Run("runs that one caller starts in one trace each get their own", func(t *testing.T) {
@@ -286,14 +347,15 @@ func TestStartRun(t *testing.T) {
 		// As the authoring server builds it, with no namespace check, which reads people.
 		ib := *ib
 		ib.Access = nil
-		_, _, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1"})
+		_, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1"})
 		require.Equal(t, errStartRefused, err, "allowedStarters names alice only as a person")
 		code, byPerson := start(path+"-agents", "alice-token", `{"id": "k1", "input": {}}`, "")
 		require.Equal(t, http.StatusCreated, code, byPerson)
-		byAgent, created, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name + "-agents", Input: map[string]any{}, Key: "k1"})
+		by, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name + "-agents", Input: map[string]any{}, Key: "k1"})
 		require.NoError(t, err)
+		byAgent := by.ID
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byAgent, "", "test over") })
-		require.True(t, created)
+		require.True(t, by.created)
 		require.NotEqual(t, byPerson, byAgent, "the same id from a person and an agent of one name names two runs")
 		in := started(byAgent)
 		require.Equal(t, [3]string{"alice", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
@@ -306,10 +368,10 @@ func TestStartRun(t *testing.T) {
 			wf := startable(t, "team-a", name+"-recreated", "  allowedStarters: {agents: [factory]}\n")
 			wf.UID = types.UID(uid)
 			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
-			id, created, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}, Key: "k1"})
+			run, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}, Key: "k1"})
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
-			return id, created
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.ID, "", "test over") })
+			return run.ID, run.created
 		}
 		first, created := start("uid-1")
 		require.True(t, created)
@@ -325,7 +387,7 @@ func TestStartRun(t *testing.T) {
 		ib := *ib
 		ib.Access = nil
 		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "-only-workflows", name + "-only-workflows-broken", name + "%2Fstatus"} {
-			_, _, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: workflow, Input: map[string]any{}})
+			_, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: workflow, Input: map[string]any{}})
 			require.Equal(t, errStartRefused, err, workflow)
 		}
 	})
@@ -366,7 +428,7 @@ spec:
 			require.NoError(t, yaml.Unmarshal([]byte(body), wf), spec)
 			wf.Namespace, wf.Name = "team-a", name+"-separated"
 			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
-			_, _, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}})
+			_, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}})
 			var se *httpx.StatusError
 			require.ErrorAs(t, err, &se, spec)
 			require.Equal(t, http.StatusConflict, se.Status, spec)

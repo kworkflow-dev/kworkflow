@@ -1,12 +1,18 @@
 package engine
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"time"
 
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
@@ -78,6 +84,73 @@ type LaneTarget struct {
 type SeenRun struct {
 	ID string
 	At time.Time
+	// Behind is the run that was running when the lane skipped this one.
+	Behind string `json:",omitempty"`
+}
+
+// behindQuery asks a lane for SeenRun.Behind of the run with an ID.
+const behindQuery = "kw-behind"
+
+func (st *LaneState) behind(id string) (string, error) {
+	if i := slices.IndexFunc(st.Seen, func(s SeenRun) bool { return s.ID == id }); i >= 0 {
+		return st.Seen[i].Behind, nil
+	}
+	return "", nil
+}
+
+// LaneKeyOf is the concurrency key that tpl gives for vars. An empty one is an error, like a failed
+// input, because every run would otherwise share one lane.
+func LaneKeyOf(b *expr.Budget, tpl string, vars map[string]any) (string, error) {
+	v, err := b.Value(tpl, vars)
+	if err != nil {
+		return "", err
+	}
+	key := expr.Format(v)
+	if v == nil || key == "" {
+		return "", errors.New("the key is empty")
+	}
+	if len(key) > maxKeyBytes {
+		return "", fmt.Errorf("the key is %d bytes, more than %d", len(key), maxKeyBytes)
+	}
+	return key, nil
+}
+
+const maxKeyBytes = 1 << 10
+
+// laneAsks is how often StartInLane looks for the lane's decision.
+const laneAsks = 100 * time.Millisecond
+
+// LaneClient is the part of the Temporal client that StartInLane needs.
+type LaneClient interface {
+	RunClient
+	SignalWithStartWorkflow(ctx context.Context, id, signal string, arg any, o client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
+}
+
+// StartInLane hands t to its lane and waits until its run exists, or until the lane skipped it
+// behind the run that open names. Without a worker the lane decides nothing, so ctx bounds the
+// wait. After an error the lane may still start the run, and a second call finds it.
+func StartInLane(ctx context.Context, c LaneClient, queue string, t DispatchTarget) (open string, err error) {
+	if err := signalLane(ctx, c, queue, t); err != nil {
+		return "", err
+	}
+	for {
+		_, err := c.DescribeWorkflow(ctx, t.WorkflowID, "")
+		if _, absent := errors.AsType[*serviceerror.NotFound](err); !absent {
+			return "", err
+		}
+		v, err := c.QueryWorkflow(ctx, t.Lane.ID(), "", behindQuery, t.WorkflowID)
+		if err != nil {
+			return "", err
+		}
+		if err := v.Get(&open); err != nil || open != "" {
+			return open, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(laneAsks):
+		}
+	}
 }
 
 const maxSeen = 1024
@@ -86,6 +159,9 @@ func RunLane(ctx workflow.Context, st LaneState) error {
 	var a *Activities
 	uncancelled, done := workflow.NewDisconnectedContext(ctx)
 	defer done()
+	if err := workflow.SetQueryHandler(ctx, behindQuery, st.behind); err != nil {
+		return err
+	}
 	for {
 		if st.Running == "" && st.Pending != nil {
 			st.start(uncancelled, a)
@@ -168,6 +244,7 @@ func (st *LaneState) admit(ctx workflow.Context, t DispatchTarget) {
 		return
 	case t.Lane.Policy == ir.Skip:
 		st.remember(ctx, t.WorkflowID)
+		st.Seen[len(st.Seen)-1].Behind = st.Running
 		outcome = "skipped"
 	default:
 		if st.Pending != nil {

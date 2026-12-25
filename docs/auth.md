@@ -604,22 +604,28 @@ order. Test: `TestStartRun`.
    gets 403, and one over 256 bytes gets 400. An `input` over 64 KiB gets 413. The inbox
    measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
    bytes.
-3. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
+3. **Retry.** When this caller has started a run of this Workflow with this `id` for the person and
+   Temporal still has it, the answer is 200 with that run. The checks below don't apply, because
+   the person started it when they could, and an answer that refuses would say that it never
+   started.
+4. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
    applies, gets 404, as does a Workflow that doesn't exist or that the server can't read,
    and a name that isn't a valid Kubernetes name.
-4. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
+5. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
    opt-in per Workflow. The inbox checks this before the approval gate and the compile, so
    the answer says nothing more about such a Workflow.
-5. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
+6. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
    such a Workflow only at a version a person approved, and a start by API has no trigger to
    carry the approval.
-6. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
+7. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
    gets 409.
-7. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
+8. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
    of a group it lists, or a user or group of a policy it names. Anyone else gets 403.
-8. **Version.** With a `version` that isn't the Workflow's current one, the start gets 409.
+9. **Version.** With a `version` that isn't the Workflow's current one, the start gets 409.
+10. **Concurrency key.** With `allowedStarters.concurrencyKey`, a key that fails gets 400. When a run
+    with the same key is open, the answer is 200 with its ID and `alreadyOpen`, and nothing starts.
 
-`GET /v1/requests/{namespace}` runs checks 1 and 3 to 7 and lists the phrases of the Workflows that
+`GET /v1/requests/{namespace}` runs checks 1 and 4 to 8 and lists the phrases of the Workflows that
 pass (`internal/inbox/start.go:Inbox.listRequests`). It leaves out the others without saying so.
 A namespace the person may not read gets 404.
 
@@ -632,10 +638,11 @@ Without one, every request starts a run and gets 201.
 | Threat | Effect | Control |
 |---|---|---|
 | A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
-| An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. Concurrency lanes don't apply to these runs |
+| An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. `allowedStarters.concurrencyKey` keeps one run open per key, but a starter who chooses the input chooses the key |
+| A starter learns or blocks another person's run | `alreadyOpen` names a run that someone else or a trigger started, and while a starter's run is open a trigger with the same key skips or queues its events | Only the people and agents in `allowedStarters` can start runs. The answer has the run's ID and nothing else, and each read or message checks access to that run as always |
 | Text in a Slack thread starts a run | Someone who may not start it, or an agent, gets one started in another person's name | The bridge matches only the message that a person just wrote, and starts the run as that person. No model takes part, and an agent's or a bot's message asks for nothing. Only the person who asked can press the card's buttons. Tests: `TestWhatAnAskGets`, `TestACardStartsWhatItShows` |
 | A starter writes instructions into the input | An agent step may follow them | The input is data, as an event is. Put it in a step's `data`, which is labelled as content. Approval gates and least-privilege tools bound what the agent can do |
-| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
+| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 6). In GitOps mode, the pull request's review covers the field |
 | A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
 ### Who may call a Workflow
@@ -822,9 +829,9 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
 
 - **Start.** The checks are those of [the inbox](#who-may-start-a-run-in-the-inbox), with
   two changes. There is no namespace read. The agent must be in `allowedStarters.agents`, and
-  this check runs with step 4, before the approval gate and the compile. A Workflow that
+  this check runs with step 5, before the approval gate and the compile. A Workflow that
   doesn't exist gets the same 403 as one that doesn't name the agent, so the agent learns
-  nothing about either. A person's name in `users` never lets an agent start a run, and an
+  nothing about either. Step 3 comes after these checks. A person's name in `users` never lets an agent start a run, and an
   agent's name in `agents` never lets a person. Last, it refuses a Workflow with a task policy
   that sets `excludeInitiator`, with 409. A run an agent starts can't name the person who
   asked the agent, so `excludeInitiator` couldn't keep that person from answering. The run's

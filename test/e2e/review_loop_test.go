@@ -449,6 +449,15 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			t.Errorf("implement opened %d tasks for the run's input, want 1", n)
 		}
 		viaBridge := inboxClient{t, serverURL, bridgeToken}
+		if status, again := viaBridge.Start(testNS, "review-loop", input, "alice"); status != http.StatusOK || again != id {
+			t.Errorf("start the issue's work again: %d %s, want 200 and the open run %s", status, again, id)
+		}
+		byLabel := labelled(t, 9).GetID()
+		if status, again := alice.Start(testNS, "review-loop", map[string]any{"issue": 9, "repo": "o/r"}, ""); status != http.StatusOK || again != byLabel {
+			t.Errorf("start the work of a labelled issue: %d %s, want 200 and the trigger's run %s", status, again, byLabel)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byLabel, "", "test over") })
+		input["issue"] = 10
 		status, id = viaBridge.Start(testNS, "review-loop", input, "alice")
 		if status != http.StatusCreated {
 			t.Fatalf("a bridge starts the workflow for alice: %d %s, want 201", status, id)

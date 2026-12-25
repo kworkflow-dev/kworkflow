@@ -621,15 +621,7 @@ launch:
 }
 
 func (a *Activities) start(ctx context.Context, t DispatchTarget) error {
-	err := StartRun(ctx, a.Temporal, client.StartWorkflowOptions{
-		ID:                                       t.WorkflowID,
-		TaskQueue:                                activity.GetInfo(ctx).TaskQueue,
-		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-		WorkflowExecutionErrorWhenAlreadyStarted: true,
-	}, t.Run)
-	if _, ok := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); ok {
-		return nil
-	}
+	_, err := StartRun(ctx, a.Temporal, activity.GetInfo(ctx).TaskQueue, t)
 	return err
 }
 
@@ -646,16 +638,21 @@ func (a *Activities) StartLaneRun(ctx context.Context, t DispatchTarget) (bool, 
 // it (TestAWorkerSendsEachLaneOneSignalAtATime). Signals sent at once can keep a lane from
 // getting a workflow task with none waiting, which it needs to continue as new.
 func (a *Activities) enqueue(ctx context.Context, t DispatchTarget) error {
-	k := t.Lane.LaneKey
-	leave, err := a.lanes.enter(ctx, k)
+	leave, err := a.lanes.enter(ctx, t.Lane.LaneKey)
 	if err != nil {
 		return err
 	}
 	defer leave()
+	return signalLane(ctx, a.Temporal, activity.GetInfo(ctx).TaskQueue, t)
+}
+
+// signalLane hands t to its lane, and starts the lane on queue if none is open.
+func signalLane(ctx context.Context, c LaneClient, queue string, t DispatchTarget) error {
+	k := t.Lane.LaneKey
 	t.Run.Traceparent = traceparent(trace.SpanContextFromContext(ctx))
-	_, err = a.Temporal.SignalWithStartWorkflow(ctx, k.ID(), StartSignal, t, client.StartWorkflowOptions{
+	_, err := c.SignalWithStartWorkflow(ctx, k.ID(), StartSignal, t, client.StartWorkflowOptions{
 		ID:                    k.ID(),
-		TaskQueue:             activity.GetInfo(ctx).TaskQueue,
+		TaskQueue:             queue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
 		TypedSearchAttributes: temporal.NewSearchAttributes(namespaceKey.ValueSet(k.Namespace)),
 	}, LaneWorkflowName, LaneState{Namespace: k.Namespace, Group: k.Group, Key: k.Key})

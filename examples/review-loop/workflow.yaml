@@ -40,6 +40,8 @@ spec:
     policies: [maintainers]
     requests:
       - text: fix issue <issue:number> in <repo>
+    # A second request for an issue gets the run that is open. The trigger shares these keys.
+    concurrencyKey: ${{ input.repo + '#' + string(input.issue) }}
   conversation:
     # The first line of the run's Slack thread.
     title: 'issue #${{ input.issue }}${{ has(input.title) ? ": " + input.title : "" }}'
@@ -169,3 +171,8 @@ spec:
     issue: ${{ event.data.issue.number }}
     repo: ${{ event.data.repository.full_name }}
     title: ${{ event.data.issue.title }}
+  # Labelling an issue again while its run is open starts no second run on the same branch.
+  concurrency:
+    key: ${{ event.data.repository.full_name + '#' + string(event.data.issue.number) }}
+    group: review-loop
+    policy: skip

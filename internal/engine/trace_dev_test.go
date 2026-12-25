@@ -133,7 +133,7 @@ func TestRunsThatShareAMailboxHaveTheirOwnTraces(t *testing.T) {
 		for i := range 2 {
 			id := fmt.Sprintf("run/%s/y/%d", l.queue, i)
 			runs = append(runs, id)
-			if err := engine.StartRun(ctx, l.Client, client.StartWorkflowOptions{ID: id, TaskQueue: l.queue}, engine.RunInput{Definition: def}); err != nil {
+			if _, err := engine.StartRun(ctx, l.Client, l.queue, engine.DispatchTarget{WorkflowID: id, Run: engine.RunInput{Definition: def}}); err != nil {
 				t.Fatal(err)
 			}
 			l.ended("RunActivity:Subscribe", map[string]string{"temporalWorkflowID": id})
@@ -170,7 +170,7 @@ func TestAFailedStepIsInTheTraceWithItsReason(t *testing.T) {
 		return growth(t, "kw_steps_total", map[string]string{"workflow": def.Name, "step": "plan", "status": status, "failure_type": engine.ErrAgentFailed})
 	}
 	retried, ended := steps("retried"), steps("failed")
-	if err := engine.StartRun(t.Context(), l.Client, client.StartWorkflowOptions{ID: id, TaskQueue: l.queue}, engine.RunInput{Definition: def}); err != nil {
+	if _, err := engine.StartRun(t.Context(), l.Client, l.queue, engine.DispatchTarget{WorkflowID: id, Run: engine.RunInput{Definition: def}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.GetWorkflow(t.Context(), id, "").Get(t.Context(), nil); engine.ErrorType(err) != engine.ErrAgentFailed {

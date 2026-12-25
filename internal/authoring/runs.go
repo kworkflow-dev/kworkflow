@@ -268,12 +268,15 @@ type startInput struct {
 type StartedRun struct {
 	// ID is the run's ID, which runStatus and sendToRun take.
 	ID string `json:"id"`
+	// AlreadyOpen says that nothing started, because someone else's run ID has the same
+	// concurrency key.
+	AlreadyOpen bool `json:"alreadyOpen,omitempty"`
 }
 
 // startRun starts a run as the agent, who becomes its initiator.
 func (s *Server) startRun(ctx context.Context, agent string, in startInput) (StartedRun, error) {
-	id, _, err := s.starter.StartRun(ctx, inbox.Agent(agent), inbox.Start{Namespace: s.namespace, Workflow: in.Name, Input: in.Input, Key: in.ID})
-	return StartedRun{ID: id}, err
+	started, err := s.starter.StartRun(ctx, inbox.Agent(agent), inbox.Start{Namespace: s.namespace, Workflow: in.Name, Input: in.Input, Key: in.ID})
+	return StartedRun{ID: started.ID, AlreadyOpen: started.AlreadyOpen}, err
 }
 
 type sendInput struct {

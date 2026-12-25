@@ -9,11 +9,10 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
-	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
-	"go.temporal.io/sdk/client"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -21,6 +20,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -74,16 +74,16 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 	if len(req.Thread) > maxThread {
 		return httpx.Error(http.StatusBadRequest, fmt.Sprintf("the thread is over %d bytes", maxThread))
 	}
-	id, created, err := b.StartRun(r.Context(), Person(person, via), Start{
+	started, err := b.StartRun(r.Context(), Person(person, via), Start{
 		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID, Version: req.Version, Thread: req.Thread})
 	if err != nil {
 		return err
 	}
 	status := http.StatusOK
-	if created {
+	if started.created {
 		status = http.StatusCreated
 	}
-	httpx.WriteJSON(w, status, map[string]string{"id": id})
+	httpx.WriteJSON(w, status, started)
 	return nil
 }
 
@@ -99,14 +99,27 @@ type Start struct {
 	Thread string
 }
 
+// Started is what became of a Start.
+type Started struct {
+	// ID is the run's.
+	ID string `json:"id"`
+	// AlreadyOpen says that nothing started, because the run ID was open with the same
+	// concurrencyKey. Someone else may have started it.
+	AlreadyOpen bool `json:"alreadyOpen,omitempty"`
+	created     bool
+}
+
+// startWait bounds the wait for a lane's decision. A bridge gives up on a call after 30 seconds.
+const startWait = 10 * time.Second
+
 // StartRun starts s for c, who becomes the run's initiator. The Workflow's spec.allowedStarters
-// decides who may, as TestStartRun shows. A retry with the same key returns the same run and
-// created false, until Temporal's retention removes the closed run. A retry after that starts a new
-// one. An agent's key starts a new run once the Workflow is deleted and created again, as
-// TestStartRun shows.
-func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, created bool, err error) {
+// decides who may, as TestStartRun shows. A retry with the same key returns the same run, until
+// Temporal's retention removes the closed run. A retry after that starts a new one. A person's
+// retry finds the run even if they may no longer start one or the Workflow changed since. An agent's
+// key starts a new run once the Workflow is deleted and created again, as TestStartRun shows.
+func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error) {
 	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
-		return "", false, errInputTooBig
+		return Started{}, errInputTooBig
 	}
 	// An agent can't tell a missing Workflow from one that doesn't name it (TestStartRun).
 	noWorkflow := errNoWorkflow
@@ -115,29 +128,40 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, cre
 	}
 	// A name with an escaped /, such as x%2Fstatus, names no Workflow, and TestStartRun shows it gets 404.
 	if len(validation.IsDNS1123Label(s.Namespace)) > 0 || len(validation.IsDNS1123Subdomain(s.Workflow)) > 0 {
-		return "", false, noWorkflow
+		return Started{}, noWorkflow
+	}
+	if s.Key != "" && c.agent == "" {
+		id := engine.RunID(s.Namespace, s.Workflow, RunIDPrefix+ids.Short(c.scope(s.Key)))
+		_, err := b.Temporal.DescribeWorkflow(ctx, id, "")
+		if err == nil {
+			return Started{ID: id}, nil
+		}
+		if _, absent := errors.AsType[*serviceerror.NotFound](err); !absent {
+			b.Logger.ErrorContext(ctx, "look for a run", "run", id, "error", err)
+			return Started{}, errUnavailable
+		}
 	}
 	if err := b.checkNamespace(ctx, c.person, s.Namespace, noWorkflow); err != nil {
-		return "", false, err
+		return Started{}, err
 	}
 	var wf v1alpha1.Workflow
 	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: s.Namespace, Name: s.Workflow}, &wf); err != nil {
 		// The server's Role may not reach the namespace.
 		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-			return "", false, noWorkflow
+			return Started{}, noWorkflow
 		}
 		b.Logger.ErrorContext(ctx, "read workflow", "namespace", s.Namespace, "workflow", s.Workflow, "error", err)
-		return "", false, errUnavailable
+		return Started{}, errUnavailable
 	}
 	def, err := b.admit(c, &wf)
 	if err != nil {
-		return "", false, err
+		return Started{}, err
 	}
 	if s.Version != "" && s.Version != compiler.WorkflowVersion(&wf) {
-		return "", false, httpx.Error(http.StatusConflict, "the workflow changed since then")
+		return Started{}, httpx.Error(http.StatusConflict, "the workflow changed since then")
 	}
 	if c.agent != "" && def.ExcludesInitiator() {
-		return "", false, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
+		return Started{}, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
 	}
 	suffix := uuid.NewString()
 	if key := s.Key; key != "" {
@@ -147,30 +171,38 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, cre
 		}
 		suffix = c.scope(key)
 	}
-	id = engine.RunID(s.Namespace, s.Workflow, RunIDPrefix+ids.Short(suffix))
-	err = engine.StartRun(ctx, b.Temporal, client.StartWorkflowOptions{
-		ID:                                       id,
-		TaskQueue:                                engine.TaskQueue,
-		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-		WorkflowExecutionErrorWhenAlreadyStarted: true,
-		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system(), Thread: s.Thread}},
-	}, engine.RunInput{
-		Definition:      *def,
-		Input:           s.Input,
-		Initiator:       c.name(),
-		InitiatorSystem: c.system(),
-		Via:             c.via,
-	})
-	created = true
-	if _, dup := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); dup {
-		created, err = false, nil
+	t := engine.DispatchTarget{
+		WorkflowID: engine.RunID(s.Namespace, s.Workflow, RunIDPrefix+ids.Short(suffix)),
+		Run:        engine.RunInput{Definition: *def, Input: s.Input, Initiator: c.name(), InitiatorSystem: c.system(), Via: c.via},
+		Memo:       &engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system(), Thread: s.Thread},
+	}
+	logger := b.Logger.With("run", t.WorkflowID, "initiator", c.name(), "system", c.system(), "via", c.via)
+	out := Started{ID: t.WorkflowID, created: true}
+	if tpl := wf.Spec.AllowedStarters.ConcurrencyKey; tpl == "" {
+		out.created, err = engine.StartRun(ctx, b.Temporal, engine.TaskQueue, t)
+	} else {
+		key, keyErr := engine.LaneKeyOf(expr.NewBudget(ctx), tpl, map[string]any{"input": s.Input})
+		if keyErr != nil {
+			return Started{}, httpx.Error(http.StatusBadRequest, "allowedStarters.concurrencyKey: "+keyErr.Error())
+		}
+		t.Lane = &engine.Lane{LaneKey: engine.LaneKey{Namespace: s.Namespace, Group: compiler.DefaultGroup(s.Workflow), Key: key}, Policy: ir.Skip}
+		ctx, cancel := context.WithTimeout(ctx, startWait)
+		defer cancel()
+		var open string
+		if open, err = engine.StartInLane(ctx, b.Temporal, engine.TaskQueue, t); open != "" {
+			out = Started{ID: open, AlreadyOpen: true}
+		}
 	}
 	if err != nil {
-		b.Logger.ErrorContext(ctx, "start run", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "error", err)
-		return "", false, errUnavailable
+		logger.ErrorContext(ctx, "start run", "error", err)
+		return Started{}, errUnavailable
 	}
-	b.Logger.InfoContext(ctx, "run started", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "new", created)
-	return id, created, nil
+	if out.AlreadyOpen {
+		logger.InfoContext(ctx, "run not started, because one with its concurrency key is open", "open", out.ID)
+	} else {
+		logger.InfoContext(ctx, "run started", "new", out.created)
+	}
+	return out, nil
 }
 
 // admit compiles wf if c may start it.

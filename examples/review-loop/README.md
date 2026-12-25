@@ -105,9 +105,11 @@ the workflow. They must do the following:
 
 - The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.
 
-The trigger has no `concurrency` key, so labelling the issue again while a run is open
-starts a second run on the same branch. Choose a policy for your repository. [How runs
-behave](../../docs/runtime.md#concurrency-keys) describes the options.
+Two runs for one issue would push to the same branch. The Workflow's
+`allowedStarters.concurrencyKey` and the trigger's `concurrency` render the same key, and the trigger's
+`group` is the Workflow's name, so one run is open per issue. Labelling the issue again starts
+nothing, and a maintainer who asks again gets a link to the open run. [Concurrency
+keys](../../docs/runtime.md#runs-that-people-and-agents-ask-for) describes the options.
 
 ## Try it
 

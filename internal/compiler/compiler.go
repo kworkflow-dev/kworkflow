@@ -65,7 +65,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	if s := wf.Spec.AllowedStarters; s != nil {
 		var err error
 		def.Starters, err = lowerPeople("allowedStarters", starters(s), s.Policies, policies)
-		errs = append(errs, err, checkRequests(s))
+		errs = append(errs, err, checkStarters(s))
 	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
@@ -152,10 +152,13 @@ func starters(s *v1alpha1.Starters) *ir.Senders {
 	return &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents, Workflows: s.Workflows}
 }
 
-// checkRequests refuses a phrase that nobody could start a run with. Phrases aren't in the
-// definition, because a run doesn't read them.
-func checkRequests(s *v1alpha1.Starters) error {
+// checkStarters refuses a phrase that nobody could start a run with, and a key that can't be
+// evaluated. They aren't in the definition, because a run doesn't read them.
+func checkStarters(s *v1alpha1.Starters) error {
 	var errs []error
+	if err := expr.CheckTemplate(s.ConcurrencyKey, expr.Scope{Vars: []string{"input"}}); err != nil {
+		errs = append(errs, fmt.Errorf("allowedStarters.concurrencyKey: %w", err))
+	}
 	if len(s.Requests) > 0 && len(s.Policies)+len(s.Users)+len(s.Groups) == 0 {
 		errs = append(errs, errors.New("allowedStarters.requests: only a person asks this way, so set policies, users or groups"))
 	}
@@ -292,7 +295,7 @@ func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string) (*ir.Concu
 	}
 	group := c.Group
 	if group == "" {
-		group = defaultGroup(trigger)
+		group = DefaultGroup(trigger)
 	}
 	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
 	switch policy {
@@ -308,17 +311,17 @@ const (
 	maxGroupPrefix  = validation.DNS1123LabelMaxLength - 1 - groupHashLength
 )
 
-// defaultGroup derives a group from the trigger's name. A name is a DNS subdomain, so it may
-// have dots or run to 253 bytes, where a group must be a label.
-func defaultGroup(trigger string) string {
-	if len(validation.IsDNS1123Label(trigger)) == 0 {
-		return trigger
+// DefaultGroup derives a concurrency group from the name of a trigger or a Workflow. A name is a
+// DNS subdomain, so it may have dots or run to 253 bytes, where a group must be a label.
+func DefaultGroup(name string) string {
+	if len(validation.IsDNS1123Label(name)) == 0 {
+		return name
 	}
-	prefix := strings.Trim(strings.ReplaceAll(trigger, ".", "-"), "-")
+	prefix := strings.Trim(strings.ReplaceAll(name, ".", "-"), "-")
 	if len(prefix) > maxGroupPrefix {
 		prefix = strings.TrimRight(prefix[:maxGroupPrefix], "-")
 	}
-	return prefix + "-" + ids.Short(trigger)[:groupHashLength]
+	return prefix + "-" + ids.Short(name)[:groupHashLength]
 }
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)

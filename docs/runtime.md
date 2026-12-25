@@ -316,6 +316,10 @@ flowchart LR
 	run -. "unsubscribe" .-> mailbox
 ```
 
+A key that outlives one run, such as a branch, can hold events from before the run. To skip
+them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
+`timestamp(event.data.workflow_run.created_at) > run.startedAt`.
+
 Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
 One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.
 A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires
@@ -494,6 +498,38 @@ can get `noMatch` instead of `duplicate`. The two evaluations differ when, for e
 trigger or a correlation key changed, a trigger was suspended or deleted, or the gateway
 skipped a trigger on the evaluation deadline. Then the response can name runs this event
 never started, or leave out runs it did start.
+
+### Runs that people and agents ask for
+
+A Workflow's `allowedStarters.concurrencyKey` is a template over `input`. It puts the runs that
+people start through the inbox and agents through `startRun` in lanes too. The lane's group is the
+Workflow's name, or the label a trigger of that name would get. To share a key with a trigger,
+make both keys render the same text and give the trigger the Workflow's name or set its `group` to the
+Workflow's name:
+
+```yaml
+# In the Workflow
+allowedStarters:
+  policies: [maintainers]
+  concurrencyKey: ${{ input.repo + '#' + string(input.issue) }}
+---
+# In the trigger, where the Workflow is review-loop
+concurrency:
+  key: ${{ event.data.repository.full_name + '#' + string(event.data.issue.number) }}
+  group: review-loop
+  policy: skip
+```
+
+A start that finds the key taken starts nothing and gets the run that is open, whatever the
+trigger's policy is, because a person who waits for an answer can't use a queue. An event that comes
+while an asked-for run is open does what the trigger's policy says. A key that fails, is
+empty or is over 1 KiB gets 400. A run that a `workflow` step calls has no key.
+
+The inbox hands the start to the lane and waits up to 10 seconds for the lane to decide, so it
+needs a running worker. After that it answers 503, and the run can still start once a worker
+runs. A retry with the same `id` finds it. A retry of a start that got `alreadyOpen` gets the same
+answer for a day, even once that run has closed, because the lane remembers its decision. To start
+the work after that, send another `id`. Test: `TestStartRun`.
 
 ## Cancelling a run
 
@@ -959,11 +995,13 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   `waitEvent` filter may still read `event`, the event the step waits for.
 - **Retries.** With an `id`, the run ID is a hash of the caller, the person and the `id`,
   so a retry answers 200 with the same run, whatever its input, while Temporal keeps the
-  run. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
+  run. That holds even when the Workflow has changed or the person may no longer start it. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
   each request starts a new run and answers 201.
-- **Concurrency.** A run started this way joins no [concurrency lane](#concurrency-keys),
-  even when the Workflow's triggers set `concurrency`, and no schedule's overlap policy
-  applies to it.
+- **Concurrency.** With `allowedStarters.concurrencyKey`, a start whose key has an open run gets that
+  run. The inbox answers 200 with `{"id": "<the open run>", "alreadyOpen": true}` and starts nothing. See
+  [runs that people and agents ask for](#runs-that-people-and-agents-ask-for). Without the field,
+  the run joins no [concurrency lane](#concurrency-keys), even when the Workflow's triggers set
+  `concurrency`. No schedule's overlap policy applies to it.
 - **Approval-gated Workflows.** A Workflow that direct-mode authoring applied runs only at
   a version a person approved for a trigger, so the inbox answers 409 for one that sets
   `allowedStarters`, and 403 for one that doesn't.
@@ -1188,6 +1226,7 @@ else may send it, because it says what other people wrote:
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
+| `requests` | The phrases by which the person can start a run in the chat. The agent is told that it can't start one. |
 | `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose

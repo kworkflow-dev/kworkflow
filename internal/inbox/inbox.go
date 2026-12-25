@@ -172,7 +172,7 @@ func (t Tokens) identify(r *http.Request) (Identity, bool) {
 
 // temporalAPI is the part of the Temporal client the inbox needs.
 type temporalAPI interface {
-	engine.RunClient
+	engine.LaneClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
 	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error

@@ -214,6 +214,16 @@ func TestLaneSkipsAnEventWhileItsRunIsRunning(t *testing.T) {
 	if skipped() != 1 {
 		t.Errorf("skipped = %v", skipped())
 	}
+	for id, want := range map[string]string{e1.WorkflowID: "", e2.WorkflowID: e1.WorkflowID, "unknown": ""} {
+		v, err := env.QueryWorkflow("kw-behind", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := v.Get(&got); err != nil || got != want {
+			t.Errorf("%s is behind %q, %v, want %q", id, got, err, want)
+		}
+	}
 }
 
 func TestLaneSkipsAnEventWhileAnotherWaits(t *testing.T) {

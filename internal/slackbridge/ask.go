@@ -39,8 +39,7 @@ func placeOf(thread string) (place, bool) {
 }
 
 // request is a run that a person asked for, and what the Start button of its card holds. Key names
-// the message that asked, so no retry or second click starts another run
-// (TestOneAskStartsOneRun).
+// the message that asked, so a retry or a second click gets the same run.
 type request struct {
 	User      string         `json:"user"`
 	Namespace string         `json:"namespace,omitempty"`
@@ -89,71 +88,87 @@ func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, perso
 		note(why)
 		return true
 	}
-	var fits, whole []request
-	var rest, lacks string
-	var phrases []string
+	heard, err := b.match(ctx, msg, person, text)
+	if err != nil {
+		b.logger.ErrorContext(ctx, "list requests", "channel", msg.Channel, "error", err)
+		return tell(failed, causeOf(err), askUnread)
+	}
+	extra := len(msg.Message.Files) > 0 || slices.ContainsFunc(msg.Message.Attachments, func(a slack.Attachment) bool { return a.IsShare })
+	switch {
+	case len(heard.fits) > 1:
+		return tell(refused, "several_workflows", which(heard.fits))
+	case len(heard.fits) == 1 && heard.fits[0].Fit == phrase.Whole && !extra:
+		if err := b.start(ctx, heard.fits[0].request, at, person); err != nil {
+			b.refusedBy(ctx, "start a run", msg.User, err)
+			note(startRefusal(err))
+		}
+	case len(heard.fits) == 1:
+		if why := b.propose(ctx, heard.fits[0].request, at, heard.fits[0].Rest != "" || extra); why != "" {
+			note(why)
+		}
+	case heard.lacks != "":
+		return tell(refused, "lacks_a_value", heard.lacks)
+	case agent:
+		return false
+	case len(heard.phrases) == 0:
+		conclude(ctx, ignored, "no_agent")
+	default:
+		return tell(refused, "no_request", "I don't know what to start for that. You can ask me one of these:\n"+strings.Join(heard.phrases, "\n"))
+	}
+	return true
+}
+
+// fit is a Workflow's best match for a message.
+type fit struct {
+	request
+	phrase.Match
+}
+
+// heard is what a message asks for: the Workflows that fit it best, or what it lacks. phrases are
+// all that the person can ask for in the channel.
+type heard struct {
+	fits    []fit
+	lacks   string
+	phrases []string
+}
+
+func (b *Bridge) match(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string) (heard, error) {
+	var h heard
 	for _, ns := range b.config.namespaces(msg.Channel) {
 		items, err := b.requests(ctx, ns, person)
 		if err != nil {
-			b.logger.ErrorContext(ctx, "list requests", "namespace", ns, "error", err)
-			return tell(failed, causeOf(err), askUnread)
+			return heard{}, err
 		}
-		best := map[string]phrase.Match{}
 		for _, item := range items {
 			p, err := phrase.Parse(item.Text)
 			if err != nil || !b.config.shows(msg.Channel, ns, item.Workflow) {
 				continue
 			}
-			phrases = append(phrases, "`"+escape(p.String())+"`")
-			m, had := p.Match(text), best[item.Workflow]
-			if m.Fit == phrase.Lacks && lacks == "" {
-				lacks = fmt.Sprintf("I need %s. Write it like this: `%s`", m.Need, escape(p.String()))
+			h.phrases = append(h.phrases, "`"+escape(p.String())+"`")
+			m := p.Match(text)
+			if m.Fit == phrase.Lacks && h.lacks == "" {
+				h.lacks = fmt.Sprintf("I need %s. Write it like this: `%s`", m.Need, escape(p.String()))
 			}
-			// The longest phrase that begins the message takes the most of it.
-			if m.Fit < phrase.Begins || m.Fit < had.Fit || m.Fit == had.Fit && m.Words <= had.Words {
+			if m.Fit < phrase.Begins {
 				continue
 			}
-			best[item.Workflow] = m
-			r := request{User: msg.User, Namespace: ns, Workflow: item.Workflow, Version: item.Version, Input: m.Values, Key: msg.Channel + "/" + msg.TimeStamp}
 			for name, v := range item.Input {
-				r.Input[name] = v
+				m.Values[name] = v
 			}
-			same := func(o request) bool { return o.Namespace == ns && o.Workflow == item.Workflow }
-			fits, whole = slices.DeleteFunc(fits, same), slices.DeleteFunc(whole, same)
-			if m.Fit == phrase.Whole {
-				whole = append(whole, r)
-			} else {
-				fits, rest = append(fits, r), m.Rest
-			}
+			h.fits = append(h.fits, fit{request{User: msg.User, Namespace: ns, Workflow: item.Workflow, Version: item.Version, Input: m.Values,
+				Key: msg.Channel + "/" + msg.TimeStamp}, m})
 		}
 	}
-	extra := len(msg.Message.Files) > 0 || slices.ContainsFunc(msg.Message.Attachments, func(a slack.Attachment) bool { return a.IsShare })
-	if len(whole) > 0 {
-		fits, rest = whole, ""
-	}
-	switch {
-	case len(fits) > 1:
-		return tell(refused, "several_workflows", which(fits))
-	case len(whole) == 1 && !extra:
-		if err := b.start(ctx, whole[0], at, person); err != nil {
-			b.refusedBy(ctx, "start a run", msg.User, err)
-			note(startRefusal(err))
+	// The longest phrase that begins the message takes the most of it.
+	slices.SortStableFunc(h.fits, func(a, b fit) int { return cmp.Or(cmp.Compare(b.Fit, a.Fit), cmp.Compare(b.Words, a.Words)) })
+	var best []fit
+	for _, f := range h.fits {
+		if f.Fit == h.fits[0].Fit && !slices.ContainsFunc(best, func(o fit) bool { return o.Namespace == f.Namespace && o.Workflow == f.Workflow }) {
+			best = append(best, f)
 		}
-		return true
-	case len(fits) == 1:
-		if why := b.propose(ctx, fits[0], at, rest != "" || extra); why != "" {
-			note(why)
-		}
-		return true
-	case lacks != "":
-		return tell(refused, "lacks_a_value", lacks)
-	case agent:
-		return false
-	case len(phrases) == 0:
-		conclude(ctx, ignored, "no_agent")
-		return true
 	}
-	return tell(refused, "no_request", "I don't know what to start for that. You can ask me one of these:\n"+strings.Join(phrases, "\n"))
+	h.fits = best
+	return h, nil
 }
 
 // namespaces are those whose runs channel shows.
@@ -173,7 +188,7 @@ func (b *Bridge) requests(ctx context.Context, namespace string, person Person) 
 	err := b.untilConfirmed(ctx, func() error {
 		return b.inbox.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
 	})
-	if err != nil && !unconfirmedBy(err) {
+	if status := statusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
 		// The person may not read the namespace, so they may start nothing there.
 		return nil, nil
 	}
@@ -182,7 +197,7 @@ func (b *Bridge) requests(ctx context.Context, namespace string, person Person) 
 
 // which asks a person to choose between Workflows that take the same words. It has no buttons,
 // because each could start a run.
-func which(fits []request) string {
+func which(fits []fit) string {
 	lines := []string{"More than one workflow takes that. Start the one you mean:"}
 	for _, r := range fits {
 		input, _ := json.Marshal(r.Input)

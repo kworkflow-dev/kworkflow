@@ -90,6 +90,9 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   Ask outside the thread to start another.
 - **One request, one run.** A message that Slack delivers twice, a second press or a bridge that
   restarts starts no second run (`TestOneAskStartsOneRun`, `TestABridgeStopsAfterTheStart`).
+- **When the inbox doesn't answer.** The bridge can't tell a request from a message to the agent, so
+  it does nothing with a mention or a reply in a conversation, and a private note says to send it
+  again.
 - **An old card.** Start is refused when the Workflow changed after the card, or when the person
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).

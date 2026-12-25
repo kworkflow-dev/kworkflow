@@ -454,11 +454,12 @@ type scope struct {
 }
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
-	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
+	info := workflow.GetInfo(ctx)
+	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
-	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": in.Definition.Name}
+	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": in.Definition.Name, "startedAt": info.WorkflowStartTime}
 	// Search attributes set at start are in the started event, so a replay reads the same time.
 	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
 		r.run["scheduledTime"] = at

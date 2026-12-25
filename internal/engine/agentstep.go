@@ -76,6 +76,19 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 // task's last reply may be lost, it asks the agent once, in a second task, to finish.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
+	span := workflowSpan(ctx)
+	if in.Run != "" {
+		span.SetAttributes(namespaceAttr.String(in.Namespace), workflowAttr.String(in.Workflow), runAttr.String(in.Run),
+			stepAttr.String(in.Step), attemptAttr.Int(in.Attempt))
+	}
+	if in.Visit > 0 {
+		span.SetAttributes(visitAttr.Int(in.Visit))
+	}
+	defer func() {
+		if err != nil && !temporal.IsCanceledError(err) {
+			span.SetAttributes(failureAttr.String(failureType(err)))
+		}
+	}()
 	id := workflow.GetInfo(ctx).WorkflowExecution.ID
 	deadline := workflow.Now(ctx).Add(in.Timeout)
 
@@ -108,6 +121,13 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	}
 	var opened TaskRef
 	var refusedBusy, askedAgain bool
+	send := func(ctx workflow.Context) error {
+		err := workflow.ExecuteActivity(ctx, a.SendOpening, opening).Get(ctx, &opened)
+		if err == nil {
+			traceMessage(ctx, opened)
+		}
+		return err
+	}
 
 	// A failed or cancelled step cancels its agent task. TestAFailedOpeningCancelsTheTaskItCreated
 	// covers this and the cases that leave a task running.
@@ -143,8 +163,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 			if refusedBusy {
 				return
 			}
-			rctx := workflow.WithActivityOptions(dctx, resendOpeningOptions)
-			if oerr := workflow.ExecuteActivity(rctx, a.SendOpening, opening).Get(rctx, &opened); oerr != nil {
+			if oerr := send(workflow.WithActivityOptions(dctx, resendOpeningOptions)); oerr != nil {
 				workflow.GetLogger(ctx).Warn("could not find the agent task to cancel", "message", opening.MessageID, "error", oerr)
 				return
 			}
@@ -159,7 +178,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 	// on a disconnected context and the step learns the task ID it has to cancel.
 	octx, cancelOpen := workflow.NewDisconnectedContext(ctx)
 	defer cancelOpen()
-	err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
+	err = send(workflow.WithActivityOptions(octx, openOptions))
 	if ErrorType(err) == ErrConversationLost && !in.FailOnMissing {
 		workflow.GetLogger(ctx).Warn("the session to continue is gone, so the step opens a new one", "session", in.ContextID, "error", err)
 		fresh := opening
@@ -167,7 +186,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		if err = pinOpening(ctx, &fresh); err == nil {
 			if openOptions, err = sendOptions(); err == nil {
 				opening = fresh
-				err = workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened)
+				err = send(workflow.WithActivityOptions(octx, openOptions))
 			}
 		}
 	}
@@ -235,7 +254,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				Pinned:    true,
 			}
 			opened = TaskRef{}
-			if err := workflow.ExecuteActivity(workflow.WithActivityOptions(octx, openOptions), a.SendOpening, opening).Get(octx, &opened); err != nil {
+			if err := send(workflow.WithActivityOptions(octx, openOptions)); err != nil {
 				// A conversation runs a turn again after ErrConversationLost, which would repeat the
 				// work (TestASessionLostBeforeTheFollowUpDoesNotRepeatTheTurn).
 				if ErrorType(err) == ErrConversationLost {

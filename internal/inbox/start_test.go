@@ -15,6 +15,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -165,6 +168,23 @@ func TestStartRun(t *testing.T) {
 		code, again := start(path, "alice-token", `{"id": "k1", "input": {"issue": 8}}`, "")
 		require.Equal(t, http.StatusOK, code, again)
 		require.Equal(t, id, again)
+	})
+
+	t.Run("runs that one caller starts in one trace each get their own", func(t *testing.T) {
+		spans := tracetest.NewSpanRecorder()
+		ctx, caller := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test").Start(t.Context(), "caller")
+		traces := map[trace.TraceID]bool{caller.SpanContext().TraceID(): true}
+		for range 2 {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(`{"input": {"issue": 7}}`))
+			r.Header.Set("Authorization", "Bearer alice-token")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			require.Equal(t, http.StatusCreated, w.Code, w.Body)
+		}
+		for _, s := range spans.Ended() {
+			traces[s.SpanContext().TraceID()] = true
+		}
+		require.Len(t, traces, 3)
 	})
 
 	t.Run("a bridge starts a run as a person, who is its verified initiator", func(t *testing.T) {

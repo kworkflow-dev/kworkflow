@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -47,8 +49,11 @@ const (
 	failed    = string(kagent.StateFailed)
 )
 
+// newSuite leaves out the SDK's DEBUG lines, which hold whole payloads. When a test failed and
+// go test printed them, a GitHub runner stalled for over 15 minutes on each 1.5 MB line (#39).
 func newSuite() *testsuite.WorkflowTestSuite {
 	var suite testsuite.WorkflowTestSuite
+	suite.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	suite.SetMetricsHandler(opentelemetry.NewMetricsHandler(opentelemetry.MetricsHandlerOptions{
 		Meter:                metrics.Provider().Meter("go.temporal.io/sdk"),
 		UseMonotonicCounters: true,

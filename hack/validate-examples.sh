@@ -10,7 +10,7 @@ repo=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-curl -sSfL -o "$work/openapi2jsonschema.py" \
+curl -sSfL -o "$work/openapi2jsonschema.py" --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 \
   https://raw.githubusercontent.com/yannh/kubeconform/v0.8.0/scripts/openapi2jsonschema.py
 helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --version 1.1.0 \
   > "$work/kagent-crds.yaml"

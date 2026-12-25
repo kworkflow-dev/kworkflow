@@ -605,3 +605,38 @@ tests:
         eval_time: 1470m
         exp_samples:
           - {labels: '{namespace="team",group="g",outcome="started"}', value: 2.0338983050847457}
+  # A step's first failure of a type starts a series. It fires for 15 minutes, and so does the
+  # next failure of that type. Each panel counts every failure, the first included.
+  - interval: 1m
+    input_series:
+      - series: 'kw_steps_total{namespace="ns",workflow="issue-to-pr",step="plan",kind="agent",status="failed",failure_type="AgentFailed",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '_x30 1x60 2x120'
+      - series: 'kw_steps_total{namespace="ns",workflow="issue-to-pr",step="plan",kind="agent",status="retried",failure_type="AgentFailed",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '_x30 1x180'
+      - series: 'kw_steps_total{namespace="ns",workflow="issue-to-pr",step="plan",kind="agent",status="succeeded",job="kworkflow",instance="10.0.0.1:9090"}'
+        values: '0x20 5x190'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowStepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed}
+            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes"}
+      - {eval_time: 60m, alertname: KworkflowStepsFailing, exp_alerts: []}
+      - eval_time: 95m
+        alertname: KworkflowStepsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: ns, workflow: issue-to-pr, step: plan, status: failed}
+            exp_annotations: {summary: "Step issue-to-pr/plan failed in the last 15 minutes"}
+      - {eval_time: 120m, alertname: KworkflowStepsFailing, exp_alerts: []}
+    promql_expr_test:
+      - expr: 'sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[1h]) unless last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[1d] offset 1h)) or increase(kw_steps_total{workflow=~".*", failure_type!=""}[1h])) > 0'
+        eval_time: 40m
+        exp_samples:
+          - {labels: '{failure_type="AgentFailed", status="failed"}', value: 1}
+          - {labels: '{failure_type="AgentFailed", status="retried"}', value: 1}
+      - expr: 'topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[24h]) unless last_over_time(kw_steps_total{workflow=~".*", failure_type!=""}[1d] offset 24h)) or increase(kw_steps_total{workflow=~".*", failure_type!=""}[24h])) > 0)'
+        eval_time: 40m
+        exp_samples:
+          - {labels: '{workflow="issue-to-pr", step="plan", failure_type="AgentFailed", status="failed"}', value: 1}
+          - {labels: '{workflow="issue-to-pr", step="plan", failure_type="AgentFailed", status="retried"}', value: 1}

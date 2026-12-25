@@ -20,9 +20,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,7 +39,7 @@ func traced(t *testing.T) (*tracetest.SpanRecorder, client.Client) {
 	rec := tracetest.NewSpanRecorder()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{SpanContextKey: engine.TraceSpanKey})
+	tracer, err := engine.NewTracingInterceptor(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +47,8 @@ func traced(t *testing.T) (*tracetest.SpanRecorder, client.Client) {
 }
 
 // TestTraceFromWebhookToKagent follows one event from the gateway through real Temporal to
-// the kagent call, which runs in its own trace linked to the run's. The Kubernetes side is
-// faked.
+// the kagent call. The run has its own trace, linked to the event's, and the call has one
+// linked to the run's. The Kubernetes side is faked.
 func TestTraceFromWebhookToKagent(t *testing.T) {
 	rec, tc := traced(t)
 	withFake(t, tc, func(int) []fakea2a.Stage { return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "done"}} })
@@ -80,17 +78,6 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Outcome != gateway.OutcomeAccepted {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body)
 	}
-	want := []string{
-		"POST /hooks/{namespace}/{source}",
-		"StartWorkflow:EventDispatch_v2",
-		"RunWorkflow:EventDispatch_v2",
-		"RunActivity:StartRuns",
-		"RunWorkflow:WorkflowRun_v1",
-		"RunWorkflow:AgentStep_v1",
-		"RunActivity:SendOpening",
-		"RunActivity:AwaitTask",
-		"POST",
-	}
 	var missing []string
 	defer func() {
 		if t.Failed() {
@@ -98,20 +85,33 @@ func TestTraceFromWebhookToKagent(t *testing.T) {
 		}
 	}()
 	var ended []sdktrace.ReadOnlySpan
-	var run trace.TraceID
-	waitFor(t, time.Minute, "every span in the run's trace", func() bool {
-		ended = rec.Ended()
-		i := slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == want[0] })
-		if i < 0 {
-			missing = want
-			return false
-		}
-		run = ended[i].SpanContext().TraceID()
-		missing = slices.DeleteFunc(slices.Clone(want), func(name string) bool {
-			return slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == name && s.SpanContext().TraceID() == run })
+	// traceOf waits for a trace that starts with a span named want[0] and has every other span
+	// in want, and returns that first span.
+	traceOf := func(want ...string) sdktrace.ReadOnlySpan {
+		var first sdktrace.ReadOnlySpan
+		waitFor(t, time.Minute, "every span in the trace of "+want[0], func() bool {
+			ended = rec.Ended()
+			i := slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool { return s.Name() == want[0] })
+			if i < 0 {
+				missing = want
+				return false
+			}
+			first = ended[i]
+			missing = slices.DeleteFunc(slices.Clone(want), func(name string) bool {
+				return slices.ContainsFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
+					return s.Name() == name && s.SpanContext().TraceID() == first.SpanContext().TraceID()
+				})
+			})
+			return len(missing) == 0
 		})
-		return len(missing) == 0
-	})
+		return first
+	}
+	event := traceOf("POST /hooks/{namespace}/{source}", "StartWorkflow:EventDispatch_v2", "RunWorkflow:EventDispatch_v2", "RunActivity:StartRuns")
+	start := traceOf("start run", "RunWorkflow:WorkflowRun_v1", "RunWorkflow:AgentStep_v1", "RunActivity:SendOpening", "RunActivity:AwaitTask", "POST")
+	run := start.SpanContext().TraceID()
+	if links := start.Links(); run == event.SpanContext().TraceID() || len(links) != 1 || links[0].SpanContext.TraceID() != event.SpanContext().TraceID() {
+		t.Errorf("the run is in trace %s with links %v, want its own trace with one link to the event's, %s", run, links, event.SpanContext().TraceID())
+	}
 
 	opening := ended[slices.IndexFunc(ended, func(s sdktrace.ReadOnlySpan) bool {
 		return s.Name() == "RunActivity:SendOpening" && s.SpanContext().TraceID() == run

@@ -36,7 +36,15 @@ groups:
           summary: The inbox could not reach Temporal to record a decision
 
       - alert: KworkflowStepsFailing
-        expr: sum by (namespace, workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_out"}[15m])) > 0
+        # A step's first failure of a type starts a new series, and increase() misses its first
+        # count. So the first line takes the whole count of a series that is new in the window.
+        # After a day without scrapes, that also fires once for old failures.
+        expr: >-
+          sum by (namespace, workflow, step, status) (
+            (last_over_time(kw_steps_total{status=~"failed|timed_out"}[15m])
+              unless last_over_time(kw_steps_total{status=~"failed|timed_out"}[1d] offset 15m))
+            or increase(kw_steps_total{status=~"failed|timed_out"}[15m])
+          ) > 0
         labels:
           severity: warning
         annotations:

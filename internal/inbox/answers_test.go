@@ -125,26 +125,27 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 		require.Contains(t, sent, want)
 	}
 
+	// The first message waits for an agent, so it takes the approval's first visit.
 	r.done.Store(true)
-	r.at("ok", 1)
+	r.at("ok", 2)
 	m = r.taken(r.send("bridge", `{"id": "m2", "text": "is it safe?", "answer": true}`, "alice"))
 	require.Equal(t, []any{0, true, 2}, []any{m.Number, m.Held, m.Turn}, "the approval stays open")
 	require.Contains(t, r.answer(2), `"delivery":"kworkflow kept this message out of the run, because a decision is open`)
-	r.at("ok", 1)
+	r.at("ok", 2)
 	require.Equal(t, 1, r.events(), "a held message leaves no trace in the run's history")
 
 	for range 2 {
 		m = r.taken(r.send("bridge", `{"id": "m2", "text": "is it safe? Add a test."}`, "alice"))
 		require.Equal(t, []any{2, false, 0}, []any{m.Number, m.Held, m.Turn}, "the same message without answer goes to the run once")
 	}
-	r.at("ok", 2)
+	r.at("ok", 3)
 	require.Contains(t, fmt.Sprint(r.kagent.Opens()), "is it safe? Add a test.")
 
 	require.Equal(t, http.StatusAccepted, callAs(r.mux, http.MethodPost, r.path()+"/cancel", "alice", "").Code)
 	require.Eventually(t, func() bool {
-		return r.send("alice", `{"text": "hello?", "answer": true}`).Code == http.StatusConflict
+		return callAs(r.mux, http.MethodGet, r.path()+"/messages", "alice", "").Code == http.StatusConflict
 	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
-	require.Equal(t, http.StatusConflict, callAs(r.mux, http.MethodGet, r.path()+"/messages", "alice", "").Code)
+	require.Equal(t, http.StatusConflict, r.send("alice", `{"text": "hello?", "answer": true}`).Code)
 }
 
 func TestWhoMayTalkToARunsAgent(t *testing.T) {
@@ -187,7 +188,7 @@ func TestARunsConversationIsReachedOnlyThroughTheRun(t *testing.T) {
 			w := callAs(r.mux, http.MethodGet, "/v1/conversations/team-a/coder/"+url.PathEscape(k), token, "", as...)
 			require.Equal(t, http.StatusNotFound, w.Code, "%s reads %s: %s", token, k, w.Body.String())
 		}
-		list := callAs(r.mux, http.MethodGet, "/v1/conversations", token, "", as...)
+		list := callAs(r.mux, http.MethodGet, "/v1/conversations/team-a/coder", token, "", as...)
 		require.Equal(t, http.StatusOK, list.Code)
 		require.NotContains(t, list.Body.String(), r.id)
 	}

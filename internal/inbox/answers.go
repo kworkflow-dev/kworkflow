@@ -16,7 +16,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 )
 
-// askTimeout bounds the start of a turn, so a run's receipt never waits long for its agent.
+// askTimeout bounds how long a message's receipt waits for the start of a turn.
 const askTimeout = 10 * time.Second
 
 // AskedMessage is what became of a message that asked for an answer.

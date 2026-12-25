@@ -26,12 +26,12 @@ const (
 )
 
 // checklists keeps the first message of each run's thread as the run is. The bridge says what each
-// should show, and run changes it, so no post or poll waits for a change
+// should show, and settle changes it, so no post or poll waits for a change
 // (TestAStuckUpdateHoldsUpNothing).
 type checklists struct {
 	update func(ctx context.Context, t *thread, ts string, p threadPost) error
 	now    func() time.Time
-	wake   chan struct{}
+	wake   wake
 
 	mu      sync.Mutex
 	threads map[*thread]*checklistState
@@ -51,7 +51,7 @@ type checklistState struct {
 }
 
 func newChecklists(update func(context.Context, *thread, string, threadPost) error) *checklists {
-	return &checklists{update: update, now: time.Now, wake: make(chan struct{}, 1), threads: map[*thread]*checklistState{}}
+	return &checklists{update: update, now: time.Now, wake: make(wake, 1), threads: map[*thread]*checklistState{}}
 }
 
 // want says what t's first message should show.
@@ -67,10 +67,7 @@ func (c *checklists) want(ctx context.Context, t *thread, p threadPost) {
 		return
 	}
 	st.want, st.cause = p, trace.SpanContextFromContext(ctx)
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
+	c.wake.now()
 }
 
 // forget drops t, and says whether its first message still lacked a change.
@@ -80,20 +77,6 @@ func (c *checklists) forget(t *thread) bool {
 	st := c.threads[t]
 	delete(c.threads, t)
 	return st != nil && st.want.shown != st.shown
-}
-
-func (c *checklists) run(ctx context.Context) error {
-	for {
-		timer := time.NewTimer(c.settle(ctx))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-c.wake:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
 }
 
 // settle makes each change that is due, and returns how long until the next one is.

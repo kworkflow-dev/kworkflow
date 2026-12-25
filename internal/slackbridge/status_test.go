@@ -138,7 +138,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 	b.pollOnce(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- b.statuses.run(ctx) }()
+	go func() { done <- keepSettling(ctx, b.statuses.wake, b.statuses.settle) }()
 	<-stuck
 
 	s.update(func() {

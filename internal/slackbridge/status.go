@@ -40,7 +40,7 @@ func workingOn(name string) string {
 }
 
 // statuses keeps the status line that Slack shows in a thread while an agent works. The bridge
-// says what each thread should show, and run makes Slack show it, so no post or poll waits for
+// says what each thread should show, and settle makes Slack show it, so no post or poll waits for
 // a status call (TestAStuckStatusHoldsUpNothing).
 type statuses struct {
 	slack  *slack.Client
@@ -48,7 +48,7 @@ type statuses struct {
 	now    func() time.Time
 	// lease is how long a status stays without a read that confirms it.
 	lease time.Duration
-	wake  chan struct{}
+	wake  wake
 
 	mu sync.Mutex
 	// threads are the threads with a status, or with one to clear, by talkKey.
@@ -74,7 +74,7 @@ type threadStatus struct {
 }
 
 func newStatuses(api *slack.Client, interval time.Duration, logger *slog.Logger) *statuses {
-	return &statuses{slack: api, logger: logger, now: time.Now, lease: time.Minute + 2*interval, wake: make(chan struct{}, 1), threads: map[string]*threadStatus{}}
+	return &statuses{slack: api, logger: logger, now: time.Now, lease: time.Minute + 2*interval, wake: make(wake, 1), threads: map[string]*threadStatus{}}
 }
 
 // want says what t should show, or "" for nothing. It has to be said again within the lease, or
@@ -115,20 +115,28 @@ func (s *statuses) due(ctx context.Context, st *threadStatus) {
 	if st.fails == 0 {
 		st.next = s.now()
 	}
+	s.wake.now()
+}
+
+// wake ends a wait early.
+type wake chan struct{}
+
+func (w wake) now() {
 	select {
-	case s.wake <- struct{}{}:
+	case w <- struct{}{}:
 	default:
 	}
 }
 
-func (s *statuses) run(ctx context.Context) error {
+// keepSettling calls settle again after the time it returns, or once w wakes it.
+func keepSettling(ctx context.Context, w wake, settle func(context.Context) time.Duration) error {
 	for {
-		timer := time.NewTimer(s.settle(ctx))
+		timer := time.NewTimer(settle(ctx))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
-		case <-s.wake:
+		case <-w:
 			timer.Stop()
 		case <-timer.C:
 		}

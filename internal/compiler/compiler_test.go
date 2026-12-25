@@ -543,6 +543,48 @@ func TestTwoSchedulesThatFireTogetherDoNotCompile(t *testing.T) {
 	}
 }
 
+func TestAnAgentsGroupIsItsOwn(t *testing.T) {
+	group := func(author, name, group string) string {
+		t.Helper()
+		tr := &v1alpha1.WorkflowTrigger{Name: name, Spec: v1alpha1.WorkflowTriggerSpec{
+			WorkflowRef: v1alpha1.LocalRef{Name: name},
+			Sources:     []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "github"}}},
+			Concurrency: &v1alpha1.TriggerConcurrency{Key: "all", Group: group},
+		}}
+		if author != "" {
+			tr.Labels = map[string]string{v1alpha1.AuthoredByLabel: author}
+		}
+		trig, err := CompileTrigger(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return trig.Concurrency.Group
+	}
+	mine := group("assistant", "watch", "pr")
+	for name, theirs := range map[string]string{
+		"a person's group":                      group("", "review", "pr"),
+		"the name of a person's trigger":        group("", "pr", ""),
+		"another agent's group":                 group("helper", "review", "pr"),
+		"a person's group with the agent in it": group("", "review", "assistant-pr"),
+	} {
+		if mine == theirs {
+			t.Errorf("%s: the agent's trigger shares %q", name, theirs)
+		}
+	}
+	// The trigger's own name can be a group that a person chose, or the one derived from a
+	// person's trigger with a dot in its name.
+	if a, b := group("assistant", "pr", ""), group("", "review", "pr"); a == b {
+		t.Errorf("a trigger named after a person's group shares %q", b)
+	}
+	derived := group("", "pr.review", "")
+	if a := group("assistant", derived, ""); a == derived {
+		t.Errorf("a trigger named after a derived group shares %q", derived)
+	}
+	if a := group("assistant", "reply", "pr"); a != mine {
+		t.Errorf("two triggers of one agent have groups %q and %q, want one", a, mine)
+	}
+}
+
 func TestMinInterval(t *testing.T) {
 	for cron, want := range map[string]time.Duration{
 		"* * * * *":         time.Minute,

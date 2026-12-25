@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"k8s.io/apimachinery/pkg/types"
@@ -96,9 +97,12 @@ func TestStartRun(t *testing.T) {
 	allowed := "  allowedStarters: {policies: [maintainers]}\n"
 	asked := "  allowedStarters: {policies: [maintainers], requests: [{text: 'fix issue <issue:number>', input: {repo: a/b}}, {text: ship it}]}\n"
 	broken := "  output: {x: '${{ nope.a }}'}\n"
+	authored := startable(t, "team-a", name+"-authored", "  allowedStarters: {policies: [maintainers], concurrencyKey: all}\n")
+	authored.Labels = map[string]string{v1alpha1.AuthoredByLabel: "assistant"}
 	kube := fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(
 		startable(t, "team-a", name, allowed),
 		startable(t, "team-a", name+"-keyed", "  allowedStarters: {policies: [maintainers], agents: [factory], concurrencyKey: \"${{ 'issue ' + string(input.issue) }}\"}\n"),
+		authored,
 		startable(t, "team-a", name+"-closed", ""),
 		startable(t, "team-a", name+"-closed-broken", broken),
 		startable(t, "team-a", name+"-closed-gated", "", v1alpha1.ApprovalGatedAnnotation),
@@ -272,6 +276,15 @@ func TestStartRun(t *testing.T) {
 				require.JSONEq(t, `{"id": "`+event.WorkflowID+`", "alreadyOpen": true}`, w.Body.String(), "the event waited, so its run comes first")
 			}
 		}
+	})
+
+	t.Run("a run of a Workflow that an agent wrote takes no lane of a person's trigger", func(t *testing.T) {
+		code, id := start(path+"-authored", "alice-token", `{"input": {"issue": 7}}`, "")
+		require.Equal(t, http.StatusCreated, code, id)
+		_, err := tc.DescribeWorkflow(t.Context(), engine.LaneKey{Namespace: "team-a", Group: name + "-authored", Key: "all"}.ID(), "")
+		require.ErrorAs(t, err, new(*serviceerror.NotFound))
+		_, err = tc.DescribeWorkflow(t.Context(), engine.LaneKey{Namespace: "team-a", Group: "assistant/" + name + "-authored", Key: "all"}.ID(), "")
+		require.NoError(t, err)
 	})
 
 	t.Run("runs that one caller starts in one trace each get their own", func(t *testing.T) {

@@ -299,7 +299,8 @@ key ID. Anyone can cause that one, so it counts as `rejected` and doesn't fire
 
 Every ID the gateway and engine build starts with the source's namespace, which comes from
 the object, not the request. The IDs are `evt/{ns}/{source}/…` (`Gateway.dispatch`), `run/{ns}/{trigger}/…`
-(`internal/engine/run.go:EventRunID`), `lane/{ns}/{group}/…` and `mbx/{ns}/{source}/…`
+(`internal/engine/run.go:EventRunID`), `lane/{ns}/{group}/…`, where
+an agent's group is `{agent}/{group}`, and `mbx/{ns}/{source}/…`
 (`internal/engine/types.go:LaneKey.ID`, `MailboxKey.ID`). So one namespace's events can't
 collide with another's. Test: `TestNamespacesAreIsolated`. Within one source, a sender can
 take another sender's event ID first
@@ -968,6 +969,14 @@ the authoring namespace whose name is a valid label value, so at most 63 charact
 The server keeps only the name, labels, annotations and spec of what an agent sends, stamps
 the namespace and the `authored-by` label, and refuses any `kworkflow.dev/` annotation
 (`internal/authoring/bundle.go:Parse`, `stamp`). Test: `TestParseRejectsWhatTheAgentCannotDecide`.
+
+The compiler puts the concurrency group of an object with the `authored-by` label under the
+agent's name, as `<agent>/<group>` (`internal/compiler/compiler.go:LaneGroup`). So an agent's
+trigger can't cancel or hold up the runs of a person or another agent, in either mode and
+whether it is new or changed. It can name another trigger's group, or be named after one, and
+still gets a group of its own. The admission policy needs no rule for this. It already keeps the
+label on every object the server and the worker write, and GitOps mode writes it to the file. Tests:
+`TestAnAgentsGroupIsItsOwn`, `TestStartRun`.
 
 ### Direct mode
 

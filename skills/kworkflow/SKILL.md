@@ -713,7 +713,9 @@ spec:
 Triggers that share a group must render identical key strings for one object. A comment
 payload carries the pull request number under `event.data.issue.number`, where a pull
 request payload has `event.data.number`, so the two keys read different fields and render
-the same `owner/repo#7`. A key that also added the sender's login would put each sender's
+the same `owner/repo#7`. The triggers must also have the same `kworkflow.dev/authored-by` label, or none.
+A trigger you add with the authoring tools shares lanes only with your own triggers and workflows,
+whatever `group` it names, so it can't take turns with a person's trigger. A key that also added the sender's login would put each sender's
 events in a lane of their own.
 
 Runs that people and agents start have no event, so `concurrency` on a trigger doesn't cover

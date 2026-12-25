@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -282,7 +283,7 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 		trig.Schedules = append(trig.Schedules, sched)
 	}
 	if c := t.Spec.Concurrency; c != nil {
-		conc, err := lowerConcurrency(c, t.Name)
+		conc, err := lowerConcurrency(c, LaneGroup(t, c.Group))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("concurrency: %w", err))
 		}
@@ -294,16 +295,12 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 	return trig, nil
 }
 
-func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string) (*ir.Concurrency, error) {
+func lowerConcurrency(c *v1alpha1.TriggerConcurrency, group string) (*ir.Concurrency, error) {
 	var errs []error
 	if c.Key == "" {
 		errs = append(errs, errors.New("key is empty"))
 	} else if err := expr.CheckTemplate(c.Key, expr.TriggerScope); err != nil {
 		errs = append(errs, fmt.Errorf("key: %w", err))
-	}
-	group := c.Group
-	if group == "" {
-		group = DefaultGroup(trigger)
 	}
 	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
 	switch policy {
@@ -319,9 +316,23 @@ const (
 	maxGroupPrefix  = validation.DNS1123LabelMaxLength - 1 - groupHashLength
 )
 
-// DefaultGroup derives a concurrency group from the name of a trigger or a Workflow. A name is a
-// DNS subdomain, so it may have dots or run to 253 bytes, where a group must be a label.
-func DefaultGroup(name string) string {
+// LaneGroup is the group whose lanes the runs of obj, a trigger or a Workflow, take turns in, where
+// group is the one its spec names. An agent's object gets a group under the agent's name. The slash
+// keeps it apart from every group a spec can name and from other agents' groups
+// (TestAnAgentsGroupIsItsOwn).
+func LaneGroup(obj metav1.Object, group string) string {
+	if group == "" {
+		group = defaultGroup(obj.GetName())
+	}
+	if author, authored := obj.GetLabels()[v1alpha1.AuthoredByLabel]; authored {
+		return author + "/" + group
+	}
+	return group
+}
+
+// defaultGroup derives a concurrency group from a name. A name is a DNS subdomain, so it may have
+// dots or run to 253 bytes, where a group must be a label.
+func defaultGroup(name string) string {
 	if len(validation.IsDNS1123Label(name)) == 0 {
 		return name
 	}

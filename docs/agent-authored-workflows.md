@@ -49,6 +49,16 @@ inject a credential into a `RemoteMCPServer` call that the agent's runtime never
 - A static per-agent token in a Secret named in `headersFrom`, where there is no Substrate.
   It needs one `RemoteMCPServer` and one Secret per agent. The e2e test runs this way.
 
+## Concurrency groups
+
+An agent's trigger may set `concurrency`. Its group belongs to the agent. The runs share lanes
+only with those of the agent's other triggers and Workflows, even when `concurrency.group` or the
+trigger's name is also the group of a person's trigger. So the runs neither wait for nor cancel a
+person's or another agent's. This holds in both modes and needs no setting. The approval and the
+pull request show the group as the agent wrote it, without the agent's name in front. To let an
+agent's trigger take turns with a person's, take the trigger and its Workflow over by removing
+their `kworkflow.dev/authored-by` label. [Concurrency keys](runtime.md#concurrency-keys) says how lanes work.
+
 ## The gate in direct mode
 
 `applyWorkflow` takes one Workflow and one WorkflowTrigger that share a name. The server

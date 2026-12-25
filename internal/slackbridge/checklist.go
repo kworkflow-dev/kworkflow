@@ -386,7 +386,8 @@ func messageReports(run inbox.RunDetail, since time.Time) []threadPost {
 	var out []threadPost
 	for _, m := range run.MessageReports {
 		if !m.At.Before(since) {
-			out = append(out, reportPost(fmt.Sprintf("message/%d", m.Number), "The agent read what you wrote, and answered.", run, m.Step, m.Report))
+			text, elements := quoted(bits{strong(named(run.Descriptions, m.Step)), raw(" answered:")}, m.Report)
+			out = append(out, styledPost(fmt.Sprintf("message/%d", m.Number), text, slack.NewRichTextBlock("", elements...)))
 		}
 	}
 	return out

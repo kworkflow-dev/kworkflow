@@ -571,7 +571,7 @@ func TestAPersonTalksToTheAgentThatWorks(t *testing.T) {
 	require.Equal(t, []string{
 		"use the old helper instead",
 		"I'm on *Write the fix*. The agent gets your message when it finishes what it's doing, if there's time.",
-		"The agent read what you wrote, and answered. text From {b:Write the fix}:\nquote I use the old helper now.",
+		"text {b:Write the fix} answered:\nquote I use the old helper now.",
 		"*Merge it?* [Approve] [Reject]",
 	}, visible(fs))
 	require.Contains(t, bridgeThreads(fs)[0].text, "✓ Write the fix · “I fixed the flaky test. I use the old helper now.”")

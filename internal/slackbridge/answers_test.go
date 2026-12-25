@@ -154,7 +154,7 @@ func TestAMessageToAnAgentThatWorks(t *testing.T) {
 
 // The person who wrote to a working agent sees what it said back, once.
 func TestWhatAWorkingAgentAnswers(t *testing.T) {
-	const line = "The agent read what you wrote, and answered. text From {b:implement}:\nquote "
+	const line = "text {b:implement} answered:\nquote "
 	for name, restarts := range map[string]bool{"one bridge": false, "a restart before each poll": true} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, root := replied(t)

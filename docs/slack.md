@@ -339,8 +339,12 @@ post:
   makes no such post. Test: `TestSetbacks`.
 - **What a working agent said back.** When a person writes while an agent works, and the agent has read
   the message, the thread shows the step's [`report`](stages.md#report-what-came-out) on that reply:
-  "The agent read what you wrote, and answered.", and then the report as a quote. It shows each reply
-  once, also after a restart. A step without a `report` shows none. When the next agent to start
+  "*Write the fix* answered:", and then the report as a quote. It shows each reply
+  once, also after a restart. A step without a `report` shows none, and neither does one that
+  `conversation.checklist` leaves out, a blank reply, or a report that
+  [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). Nothing posts after the run's
+  end. So the thread never shows an answer that Slack still refuses 10 polls after the run
+  ended (`TestTheEndWaitsForARefusedLine` covers the wait). The inbox API has it in `messageReports`. When the next agent to start
   takes the message instead, its answer is part of that step's own result, and nothing extra posts.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or

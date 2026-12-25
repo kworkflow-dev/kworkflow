@@ -48,13 +48,16 @@ func withoutReports(run inbox.RunDetail) inbox.RunDetail {
 	return run
 }
 
-// quoted is a report of step as a quote, under a line that names the step. The quote shows its
-// text as typed, so nothing in it mentions anyone or passes for a line of the bridge
+// from is the line that names the step a quoted report is of.
+func from(run inbox.RunDetail, step string) bits {
+	return bits{raw("From "), strong(named(run.Descriptions, step)), raw(":")}
+}
+
+// quoted is a report as a quote under lead. The quote shows its text as typed, so nothing in it mentions anyone or passes for a line of the bridge
 // (TestAReportCannotPassForTheBridge). text is the same for notifications and screen readers.
-func quoted(run inbox.RunDetail, step, report string) (text string, elements []slack.RichTextElement) {
-	name := named(run.Descriptions, step)
-	return escape("From " + name + ":\n> " + report), []slack.RichTextElement{
-		slack.NewRichTextSection(bits{raw("From "), strong(name), raw(":")}.elements()...),
+func quoted(lead bits, report string) (text string, elements []slack.RichTextElement) {
+	return unbold(lead.mrkdwn()) + escape("\n> "+report), []slack.RichTextElement{
+		slack.NewRichTextSection(lead.elements()...),
 		&slack.RichTextQuote{Type: slack.RTEQuote, Elements: bits{raw(report)}.elements()},
 	}
 }
@@ -64,7 +67,7 @@ func reportPost(key, line string, run inbox.RunDetail, step, report string) thre
 	if report == "" {
 		return linePost(key, line)
 	}
-	text, elements := quoted(run, step, report)
+	text, elements := quoted(from(run, step), report)
 	return styledPost(key, unbold(line)+"\n"+text, slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...))
 }
 
@@ -91,7 +94,7 @@ func resultPost(key, line string, run inbox.RunDetail) threadPost {
 		text, elements = append(text, escape(run.Result.Text)), append(elements, slack.NewRichTextSection(bits{raw(run.Result.Text)}.elements()...))
 	}
 	if i := slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == run.Result.Quote && s.Report != "" }); i >= 0 {
-		quote, more := quoted(run, run.Result.Quote, run.Steps[i].Report)
+		quote, more := quoted(from(run, run.Result.Quote), run.Steps[i].Report)
 		text, elements = append(text, quote), append(elements, more...)
 	}
 	blocks := []slack.Block{slack.NewSectionBlock(mrkdwn(line), nil, nil)}

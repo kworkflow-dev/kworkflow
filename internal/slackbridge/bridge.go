@@ -924,7 +924,7 @@ func (b *Bridge) paceToolCalls(t *thread, run inbox.RunDetail) {
 	atWork, now := fmt.Sprint(step.Visit(), " ", step.Agents), b.updates.now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if atWork == t.atWork && t.calls != nil {
+	if atWork == t.atWork && t.calls != nil && t.calls.Count > 0 {
 		keep := toolCallsEvery
 		if step.ToolCalls == nil {
 			keep *= 2

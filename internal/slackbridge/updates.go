@@ -186,6 +186,10 @@ func (u *updates) change(ctx context.Context, m postAt) {
 		if onlyCalls(p.shown, st.shown) {
 			st.shown, _, _ = strings.Cut(st.shown, callsMark)
 			st.shown += callsMark
+			if !onlyCalls(st.want.shown, st.shown) {
+				// Slack refused tool calls, and want has asked for more since.
+				return
+			}
 		} else {
 			st.shown = ""
 		}

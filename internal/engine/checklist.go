@@ -30,8 +30,8 @@ type StepState struct {
 	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
 	// person, and Asked takes it off.
 	Agents int `json:"agents,omitempty"`
-	// ToolCalls are those of the agents at work. Only the inbox sets it, and leaves it out when they
-	// made none or it can't tell.
+	// ToolCalls are those of the agents at work. Only the inbox sets it, and leaves it out when it
+	// can't tell.
 	ToolCalls *ToolCalls `json:"toolCalls,omitempty"`
 	// Of is how many branches or items a parallel or a forEach has, Done how many of them ended
 	// well and Failed how many failed.

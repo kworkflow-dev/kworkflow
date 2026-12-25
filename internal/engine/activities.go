@@ -294,7 +294,7 @@ func replyLost(err error) bool {
 // AwaitTask tells no more about an agent at work (TestAwaitTaskTellsOnlyTheCountAndTheTime).
 type ToolCalls struct {
 	Count  int       `json:"count"`
-	Latest time.Time `json:"latest"`
+	Latest time.Time `json:"latest,omitzero"`
 }
 
 // AwaitTask returns when the task needs attention. Until then it fails with a retry

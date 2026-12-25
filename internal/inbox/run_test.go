@@ -1,12 +1,14 @@
 package inbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -498,7 +500,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 
 	at := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
-	var moved, down atomic.Bool
+	var polling, begun, moved, down atomic.Bool
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
 	fake.PlanText = func(text string) []fakea2a.Stage {
@@ -506,9 +508,15 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 		if text == "one" {
 			first.Artifacts, second.Artifacts = fakea2a.ToolCalls(at, at.Add(time.Minute)), fakea2a.ToolCalls(at, at.Add(time.Minute), at.Add(time.Hour))
 		}
-		return []fakea2a.Stage{first, second}
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: begun.Load}, first, second}
 	}
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		for !begun.Load() && strings.HasSuffix(r.URL.Path, "/two") && bytes.Contains(body, []byte(`"GetTask"`)) && r.Context().Err() == nil {
+			polling.Store(true)
+			time.Sleep(10 * time.Millisecond)
+		}
 		if down.Load() && strings.HasSuffix(r.URL.Path, "/two") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -550,6 +558,9 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 			assert.NotContains(c, r.Body.String(), "secret")
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
 	}
+	require.Eventually(t, polling.Load, testutil.Scale(30*time.Second), 10*time.Millisecond)
+	reads("no calls yet, and a first poll under way", &engine.ToolCalls{})
+	begun.Store(true)
 	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
 	moved.Store(true)
 	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})

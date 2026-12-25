@@ -234,8 +234,9 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 // maxTurnReads is how many agents' turns ReadToolCalls reads at the same time.
 const maxTurnReads = 10
 
-// ReadToolCalls reads what AwaitTask last told of each agent at work in v. It returns nil
-// when they made no tool calls, or when an agent's last poll failed or didn't tell.
+// ReadToolCalls reads what AwaitTask last told of each agent at work in v. An agent whose task it hasn't
+// polled yet counts as one without tool calls. It returns nil when an agent's last poll failed or didn't
+// tell.
 func ReadToolCalls(ctx context.Context, c RunClient, v RunView) (*ToolCalls, error) {
 	turns := make([]*client.WorkflowExecutionDescription, len(v.turns))
 	g, ctx := errgroup.WithContext(ctx)
@@ -252,7 +253,7 @@ func ReadToolCalls(ctx context.Context, c RunClient, v RunView) (*ToolCalls, err
 	var all ToolCalls
 	for _, d := range turns {
 		for _, act := range d.RawResponse.GetPendingActivities() {
-			if act.GetActivityType().GetName() != "AwaitTask" {
+			if act.GetActivityType().GetName() != "AwaitTask" || act.GetLastFailure() == nil {
 				continue
 			}
 			last := act.GetLastFailure().GetApplicationFailureInfo()
@@ -269,9 +270,6 @@ func ReadToolCalls(ctx context.Context, c RunClient, v RunView) (*ToolCalls, err
 				all.Latest = calls.Latest
 			}
 		}
-	}
-	if all.Count == 0 {
-		return nil, nil
 	}
 	return &all, nil
 }

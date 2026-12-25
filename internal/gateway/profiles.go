@@ -17,6 +17,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 )
 
@@ -171,8 +172,9 @@ var githubEventShapes = map[string]struct{ has, lacks []string }{
 // githubEvent reads a GitHub delivery. GitHub signs the body and no header, so the ID is a
 // hash of the body, and X-GitHub-Event must agree with the body's shape.
 func githubEvent(source string, h http.Header, body []byte) (Event, error) {
-	var fields map[string]any
-	if err := json.Unmarshal(body, &fields); err != nil {
+	data, err := expr.ParseJSON(body)
+	fields, ok := data.(map[string]any)
+	if err != nil || !ok {
 		return Event{}, httpx.Error(http.StatusBadRequest, "body is not a JSON object")
 	}
 	kind := h.Get("X-GitHub-Event")
@@ -200,8 +202,8 @@ func githubEvent(source string, h http.Header, body []byte) (Event, error) {
 
 // standardWebhookEvent reads a Standard Webhooks delivery. Its ID is the signed webhook-id.
 func standardWebhookEvent(source string, h http.Header, body []byte) (Event, error) {
-	var data any
-	if err := json.Unmarshal(body, &data); err != nil {
+	data, err := expr.ParseJSON(body)
+	if err != nil {
 		return Event{}, httpx.Error(http.StatusBadRequest, "body is not JSON")
 	}
 	fields, _ := data.(map[string]any)
@@ -230,8 +232,8 @@ type alertmanagerNotification struct {
 // in the ID, so two replicas of an HA pair that both notify send one event.
 func alertmanagerEvent(source string, _ http.Header, body []byte) (Event, error) {
 	var n alertmanagerNotification
-	var data any
-	if json.Unmarshal(body, &n) != nil || json.Unmarshal(body, &data) != nil {
+	data, err := expr.ParseJSON(body)
+	if err != nil || json.Unmarshal(body, &n) != nil {
 		return Event{}, httpx.Error(http.StatusBadRequest, "body is not an Alertmanager notification")
 	}
 	if n.GroupKey == "" || (n.Status != "firing" && n.Status != "resolved") {
@@ -263,7 +265,7 @@ type cloudEvent struct {
 	Type        string `json:"type"`
 	Subject     string `json:"subject"`
 	Initiator   string `json:"initiator"`
-	Data        any    `json:"data"`
+	Data        any    `json:"-"`
 }
 
 func directSource(src *v1alpha1.EventSource) (ingress, error) {
@@ -284,11 +286,18 @@ func directEvent(_ http.Header, body []byte, caller string) (Event, error) {
 }
 
 func parseCloudEvent(body []byte) (Event, error) {
-	var ce cloudEvent
-	if err := json.Unmarshal(body, &ce); err != nil {
+	var in struct {
+		cloudEvent
+		Data json.RawMessage `json:"data"`
+	}
+	err := json.Unmarshal(body, &in)
+	if err == nil && in.Data != nil {
+		in.cloudEvent.Data, err = expr.ParseJSON(in.Data)
+	}
+	if err != nil {
 		return Event{}, httpx.Error(http.StatusBadRequest, "body is not a CloudEvent")
 	}
-	return ce.event()
+	return in.event()
 }
 
 func (ce cloudEvent) event() (Event, error) {

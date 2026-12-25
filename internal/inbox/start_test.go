@@ -160,12 +160,12 @@ func TestStartRun(t *testing.T) {
 	}
 	path := "/v1/runs/team-a/" + name
 
-	code, id := start(path, "alice-token", `{"id": "k1", "input": {"issue": 7}}`, "")
+	code, id := start(path, "alice-token", `{"id": "k1", "input": {"issue": 7, "order": 1234567890123456789}}`, "")
 	require.Equal(t, http.StatusCreated, code, id)
 	// A retry that spans an upgrade gets the same run only while these IDs don't change.
 	require.Equal(t, engine.RunID("team-a", name, "api"+ids.Short("alice\x00alice\x00k1")), id)
 	in := started(id)
-	require.Equal(t, map[string]any{"issue": float64(7)}, in.Input)
+	require.Equal(t, map[string]any{"issue": float64(7), "order": "1234567890123456789"}, in.Input)
 	require.Equal(t, [3]string{"alice", engine.SystemInbox, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
 	// The run reads its input, and the inbox shows it under the ID it returned.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {

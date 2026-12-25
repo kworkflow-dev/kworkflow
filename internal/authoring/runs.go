@@ -19,6 +19,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -259,9 +260,9 @@ func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunD
 }
 
 type startInput struct {
-	Name  string         `json:"name" jsonschema:"The Workflow's name"`
-	Input map[string]any `json:"input" jsonschema:"The run's input, which the Workflow reads as input"`
-	ID    string         `json:"id,omitempty" jsonschema:"A key you choose. A retry with the same key returns the same run instead of starting another, while Temporal still keeps that run"`
+	Name  string      `json:"name" jsonschema:"The Workflow's name"`
+	Input expr.Object `json:"input" jsonschema:"The run's input, which the Workflow reads as input"`
+	ID    string      `json:"id,omitempty" jsonschema:"A key you choose. A retry with the same key returns the same run instead of starting another, while Temporal still keeps that run"`
 }
 
 // StartedRun is what startRun returns.

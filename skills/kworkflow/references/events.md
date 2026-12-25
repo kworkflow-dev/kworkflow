@@ -11,7 +11,7 @@ only `type`, `source` and `data`.
 | `event.source` | Where the event came from |
 | `event.type` | What happened. Filters usually test this. |
 | `event.subject` | An optional subject. Empty for `github` and `genericHMAC` webhooks. |
-| `event.data` | The payload, usually a JSON object |
+| `event.data` | The payload, usually a JSON object. An integer past ±9007199254740991 is a string of its digits, so an ID keeps every digit. |
 
 A run doesn't remember which events its waits matched, so any two `waitEvent` waits in one
 run on the same key value can both match one event. That includes sequential steps, parallel

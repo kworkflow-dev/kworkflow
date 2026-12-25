@@ -147,6 +147,13 @@ most common compile error.
   values and `output` values are templates. A template that is exactly one hole keeps the
   value's type, so `${{ input.count }}` stays a number. Any other template is text. A
   whole number prints without a decimal point, and a map or list prints as JSON.
+- **An integer over 2^53 is text.** A double rounds one, so event data, an agent's JSON
+  reply, a run's `input` and `json.parse` hold any integer past ±9007199254740991 as a string
+  of its digits. IDs keep every digit in templates and correlation keys. Compare one as text,
+  as in `event.data.id == '1234567890123456789'`. Without the quotes it doesn't compile. To
+  compare or compute with a number, write `int(event.data.id)`, which reads a number and text
+  alike. A result past 2^53 leaves the expression as text again. A number written with a
+  fraction or an exponent is always a double.
 - A hole ends at the first `}}`, so an expression inside a hole cannot contain `}}`.
 - A hole must fit on one line. In a `|` block, a hole split across lines compiles but is
   sent as literal text. Folded `>-` blocks join lines, so they are safe.
@@ -199,7 +206,7 @@ Each function is charged for its work, so the cost limit below bounds every expr
 | `indexOf`, `lastIndexOf`, `replace` | Before the call, the positions compared or the text built |
 | `matches`, `regex.extract`, `regex.extractAll`, `regex.replace` | Before the call, the text's length times the compiled pattern's instructions |
 | `format` | Before the call, the values printed and a sort of each map's keys |
-| `json.parse` | Before the call, 2 units per character; numbers are read as doubles |
+| `json.parse` | Before the call, 2 units per character; numbers are read as doubles, and integers over 2^53 as text |
 | `json.encode`, `yaml.encode` | The characters written |
 | `yaml.parse` | Before the call, 5 units per character, the values its aliases expand to, and the keys of each mapping squared |
 | `int()`, `uint()`, `double()`, `bool()`, `duration()`, `timestamp()` from a string | The characters of the string |
@@ -226,9 +233,9 @@ libraries' documentation describes each function: [Strings](https://pkg.go.dev/c
   so `steps.a.output.data.costs.map(c, c.amount).sum()` returns a double, as does the sum
   of an empty `filter`. A list that mixes `1` and `2.5` is an error, so write double
   literals as `1.0`.
-- **`json.parse` reads every number as a double**, as event and step data arrive, so a
-  parsed `10` sorts and sums with a parsed `2.5`. `yaml.parse` keeps cel-go's types: a
-  YAML `10` is an int.
+- **`json.parse` reads a number as a double**, as event and step data arrive, so a
+  parsed `10` sorts and sums with a parsed `2.5`. An integer over 2^53 is text.
+  `yaml.parse` keeps cel-go's types: a YAML `10` is an int.
 - **Iterating a map visits its keys in sorted order**, so the same data gives the same
   result on every run. `json.encode` and `yaml.encode` sort object keys too, and fail
   when two keys encode to one string, as `1` and `'1'` do. `sortBy` is stable: items with

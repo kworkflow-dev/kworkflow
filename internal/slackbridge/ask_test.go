@@ -697,6 +697,16 @@ func TestASecondAskGetsTheOpenRun(t *testing.T) {
 	require.Len(t, runs.began(), 2)
 }
 
+func TestAStartCommandKeepsEveryDigitOfAnInteger(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	runs.requests["alice"][0].Version = ""
+	var cmd slack.SlashCommand
+	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command, cmd.ResponseURL = "T1", "UALICE", `start team-a/fix {"order": 1234567890123456789}`, "/kw", fs.server.URL+"/response"
+	b.HandleCommand(t.Context(), cmd)
+	require.Len(t, runs.began(), 1)
+	require.Equal(t, "1234567890123456789", runs.began()[0].Input["order"])
+}
+
 // TestARedeliveredReplyIsNoOtherWork delivers a reply that started a run again.
 func TestARedeliveredReplyIsNoOtherWork(t *testing.T) {
 	_, runs, b, fs := newAskStub(t)

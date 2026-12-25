@@ -767,6 +767,17 @@ func TestStepsSeeEarlierOutputsAndConditionsSkip(t *testing.T) {
 	}
 }
 
+// An agent that repeats an event's ID gives a wait the key the event had.
+func TestALargeIntegerInAReplyKeepsEveryDigit(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: `{"order":1234567890123456789}`})))
+	def := definition(agentStep("first", "go"))
+	def.Output = map[string]string{"order": "${{ steps.first.output.data.order }}"}
+	res, err := run(t, env, def, nil)
+	if err != nil || res.Output["order"] != "1234567890123456789" {
+		t.Fatalf("output %v, %v", res, err)
+	}
+}
+
 func TestFencedJSONReplyIsStillData(t *testing.T) {
 	const block = "```json\n{\"risk\":\"low\"}\n```"
 	for name, tc := range map[string]struct {

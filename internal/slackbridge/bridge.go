@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -1620,7 +1621,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 	// A retry with the same trigger ID starts no second run, as TestBridge shows.
 	body := map[string]any{"input": map[string]any{}, "id": cmd.TriggerID}
 	if input = strings.TrimSpace(unescape(input)); input != "" {
-		var in map[string]any
+		var in expr.Object
 		if err := json.Unmarshal([]byte(input), &in); err != nil {
 			conclude(ctx, refused, "invalid_input")
 			reply("The input must be one JSON object.")

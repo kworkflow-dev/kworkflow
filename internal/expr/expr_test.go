@@ -46,6 +46,52 @@ func TestFormatValue(t *testing.T) {
 	}
 }
 
+func TestParseJSON(t *testing.T) {
+	for in, want := range map[string]any{
+		`78`:                       float64(78),
+		`-2.5`:                     -2.5,
+		`1e3`:                      float64(1000),
+		`9007199254740991`:         float64(9007199254740991),
+		`9007199254740992`:         "9007199254740992",
+		`-9007199254740993`:        "-9007199254740993",
+		`1234567890123456789`:      "1234567890123456789",
+		`123456789012345678901`:    "123456789012345678901",
+		`1e18`:                     1e18,
+		`{"a":[9007199254740993]}`: map[string]any{"a": []any{"9007199254740993"}},
+		`null`:                     nil,
+	} {
+		if got, err := ParseJSON([]byte(in)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ParseJSON(%s) = %#v, %v, want %#v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{``, `{`, `1e999`, `[1e999]`, `{} {}`, `{}}`} {
+		if got, err := ParseJSON([]byte(in)); err == nil {
+			t.Errorf("ParseJSON(%s) = %#v, want an error", in, got)
+		}
+	}
+	var o Object
+	if err := json.Unmarshal([]byte(`[1]`), &o); err == nil {
+		t.Errorf("a list decoded as an Object: %v", o)
+	}
+}
+
+func TestLargeIntegersKeepEveryDigit(t *testing.T) {
+	data := map[string]any{"input": map[string]any{"id": "1234567890123456789", "n": float64(1234567890123456)}}
+	for tpl, want := range map[string]any{
+		"${{ input.id }}":      "1234567890123456789",
+		"${{ int(input.id) }}": "1234567890123456789",
+		"${{ json.parse('{\"id\":1234567890123456789}').value().id }}": "1234567890123456789",
+		"${{ yaml.parse('id: 1234567890123456789').value().id }}":      "1234567890123456789",
+		"${{ int(input.id) == 1234567890123456789 }}":                  true,
+		"${{ int(input.id) > 1234567890123456788 }}":                   true,
+		"n ${{ input.n }}": "n 1234567890123456",
+	} {
+		if got, err := Value(tpl, data); err != nil || got != want {
+			t.Errorf("%s = %#v, %v, want %#v", tpl, got, err, want)
+		}
+	}
+}
+
 func TestValueMissingFieldIsAnError(t *testing.T) {
 	for _, tpl := range []string{"${{ input.nope }}", "x ${{ input.nope }}"} {
 		if _, err := Value(tpl, map[string]any{"input": map[string]any{}}); err == nil {
@@ -111,6 +157,12 @@ func TestCheck(t *testing.T) {
 		wantErr   string
 	}{
 		{"bad syntax", "input.", step, "Syntax error"},
+		{"data equal to a large integer", "event.data.id == 1234567890123456789", TriggerScope, "write '1234567890123456789' in place of 1234567890123456789"},
+		{"a large integer unequal to data", "-1234567890123456789 != event.data.id", TriggerScope, "write '-1234567890123456789'"},
+		{"data in a list with a large integer", "event.data.id in [1, 1234567890123456789]", TriggerScope, "write '1234567890123456789'"},
+		{"a large integer in a list from data", "1234567890123456789 in event.data.ids", TriggerScope, "write '1234567890123456789'"},
+		{"data converted before the comparison", "int(event.data.id) == 1234567890123456789", TriggerScope, ""},
+		{"data equal to the largest exact integer", "event.data.id == 9007199254740991", TriggerScope, ""},
 		{"wrapped condition", "${{ input.x == 1 }}", step, "bare CEL"},
 		{"no such variable", "nonsense.field", step, "undeclared reference"},
 		{"trigger reads the event", "event.type == 'x'", TriggerScope, ""},

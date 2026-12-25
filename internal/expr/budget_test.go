@@ -157,7 +157,7 @@ func TestJSONParseReadsNumbersAsDoubles(t *testing.T) {
 		{"${{ json.parse(input.s).value().items.map(i, i.n).sort() }}", []any{3.0, 10.0}},
 		{"${{ json.parse(input.s).value().items[0].n == 10 }}", true},
 		{"${{ json.parse(input.s).value().items[0].n }}", 10.0},
-		{"${{ json.parse(input.s).value().big }}", 12345678901234567890.0},
+		{"${{ json.parse(input.s).value().big }}", "12345678901234567890"},
 		{"${{ json.parse('not json').orValue('none') }}", "none"},
 		{"${{ json.parse('null').hasValue() }}", true},
 		{"${{ json.parse('\"text\"').value() }}", "text"},

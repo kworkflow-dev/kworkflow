@@ -310,7 +310,7 @@ func jsonData(text string) map[string]any {
 			s = body
 		}
 	}
-	var data map[string]any
+	var data expr.Object
 	if json.Unmarshal([]byte(s), &data) != nil || data == nil {
 		return map[string]any{}
 	}

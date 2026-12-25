@@ -3,7 +3,6 @@ package gateway
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -22,6 +21,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 )
 
 const defaultMaxDeliver = 5
@@ -231,9 +231,9 @@ func redeliveryDelay(attempts int) time.Duration {
 
 // messageData is a message body as event data: parsed if it is JSON, a string otherwise.
 func messageData(body []byte) any {
-	var data any
-	if json.Unmarshal(body, &data) != nil {
-		data = string(body)
+	data, err := expr.ParseJSON(body)
+	if err != nil {
+		return string(body)
 	}
 	return data
 }

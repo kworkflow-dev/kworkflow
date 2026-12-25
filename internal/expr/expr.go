@@ -5,11 +5,13 @@
 package expr
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"math/bits"
@@ -656,11 +658,69 @@ func sortedKeys(v ref.Val) ref.Val {
 	return types.DefaultTypeAdapter.NativeToValue(keys)
 }
 
-// jsonParse reads numbers as doubles, as event and step data arrive, where cel-go's
-// json.parse reads 10 as an int and 2.5 as a double and sum() or sort() on the mix fails.
+// ParseJSON decodes data from outside: an event, an agent's reply or a run's input. Numbers
+// are float64, because Temporal's payload converter decodes them so on every later read. That
+// rounds an integer past maxSafeInt, so ParseJSON returns one as text, as goValue does
+// (TestParseJSON).
+func ParseJSON(b []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("data after the JSON value")
+	}
+	return numbers(v)
+}
+
+// Object is a JSON object that decodes as ParseJSON does.
+type Object map[string]any
+
+func (o *Object) UnmarshalJSON(b []byte) error {
+	v, err := ParseJSON(b)
+	if err != nil {
+		return err
+	}
+	m, ok := v.(map[string]any)
+	if !ok && v != nil {
+		return errors.New("not a JSON object")
+	}
+	*o = m
+	return nil
+}
+
+func numbers(v any) (any, error) {
+	var err error
+	switch v := v.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		if math.Abs(f) > maxSafeInt && !strings.ContainsAny(v.String(), ".eE") {
+			return v.String(), nil
+		}
+		return f, err
+	case map[string]any:
+		for k, x := range v {
+			if v[k], err = numbers(x); err != nil {
+				return nil, err
+			}
+		}
+	case []any:
+		for i, x := range v {
+			if v[i], err = numbers(x); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return v, nil
+}
+
+// jsonParse reads numbers as event and step data arrive, where cel-go's json.parse reads
+// 10 as an int and 2.5 as a double and sum() or sort() on the mix fails.
 func jsonParse(v ref.Val) ref.Val {
-	var out any
-	if json.Unmarshal([]byte(v.(types.String)), &out) != nil {
+	out, err := ParseJSON([]byte(v.(types.String)))
+	if err != nil {
 		return types.OptionalNone
 	}
 	return types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(out))
@@ -1014,11 +1074,41 @@ func compileText(src string) (*cel.Ast, error) {
 	if err := checkAllowed(ast); err != nil {
 		return nil, err
 	}
+	if err := checkLargeIntegers(ast); err != nil {
+		return nil, err
+	}
 	ast, issues = optimizer.Optimize(env, ast)
 	if err := issues.Err(); err != nil {
 		return nil, err
 	}
 	return ast, nil
+}
+
+// checkLargeIntegers refuses to look for an integer past maxSafeInt in data, where it is
+// text, because the comparison would be false on every event (TestCheck).
+func checkLargeIntegers(ast *cel.Ast) error {
+	var err error
+	celast.PostOrderVisit(ast.NativeRep().Expr(), celast.NewExprVisitor(func(e celast.Expr) {
+		if e.Kind() != celast.CallKind || !slices.Contains([]string{"_==_", "_!=_", "@in"}, e.AsCall().FunctionName()) {
+			return
+		}
+		args := e.AsCall().Args()
+		for i, arg := range args {
+			literals := []celast.Expr{arg}
+			if arg.Kind() == celast.ListKind {
+				literals = arg.AsList().Elements()
+			}
+			for _, l := range literals {
+				if l.Kind() != celast.LiteralKind || ast.NativeRep().GetType(args[1-i].ID()).Kind() != types.DynKind {
+					continue
+				}
+				if n, ok := l.AsLiteral().(types.Int); ok && (n < -maxSafeInt || n > maxSafeInt) {
+					err = fmt.Errorf("data holds an integer over 2^53 as text: write '%d' in place of %d", n, n)
+				}
+			}
+		}
+	}))
+	return err
 }
 
 // Scope is what an expression may read.
@@ -1194,7 +1284,7 @@ func Format(v any) string {
 	case string:
 		return v
 	case float64:
-		if v == math.Trunc(v) && math.Abs(v) < 1e15 {
+		if v == math.Trunc(v) && math.Abs(v) <= maxSafeInt {
 			return strconv.FormatInt(int64(v), 10)
 		}
 	case map[string]any, []any:
@@ -1277,7 +1367,9 @@ func withDefaults(vars map[string]any) map[string]any {
 // the JSON form, so the copy is charged first and a result past the limit is never built.
 func (b *Budget) native(v ref.Val) (any, error) {
 	switch out := v.Value(); out.(type) {
-	case nil, bool, string, int64, uint64, float64, []byte:
+	case int64, uint64:
+		return goValue(v)
+	case nil, bool, string, float64, []byte:
 		return out, nil
 	}
 	n := cost.SafeMultiply(conversionUnitsPerValue, deepSize(v, b.left))

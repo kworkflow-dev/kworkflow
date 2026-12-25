@@ -320,6 +320,13 @@ A key that outlives one run, such as a branch, can hold events from before the r
 them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
 `timestamp(event.data.workflow_run.created_at) > run.startedAt`.
 
+An ID can be a number too large for a double to hold exactly. Event data, agents' JSON
+replies and run input hold every integer past ±9007199254740991 as a string of its digits, so
+each ID has its own mailbox (`TestNeighbouringLargeIDsStayApart`). A filter compares such an
+ID as text, as in `event.data.order.id == '1234567890123456789'`, and one that compares
+`event.data` with the bare number doesn't compile. `int(event.data.order.id)` gives a number
+for `<`, `>` and arithmetic. A number with a fraction or an exponent stays a double.
+
 Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
 One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.
 A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires
@@ -979,7 +986,8 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   match the person by inbox user name, exactly.
 - **Body.** The body is one JSON object with an `input` object and an optional `id`, `version`
   and `thread`, at most 1 MiB. A missing or `null` `input`, an unknown field, or data after the
-  object gets 400.
+  object gets 400. An integer in `input` past ±9007199254740991 reaches the run as text, as in
+  [event data](#waiting-for-events).
 - **Phrases.** `GET /v1/requests/{namespace}` lists the phrases in `allowedStarters.requests` of the
   Workflows that the person may start now, each with its fixed `input` and the Workflow's
   `version`. A start that sends this `version` gets 409 when the Workflow has changed since.

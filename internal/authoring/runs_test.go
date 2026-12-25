@@ -399,7 +399,7 @@ spec:
 		return out.ID, ""
 	}
 
-	id, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 7}, "id": "k1"})
+	id, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 7, "order": 1234567890123456789}, "id": "k1"})
 	require.Empty(t, msg)
 	require.True(t, strings.HasPrefix(id, engine.RunID(testNS, name, "api")), id)
 	iter := tc.GetWorkflowHistory(t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
@@ -408,7 +408,7 @@ spec:
 	var in engine.RunInput
 	require.NoError(t, engine.DataConverter().FromPayloads(event.GetWorkflowExecutionStartedEventAttributes().GetInput(), &in))
 	require.Equal(t, [3]string{"factory", engine.SystemAgent, ""}, [3]string{in.Initiator, in.InitiatorSystem, in.Via})
-	require.Equal(t, map[string]any{"issue": float64(7)}, in.Input)
+	require.Equal(t, map[string]any{"issue": float64(7), "order": "1234567890123456789"}, in.Input)
 
 	again, msg := start(factory, map[string]any{"name": name, "input": map[string]any{"issue": 8}, "id": "k1"})
 	require.Empty(t, msg)

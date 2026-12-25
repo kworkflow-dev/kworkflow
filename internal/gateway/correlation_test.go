@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"go.temporal.io/sdk/converter"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -126,6 +129,57 @@ func TestALongListKeyIsCapped(t *testing.T) {
 	}
 	if n := len(payload.Data); n > 2<<20 {
 		t.Errorf("dispatch input is %d bytes, over Temporal's 2 MB payload limit", n)
+	}
+}
+
+// Two IDs a float64 can't tell apart stay two IDs in the event, in the mailbox and in what
+// the worker reads back from Temporal, whichever way the event arrives.
+func TestNeighbouringLargeIDsStayApart(t *testing.T) {
+	read := map[string]func(data string) (Event, error){
+		"github": func(data string) (Event, error) {
+			return githubEvent("s", http.Header{"X-Github-Event": {"order"}}, []byte(data))
+		},
+		"genericHMAC": func(data string) (Event, error) { return standardWebhookEvent("s", nil, []byte(data)) },
+		"alertmanager": func(data string) (Event, error) {
+			return alertmanagerEvent("s", nil, []byte(`{"groupKey":"g","status":"firing",`+data[1:]))
+		},
+		"direct": func(data string) (Event, error) {
+			return parseCloudEvent([]byte(`{"specversion":"1.0","id":"1","source":"s","type":"t","data":` + data + `}`))
+		},
+		"nats":  func(data string) (Event, error) { return natsEvent(&jetstream.MsgMetadata{}, "s", []byte(data)) },
+		"kafka": func(data string) (Event, error) { return kafkaEvent(&kgo.Record{Value: []byte(data)}) },
+	}
+	src := ciSource(0)
+	src.Spec.Correlation.Keys = map[string]string{"order": "${{ event.data.id }}"}
+	for name, read := range read {
+		t.Run(name, func(t *testing.T) {
+			for _, id := range []string{"1234567890123456789", "1234567890123456790", "78"} {
+				ev, err := read(`{"id":` + id + `}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				starter := &fakeStarter{}
+				g := &Gateway{Kube: newKube(t, src, trigger("on-ci", "ci", "review")), Temporal: starter, Logger: slog.New(slog.DiscardHandler)}
+				if _, err := g.dispatch(t.Context(), src, ev); err != nil {
+					t.Fatal(err)
+				}
+				payload, err := converter.GetDefaultDataConverter().ToPayload(starter.starts[0].input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var in engine.DispatchInput
+				if err := converter.GetDefaultDataConverter().FromPayload(payload, &in); err != nil {
+					t.Fatal(err)
+				}
+				got, err := expr.Value("n=${{ event.data.id }}", map[string]any{"event": in.Event})
+				if err != nil || got != "n="+id {
+					t.Errorf("the worker reads %v, %v, want %s", got, err, id)
+				}
+				if len(in.Mailboxes) != 1 || in.Mailboxes[0].Value != id {
+					t.Errorf("mailboxes %+v, want one for %s", in.Mailboxes, id)
+				}
+			}
+		})
 	}
 }
 

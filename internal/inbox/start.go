@@ -49,10 +49,10 @@ var (
 const maxThread = 256
 
 type startRequest struct {
-	Input   map[string]any `json:"input"`
-	ID      string         `json:"id"`
-	Version string         `json:"version"`
-	Thread  string         `json:"thread"`
+	Input   expr.Object `json:"input"`
+	ID      string      `json:"id"`
+	Version string      `json:"version"`
+	Thread  string      `json:"thread"`
 }
 
 // startRun starts a run of a Workflow for person, who becomes its initiator in

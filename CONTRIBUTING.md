@@ -358,12 +358,17 @@ the minor version. A fix alone makes the first alpha of the next patch, such as 
 GitHub marks an alpha as a pre-release. Helm installs one only when you name its version or pass
 `--devel`, so people who don't ask for an alpha stay on the last stable release.
 
-To leave the alphas, merge a commit to `main` with a `Release-As:` footer that names the version:
+Two changes to `main` lead to a stable release:
 
-- `Release-As: 0.39.0-rc.1` makes a release candidate. The next release is `0.39.0-rc.2`.
-- `Release-As: 0.39.0` makes the stable release. Its notes list only the changes since the last
-  alpha or release candidate, so add the earlier breaking changes to the release pull request's
-  changelog. The next release is an alpha again.
+1. For a release candidate, put the footer `Release-As: 0.39.0-rc.1` in a new empty commit on a pull
+   request's branch, as [Merge queue](#merge-queue) shows for a breaking change. The release after
+   it is `0.39.0-rc.2`.
+2. For the stable release, set `prerelease` to `false` in `release-please-config.json`. The next
+   release is then `0.39.0`, and a fix after it makes `0.39.1`. Its notes list only the changes since
+   the last alpha or release candidate, so add the earlier breaking changes to the GitHub Release
+   once it is out. release-please overwrites edits to its pull request.
+
+Set `prerelease` back to `true` to start the next alphas.
 
 ### Releases
 

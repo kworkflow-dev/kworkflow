@@ -560,9 +560,9 @@ func TestHostileMarkdownIsCheap(t *testing.T) {
 		texts[s] = strings.Repeat(s, size/len(s))
 	}
 	for name, text := range texts {
-		start := time.Now()
+		start := testutil.CPUTime()
 		new(Bridge).replyPosts(t.Context(), newTalk(Agent{}, "D1", "1"), engine.Turn{N: 1, State: engine.TurnDone, Reply: text})
-		took := time.Since(start)
+		took := testutil.CPUTime() - start
 		t.Logf("%-20q %v", name, took)
 		require.Less(t, took, testutil.Scale(5*time.Second), name)
 	}

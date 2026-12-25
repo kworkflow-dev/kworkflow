@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 var costVars = func() map[string]any {
@@ -48,10 +50,6 @@ func TestCostLimitStopsWorkEarly(t *testing.T) {
 	if raceEnabled {
 		t.Skip("slow under the race detector, so CI runs it without -race")
 	}
-	// The deadline is lifted so the race detector's slowdown can't preempt the cost limit.
-	timeout := EvalTimeout
-	EvalTimeout = elapsedBound
-	t.Cleanup(func() { EvalTimeout = timeout })
 	in := costVars
 	longPattern := strings.Repeat("[a-z]{1000}", 8)
 	for _, tt := range []struct{ cause, src string }{
@@ -90,9 +88,9 @@ func TestCostLimitStopsWorkEarly(t *testing.T) {
 		{"a quadratic call is charged after the work", "cel.bind(l, input.xs.map(x, x.s), input.xs.all(x, sets.contains(l, l)))"},
 	} {
 		t.Run(tt.cause+"/"+tt.src, func(t *testing.T) {
-			start := time.Now()
+			start := cpuStart()
 			_, err := Bool(tt.src, in)
-			if elapsed := time.Since(start); elapsed > elapsedBound {
+			if elapsed := testutil.CPUTime() - start; elapsed > elapsedBound {
 				t.Errorf("took %v", elapsed)
 			}
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
@@ -130,9 +128,9 @@ func TestYAMLAliasBombFailsBeforeExpanding(t *testing.T) {
 		t.Run(src, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := cpuStart()
 			_, err := Bool(src, map[string]any{"input": map[string]any{"y": bomb}})
-			elapsed := time.Since(start)
+			elapsed := testutil.CPUTime() - start
 			runtime.ReadMemStats(&after)
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
 				t.Fatalf("error = %v, want the cost limit", err)
@@ -166,9 +164,9 @@ func TestStringSearchAndReplaceAreChargedBeforeTheWork(t *testing.T) {
 		t.Run(src, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := cpuStart()
 			_, err := Bool(src, costVars)
-			elapsed := time.Since(start)
+			elapsed := testutil.CPUTime() - start
 			runtime.ReadMemStats(&after)
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
 				t.Fatalf("error = %v, want the cost limit", err)
@@ -197,9 +195,9 @@ func TestOptionalsDoNotHideSize(t *testing.T) {
 		t.Run(then, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := cpuStart()
 			_, err := Value("${{ "+optBinds(7, then)+" }}", nil)
-			elapsed := time.Since(start)
+			elapsed := testutil.CPUTime() - start
 			runtime.ReadMemStats(&after)
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
 				t.Fatalf("error = %v, want the cost limit", err)
@@ -226,9 +224,9 @@ func TestComparisonsWalkOnlyWhatTheyCharge(t *testing.T) {
 	for _, src := range []string{"lists.range(240).all(i, i != input.xs)", strings.Join(terms, " && "), "lists.range(240).all(i, input.xs != i)"} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		start := time.Now()
+		start := cpuStart()
 		ok, err := Bool(src, costVars)
-		elapsed := time.Since(start)
+		elapsed := testutil.CPUTime() - start
 		runtime.ReadMemStats(&after)
 		if err != nil || !ok {
 			t.Errorf("%.60s: %v, %v, want true", src, ok, err)
@@ -245,9 +243,9 @@ func TestComparisonsWalkOnlyWhatTheyCharge(t *testing.T) {
 	for i := range terms {
 		terms[i] = "input.xs == input.xs"
 	}
-	start := time.Now()
+	start := cpuStart()
 	_, err := Bool(strings.Join(terms, " && "), costVars)
-	if elapsed := time.Since(start); elapsed > elapsedBound {
+	if elapsed := testutil.CPUTime() - start; elapsed > elapsedBound {
 		t.Errorf("took %v", elapsed)
 	}
 	if err == nil || !strings.Contains(err.Error(), "cost limit") {
@@ -319,9 +317,9 @@ func TestRealisticPushPayloadFits(t *testing.T) {
 		"event.commits.filter(c, event.labels.exists(l, c.message.contains(l.name))).size() == 0",
 		"json.encode(event.commits.map(c, {'id': c.id, 'files': c.added})).size() > 0",
 	} {
-		start := time.Now()
+		start := cpuStart()
 		ok, err := Bool(src, vars)
-		if elapsed := time.Since(start); elapsed > envelopeBound {
+		if elapsed := testutil.CPUTime() - start; elapsed > envelopeBound {
 			t.Errorf("%s: took %v", src, elapsed)
 		}
 		if err != nil || !ok {
@@ -335,9 +333,9 @@ func TestSharedStructuresFailBeforeMaterializing(t *testing.T) {
 		t.Run(then, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := cpuStart()
 			_, err := Value("${{ "+tenfoldBinds(7, then)+" }}", nil)
-			elapsed := time.Since(start)
+			elapsed := testutil.CPUTime() - start
 			runtime.ReadMemStats(&after)
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
 				t.Fatalf("error = %v, want the cost limit", err)
@@ -363,9 +361,9 @@ func TestDeadlineStopsARunaway(t *testing.T) {
 	timeout := EvalTimeout
 	EvalTimeout = time.Millisecond
 	t.Cleanup(func() { EvalTimeout = timeout })
-	start := time.Now()
+	start := cpuStart()
 	_, err := Bool(src, costVars)
-	if elapsed := time.Since(start); elapsed > elapsedBound/10 {
+	if elapsed := testutil.CPUTime() - start; elapsed > elapsedBound/10 {
 		t.Errorf("took %v", elapsed)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "deadline") {
@@ -377,9 +375,6 @@ func TestCostLimitEnvelope(t *testing.T) {
 	if raceEnabled {
 		t.Skip("slow under the race detector, so CI runs it without -race")
 	}
-	timeout := EvalTimeout
-	EvalTimeout = time.Minute
-	t.Cleanup(func() { EvalTimeout = timeout })
 	var slowest time.Duration
 	for _, src := range []string{
 		"input.huge.matches('(a|b)*c')",
@@ -408,14 +403,14 @@ func TestCostLimitEnvelope(t *testing.T) {
 		"${{ input.people.slice(0, 40000) }}",
 		"${{ input.nums.map(n, n + 1.0) }}",
 	} {
-		start := time.Now()
+		start := cpuStart()
 		var err error
 		if strings.HasPrefix(src, "${{") {
 			_, err = Value(src, costVars)
 		} else {
 			_, err = Bool(src, costVars)
 		}
-		elapsed := time.Since(start)
+		elapsed := testutil.CPUTime() - start
 		if err != nil {
 			t.Errorf("%s: %v", src, err)
 		}
@@ -423,6 +418,6 @@ func TestCostLimitEnvelope(t *testing.T) {
 		slowest = max(slowest, elapsed)
 	}
 	if slowest > envelopeBound {
-		t.Errorf("slowest admitted expression took %v, the deadline is %v", slowest, timeout)
+		t.Errorf("slowest admitted expression took %v, the bound is %v", slowest, envelopeBound)
 	}
 }

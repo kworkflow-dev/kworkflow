@@ -35,9 +35,6 @@ func TestDocumentedLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeout := EvalTimeout
-	EvalTimeout = elapsedBound
-	t.Cleanup(func() { EvalTimeout = timeout })
 	fits := func(src string, vars map[string]any) bool {
 		_, err := Bool(src, vars)
 		if err != nil && !strings.Contains(err.Error(), "cost limit") {

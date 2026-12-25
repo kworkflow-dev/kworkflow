@@ -9,15 +9,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func TestUnderchargedCallsFailAtTheCostLimit(t *testing.T) {
 	if raceEnabled {
 		t.Skip("slow under the race detector, so CI runs it without -race")
 	}
-	timeout := EvalTimeout
-	EvalTimeout = elapsedBound
-	t.Cleanup(func() { EvalTimeout = timeout })
 	m100k := make(map[string]any, 100_000)
 	for i := range 100_000 {
 		m100k[fmt.Sprintf("key-%06d", i)] = 1.0
@@ -64,14 +63,14 @@ func TestUnderchargedCallsFailAtTheCostLimit(t *testing.T) {
 		t.Run(tt.was, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
+			start := cpuStart()
 			var err error
 			if strings.HasPrefix(tt.src, "${{") {
 				_, err = Value(tt.src, in)
 			} else {
 				_, err = Bool(tt.src, in)
 			}
-			elapsed := time.Since(start)
+			elapsed := testutil.CPUTime() - start
 			runtime.ReadMemStats(&after)
 			if err == nil || !strings.Contains(err.Error(), "cost limit") {
 				t.Fatalf("error = %v, want the cost limit (was %s)", err, tt.was)
@@ -223,9 +222,6 @@ func TestTemplateHolesShareOneBudget(t *testing.T) {
 }
 
 func TestBudgetIsSharedAcrossCalls(t *testing.T) {
-	timeout := EvalTimeout
-	EvalTimeout = elapsedBound
-	t.Cleanup(func() { EvalTimeout = timeout })
 	b := NewBudget(context.Background())
 	for i := range 10 {
 		_, err := b.Bool("lists.range(30000).all(i, i >= 0)", nil)

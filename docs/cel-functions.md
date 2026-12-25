@@ -97,8 +97,8 @@ Every step below is a change in `internal/expr`, and the pull request needs all 
 
 1. **Measure the work against its inputs.** Write a scratch test in package `expr` that
    evaluates the call on inputs of growing size, inside a `lists.range(n).all(i, ...)`
-   loop so that one call's cost is multiplied, and print the elapsed time and the cost
-   `EvalDetails.ActualCost()` reports. Find what the time grows with: the characters of a
+   loop so that one call's cost is multiplied, and print the CPU time (`testutil.CPUTime`)
+   and the cost `EvalDetails.ActualCost()` reports. Find what the time grows with: the characters of a
    string, the elements of a list, the keys of a map, a product of two of them. Compute
    nanoseconds per charged unit. Under 65 ns per unit, the existing charge is enough.
    Over it, the function needs a charge.
@@ -109,7 +109,8 @@ Every step below is a change in `internal/expr`, and the pull request needs all 
 3. **Add a regression test that fails without the charge.** `TestUnderchargedCallsFailAtTheCostLimit`
    in `budget_test.go` is the pattern: an input large enough that the call ran for
    hundreds of milliseconds before, an assertion that it now fails with `cost limit`
-   within a tenth of `elapsedBound`, and an allocation bound.
+   within a tenth of `elapsedBound` of CPU time, and an allocation bound. Measure CPU time
+   with `cpuStart` and `testutil.CPUTime`, not the wall clock, which a busy machine stretches.
 4. **Move the overload to the allowlist.** Delete its line from `excluded` and add it to
    `constantTime` or `linearIn` with the measure. A guard lists the overload in its `ids`
    in `guards`, which makes it pre-charged without another line. An overload charged by a

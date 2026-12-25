@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.39.0-alpha.2](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.1...v0.39.0-alpha.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **inbox:** list the tasks when exact parsing fails ([8f9779f](https://github.com/kworkflow-dev/kworkflow/commit/8f9779fb9c66c66bf0a9ad580ae2bc5899c7e126))
+* **inbox:** show every digit of a tool's argument on the inbox page ([488cd12](https://github.com/kworkflow-dev/kworkflow/commit/488cd12893d5d3eb19d964aa251da247038febfa))
+* **kagent:** show an approver every digit of a tool's argument ([15dfca9](https://github.com/kworkflow-dev/kworkflow/commit/15dfca9373427e0564e515f510b40576903033e4))
+* **kagent:** show an approver every digit of a tool's argument ([e9ea54d](https://github.com/kworkflow-dev/kworkflow/commit/e9ea54dd00c2d5f38f3c1a2e752aa27cd1efbf79))
+
 ## [0.39.0-alpha.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.38.1...v0.39.0-alpha.1) (2026-12-25)
 
 

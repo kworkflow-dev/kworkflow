@@ -44,8 +44,10 @@ spec:
       starter: true
       policies: [maintainers]
   start: implement
+  # The run's Slack thread shows each description where it would show the stage's name.
   stages:
     implement:
+      description: Write the fix
       # The sixth visit does no work and only routes the run to stuck.
       if: steps.implement.visits <= 5
       timeout: 2h
@@ -76,6 +78,7 @@ spec:
           to: stuck
         - to: ci
     ci:
+      description: Wait for the CI run
       timeout: 2h
       waitEvent:
         sourceRef:
@@ -96,6 +99,7 @@ spec:
           to: implement
         - to: stuck
     review:
+      description: Review the fix
       agent:
         agentRef:
           name: reviewer
@@ -114,6 +118,7 @@ spec:
           to: approve
         - to: stuck
     approve:
+      description: Approve the merge
       approval:
         policy: maintainers
         # The reviewer's answer, when a maintainer's message sent the run back to it.
@@ -128,6 +133,7 @@ spec:
           to: end
         - to: implement
     stuck:
+      description: Decide whether to take the issue over
       approval:
         policy: maintainers
         title: >-

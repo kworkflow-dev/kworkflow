@@ -73,6 +73,19 @@ func (d *Definition) AllSteps() []Step {
 	return out
 }
 
+// Descriptions are the steps' descriptions by step name, also of the steps inside a parallel
+// or a forEach. A step without one is left out.
+func (d *Definition) Descriptions() map[string]string {
+	out := map[string]string{}
+	top := d.AllSteps()
+	for _, s := range append(top, slices.Collect(Leaves(top))...) {
+		if s.Description != "" {
+			out[s.Name] = s.Description
+		}
+	}
+	return out
+}
+
 // ExcludesInitiator says whether a human task in d keeps the run's initiator from answering.
 func (d *Definition) ExcludesInitiator() bool {
 	for leaf := range Leaves(d.AllSteps()) {
@@ -142,6 +155,7 @@ const (
 // the first release are omitted when empty, so definitions without one keep their digest.
 type Step struct {
 	Name        string
+	Description string `json:",omitempty"`
 	Kind        StepKind
 	If          string
 	Timeout     time.Duration

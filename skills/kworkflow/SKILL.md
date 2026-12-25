@@ -31,7 +31,7 @@ namespaced kinds in `kworkflow.dev/v1alpha1` declare one.
    token to a `direct` source instead of a shared one (see
    [references/events.md](references/events.md#direct)). Reuse an existing `EventSource`
    when one already receives the events.
-2. Write the `Workflow`. Name each step, give each human wait a policy, and map the
+2. Write the `Workflow`. Name and describe each step, give each human wait a policy, and map the
    result to `output`. When the run must go back to an earlier step, write stages (see
    [Loops](#loops)).
 3. Write the `WorkflowTrigger`, unless a person applies a workflow whose runs start only on
@@ -92,6 +92,7 @@ spec:
       deadline: 1h
   steps:
     - name: assess
+      description: Assess the deployment
       timeout: 2h
       retry:
         maxAttempts: 2
@@ -105,6 +106,7 @@ spec:
           changelog: ${{ input.changelog }}
         policy: releasers
     - name: approve
+      description: Approve the high-risk deployment
       if: has(steps.assess.output.data.risk) && steps.assess.output.data.risk == 'high'
       approval:
         policy: releasers
@@ -342,10 +344,7 @@ Each rule prevents a failure that the schema alone does not catch.
    in. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
-   input. The thread names each stage, as in "Working on *plan*", "Skipped *plan*" when its
-   `if` was false, and "*approve_plan* was rejected, so I've stopped", so give stages names
-   that people understand there. While an agent works, Slack's status line shows the first 33
-   characters of the name. A gate
+   input. Describe every stage that people will see, as rule 21 says. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
@@ -493,6 +492,15 @@ Each rule prevents a failure that the schema alone does not catch.
     token the gateway hasn't checked in the last 10 seconds can get 503 while many new
     valid tokens arrive at once. Send the event again after the seconds its `Retry-After`
     header names.
+21. **Describe every step and stage that people will see.** Set `description` to a short
+    instruction, such as `Write the fix` or `Wait for the coder's new commit`. A run's Slack
+    thread shows it in place of the name, as in "Now: *Write the fix*.", "Skipped *Write the
+    plan*." and "@alice said no to *Approve the plan*, so I've stopped." Without one, people
+    read the bare name, such as "Waiting for *pushed*." With one, the thread doesn't add "Waiting
+    for", so say in it that a `waitEvent` step waits, and for what. Use at most 38 characters on a step where an
+    agent works, because Slack's status line cuts a longer one. The limit is one line of 80
+    characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
+    so put what differs between runs in `conversation.title`.
 
 ## Schedules
 
@@ -1028,6 +1036,7 @@ spec:
   start: implement
   stages:
     implement:
+      description: Write the fix
       # The sixth visit does no work and only routes the run to stuck.
       if: steps.implement.visits <= 5
       timeout: 2h
@@ -1057,6 +1066,7 @@ spec:
           to: stuck
         - to: ci
     ci:
+      description: Wait for the CI run
       timeout: 2h
       waitEvent:
         sourceRef:
@@ -1077,6 +1087,7 @@ spec:
           to: implement
         - to: stuck
     review:
+      description: Review the fix
       agent:
         agentRef:
           name: reviewer
@@ -1095,6 +1106,7 @@ spec:
           to: approve
         - to: stuck
     approve:
+      description: Approve the merge
       approval:
         policy: maintainers
         # The reviewer's answer, when a maintainer's message sent the run back to it.
@@ -1109,6 +1121,7 @@ spec:
           to: end
         - to: implement
     stuck:
+      description: Decide whether to take the issue over
       approval:
         policy: maintainers
         title: >-
@@ -1221,6 +1234,24 @@ spec:
       workflow:
         workflowRef:
           name: deploy
+```
+
+An expression in a `description`, which says the same thing in every run:
+
+```yaml invalid
+# error: description: it is plain text, so it can't hold a ${{ }} expression
+apiVersion: kworkflow.dev/v1alpha1
+kind: Workflow
+metadata:
+  name: described
+spec:
+  steps:
+    - name: fix
+      description: Fix issue ${{ input.issue }}
+      agent:
+        agentRef:
+          name: coder
+        message: Fix issue ${{ input.issue }}.
 ```
 
 A condition wrapped in a template:
@@ -1539,7 +1570,7 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has its `workflow` name, `stage` (or `step` in a linear workflow), its `kind`, `visits` per stage, the latest 20 `transitions` (`from`, `to`), how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected` or `timed_out`, and `bridged: true` when a bridge such as Slack answered for the person), the latest 20 steps or stage visits whose `if` was false in `skipped` (`step`, `visit`), and up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title). A completed run has `visits`, `decisions` and `skipped`, with `declined: true` when the run ended because nobody approved the last one. A failed run has `decisions`, `skipped`, `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. An open run has its `workflow` name, `stage` (or `step` in a linear workflow), its `kind`, `visits` per stage, the latest 20 `transitions` (`from`, `to`), how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected` or `timed_out`, and `bridged: true` when a bridge such as Slack answered for the person), the latest 20 steps or stage visits whose `if` was false in `skipped` (`step`, `visit`), up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `descriptions`, the text of each step that has one by the step's name. A completed run has `visits`, `decisions`, `skipped` and `descriptions`, with `declined: true` when the run ended because nobody approved the last one. A failed run has `decisions`, `skipped`, `descriptions`, `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, and past the run's 200 messages. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |

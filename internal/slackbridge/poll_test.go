@@ -205,7 +205,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	for range maxMisses - 1 {
 		b.pollOnce(t.Context())
 	}
-	require.Contains(t, threadTexts(fs), "Working on *test*.", "a run past the end of the page is read on its own")
+	require.Contains(t, threadTexts(fs), "Now: *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run the inbox no longer has is forgotten")
@@ -341,7 +341,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	})
 	clickApprove(t, b, fs, "Two?")
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Working on *review*.", inboxNote, ended("Two?", "<@UALICE> approved.")}, threadTexts(fs))
+	require.Equal(t, []string{"Now: *review*.", inboxNote, ended("Two?", "<@UALICE> approved.")}, threadTexts(fs))
 
 	s.update(func() {
 		s.responding = nil
@@ -357,7 +357,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Working on *ship*.", ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-3:],
+	require.Equal(t, []string{"Now: *ship*.", ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-3:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -374,7 +374,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	s.update(func() { s.details[stubRun] = running("ok") })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Working on *ok*.", "Plan 1?"}, threadTexts(fs))
+	require.Equal(t, []string{"Now: *ok*.", "Plan 1?"}, threadTexts(fs))
 
 	d := running("plan")
 	d.Transitions = []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: item.ID}}
@@ -382,7 +382,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, ended("Plan 1?", "Sent to the *plan* agent to answer.")), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("Plan 1?", "A message sent this back to *plan*.")), "%q", texts)
 	require.Zero(t, count(texts, ended("Plan 1?", noLongerOpen)))
 }
 
@@ -425,18 +425,24 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 
 // A message that ends no approval isn't answered now, and its sender is told so.
 func TestAMessageToAWaitingApproval(t *testing.T) {
-	for waitsAt, told := range map[string]int{"approve": 1, "": 0} {
+	for waitsAt, told := range map[string]string{"approve": "*approve*", "approve_plan": "*Approve the plan*", "": ""} {
 		s, b, fs, _ := newStub(t)
 		s.update(func() {
 			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-			s.details[stubRun] = running("approve", approval("task/1", "One?"))
+			d := running("approve", approval("task/1", "One?"))
+			d.Descriptions = described
+			s.details[stubRun] = d
 			s.sent.ID, s.sent.WaitsAt = "m", waitsAt
 		})
 		b.pollOnce(t.Context())
 		root := fs.sent(func(p post) bool { return p.thread == "" })[0].ts
 		write(t, b, fs, "C1", root, "UALICE", "what is the plan?")
 		require.Len(t, fs.sent(func(p post) bool { return p.method == "reactions.add" }), 1)
-		require.Equal(t, told, toldAlice(fs, "I have your message. An agent can read it once someone has decided *approve*."))
+		if told == "" {
+			require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
+			continue
+		}
+		require.Equal(t, 1, toldAlice(fs, "I have your message. An agent can read it once someone has decided "+told+"."))
 	}
 }
 
@@ -570,7 +576,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 		s.details[stubRun] = running("test")
 	})
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "Working on *test*.")
+	require.Contains(t, threadTexts(fs), "Now: *test*.")
 }
 
 // TestPollOpensARunThatStartedBeforeTheBridge lists a running run as the inbox does, which

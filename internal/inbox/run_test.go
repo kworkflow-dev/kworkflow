@@ -370,6 +370,8 @@ func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
 		{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{Branches: [][]ir.Step{{agent("ask")}, {agent("build")}}}},
 		approve("ship").Step,
 	}}
+	def.Steps[0].Description = "Write the plan"
+	described := map[string]string{"plan": "Write the plan"}
 	name := strings.ToLower(queue)
 	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
@@ -387,7 +389,9 @@ func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
 	}
 
 	task := reads("bob-token", "both", true, 1).Tasks[0]
-	require.Equal(t, []engine.Skip{{Step: "plan"}}, reads("alice-token", "both", true, 0).Skipped)
+	open := reads("alice-token", "both", true, 0)
+	require.Equal(t, []engine.Skip{{Step: "plan"}}, open.Skipped)
+	require.Equal(t, described, open.Descriptions)
 	released.Store("build", true)
 	reads("alice-token", "both", false, 0)
 	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "bob-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task.ID)).Code)
@@ -396,5 +400,7 @@ func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
 	ship := reads("alice-token", "ship", false, 1).Tasks[0]
 	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, ship.ID)).Code)
 	require.NoError(t, run.Get(t.Context(), nil))
-	require.Equal(t, []engine.Skip{{Step: "plan"}}, reads("alice-token", "", false, 0).Skipped)
+	ended := reads("alice-token", "", false, 0)
+	require.Equal(t, []engine.Skip{{Step: "plan"}}, ended.Skipped)
+	require.Equal(t, described, ended.Descriptions)
 }

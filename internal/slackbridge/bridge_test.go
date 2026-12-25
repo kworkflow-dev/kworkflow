@@ -308,7 +308,7 @@ spec:
 
 	click(team, alice, secondTS, task(secondTS, "Review two?")[1])
 	eventually("the end of the run", func(c *assert.CollectT) {
-		assert.Contains(c, texts(secondTS), "<@UALICE> rejected *review*, so I've stopped.")
+		assert.Contains(c, texts(secondTS), "<@UALICE> said no to *review*, so I've stopped.")
 	})
 
 	time.Sleep(10 * bridge.interval)
@@ -323,7 +323,7 @@ spec:
 		}
 	}
 	require.Len(t, slackFake.sent(func(p post) bool { return p.thread == "" && p.method == "chat.postMessage" }), 2, "one thread per run")
-	require.ElementsMatch(t, []string{ended("Review two?", "<@UALICE> rejected."), "<@UALICE> rejected *review*, so I've stopped."}, texts(secondTS))
+	require.ElementsMatch(t, []string{ended("Review two?", "<@UALICE> rejected."), "<@UALICE> said no to *review*, so I've stopped."}, texts(secondTS))
 }
 
 // messages are the messages run accepted, from its history.
@@ -519,10 +519,10 @@ func TestADiscussionInTheThread(t *testing.T) {
 	first := fs.sent(func(p post) bool { return p.text == "plan 1" })[0]
 	root := first.thread
 	hint := first.blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
-	require.Equal(t, "Not ready to decide? Reply here to ask the *plan* agent a question or request changes.", hint.Text)
+	require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *plan*.", hint.Text)
 
 	write(t, b, fs, "C1", root, "UALICE", "why?")
-	seen(ended("plan 1", "Sent to the *plan* agent to answer."))
+	seen(ended("plan 1", "A message sent this back to *plan*."))
 	seen("plan 2")
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 

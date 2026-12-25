@@ -303,6 +303,14 @@ spec:
                       - policy
                       - title
                       type: object
+                    description:
+                      description: |-
+                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                        ${{ }} expression. A run keeps the descriptions it started with.
+                      maxLength: 80
+                      pattern: ^\S([^\r\n]*\S)?$
+                      type: string
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -421,6 +429,14 @@ spec:
                                 - policy
                                 - title
                                 type: object
+                              description:
+                                description: |-
+                                  Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                  it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                  ${{ }} expression. A run keeps the descriptions it started with.
+                                maxLength: 80
+                                pattern: ^\S([^\r\n]*\S)?$
+                                type: string
                               if:
                                 description: If is a CEL condition. The step is skipped
                                   when it is false.
@@ -680,6 +696,14 @@ spec:
                                       - policy
                                       - title
                                       type: object
+                                    description:
+                                      description: |-
+                                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                        ${{ }} expression. A run keeps the descriptions it started with.
+                                      maxLength: 80
+                                      pattern: ^\S([^\r\n]*\S)?$
+                                      type: string
                                     if:
                                       description: If is a CEL condition. The step
                                         is skipped when it is false.
@@ -1020,6 +1044,14 @@ spec:
                       - policy
                       - title
                       type: object
+                    description:
+                      description: |-
+                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                        ${{ }} expression. A run keeps the descriptions it started with.
+                      maxLength: 80
+                      pattern: ^\S([^\r\n]*\S)?$
+                      type: string
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -1138,6 +1170,14 @@ spec:
                                 - policy
                                 - title
                                 type: object
+                              description:
+                                description: |-
+                                  Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                  it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                  ${{ }} expression. A run keeps the descriptions it started with.
+                                maxLength: 80
+                                pattern: ^\S([^\r\n]*\S)?$
+                                type: string
                               if:
                                 description: If is a CEL condition. The step is skipped
                                   when it is false.
@@ -1367,6 +1407,14 @@ spec:
                                       - policy
                                       - title
                                       type: object
+                                    description:
+                                      description: |-
+                                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                        ${{ }} expression. A run keeps the descriptions it started with.
+                                      maxLength: 80
+                                      pattern: ^\S([^\r\n]*\S)?$
+                                      type: string
                                     if:
                                       description: If is a CEL condition. The step
                                         is skipped when it is false.

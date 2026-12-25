@@ -611,7 +611,7 @@ This section is the reference. [Stages](stages.md) is the guide to writing them,
 A run starts at `start` and runs one stage at a time. It runs the stage's step, then takes
 the first transition in the stage's `next` whose `when` is true, until a transition goes
 to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
-of step. Its `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
+of step. Its `description`, `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
 as they do in `steps`. A stage whose `if` is false reads as `skipped`, and the run still
 takes its `next`. So does a `parallel` or `forEach` stage with `onFailure: continue` that
 times out, which reads as `timed_out`. One local activity picks each transition, so the
@@ -996,16 +996,20 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
   reading the run and its tasks takes over 10 seconds, for example when no worker answers
   the query (test `TestGetRun`).
-- **A completed run.** It adds each stage's `visits` and the same `decisions` and `skipped` as
-  an open run.
-  `declined` is true when nobody approved the last one and the run did nothing after it, so
-  the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
-  room for them leaves out `skipped`, and then `decisions` (test `TestDecisionsNeverFailARun`).
-- **A failed run.** It adds `failedStep`, `failureType`, `decisions` and `skipped` (test
-  `TestAFailedRunKeepsItsDecisions`).
+  `descriptions` maps the name of each step or stage that has a
+  [`description`](stages.md#describe-each-stage) to that text, also for steps the run hasn't reached
+  and steps inside a `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`). A client shows
+  it for any step name in the response, such as `stage`, `failedStep` or one in `skipped`.
+- **A completed run.** It adds each stage's `visits` and the same `decisions`, `skipped` and
+  `descriptions` as an open run. `declined` is true when nobody approved the last approval and
+  the run did nothing after it, so the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
+  room for them leaves out `descriptions`, then `skipped`, and then `decisions` (test
+  `TestDecisionsNeverFailARun`).
+- **A failed run.** It adds `failedStep`, `failureType`, `decisions`, `skipped` and `descriptions`
+  (test `TestAFailedRunKeepsItsDecisions`).
 
-A cancelled, terminated or timed-out run has no `decisions` or `skipped`, and neither has a
-run that closed on a worker older than those fields.
+A cancelled, terminated or timed-out run has no `decisions`, `skipped` or `descriptions`, and
+neither has a run that closed on a worker older than those fields.
 
 The response never holds a run's output, a step's input or output, or a failure message,
 because any of them can carry step data. Only the users in `server.codecAccess` read

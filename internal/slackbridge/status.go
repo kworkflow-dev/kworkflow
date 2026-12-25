@@ -35,8 +35,8 @@ const answering = "is working on a reply..."
 
 // workingOn is the status in a run's thread. Slack puts the app's name before it.
 func workingOn(name string) string {
-	const before, after = "is working on ", "..."
-	return before + escape(truncate(name, maxStatus-len(before+after))) + after
+	const before = "is working: "
+	return before + escape(truncate(name, maxStatus-len(before)))
 }
 
 // statuses keeps the status line that Slack shows in a thread while an agent works. The bridge

@@ -80,9 +80,10 @@ func Ordinal(n int) string {
 
 // Return is the step that ended before a run returned to an earlier one, and how it ended. A
 // step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
-// unless its author reports on that. Failed and Of are as in StepState.
+// unless its author reports on that. Visit, Failed and Of are as in StepState.
 type Return struct {
 	From   string     `json:"from"`
+	Visit  string     `json:"visit"`
 	Status StepStatus `json:"status"`
 	Failed int        `json:"failed,omitempty"`
 	Of     int        `json:"of,omitempty"`
@@ -199,7 +200,7 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
 	endedWell := status == StatusSucceeded && row.Failed == 0
 	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {
-		r.last = &Return{From: step, Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}
+		r.last = &Return{From: step, Visit: row.Visit(), Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}
 	}
 }
 

@@ -39,6 +39,10 @@ func (l *lowerer) graph(spec *v1alpha1.WorkflowSpec) ([]ir.Stage, map[string]boo
 		errs = append(errs, fmt.Errorf("start %q is not a stage", spec.Start))
 	}
 	names := slices.Sorted(maps.Keys(spec.Stages))
+	l.stages = make(map[string]bool, len(names))
+	for _, name := range names {
+		l.stages[name] = true
+	}
 	edges, reverse := map[string][]string{}, map[string][]string{}
 	for _, name := range names {
 		for i, t := range spec.Stages[name].Next {

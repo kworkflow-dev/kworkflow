@@ -348,6 +348,28 @@ an older run of a pull request cancels its newer run the same way, so rerun only
 Runs on `main`, in the merge queue, on the release-please pull request, on the schedule and
 started by hand each have a concurrency group of their own, so a later run doesn't cancel them.
 
+### Versions
+
+Every release is an alpha for now, such as `0.39.0-alpha.1`. An alpha may break an API, a CRD
+field or open runs, and its notes say so under `BREAKING CHANGES`. After it, any feature, fix or
+breaking change makes `alpha.2`. After a stable release, only a feature or a breaking change moves
+the minor version. A fix alone makes the first alpha of the next patch, such as `0.38.2-alpha.1`.
+
+GitHub marks an alpha as a pre-release. Helm installs one only when you name its version or pass
+`--devel`, so people who don't ask for an alpha stay on the last stable release.
+
+Two changes to `main` lead to a stable release:
+
+1. For a release candidate, put the footer `Release-As: 0.39.0-rc.1` in a new empty commit on a pull
+   request's branch, as [Merge queue](#merge-queue) shows for a breaking change. The release after
+   it is `0.39.0-rc.2`.
+2. For the stable release, set `prerelease` to `false` in `release-please-config.json`. The next
+   release is then `0.39.0`, and a fix after it makes `0.39.1`. Its notes list only the changes since
+   the last alpha or release candidate, so add the earlier breaking changes to the GitHub Release
+   once it is out. release-please overwrites edits to its pull request.
+
+Set `prerelease` back to `true` to start the next alphas.
+
 ### Releases
 
 release-please keeps a release pull request open from the Conventional Commits on `main`.

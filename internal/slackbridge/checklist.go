@@ -137,7 +137,8 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	if short := withoutReports(run); len([]rune(all)) > maxUpdate && !slices.Equal(short.Steps, run.Steps) {
 		return firstMessage(short, since, asked)
 	}
-	content, _ := json.Marshal([]any{text, blocks})
+	// The digest has since too, so that a thread of an older bridge gets one.
+	content, _ := json.Marshal([]any{text, blocks, since.Unix()})
 	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, text: all, alone: strings.Join(typed, "\n"), asTyped: true, blocks: blocks}
 }
 
@@ -353,84 +354,6 @@ func unanswered(run inbox.RunDetail, step string) bool {
 		}
 	}
 	return false
-}
-
-// setbacks are the posts about each time run went back to an earlier step, and each step that
-// failed while the run went on, oldest first, that came after since. A changed message notifies
-// nobody, so these are posts.
-func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
-	type news struct {
-		at   time.Time
-		post threadPost
-	}
-	var all []news
-	add := func(kind string, s engine.StepState, at *time.Time, line, from, report string) {
-		if !at.Before(since) {
-			all = append(all, news{*at, reportPost(fmt.Sprintf("%s/%s/%d", kind, s.Name, s.Times), line, run, from, report)})
-		}
-	}
-	current := run.Current()
-	for _, s := range run.Steps {
-		name := bold(named(run.Descriptions, s.Name))
-		// A message in the thread sent the run back, so its writer knows.
-		if s.Back != nil && s.Back.Status != engine.StatusReplied {
-			add("back", s, s.Since, fmt.Sprintf("%s I've gone back to %s%s.", because(run, *s.Back), name, again(s)), s.Back.From, s.Back.Report)
-		}
-		// The run went on when it is on another step, or ended well. Otherwise its end says why.
-		if goesOn := current != nil && current.Name != s.Name || run.Close != nil && run.Status == statusCompleted; !goesOn {
-			continue
-		}
-		mark, note := state(run, s)
-		if mark == wentWrong && s.Status != engine.StatusRejected {
-			line := name + " " + note
-			if s.Failed > 0 {
-				line = partly(s.Failed, s.Of, name)
-			}
-			add("failed", s, s.Ended, line+", and I went on.", s.Name, s.Report)
-		}
-	}
-	slices.SortStableFunc(all, func(a, b news) int { return a.at.Compare(b.at) })
-	var out []threadPost
-	for _, n := range all {
-		out = append(out, n.post)
-	}
-	return out
-}
-
-// messageReports are the posts about what agents replied to messages after since, oldest first.
-func messageReports(run inbox.RunDetail, since time.Time) []threadPost {
-	var out []threadPost
-	for _, m := range run.MessageReports {
-		if !m.At.Before(since) {
-			text, elements := quoted(bits{strong(named(run.Descriptions, m.Step)), raw(" answered:")}, m.Report)
-			out = append(out, styledPost(fmt.Sprintf("message/%d", m.Number), text, slack.NewRichTextBlock("", elements...)))
-		}
-	}
-	return out
-}
-
-// partly says how many branches or items of the fan-out called name failed.
-func partly(failed, of int, name string) string {
-	return fmt.Sprintf("%d of %d failed in %s", failed, of, name)
-}
-
-// because says what happened in the step a run came back from. The run knows how that step
-// ended, and not what its author made of the output.
-func because(run inbox.RunDetail, back engine.Return) string {
-	name := bold(named(run.Descriptions, back.From))
-	switch {
-	case back.Failed > 0:
-		return partly(back.Failed, back.Of, name) + ", so"
-	case back.Status == engine.StatusTimedOut:
-		return name + " ran out of time, so"
-	case back.Status == engine.StatusFailed:
-		return name + " failed, so"
-	case back.Status == engine.StatusRejected && unanswered(run, back.From):
-		return "Nobody answered " + name + ", so"
-	case back.Status == engine.StatusRejected:
-		return "The answer to " + name + " was no, so"
-	}
-	return "After " + name + ","
 }
 
 // askedElsewhere is the post about a decision or an answer that run waits for and the thread

@@ -139,6 +139,106 @@ func TestStageScope(t *testing.T) {
 	}
 }
 
+// TestVisitsScope checks that a step result has visits only on a stage, and that every
+// expression of a stage workflow can read them.
+func TestVisitsScope(t *testing.T) {
+	parallel := func(w *v1alpha1.Workflow) {
+		r := w.Spec.Stages["review"]
+		r.Agent = nil
+		r.Parallel = &v1alpha1.ParallelStep{Branches: []v1alpha1.Branch{
+			{Steps: []v1alpha1.LeafStep{{Name: "security", Agent: &v1alpha1.AgentStep{
+				AgentRef: v1alpha1.LocalRef{Name: "reviewer"},
+				Message:  "Round ${{ steps.review.visits }}."}}}},
+			{Steps: []v1alpha1.LeafStep{{Name: "style", Agent: &v1alpha1.AgentStep{
+				AgentRef: v1alpha1.LocalRef{Name: "reviewer"},
+				Message:  "Style."}}}},
+		}}
+		w.Spec.Stages["review"] = r
+	}
+	tests := []struct {
+		name   string
+		mutate func(*v1alpha1.Workflow)
+		want   string
+	}{
+		{"a stage reads its own visits in an if", func(w *v1alpha1.Workflow) {
+			s := w.Spec.Stages["implement"]
+			s.If = "steps.implement.visits > 1"
+			w.Spec.Stages["implement"] = s
+		}, ""},
+		{"a stage reads its own visits in a template", func(w *v1alpha1.Workflow) {
+			s := w.Spec.Stages["implement"]
+			s.Agent.Message += " This is round ${{ steps.implement.visits }}."
+			w.Spec.Stages["implement"] = s
+		}, ""},
+		{"a when reads its stage's visits", func(w *v1alpha1.Workflow) {
+			s := w.Spec.Stages["review"]
+			s.Next[0].When = "steps.review.visits >= 3"
+			w.Spec.Stages["review"] = s
+		}, ""},
+		{"an approval title reads its stage's visits", func(w *v1alpha1.Workflow) {
+			a := w.Spec.Stages["approve"]
+			a.Approval.Title = "Merge? Round ${{ steps.approve.visits }}"
+			w.Spec.Stages["approve"] = a
+		}, ""},
+		{"a step in a stage's parallel reads the stage's visits", parallel, ""},
+		{"a later stage reads an earlier stage's visits", func(w *v1alpha1.Workflow) {
+			w.Spec.Stages["review"].Agent.Message = "Round ${{ steps.implement.visits }}."
+		}, ""},
+		{"an output reads a stage's visits", func(w *v1alpha1.Workflow) {
+			w.Spec.Output["visits"] = "${{ steps.implement.visits }}"
+		}, ""},
+		{"a wait reads its stage's visits in a value and a filter", func(w *v1alpha1.Workflow) {
+			c := w.Spec.Stages["ci"]
+			c.WaitEvent.Correlation.Value = "${{ input.repo + '@' + steps.ci.visits }}"
+			c.WaitEvent.Filter = "steps.ci.visits > 1"
+			w.Spec.Stages["ci"] = c
+		}, ""},
+		{"a misspelled field in a when", func(w *v1alpha1.Workflow) {
+			s := w.Spec.Stages["implement"]
+			s.Next[0].When = "steps.implement.vists >= 5"
+			w.Spec.Stages["implement"] = s
+		}, `stage "implement": next[0].when: steps.implement has no field vists (only status, output and, on a stage, visits)`},
+		{"visits on a step in a stage's parallel", func(w *v1alpha1.Workflow) {
+			parallel(w)
+			w.Spec.Stages["review"].Next[0].When = "steps.security.visits > 1"
+		}, "steps.security.visits: only a stage has visits"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wf := loop(t)
+			tt.mutate(wf)
+			_, err := Compile(wf, 0)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatal(err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("got %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestVisitsInAForEachStage checks that a forEach stage's items and body read its own
+// visits. One visit of 200 items is the budget's whole limit, so the stage stands alone.
+func TestVisitsInAForEachStage(t *testing.T) {
+	fan := func(items, message string) *v1alpha1.Workflow {
+		wf := &v1alpha1.Workflow{}
+		wf.Spec.Start, wf.Spec.Stages = "fan", map[string]v1alpha1.Stage{"fan": {
+			ForEach: &v1alpha1.ForEachStep{Items: items, Steps: []v1alpha1.LeafStep{{Name: "each",
+				Agent: &v1alpha1.AgentStep{AgentRef: v1alpha1.LocalRef{Name: "reviewer"}, Message: message}}}},
+			Next:      []v1alpha1.Transition{{To: ir.End}},
+			MaxVisits: 1,
+		}}
+		return wf
+	}
+	if _, err := Compile(fan("${{ input.prs }}", "Review ${{ item }} on visit ${{ steps.fan.visits }}."), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Compile(fan("${{ steps.fan.visits }}", "Review ${{ item }}."), 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestStageScopeOfAParallel checks that a later stage reads a parallel's inner steps by
 // name, and that a branch never reads its sibling, though the stage loops back to itself.
 func TestStageScopeOfAParallel(t *testing.T) {

@@ -126,10 +126,12 @@ type thread struct {
 	stopper string
 	// shown is the first message's threadPost.shown when the bridge posted or found it.
 	shown string
-	// since is when the thread began to post setbacks. The first message's metadata holds it, so
-	// a restarted bridge posts those that came while none ran, and an upgraded one none from
+	// since is when the thread began to post news. The first message's metadata holds it, so
+	// a restarted bridge posts what came while none ran, and an upgraded one nothing from
 	// before it.
 	since time.Time
+	// unsure says that Slack may have stored a post whose call failed.
+	unsure bool
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
 	// misses counts the reads in a row that the reader wasn't allowed or found no run.
 	closed             time.Time
@@ -143,6 +145,8 @@ type taskPosts struct {
 	// body is the first block, which stays when the task ends.
 	body slack.Block
 	ts   []string
+	// says is the post's, which the note keeps.
+	says []string
 	// tries counts the failed updates, and ending says that postNote is at work. noted says
 	// that a message in the thread has the note, and missed that the last poll didn't list the
 	// task or say how it ended.
@@ -510,7 +514,10 @@ func meta(run string, p threadPost) slack.MsgOption {
 		payload["title"] = truncate(p.title, maxTitle)
 	}
 	if p.key == openKey {
-		payload["shown"], payload["since"] = p.shown, p.since.Unix()
+		payload["shown"], payload["newsSince"] = p.shown, p.since.Unix()
+	}
+	if len(p.says) > 0 {
+		payload["says"] = p.says
 	}
 	if len(p.replies) > 0 {
 		var ts, held []string
@@ -547,6 +554,23 @@ func repliesTo(msg slack.Message) []reply {
 		replies = append(replies, r)
 	}
 	return replies
+}
+
+// saidBy are the keys in threadPost.says of msg, a post of the bridge.
+func saidBy(msg slack.Message) []string {
+	says, _ := msg.Metadata.EventPayload["says"].([]any)
+	var out []string
+	for _, key := range says {
+		out = append(out, fmt.Sprint(key))
+	}
+	return out
+}
+
+// told records what a post in t says. The caller holds Bridge.mu.
+func (t *thread) told(says []string) {
+	for _, key := range says {
+		t.posted[key] = true
+	}
 }
 
 // errNoMetadata means the bridge can't tell what a thread already has.
@@ -599,29 +623,76 @@ func (b *Bridge) readThread(ctx context.Context, channel, ts string) (read threa
 func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, []slack.Message, error) {
 	t := newThread(run, channel, ts)
 	t.since = b.started
-	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
-	defer span.End()
-	read, err := b.readThread(ctx, channel, ts)
+	all, err := b.recall(ctx, t)
 	if err != nil {
-		fail(span, causeOf(err))
 		return nil, nil, err
 	}
+	return t, all, nil
+}
+
+// certain reads t again after a post that Slack may have stored, and says whether the bridge can post
+// in t. It waits for a read that Slack may answer later
+// (TestALostAnswerPostsNoNewsTwice).
+func (b *Bridge) certain(ctx context.Context, t *thread) bool {
+	b.mu.Lock()
+	unsure := t.unsure
+	t.unsure = false
+	b.mu.Unlock()
+	if !unsure {
+		return true
+	}
+	if _, err := b.recall(ctx, t); err != nil {
+		b.logger.ErrorContext(ctx, "read a thread again", "run", t.run, "channel", t.channel, "error", err)
+		if _, limited := errors.AsType[*slack.RateLimitedError](err); limited || mayHaveWorked(err) {
+			b.mu.Lock()
+			t.unsure = true
+			b.mu.Unlock()
+			return false
+		}
+	}
+	return true
+}
+
+// mayHaveWorked says whether Slack may have done what a call that failed with err asked for. Its
+// reference says so of these codes.
+func mayHaveWorked(err error) bool {
+	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
+		return slices.Contains([]string{"internal_error", "fatal_error", "service_unavailable"}, e.Err)
+	}
+	_, limited := errors.AsType[*slack.RateLimitedError](err)
+	return !limited && !errors.Is(err, errNoMetadata)
+}
+
+// recall takes in the messages that the bridge posted in t and that t doesn't have. It returns every
+// message in the thread.
+func (b *Bridge) recall(ctx context.Context, t *thread) ([]slack.Message, error) {
+	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
+	defer span.End()
+	read, err := b.readThread(ctx, t.channel, t.ts)
+	if err != nil {
+		fail(span, causeOf(err))
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if len(read.all) > 0 {
-		t.latest = read.all[len(read.all)-1].Timestamp
+		t.latest = max(t.latest, read.all[len(read.all)-1].Timestamp)
 	}
 	t.called = read.root != nil && calls(*read.root, b.me.Load().UserID)
 	byTime := map[string]slack.Message{}
 	for _, msg := range read.all {
 		byTime[msg.Timestamp] = msg
 	}
-	posts := 0
+	had, posts := maps.Clone(t.posted), 0
+	var noted []string
 	for _, msg := range read.ours {
 		r, key, title := b.ours(msg)
-		if r != run {
+		if r != t.run || had[key] {
 			continue
 		}
 		posts++
 		t.posted[key] = true
+		t.told(saidBy(msg))
 		p := threadPost{key: key, title: title, text: msg.Text}
 		p.replies = repliesTo(msg)
 		for i := range p.replies {
@@ -636,9 +707,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 				}
 			}
 		}
-		b.mu.Lock()
 		b.heard(t, p.replies)
-		b.mu.Unlock()
 		if p.answersOne() && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
 			p.replies[0].missed = hasBlock(msg.Blocks.BlockSet, passOnKey)
 			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
@@ -649,14 +718,14 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		case openKey:
 			t.first = msg.Timestamp
 			t.shown, _ = msg.Metadata.EventPayload["shown"].(string)
-			if at, ok := msg.Metadata.EventPayload["since"].(float64); ok {
+			if at, ok := msg.Metadata.EventPayload["newsSince"].(float64); ok {
 				t.since = time.Unix(int64(at), 0)
 			}
 		}
 		if task, ok := strings.CutPrefix(key, "task/"); ok {
 			p := t.tasks[task]
 			if p == nil {
-				p = &taskPosts{title: title, body: titleBlock(title)}
+				p = &taskPosts{title: title, body: titleBlock(title), says: saidBy(msg)}
 				t.tasks[task] = p
 			}
 			p.at(msg.Timestamp)
@@ -671,10 +740,11 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 				t.rejecters[task] = who
 			}
 			t.notes[task], t.posted["task/"+task] = note, true
+			noted = append(noted, task)
 		}
 	}
 	// A failed update, a post stored twice, or 0.32.0 leaves a task's buttons beside its note.
-	for task := range t.notes {
+	for _, task := range noted {
 		if p := t.tasks[task]; p != nil {
 			p.noted = true
 		} else {
@@ -682,7 +752,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		}
 	}
 	span.SetAttributes(attribute.Int("slack.posts", posts))
-	return t, read.all, nil
+	return read.all, nil
 }
 
 const closedKey = "closed"
@@ -744,6 +814,8 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 			return
 		}
+	} else if !b.certain(ctx, t) {
+		return
 	}
 	b.mu.Lock()
 	b.threads[run] = t
@@ -760,17 +832,16 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	turns := b.turnsOf(ctx, t, detail)
 	var posts []threadPost
 	if !over {
-		if t.shared {
-			posts = append(posts, linePost("joined", joined))
-		}
-		posts = slices.Concat(posts, setbacks(detail, t.since), messageReports(detail, t.since), askedElsewhere(detail))
+		posts = askedElsewhere(detail)
 	}
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
 			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(discussHint(detail, task.DiscussWith))))
 		}
-		posts = append(posts, taskPost(task, blocks))
+		p := taskPost(task, blocks)
+		p.says = titleSays(detail, task)
+		posts = append(posts, p)
 	}
 	// answered reads t.closed and t.tasks together, so they change in one b.mu section.
 	b.mu.Lock()
@@ -786,7 +857,23 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	if detail.Close != nil {
 		t.closed = *detail.Close
 		posts = append(posts, closingPost(detail, t, replies))
-	} else {
+	}
+	var did threadPost
+	if !over {
+		told := maps.Clone(t.posted)
+		for _, p := range posts {
+			for _, key := range p.says {
+				told[key] = true
+			}
+		}
+		if did = news(detail, t.since, told); did.key != "" {
+			posts = append([]threadPost{did}, posts...)
+		}
+		if t.shared {
+			posts = append([]threadPost{linePost("joined", joined)}, posts...)
+		}
+	}
+	if detail.Close == nil {
 		replies = slices.DeleteFunc(replies, func(r reply) bool {
 			alone := r.forAgent(detail) && !detail.Stopping
 			if alone {
@@ -794,7 +881,11 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			return alone
 		})
-		if p := answerPost(detail, stopper, t.posted, replies); p.key != "" {
+		where := standing(detail, stopper)
+		if now := detail.Current(); now != nil && slices.Contains(did.says, isOn(now)) {
+			where = ""
+		}
+		if p := answerPost(detail, where, stopper, t.posted, replies); p.key != "" {
 			posts = append(posts, p)
 		}
 	}
@@ -907,7 +998,8 @@ func mrkdwn(text string) *slack.TextBlockObject {
 // show without blocks, when it differs from text. asTyped says that Slack formats nothing in the
 // text. replies are those it answers. shown is a digest of a post that changes. The first message's
 // metadata holds it, so a restarted bridge knows whether Slack has the latest one. since is its
-// thread's.
+// thread's. says holds what the post tells of the run besides its key, so that no later post tells it
+// again.
 type threadPost struct {
 	key, text     string
 	alone         string
@@ -917,6 +1009,7 @@ type threadPost struct {
 	replies       []reply
 	shown         string
 	since         time.Time
+	says          []string
 }
 
 func linePost(key, text string) threadPost { return threadPost{key: key, text: text} }
@@ -993,6 +1086,9 @@ func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost, blocks []s
 	if kind, task, _ := strings.Cut(p.key, "/"); kind == "task" || kind == "answer" {
 		span.SetAttributes(attribute.String("kworkflow.task", task))
 	}
+	if len(p.says) > 0 {
+		span.SetAttributes(attribute.StringSlice("slack.says", p.says))
+	}
 	opts := append(p.options(t.run, blocks), noPreviews)
 	if t.ts != "" {
 		opts = append(opts, slack.MsgOptionTS(t.ts))
@@ -1000,6 +1096,9 @@ func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost, blocks []s
 	_, ts, err := b.slack.PostMessageContext(ctx, t.channel, opts...)
 	b.statuses.posted(ctx, t)
 	if err = called(ctx, span, err); err != nil {
+		b.mu.Lock()
+		t.unsure = t.unsure || mayHaveWorked(err)
+		b.mu.Unlock()
 		return "", err
 	}
 	b.mu.Lock()
@@ -1032,7 +1131,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 		if !skip {
 			t.posted[p.key] = true
 			if isTask && t.tasks[task] == nil {
-				t.tasks[task] = &taskPosts{title: p.title, body: p.blocks[0]}
+				t.tasks[task] = &taskPosts{title: p.title, body: p.blocks[0], says: p.says}
 			}
 		}
 		shown := t.tasks[task]
@@ -1046,6 +1145,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 			if isTask {
 				shown.at(ts)
 			}
+			t.told(p.says)
 			b.heard(t, p.replies)
 			countAnswers(ctx, p.replies)
 			b.mu.Unlock()
@@ -1169,7 +1269,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	b.mu.Unlock()
 	full := escape(firstLine(strings.TrimLeft(p.title, "# \n"))) + "\n" + text
 	note := styledPost(key, full, p.body, slack.NewContextBlock("", mrkdwn(text)))
-	note.title = p.title
+	note.title, note.says = p.title, p.says
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {
@@ -1186,7 +1286,8 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 			mark(ctx, giveUp, "task_not_updated", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 			err = nil
 		} else {
-			_, err = b.send(ctx, t, styledPost(key, full))
+			note.blocks = nil
+			_, err = b.send(ctx, t, note)
 		}
 	}
 	b.mu.Lock()

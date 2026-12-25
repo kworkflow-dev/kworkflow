@@ -1027,6 +1027,8 @@ type Scope struct {
 	Vars []string
 	// Steps are the names steps.<name> may select.
 	Steps map[string]bool
+	// Stages are the steps that are stages, whose results also have visits.
+	Stages map[string]bool
 	// Hidden maps a variable to the reason an expression here may not read it.
 	Hidden map[string]string
 }
@@ -1090,6 +1092,12 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 			}
 		case celast.SelectKind:
 			sel := e.AsSelect()
+			if op := sel.Operand(); op.Kind() == celast.SelectKind {
+				if inner := op.AsSelect(); inner.Operand().Kind() == celast.IdentKind && inner.Operand().AsIdent() == "steps" {
+					err = scope.checkResultField(inner.FieldName(), sel.FieldName())
+					return
+				}
+			}
 			if sel.Operand().Kind() != celast.IdentKind || sel.Operand().AsIdent() != "steps" {
 				return
 			}
@@ -1104,6 +1112,20 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 		err = errors.New("steps can only be read as steps.<name>, so the compiler can see which step")
 	}
 	return err
+}
+
+// checkResultField says whether a step's result has the field an expression selects.
+func (s Scope) checkResultField(step, field string) error {
+	switch field {
+	case "status", "output":
+		return nil
+	case "visits":
+		if s.Stages[step] {
+			return nil
+		}
+		return fmt.Errorf("steps.%s.visits: only a stage has visits", step)
+	}
+	return fmt.Errorf("steps.%s has no field %s (only status, output and, on a stage, visits)", step, field)
 }
 
 // CheckTemplate validates every expression in a template.

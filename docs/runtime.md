@@ -702,8 +702,8 @@ An approval stage may set `discussWith` to an agent stage with a path to it. A m
 the run then ends the approval with the status `replied`, and the run goes to that stage
 without evaluating `next`. The human task decides between a message and a decision that
 race. The compiler rejects `discussWith` in `steps` and inside a `parallel` or `forEach`.
-Messages can close approvals 10 times in one run, and after each, the first visit to each
-stage doesn't count toward its `maxVisits`.
+A message closes at most one approval. Messages can do so 10 times in one run, and after each, the
+first visit to each stage doesn't count toward its `maxVisits`.
 [Discuss an approval with an agent](stages.md#discuss-an-approval-with-an-agent) has the rest.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
@@ -1053,7 +1053,9 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     that wait for an agent. Messages are read in order, so the message with `number`
     3 is read once `messages` less `unread` is 3 or more (test
     `TestAClosedRunCountsItsUnreadMessages`). When a [turn for messages](#a-message-while-an-agent-works)
-    fails, its messages wait again.
+    fails, its messages wait again. `discussed` is the `number` of the last message that the
+    run had when a message last [closed an approval](stages.md#discuss-an-approval-with-an-agent).
+    Messages up to it close no other.
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test
@@ -1290,7 +1292,8 @@ is an object with the changed keys.
   it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
   The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop
   cut it off, or the agent had no turn left for them. So a verdict from before those messages isn't the
-  last one. Test: `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
+  last one. Test: `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A step inside a `forEach` has no
+  `replies`, because it gets no message while it works. The run's result
   has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's

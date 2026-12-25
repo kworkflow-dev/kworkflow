@@ -500,6 +500,12 @@ opens again as a new task with the new plan.
   before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
   change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+- **A message that got no answer.** A message closes at most one approval. When the planner's stage was
+  skipped, or the planner gave only blank replies, the message stays unread, and the next approval opens
+  beside it. The next agent step gets it, and the run's status counts it. A new message closes that
+  approval, and the planner gets both. While unread messages fill the
+  [run's queue](runtime.md#messages-to-a-run), the run refuses a new one, and only a decision, the
+  deadline or a stop ends the approval. Test: `TestAMessageClosesOneApproval`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
   sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
 - **Visits.** After a message closes an approval, the first visit to each stage doesn't count

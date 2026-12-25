@@ -1059,7 +1059,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	status := StatusSucceeded
 	switch {
 	case d.Replied:
-		status = StatusReplied
+		status, r.messages.discussed = StatusReplied, r.messages.accepted
 	case !d.Approved:
 		if !step.Approval.ContinueOnReject {
 			return StepResult{}, finalError(ErrRejected, "rejected by %s", d.Responder)
@@ -1075,21 +1075,19 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 }
 
 // discuss runs an approval that a message to the run ends, so an agent can answer it. A
-// message that already waits ends it before a task opens, because no agent has read it. The
-// task picks between a decision and a message that arrive together, and its answer stands
+// message that already waits, and ended no other, ends it before a task opens, because no agent has
+// read it. The task picks between a decision and a message that arrive together, and its answer stands
 // (TestAMessageRacesADecision).
 func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
-	waiting := func() bool { return len(r.messages.queued) > 0 }
-	if waiting() {
-		m := r.messages.queued[0]
+	if m := r.messages.undiscussed(); m != nil {
 		return Decision{Responder: m.From, Replied: true}, nil
 	}
 	task, err := startHumanTask(ctx, opts, in)
 	if err != nil {
 		return Decision{}, err
 	}
-	if workflow.Await(ctx, func() bool { return task.IsReady() || waiting() }) == nil && !task.IsReady() {
-		m := r.messages.queued[0]
+	if workflow.Await(ctx, func() bool { return task.IsReady() || r.messages.undiscussed() != nil }) == nil && !task.IsReady() {
+		m := r.messages.undiscussed()
 		if err := task.SignalChildWorkflow(ctx, RepliedSignal, Message{From: m.From, Via: m.Via}).Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Info("a reply did not reach its approval", "task", opts.WorkflowID, "error", err)
 		}

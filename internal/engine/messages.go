@@ -82,6 +82,8 @@ type QueuedMessage struct {
 	Via  string    `json:"via,omitempty"`
 	At   time.Time `json:"at"`
 	Text string    `json:"text"`
+	// number is the Number of the message's MessageReceipt.
+	number int
 }
 
 func (m Message) queued(ctx workflow.Context) QueuedMessage {
@@ -143,7 +145,7 @@ func (v RunView) Fate(number int, held string) Fate {
 		return FateTaken
 	case ends:
 		return FateNoAgent
-	case now.Discussed() != "":
+	case now.Discussed() != "" && number > v.Discussed:
 		return FateDiscussed
 	case now != nil && now.TakesMessages:
 		return FateTurnEnd
@@ -158,6 +160,18 @@ func (s RunStatus) Waits(number int) bool { return number > s.Messages-s.Unread 
 type queue struct {
 	queued   []QueuedMessage
 	accepted int
+	// discussed is the number of the last message that the run had when a message closed an approval.
+	// Those up to it close no other (TestAMessageClosesOneApproval).
+	discussed int
+}
+
+// undiscussed is the first waiting message that may still close an approval, or nil.
+func (q queue) undiscussed() *QueuedMessage {
+	i := slices.IndexFunc(q.queued, func(m QueuedMessage) bool { return m.number > q.discussed })
+	if i < 0 {
+		return nil
+	}
+	return &q.queued[i]
 }
 
 // fits says whether q has room for m.
@@ -183,8 +197,10 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,
 		func(ctx workflow.Context, m Message) (MessageReceipt, error) {
-			r.messages.queued = append(r.messages.queued, m.queued(ctx))
 			r.messages.accepted++
+			queued := m.queued(ctx)
+			queued.number = r.messages.accepted
+			r.messages.queued = append(r.messages.queued, queued)
 			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
@@ -278,5 +294,5 @@ func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[str
 func (r *runner) returnMessages(data map[string]any) {
 	had, _ := data[ir.MessagesKey].([]QueuedMessage)
 	r.messages.queued = slices.Concat(had, r.messages.queued)
-	slices.SortStableFunc(r.messages.queued, func(a, b QueuedMessage) int { return a.At.Compare(b.At) })
+	slices.SortFunc(r.messages.queued, func(a, b QueuedMessage) int { return a.number - b.number })
 }

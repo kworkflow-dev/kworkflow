@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
@@ -94,6 +95,9 @@ func (a *Activities) ReadRunWords(ctx context.Context, run string, number int, h
 			if strings.HasPrefix(t.ID, run+"/s/"+now.Name+"/") {
 				v.Asked(t.ID)
 			}
+		}
+		if err := ReadToolCalls(ctx, a.Temporal, &v); err != nil {
+			activity.GetLogger(ctx).Warn("read the tool calls of a run's agents", "run", run, "error", err)
 		}
 	}
 	return AboutRun{Delivery: deliveries[v.Fate(number, held)], Run: describe(v, time.Now())}, nil
@@ -205,6 +209,13 @@ func (s StepState) words(at time.Time) string {
 		if s.Until != nil {
 			add("%s left", span(s.Until.Sub(at)))
 		}
+		if c := s.ToolCalls; c != nil {
+			calls := plural(c.Count, "tool call")
+			if s.Kind != ir.KindAgent {
+				calls = plural(s.Agents, "agent") + " at work, with " + calls
+			}
+			add("%s, the latest %s ago", calls, span(at.Sub(c.Latest)))
+		}
 	case StatusSucceeded:
 		switch s.Kind {
 		case ir.KindApproval:
@@ -255,19 +266,20 @@ func (s StepState) words(at time.Time) string {
 
 // span is d in its largest whole unit.
 func span(d time.Duration) string {
-	unit := func(n int, one string) string {
-		if n == 1 {
-			return "1 " + one
-		}
-		return fmt.Sprintf("%d %ss", n, one)
-	}
 	switch {
 	case d < time.Minute:
 		return "less than a minute"
 	case d < time.Hour:
-		return unit(int(d/time.Minute), "minute")
+		return plural(int(d/time.Minute), "minute")
 	case d < 48*time.Hour:
-		return unit(int(d/time.Hour), "hour")
+		return plural(int(d/time.Hour), "hour")
 	}
-	return unit(int(d/(24*time.Hour)), "day")
+	return plural(int(d/(24*time.Hour)), "day")
+}
+
+func plural(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
 }

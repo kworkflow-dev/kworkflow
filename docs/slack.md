@@ -249,7 +249,18 @@ The limits:
 
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
-agent works on it, started 4 minutes ago". Each step has its latest
+agent works on it, started 4 minutes ago". While an agent works, that also says how many tool calls
+it has made and how long ago the latest was, for a question such as "is it stuck?":
+
+```text
+an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago
+```
+
+When kworkflow can't tell the count, as for the [first message](#the-first-message), the state leaves
+it out. The answering agent never gets a tool's name, its arguments or its result
+(`TestTheRunsAgentGetsTheCountOfToolCalls`).
+
+Each step has its latest
 [report](stages.md#report-what-came-out), and a step that the run went back to also has the report of
 the step it came back from. Once the run has a [result](stages.md#say-what-a-run-leaves), the agent gets
 its text and links. So it can say what the tests said, or what the reviewer asked for. In a long run

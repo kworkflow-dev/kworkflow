@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -271,6 +272,7 @@ func TestDescribeARun(t *testing.T) {
 		t.Errorf("the run in words is\n%s\nwant\n%s", a, b)
 	}
 
+	calls := func(n int, d time.Duration) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *ago(d)} }
 	one := func(s engine.StepState) string {
 		w := engine.Describe(engine.RunView{Steps: []engine.StepState{s}}, now)
 		if s.Status == engine.StatusRunning {
@@ -280,9 +282,12 @@ func TestDescribeARun(t *testing.T) {
 	}
 	for want, s := range map[string]engine.StepState{
 		"not started": {Status: engine.StatusPending},
-		"waits for a person to approve or reject it, with its buttons or in the inbox, started 4 minutes ago": {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
-		"an agent works on it, started 4 minutes ago":                                                         {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
-		"an agent asked a person something and waits for the answer, started 4 minutes ago":                   {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"waits for a person to approve or reject it, with its buttons or in the inbox, started 4 minutes ago":                              {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"an agent works on it, started 4 minutes ago":                                                                                      {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
+		"an agent asked a person something and waits for the answer, started 4 minutes ago":                                                {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago":                                            {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(26 * time.Minute), ToolCalls: calls(17, 4*time.Minute)},
+		"an agent works on it, started 4 minutes ago, 1 tool call, the latest less than a minute ago":                                      {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute), ToolCalls: calls(1, time.Second)},
+		"under way, started 1 hour ago, 3 agents at work, with 23 tool calls, the latest 1 minute ago, 1 of its 4 parts done and 0 failed": {Kind: ir.KindParallel, Status: engine.StatusRunning, Agents: 3, Since: ago(time.Hour), ToolCalls: calls(23, time.Minute), Of: 4, Done: 1},
 		"approved": {Kind: ir.KindApproval, Status: engine.StatusSucceeded},
 		"it happened, and the result isn't shown here": {Kind: ir.KindWaitEvent, Status: engine.StatusSucceeded},
 		"not approved":              {Kind: ir.KindApproval, Status: engine.StatusRejected},
@@ -423,6 +428,62 @@ func TestTheStateOfALongRunIsBounded(t *testing.T) {
 	if got := engine.Describe(v, time.Now()); got.Result != nil || len(got.Steps) != engine.MaxStateSteps {
 		t.Error("a result that has no room costs the steps")
 	}
+}
+
+func TestTheRunsAgentGetsTheCountOfToolCalls(t *testing.T) {
+	c, fake := conversationWorkerWith(t, engine.DataConverter(encrypted(t)), worker.Options{}, nil)
+	called := time.Now().Add(-90 * time.Minute)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Write the fix") {
+			return []fakea2a.Stage{{State: working, Artifacts: fakea2a.ToolCalls(called.Add(-time.Minute), called), For: time.Hour}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "It made a tool call an hour ago."}}
+	}
+	if _, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: aboutRun, TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: definition(agentStep("implement", "Write the fix."))}); err != nil {
+		t.Fatal(err)
+	}
+	reads := func(tc client.Client) string {
+		a := &engine.Activities{Temporal: tc}
+		var suite testsuite.WorkflowTestSuite
+		env := suite.NewTestActivityEnvironment()
+		env.RegisterActivity(a.ReadRunWords)
+		got, err := env.ExecuteActivity(a.ReadRunWords, aboutRun, 0, "")
+		if err != nil {
+			t.Fatalf("the run's agent gets no state: %v", err)
+		}
+		var about engine.AboutRun
+		if err := got.Get(&about); err != nil {
+			t.Fatal(err)
+		}
+		return about.Run.Now.State
+	}
+	const known = ", 2 tool calls, the latest "
+	eventually(t, "the tool calls", func() bool {
+		return strings.Contains(reads(c.Client), known)
+	})
+	if got := reads(turnless{c.Client}); !strings.HasPrefix(got, "an agent works on it, started ") || strings.Contains(got, "tool call") {
+		t.Errorf("when Temporal can't say, the state is %q, want it without tool calls", got)
+	}
+
+	c.send(engine.ConversationInput{ConversationKey: engine.RunConversationKey("ns", "lead", aboutRun), Run: aboutRun, IdleTimeout: time.Hour, TurnTimeout: engine.RunTurnTimeout}, from("is it stuck?"), "m1")
+	eventually(t, "the run's agent to be asked", func() bool { return len(fake.Opens()) == 2 })
+	told := messages(fake)[1]
+	if got := toldRun(t, told).Run.Now.State; !strings.HasSuffix(got, known+"1 hour ago") {
+		t.Errorf("the run's agent got the state %q", got)
+	}
+	if strings.Contains(told, "secret") {
+		t.Errorf("the run's agent got more than the count and the time: %s", told)
+	}
+}
+
+// turnless is a Temporal client that can't describe an agent's turn.
+type turnless struct{ client.Client }
+
+func (c turnless) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	if id != aboutRun {
+		return nil, errors.New("temporal is busy")
+	}
+	return c.Client.DescribeWorkflow(ctx, id, run)
 }
 
 // The worker has one slot for activities. An agent works on the run's step for the whole test,

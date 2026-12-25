@@ -230,14 +230,24 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	return v, nil
 }
 
-// ReadToolCalls reads what AwaitTask last told of each agent at work in v, with dc. It returns nil
-// when they made no tool calls, or when an agent's last poll failed or didn't tell.
-func ReadToolCalls(ctx context.Context, c RunClient, dc converter.DataConverter, v RunView) (*ToolCalls, error) {
+// toolCallsTimeout is how long ReadToolCalls takes at most, because its callers can do without.
+const toolCallsTimeout = 2 * time.Second
+
+// ReadToolCalls sets the ToolCalls of v's current step to what AwaitTask last told of each agent at
+// work. It leaves them nil when the agents made none, or when an agent's last poll failed or didn't
+// tell.
+func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
+	now := v.Current()
+	if now == nil || now.Agents == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, toolCallsTimeout)
+	defer cancel()
 	var all ToolCalls
 	for _, turn := range v.turns {
 		d, err := c.DescribeWorkflow(ctx, turn.GetWorkflowId(), turn.GetRunId())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, act := range d.RawResponse.GetPendingActivities() {
 			if act.GetActivityType().GetName() != "AwaitTask" {
@@ -245,11 +255,12 @@ func ReadToolCalls(ctx context.Context, c RunClient, dc converter.DataConverter,
 			}
 			last := act.GetLastFailure().GetApplicationFailureInfo()
 			if last.GetType() != errNoChange || last.GetDetails() == nil {
-				return nil, nil
+				return nil
 			}
 			var calls ToolCalls
-			if err := dc.FromPayloads(last.GetDetails(), &calls); err != nil {
-				return nil, err
+			// The SDK encodes a failure's details without the client's converter, so without encryption.
+			if err := converter.GetDefaultDataConverter().FromPayloads(last.GetDetails(), &calls); err != nil {
+				return err
 			}
 			all.Count += calls.Count
 			if calls.Latest.After(all.Latest) {
@@ -257,10 +268,10 @@ func ReadToolCalls(ctx context.Context, c RunClient, dc converter.DataConverter,
 			}
 		}
 	}
-	if all.Count == 0 {
-		return nil, nil
+	if all.Count > 0 {
+		now.ToolCalls = &all
 	}
-	return &all, nil
+	return nil
 }
 
 // OpenTasks lists up to 20 open human tasks under a run, whoever they are assigned to. Each

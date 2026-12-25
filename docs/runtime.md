@@ -1195,11 +1195,11 @@ else may send it, because it says what other people wrote:
 |---|---|
 | `at` | When the chat service took the message itself. Required. |
 | `omitted`, `lastOmitted` | How many messages of the thread from people and bots the bridge left out for length, and when the last of them was sent or edited. |
-| `omittedReplies` | How many of the agent's own posts in the thread it left out. |
+| `omittedReplies` | How many of its own posts in the thread the bridge left out: `agent`, `decision` and `notice`. |
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose
 turn finished and whose context doesn't lack the `thread`. It gives the agent only what came

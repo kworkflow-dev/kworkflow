@@ -109,11 +109,13 @@ reply. No agent decides that: the reply goes to the run whatever the agent says.
 `TestTheRunsAgentAnswersAReply`.
 
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
-and what each step of the [checklist](#the-first-message) does and how it stands, such as "waits for
-a person to approve or reject, started 4 minutes ago". It also gets
-[what else was said in the thread](#what-the-agent-knows-of-a-thread). It doesn't get what a step
-produced, why one failed, or who may approve, so it can't say whether CI passed. Tests:
-`TestDescribeARun` and `TestTheStateHoldsNoStepOutput`. Each reply starts a new session, so the agent
+and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
+agent works on it, started 4 minutes ago". It also gets
+[what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text of each
+decision with how it ended, and the lines on a step back or a failure. So it can answer from a plan
+whose summary is in the approval's title. It gets nothing else that a step produced, and not why one
+failed or who may approve, so it can't say whether CI passed. Tests: `TestDescribeARun`,
+`TestTheStateHoldsNoStepOutput` and `TestTheRunsAgentGetsWhatTheThreadShows`. Each reply starts a new session, so the agent
 never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
 
 **When it doesn't answer.** After a minute, or as soon as its turn fails, the thread gets the fixed
@@ -126,8 +128,10 @@ restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
 only to the agent, so a question doesn't close the approval:
 
 ```text
+kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test. No API or database change.
+           [Approve] [Reject]
 @alice     Does the plan touch the API?
-kworkflow  I can't see the plan's text from here. It has waited 4 minutes for your decision.
+kworkflow  No. The plan changes only web/login.ts and its test. It has waited 4 minutes for your decision.
            Not passed on, so the decision is still open.
            [Ask for changes with this]
 ```
@@ -582,12 +586,21 @@ doesn't see when an answer depends on it, and not to guess.
   in `slack.people`, by their name there. `unmapped` is anyone else and `bot` is an app, both
   by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
   these (`TestWhoSaysWhat`).
+- **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and
+  `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
+  yet. The text can come from an agent or an issue, so only `outcome` says what was decided. A
+  `notice` is a line on a step back, a failure, a decision that only the inbox takes, or a run's
+  end. Both have the author `kworkflow`. They are the same in a run's thread, in a linked one, and
+  in a conversation with an agent, whose questions are decisions too. Like its own replies, an
+  agent gets those of its own thread only in a new session. Tests:
+  `TestTheRunsAgentGetsWhatTheThreadShows`, `TestALinkToARun`.
 - **Forwarded messages.** A message that someone forwards is its own item. Its `kind` is
   `forwarded`, its `author` is the person who forwarded it, and its text starts with the name
   Slack gives for whoever wrote it. When Slack sends no text for it, the item is empty and
   marked `cut` (`TestAForwardedMessageIsNotTheForwardersOwn`).
-- **What it leaves out.** The bridge's own notes and tasks, and Slack's notices such as "joined
-  the channel". A bot's blocks and attachments become text. A file is only its name.
+- **What it leaves out.** A run's first message, buttons, hints, notes that only one person sees,
+  the bridge's fixed answers, and Slack's notices such as "joined the channel". A bot's
+  blocks and attachments become text. A file is only its name.
 - **Links.** When the person who sends the message links to a message in the same channel, the
   agent gets that message and its thread. `linked` marks them. The bridge follows at most 3
   links in a message, and none in a linked message, in the thread, in an agent's reply or from
@@ -605,7 +618,8 @@ doesn't see when an answer depends on it, and not to guess.
 A context takes at most 32 KiB as JSON, and one message in it 4 KiB. When a thread is longer,
 the bridge keeps the linked messages, then the thread's first message, then the newest ones.
 The rest of the linked threads takes at most half of the room. Half of what is left goes first
-to people and bots, so a long reply of the agent doesn't push out what they said. The person's own message keeps
+to people and bots, so a long reply of the agent or an old plan doesn't push out what they said.
+The other half goes to the newest decision before anything else (`TestTheNewestDecisionStays`). The person's own message keeps
 its separate limit of 4 KiB, and the bridge never cuts it.
 
 **When Slack can't be read.** If the bridge can't read a thread it is following, or a link, it

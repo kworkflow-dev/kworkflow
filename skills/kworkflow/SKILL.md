@@ -351,10 +351,11 @@ Each rule prevents a failure that the schema alone does not catch.
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
    runs never need. To have replies in the thread answered in an agent's words, set
-   `spec.conversation.agent: {name: coordinator}`. It gets the title and each step's description
-   and state with every reply, but no step's output, so good descriptions make good answers. It can't
-   change the run. Name an agent without tools and without tool approvals, because everyone who may
-   send can direct it. At an approval with `discussWith`, a reply then leaves the approval open, and
+   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
+   step's description and state, and what the thread shows, which includes each approval's `title`.
+   It gets nothing else of a step's output. So put what people will ask about into the approval's
+   `title`, such as the plan's summary. It can't change the run. Name an
+   agent without tools and without tool approvals, because everyone who may send can direct it. At an approval with `discussWith`, a reply then leaves the approval open, and
    a button under the answer sends it to the stage. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.

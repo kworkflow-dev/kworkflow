@@ -32,11 +32,7 @@ func TestARunsTitle(t *testing.T) {
 				"long": strings.Repeat("é", 201), "fits": strings.Repeat("é", 200),
 			})
 			require.NoError(t, err)
-			v, err := env.QueryWorkflow(engine.StatusQuery)
-			require.NoError(t, err)
-			var got engine.RunStatus
-			require.NoError(t, v.Get(&got))
-			require.Equal(t, tt.want, got.Title)
+			require.Equal(t, tt.want, queryStatus(t, env).Title)
 		})
 	}
 }

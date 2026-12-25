@@ -1010,6 +1010,8 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   [`description`](stages.md#describe-each-stage) to that text, also for steps the run hasn't reached
   and steps inside a `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`). A client shows
   it for any step name in the response, such as `stage`, `failedStep` or one in `skipped`.
+  `discussWith` is the agent stage that a message sends the run back to from the approval it waits
+  at, whoever may see the approval's task (test `TestAMessageLeavesTheApprovalOpen`).
   `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those that no
   agent step has started with. Messages are read in order, so the message with `number` 3 is read
   once `messages` less `unread` is 3 or more. `stopping` is true after someone asked the run to

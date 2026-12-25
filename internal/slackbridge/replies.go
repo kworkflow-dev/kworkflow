@@ -316,10 +316,10 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return "I'm between two steps."
 	case run.Kind == ir.KindApproval:
 		line := "I'm waiting for a decision: " + again(run) + "."
-		if slices.ContainsFunc(run.Tasks, func(task inbox.TaskItem) bool { return task.DiscussWith != "" }) {
-			return line
+		if run.DiscussWith == "" {
+			line += " A reply here doesn't decide it."
 		}
-		return line + " A reply here doesn't decide it."
+		return line
 	case run.Kind == ir.KindWaitEvent:
 		return "I'm waiting for an event: " + again(run) + "."
 	case len(run.Tasks) > 0:

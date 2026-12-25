@@ -130,7 +130,7 @@ type Approvals interface {
 type AutoApprove struct {
 	// MaxTriggers is the most live triggers one agent may author.
 	MaxTriggers int
-	// MinInterval is the shortest time allowed between two fires of an authored schedule.
+	// MinInterval is the shortest time allowed between two fires of an authored trigger's schedules.
 	MinInterval time.Duration
 }
 
@@ -342,19 +342,10 @@ func (d *directApply) checkPolicy(ctx context.Context, t *v1alpha1.WorkflowTrigg
 	return fmt.Errorf("check that the admission policy is in place: %w", err)
 }
 
-// checkLimits refuses a schedule that fires more often than the limit, and a new live
+// checkLimits refuses a trigger whose schedules fire more often than the limit, and a new live
 // trigger for an agent that already has the most it may have.
 func (d *directApply) checkLimits(ctx context.Context, b *Bundle) error {
-	var errs []error
-	for i, s := range b.Trigger.Spec.Sources {
-		if s.Schedule == nil {
-			continue
-		}
-		if gap := compiler.MinInterval(s.Schedule.Cron); gap < d.auto.MinInterval {
-			errs = append(errs, fmt.Errorf("sources[%d].schedule: %q can fire %s apart, and a schedule may fire at most once every %s; use a cron with fewer fire times",
-				i, s.Schedule.Cron, gap, d.auto.MinInterval))
-		}
-	}
+	errs := []error{compiler.CheckInterval(b.Trigger.Spec.Sources, d.auto.MinInterval, time.Now())}
 	live, waiting, err := d.taken(ctx, b)
 	if err != nil {
 		return err

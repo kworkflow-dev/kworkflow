@@ -716,7 +716,9 @@ spec:
 Triggers that share a group must render identical key strings for one object. A comment
 payload carries the pull request number under `event.data.issue.number`, where a pull
 request payload has `event.data.number`, so the two keys read different fields and render
-the same `owner/repo#7`. A key that also added the sender's login would put each sender's
+the same `owner/repo#7`. The triggers must also have the same `kworkflow.dev/authored-by` label, or none.
+A trigger you add with the authoring tools shares lanes only with your own triggers and workflows,
+whatever `group` it names, so it can't take turns with a person's trigger. A key that also added the sender's login would put each sender's
 events in a lane of their own.
 
 Runs that people and agents start have no event, so `concurrency` on a trigger doesn't cover
@@ -1690,8 +1692,9 @@ both specs in full, so the server refuses a Workflow spec or trigger spec over 1
 `compileWorkflow` reports that limit, shorten the messages or the trigger's `input`. Applying a changed spec
 suspends the trigger again and opens a new approval. For `live`, tell the person it is
 running. A server that lands changes live limits how many live workflows an agent may have,
-counting those that still wait for an approval, and how often a schedule may fire. When
-`compileWorkflow` reports either limit, change an existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
+counting those that still wait for an approval, and how often one trigger's schedules together may fire. When
+`compileWorkflow` reports the first limit, change an existing workflow or delete one with `deleteWorkflow`.
+When it reports the second, use fewer fire times. In
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and

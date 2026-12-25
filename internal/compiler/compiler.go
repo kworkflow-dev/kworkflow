@@ -432,10 +432,13 @@ type lowerer struct {
 	idleBudget   time.Duration
 	// hidden is the scope's Hidden for every expression but a waitEvent's filter.
 	hidden map[string]string
+	// stages are the steps that are stages, whose results also have visits.
+	stages map[string]bool
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
 	s.Hidden = l.hidden
+	s.Stages = l.stages
 	return s
 }
 

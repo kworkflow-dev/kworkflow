@@ -1000,6 +1000,11 @@ func TestDirectModeAutoApprove(t *testing.T) {
 		require.NoError(t, admin.Get(ctx, key, &trig))
 		require.Equal(t, "*/30 * * * *", trig.Spec.Sources[0].Schedule.Cron)
 	})
+	t.Run("a one-time schedule lands live", func(t *testing.T) {
+		r, msg := call(t, assistant, "applyWorkflow", map[string]any{"yaml": strings.Replace(watch, `cron: "*/10 * * * *"`, `at: "2100-01-01T09:00:00Z"`, 1)})
+		require.Empty(t, msg)
+		require.Equal(t, authoring.StateLive, r.State)
+	})
 	t.Run("an agent at its limit of live triggers may change one but not add one", func(t *testing.T) {
 		named := func(name string) string { return strings.ReplaceAll(watch, "jira-dashboard-watch", name) }
 		r, _ := call(t, assistant, "applyWorkflow", map[string]any{"yaml": named("second")})

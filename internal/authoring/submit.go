@@ -347,7 +347,7 @@ func (d *directApply) checkPolicy(ctx context.Context, t *v1alpha1.WorkflowTrigg
 func (d *directApply) checkLimits(ctx context.Context, b *Bundle) error {
 	var errs []error
 	for i, s := range b.Trigger.Spec.Sources {
-		if s.Schedule == nil {
+		if s.Schedule == nil || s.Schedule.At != nil {
 			continue
 		}
 		if gap := compiler.MinInterval(s.Schedule.Cron); gap < d.auto.MinInterval {

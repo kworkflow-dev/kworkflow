@@ -103,14 +103,15 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 			since = *s.Since
 		}
 	}
-	var out []happening
+	var moved []happening
 	first, follow := now.Times < 2, !now.Unlisted
 	for _, s := range run.Steps {
 		if s.Name == now.Name || s.Times == 0 {
 			continue
 		}
 		first = false
-		if s.Ended == nil || s.Ended.Before(since) || s.Unlisted && s.Kind != ir.KindApproval {
+		out := cameOut(s.Visit())
+		if s.Ended == nil || s.Ended.Before(since) || told[out] || s.Unlisted && s.Kind != ir.KindApproval {
 			continue
 		}
 		follow = true
@@ -130,7 +131,7 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 		default:
 			line = bits{name, raw(" is done.")}
 		}
-		out = append(out, happening{at: *s.Ended, line: line})
+		moved = append(moved, happening{at: *s.Ended, says: out, line: line})
 	}
 	if first || !follow {
 		return nil
@@ -146,7 +147,7 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 	if now.Kind == ir.KindWaitEvent && now.Until != nil {
 		line = append(line, raw(" I'll wait until "), bit{at: *now.Until}, raw(" at the latest."))
 	}
-	return append(out, happening{at: *now.Since, says: isOn(now), line: line})
+	return append(moved, happening{at: *now.Since, says: isOn(now), line: line})
 }
 
 // leftBy is the visit that run came back to s from. That step may have started again since.

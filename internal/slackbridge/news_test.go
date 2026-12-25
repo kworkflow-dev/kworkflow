@@ -179,6 +179,15 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 			"text {b:Write the fix} is done. {b:Wait for the tests} is done:\nquote The tests failed.\ntext I'm on to the next step: {b:Review the fix}.",
 		}, follow(t, onCI, newer, back, again))
 	})
+	t.Run("steps without a report", func(t *testing.T) {
+		fixing := moves(moves(planning, "plan", "", "approve_plan"), "approve_plan", "", "implement")
+		onCI := moves(fixing, "implement", "", "ci")
+		require.Equal(t, []string{
+			"text {b:Write a plan} is done. Approved. I'm on to the next step: {b:Write the fix}.",
+			"text {b:Write the fix} is done. I'm on to the next step: {b:Wait for the tests}. I'll wait until <12:03, or Jan 2 12:03 UTC> at the latest.",
+			"text {b:Wait for the tests} is done. I'm on to the next step: {b:Review the fix}.",
+		}, follow(t, planning, fixing, onCI, moves(onCI, "ci", "", "review")))
+	})
 	t.Run("the end quotes it", func(t *testing.T) {
 		reviewing := runs(issueToPR(), "review", clock(9, 0))
 		require.Equal(t, []string{"I'm done. text From {b:Review the fix}:\nquote All good."},

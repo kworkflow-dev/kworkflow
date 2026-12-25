@@ -342,8 +342,10 @@ Each rule prevents a failure that the schema alone does not catch.
    in. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
-   input. The thread names each stage, as in "Working on *plan*" and "*approve_plan* was
-   rejected, so I've stopped", so give stages names that people understand there. A gate
+   input. The thread names each stage, as in "Working on *plan*", "Skipped *plan*" when its
+   `if` was false, and "*approve_plan* was rejected, so I've stopped", so give stages names
+   that people understand there. While an agent works, Slack's status line shows the first 33
+   characters of the name. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to

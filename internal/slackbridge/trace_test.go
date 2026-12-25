@@ -172,6 +172,7 @@ func newTraced(t *testing.T) *traced {
 	wrapInbox(t, b, func(r *http.Request) int { return e.status(r) })
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	b.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.statuses.slack = b.slack
 	b.relisted = nil
 	return e
 }

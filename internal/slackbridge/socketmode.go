@@ -24,6 +24,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return b.every(ctx, b.pollOnce) })
 	g.Go(func() error { return b.every(ctx, b.followOnce) })
+	g.Go(func() error { return b.statuses.run(ctx) })
 	g.Go(func() error {
 		// A refused token ends the client, which sends no event for most of the reasons.
 		err := sm.RunContext(ctx)

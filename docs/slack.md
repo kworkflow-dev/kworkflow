@@ -9,10 +9,12 @@ What the bridge does:
 
 - **Threads.** It opens one thread per run in the run's channel. The first message says what
   the run is about, and has the run's ID. The next ones say what the run works on, such as
-  "Working on *plan*" or "Working on *plan* again (2nd time)", and how the run ended. The
-  bridge reads runs by polling the inbox every `slack.pollInterval`, 5 seconds by default. It
-  misses a stage that starts and ends between two reads. See
-  [what a run's thread says](#what-a-runs-thread-says).
+  "Working on *plan*" or "Working on *plan* again (2nd time)", which steps it skipped, and how
+  it ended. While an agent works, the thread also shows Slack's own status line, such as
+  "kworkflow is working on plan...". The bridge reads runs by polling the inbox every
+  `slack.pollInterval`, 5 seconds by default. It misses a stage that starts and ends between
+  two reads. See [what a run's thread says](#what-a-runs-thread-says) and
+  [the status line](#the-status-line).
 - **Replies.** A reply in a run's thread goes to the run as a
   [message](runtime.md#messages-to-a-run) from the person who wrote it. The bridge adds a
   check mark to a reply the run accepted, and tells the person when the run refuses it. When the
@@ -46,11 +48,13 @@ What the bridge does:
 
 ### What a run's thread says
 
-Here the first plan is rejected in the inbox and the second one in Slack. The thread reads:
+Here the `if` of the first stage, `triage`, is false. The first plan is rejected in the inbox
+and the second one in Slack. The thread reads:
 
 ```text
 I've started on issue #12: Fix the login page.
 Run ID: run/payments/release-review/github-7f3a
+Skipped triage.
 Working on plan.
 Plan A                    Rejected in the inbox.
 Working on plan again (2nd time).
@@ -75,6 +79,11 @@ While an approval is open, its buttons are where that line goes later. The threa
 nothing more about the approval's stage, unless the channel's reader can't see the task. Then
 it says "Waiting for a decision at *approve_plan*". Tests: `TestAThreadTellsARunsStory` and
 `TestAnApprovalStageHasOneMessage`.
+
+"Skipped *triage*." says that the `if` of a step or a stage was false, so it didn't run. One
+line names all that the run skipped since the bridge last read it, up to five and then "and
+others". A stage that the run skips at one visit after another is named once. A step skipped
+inside a `parallel` or a `forEach` has no line. Test: `TestSkippedSteps`.
 
 How a task ended is one of these lines (`TestHowATaskEnded`):
 
@@ -206,6 +215,33 @@ reader may read, counted across every calling run. A run past the 50 gets no thr
 ones close. Its tasks are in the inbox all along. To keep every run in reach, keep the
 `concurrency` of the waves that are open at once under 50 together.
 
+### The status line
+
+While an agent works, Slack shows a line such as "kworkflow is working on implement..." at the
+bottom of the run's thread. It starts with the app's name and names the stage or step that the
+run is in, cut so that the text after the app's name fits 50 characters. While the agents of a
+`parallel` or a `forEach` work, it names that step. In a conversation it says "kworkflow is
+working on a reply...", from the message to the reply.
+
+The line goes away when no agent works: the agent asks a person something, or the run reaches
+an approval, waits for an event or ends. An agent that waits for a person takes the line away
+even when the channel's reader can't see its question. In a `parallel` or a `forEach`, the
+line stays while another agent works. A run that
+[calls another Workflow](#runs-that-another-run-called) shows no line for the called run's
+agents. The called run's own thread does, if it has one. Tests:
+`TestAThreadSaysWhatItWorksOn`, `TestAConversationsStatus` and `TestGetRunSaysWhetherAnAgentWorks`.
+
+The line follows what the bridge last read, so it can be a poll late. Slack removes a status
+two minutes after the app set it, and when the app posts in the thread. The bridge sets it
+again each minute and after each post, and after a restart (`TestAStatusOutlastsSlacksTimeout`,
+`TestAPostKeepsTheStatus`, `TestARestartBringsTheStatusBack`). When the bridge can't read a run
+for about a minute, it takes the line away. A bridge that stops leaves its lines to Slack,
+which removes them within two minutes.
+
+No post, answer or poll waits for a status call. After a failed call the bridge tries again,
+ever less often, and after a 429 it makes no status call for as long as Slack asks. Tests:
+`TestAStuckStatusHoldsUpNothing`, `TestARefusedStatus` and `TestALimitedStatusWaits`.
+
 ## Talk to an agent
 
 `slack.agents` says which kagent Agent answers where. Nothing answers until you set it, and
@@ -256,7 +292,7 @@ The first reply in a thread says how to go on. What people see:
 
 | When | In Slack |
 |---|---|
-| The agent has the message | The reaction :eyes: on it, until the reply comes |
+| The agent has the message | The reaction :eyes: on it, until the reply comes, and the [status line](#the-status-line) while the agent works |
 | The turn finishes | The reply in the thread, with its [Markdown rendered](#markdown-in-a-reply). The agent's text can't mention anyone, hide a URL behind other words or show a link preview. The bridge splits a reply over about 3,500 characters or 47 paragraphs, lists and other parts, and cuts it after 10 posts |
 | The agent asks a question, or needs an approval for a tool | The task in the thread, as for a run, with "Only @alice can answer this". Everyone in the thread sees the question and the tool's arguments. The inbox refuses anyone but the sender of that message |
 | Slack can't show all of a task, for a run or an agent | The part that fits, no buttons, and a line that says to answer in the inbox, which has all of it (`TestTaskBlocks`). Slack's limits are 3,000 characters of text and 75 for a choice |
@@ -469,6 +505,7 @@ timestamp.
 | The agent didn't answer a reply that doesn't mention the bot | `{ span.slack.message = "<timestamp>" }`. `slack.reason` is one of those in [Traces](operations.md#traces) |
 | No answer to a message or a click | `{ name =~ "slack event\|slack interaction" && span.slack.channel = "<channel>" && span.slack.outcome != "accepted" }` |
 | A run's thread lacks a stage, a task or its end | `{ name =~ "slack post\|slack update\|slack give up" && span.kworkflow.run = "<run ID>" }` |
+| No status line while an agent works | `{ name = "slack status" && span.slack.thread = "<timestamp>" }`. `slack.status` is the text, empty when the bridge cleared it |
 | A run has no thread | `{ name =~ "slack poll\|slack scan\|slack post" && status = error }` |
 | A task: who shows it, and each click on it | `{ span.kworkflow.task = "<task ID>" }` |
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |
@@ -585,9 +622,14 @@ trace of their own:
 - **Plain text in tasks.** The bridge shows a task's title and questions as Slack's own markup
   reads them, so `**bold**` keeps its asterisks. Only [replies](#markdown-in-a-reply) are
   rendered.
-- **Slack's agent view.** The app doesn't use the `agent_view` setting, and shows no native
-  "thinking" status or stop button. The setting needs the `assistant:write` scope, and an app
-  can't go back once it has it.
+- **Slack's agent view.** The app doesn't use the `agent_view` setting, so it has no stop
+  button and none of Slack's agent sessions. The setting needs the `assistant:write` scope, and
+  an app can't go back once it has it. The [status line](#the-status-line) doesn't need it. The
+  bridge sets it with
+  [`assistant.threads.setStatus`](https://docs.slack.dev/reference/methods/assistant.threads.setStatus),
+  which takes the `chat:write` scope the app has. The newer
+  [`agents.sessions.setStatus`](https://docs.slack.dev/reference/methods/agents.sessions.setStatus)
+  is only for apps with the setting, and can't say what the agent works on.
 - **One replica.** Two bridges would each open a thread for every run. The chart runs one,
   and stops the old pod before it starts a new one.
 - **Socket Mode only.** The bridge's handlers take events, clicks and commands from any

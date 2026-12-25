@@ -48,6 +48,11 @@ type fakeSlack struct {
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
+	// statuses holds the status Slack shows in each thread, by talkKey, and statusCalls how
+	// many calls Slack took. stuckStatus, when set, runs before the answer to such a call.
+	statuses    map[string]string
+	statusCalls int
+	stuckStatus func()
 	// updates counts the changes to messages that Slack took.
 	updates int
 	// before holds each changed message as it was, for a click from a screen that still shows it.
@@ -115,7 +120,7 @@ const (
 )
 
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		if f.openError != "" {
@@ -192,8 +197,8 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
-	p := post{method: r.PathValue("method"), channel: r.Form.Get("channel"), thread: r.Form.Get("thread_ts"),
-		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: cmp.Or(r.Form.Get("timestamp"), r.Form.Get("ts"))}
+	p := post{method: r.PathValue("method"), channel: cmp.Or(r.Form.Get("channel"), r.Form.Get("channel_id")), thread: r.Form.Get("thread_ts"),
+		user: r.Form.Get("user"), text: cmp.Or(r.Form.Get("text"), r.Form.Get("status")), reaction: r.Form.Get("name"), ts: cmp.Or(r.Form.Get("timestamp"), r.Form.Get("ts"))}
 	p.plain = r.Form.Get("mrkdwn") == "false"
 	changes := p.method == "chat.update"
 	if strings.HasPrefix(p.method, "chat.") && !changes && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
@@ -226,6 +231,9 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("a reply has %s: %q", found, p.text)
 		}
 	}
+	if p.method == setStatus && f.stuckStatus != nil {
+		f.stuckStatus()
+	}
 	f.mu.Lock()
 	f.next++
 	if p.ts == "" {
@@ -253,6 +261,17 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "missing_scope"})
 		return
 	}
+	switch thread := talkKey(p.channel, p.thread); p.method {
+	case setStatus:
+		f.statuses[thread] = p.text
+		f.statusCalls++
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": true})
+		return
+	case "chat.postMessage":
+		// Slack takes the status away when the app posts in the thread.
+		delete(f.statuses, thread)
+	}
 	if changes {
 		i := slices.IndexFunc(f.posts, func(q post) bool {
 			return q.method == "chat.postMessage" && q.channel == p.channel && q.ts == p.ts && q.bot == ""
@@ -273,6 +292,22 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": p.channel, "ts": p.ts, "message_ts": p.ts})
+}
+
+const setStatus = "assistant.threads.setStatus"
+
+// shownStatuses are the statuses Slack shows, of all threads.
+func (f *fakeSlack) shownStatuses() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Sorted(maps.Values(f.statuses)), func(s string) bool { return s == "" })
+}
+
+// calledStatus is how many calls set or cleared a status.
+func (f *fakeSlack) calledStatus() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls
 }
 
 // tooMany refuses a call as Slack does past a rate limit.

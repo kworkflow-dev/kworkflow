@@ -545,7 +545,9 @@ Each rule prevents a failure that the schema alone does not catch.
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
       `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
+      60 characters, and in full, up to 500, in a message when the step ends. The message also says
+      what comes next. A step without a report gets only "*Write the fix* is done.", and one that
+      `conversation.checklist` leaves out gets no message for its report. Put the result
       first, and ask the agent for a short field to report. Write it for a poor reply too, such as
       changes asked for and none listed, or no summary. A report that reads a missing field is left
       out. One that reads `output.text` also has the replies to messages sent while the agent worked.
@@ -558,7 +560,8 @@ Each rule prevents a failure that the schema alone does not catch.
     - `conversation.result` ends the thread. `text` says what there is now and what the person can do
       next. `links` are up to five buttons, and one whose `url` comes out empty is left out, as in
       `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. `quote` names
-      a stage with a `report`.
+      a stage with a `report`. The last message leaves the quote out when the thread has shown that
+      report already.
     - Write `text` for a run that failed or was cancelled too. It is evaluated for each of them. A stage the
       run never reached is `pending` with an empty `output`, and a failed agent's `output` is empty
       too, so read a field with `.?`, as in `steps.implement.output.?data.?sha.hasValue()`.

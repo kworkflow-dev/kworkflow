@@ -1736,7 +1736,7 @@ The bridge's spans are:
 | `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |
-| `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `stage/review/1` or `closed`. `slack.message`, `kworkflow.run`, `kworkflow.task` |
+| `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `news/out/review/1` or `closed`. `slack.says` lists what it tells of the run: `out/review/1` is what came out of the first visit of `review`, `failed/review/1` is that it failed, `on/ci/1` is that the run got to `ci`, and `message/2` is what an agent answered to the run's second message. `slack.message`, `kworkflow.run`, `kworkflow.task` |
 | `slack update` | Each try to replace a task's buttons with how it ended | `slack.post`, such as `answer/<task ID>`, `slack.message`, `kworkflow.run`, `kworkflow.task` |
 | `slack status` | Each call that changes the text of a thread's [status line](slack.md#the-status-line), and each one that fails. It is in the trace of the read, the post or the message that caused it | `slack.status`, empty for a cleared line. `kworkflow.run` or the agent |
 | `slack conversations` | Each round of reads, only while a conversation has something to post, and for a minute after a start | `slack.conversations` |
@@ -1798,7 +1798,8 @@ turn and the Slack user. No span, log or metric holds what a message or a reply 
 
 A poll that lists a run without a thread has a `slack scan` span, with `slack.channel`,
 `slack.oldest` and `slack.threads_found`, for its read of the channel's history. After a
-restart, the first poll has one for each channel. Each thread it reuses has a
+restart, the first poll has one for each channel. Each thread that it reuses, or reads again
+after a post that Slack may have stored without saying so, has a
 `slack reuse thread` span, with `kworkflow.run` for a run's thread, `slack.channel`, `slack.thread` and
 `slack.posts`, the number of its own messages it found in the thread. Both have error status
 when Slack refuses the read. Test: `TestARestartShowsInTheTrace`.

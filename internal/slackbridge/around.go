@@ -237,8 +237,9 @@ func (b *Bridge) readAround(ctx context.Context, channel, ts string) ([]slack.Me
 
 const kworkflow = "kworkflow"
 
-// noticeKeys start the keys of the bridge's lines on what a run did.
-var noticeKeys = []string{"back", "failed", "elsewhere", closedKey}
+// noticeKeys start the keys of the bridge's lines on what a run did. A bridge from 0.38.1 or older
+// posted back and failed.
+var noticeKeys = []string{"news", "back", "failed", "elsewhere", closedKey}
 
 // said is what people, bots, the agent and kworkflow said in msgs. It leaves out a run's first
 // message, the bridge's fixed answers, and Slack's notes, such as that someone joined. Who said it

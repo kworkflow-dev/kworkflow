@@ -56,19 +56,10 @@ func from(run inbox.RunDetail, step string) bits {
 // quoted is a report as a quote under lead. The quote shows its text as typed, so nothing in it mentions anyone or passes for a line of the bridge
 // (TestAReportCannotPassForTheBridge). text is the same for notifications and screen readers.
 func quoted(lead bits, report string) (text string, elements []slack.RichTextElement) {
-	return unbold(lead.mrkdwn()) + escape("\n> "+report), []slack.RichTextElement{
+	return lead.typed() + escape("\n> "+report), []slack.RichTextElement{
 		slack.NewRichTextSection(lead.elements()...),
 		&slack.RichTextQuote{Type: slack.RTEQuote, Elements: bits{raw(report)}.elements()},
 	}
-}
-
-// reportPost is line, then the report of step when it has one.
-func reportPost(key, line string, run inbox.RunDetail, step, report string) threadPost {
-	if report == "" {
-		return linePost(key, line)
-	}
-	text, elements := quoted(from(run, step), report)
-	return styledPost(key, unbold(line)+"\n"+text, slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...))
 }
 
 // unbold is a line of the bridge without the marks that bold makes.

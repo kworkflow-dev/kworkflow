@@ -141,7 +141,12 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 			}
 			require.Equal(t, []string{
 				ended("Shall I go ahead?", "Approved in the inbox."),
-				"After *Wait for the tests*, I've gone back to *Write the fix* (2nd time).",
+				"Approved. I'm on to the next step: Write the fix.",
+				"Write the fix is done. I'm on to the next step: Wait for the tests. I'll wait until Jan 2 13:00 UTC at the latest.",
+				"Wait for the tests is done. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 13:15 UTC at the latest.",
+				"After Wait for the tests, I've gone back to Write the fix (2nd time).",
+				"Write the fix is done. I'm on to Wait for the tests (2nd time). I'll wait until Jan 2 13:40 UTC at the latest.",
+				"Wait for the tests is done. I'm on to the next step: Review the fix.",
 				ended("Which style?", endedWithRun),
 				"I'm done.",
 			}, threadTexts(fs))
@@ -277,11 +282,11 @@ func TestALongChecklist(t *testing.T) {
 // TestSetbacks has the post for each way a run went back or went on after a failure.
 func TestSetbacks(t *testing.T) {
 	for want, back := range map[string]engine.Return{
-		"After *Review the fix*, I've gone back to *Write the fix*.":                     {From: "review", Status: engine.StatusSucceeded},
-		"*Review the fix* failed, so I've gone back to *Write the fix*.":                 {From: "review", Status: engine.StatusFailed},
-		"*Review the fix* ran out of time, so I've gone back to *Write the fix*.":        {From: "review", Status: engine.StatusTimedOut},
-		"1 of 2 failed in *Review the fix*, so I've gone back to *Write the fix*.":       {From: "review", Status: engine.StatusSucceeded, Failed: 1, Of: 2},
-		"The answer to *Approve the plan* was no, so I've gone back to *Write the fix*.": {From: "approve_plan", Status: engine.StatusRejected},
+		"After Review the fix, I've gone back to Write the fix.":                     {From: "review", Status: engine.StatusSucceeded},
+		"Review the fix failed, so I've gone back to Write the fix.":                 {From: "review", Status: engine.StatusFailed},
+		"Review the fix ran out of time, so I've gone back to Write the fix.":        {From: "review", Status: engine.StatusTimedOut},
+		"1 of 2 failed in Review the fix, so I've gone back to Write the fix.":       {From: "review", Status: engine.StatusSucceeded, Failed: 1, Of: 2},
+		"The answer to Approve the plan was no, so I've gone back to Write the fix.": {From: "approve_plan", Status: engine.StatusRejected},
 		"": {From: "approve_plan", Status: engine.StatusReplied},
 	} {
 		run := with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) { s.Back = &back })
@@ -296,15 +301,15 @@ func TestSetbacks(t *testing.T) {
 		run  inbox.RunDetail
 		want []string
 	}{
-		"a failure the run goes on from":  {failedAt("review", "newer"), []string{"*Review the fix* failed, and I went on."}},
-		"a failure of an unlisted step":   {failedAt("newer", "review"), []string{"*Check for a newer commit* failed, and I went on."}},
+		"a failure the run goes on from":  {failedAt("review", "newer"), []string{"Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 12:30 UTC at the latest."}},
+		"a failure of an unlisted step":   {failedAt("newer", "review"), []string{"Check for a newer commit failed. I'm on to the next step: Review the fix."}},
 		"a failure the end tells":         {ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), nil},
-		"nothing came, which is no error": {runs(ends(runs(issueToPR(), "ci", clock(9, 0)), "ci", engine.StatusTimedOut), "review", clock(9, 30)), nil},
+		"nothing came, which is no error": {runs(ends(runs(issueToPR(), "ci", clock(9, 0)), "ci", engine.StatusTimedOut), "review", clock(9, 30)), []string{"I'm on to the next step: Review the fix."}},
 		"items that failed": {
 			with(runs(issueToPR(), "review", clock(9, 30)), "ci", func(s *engine.StepState) {
 				s.Kind, s.Status, s.Times, s.Ended, s.Of, s.Done, s.Failed = ir.KindForEach, engine.StatusSucceeded, 1, clock(9, 20), 5, 3, 2
 			}),
-			[]string{"2 of 5 failed in *Wait for the tests*, and I went on."},
+			[]string{"2 of 5 failed in Wait for the tests. I'm on to the next step: Review the fix."},
 		},
 	} {
 		b, fs := threadFor(t, tt.run)
@@ -318,7 +323,7 @@ func TestSetbacks(t *testing.T) {
 func TestTheEndWaitsForARefusedLine(t *testing.T) {
 	end := ends(runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "review", clock(9, 5)), "review", engine.StatusSucceeded)
 	end.Status, end.Close = string(completed), new(time.Now())
-	const line, last = "*Write a plan* failed, and I went on.", "I'm done."
+	const line, last = "Write a plan failed, and I went on.", "I'm done."
 	for polls, want := range map[int][]string{1: {line, last}, maxCloseTries: {last}} {
 		s, b, fs, _ := newStub(t)
 		s.open(end)
@@ -347,7 +352,7 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 }
 
 // TestNothingOldShowsUpAsNew has a run that went back and failed a step long before the bridge
-// started, with no thread, and with a thread from a bridge that posted neither line. A step that
+// started, with no thread, and with a thread from 0.38.1, which posted no news. A step that
 // fails while no bridge runs still gets its line.
 func TestNothingOldShowsUpAsNew(t *testing.T) {
 	long := func(hours int) *time.Time { return new(time.Now().Add(-time.Duration(hours) * time.Hour)) }
@@ -355,6 +360,7 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 	run = with(run, "implement", func(s *engine.StepState) {
 		s.Times, s.Back = 2, &engine.Return{From: "ci", Status: engine.StatusSucceeded}
 	})
+	require.NotEqual(t, firstMessage(run, *long(1), "").shown, firstMessage(run, *long(2), "").shown, "an upgraded bridge writes down when its news began")
 	for _, upgraded := range []bool{false, true} {
 		s, b, fs, _ := newStub(t)
 		s.open(run)
@@ -362,7 +368,8 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 		if upgraded {
 			fs.mu.Lock()
 			delete(fs.posts[0].metadata.EventPayload, "shown")
-			delete(fs.posts[0].metadata.EventPayload, "since")
+			delete(fs.posts[0].metadata.EventPayload, "newsSince")
+			fs.posts[0].metadata.EventPayload["since"] = float64(long(10).Unix())
 			fs.mu.Unlock()
 		}
 		for range 2 {
@@ -373,11 +380,11 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 		require.Empty(t, threadTexts(fs))
 		s.open(runs(with(run, "implement", func(s *engine.StepState) {
 			s.Status, s.Agents, s.Ended = engine.StatusFailed, 0, new(time.Now().Add(time.Second))
-		}), "review", new(time.Now())))
+		}), "review", new(time.Now().Add(time.Second))))
 		b = restart(b)
 		b.started = time.Now().Add(time.Hour)
 		b.pollOnce(t.Context())
-		require.Equal(t, []string{"*Write the fix* failed, and I went on."}, threadTexts(fs))
+		require.Equal(t, []string{"Write the fix failed. I'm on to the next step: Review the fix."}, threadTexts(fs))
 	}
 }
 
@@ -408,7 +415,7 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 	asking := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "approve_plan", clock(9, 5))
 	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
 	next(asking)
-	require.Equal(t, []string{"*Write a plan* failed, and I went on.", "Shall I go ahead?"}, threadTexts(fs))
+	require.Equal(t, []string{"Write a plan is done. I'm on to the next step: Write the fix.", "Write a plan failed, and I went on.", "Shall I go ahead?"}, threadTexts(fs))
 	close(release)
 	<-over
 	b.settleUpdates(t)
@@ -435,7 +442,7 @@ func TestAChangeSlackRefuses(t *testing.T) {
 		now = now.Add(time.Second)
 	}
 	require.Equal(t, 6, tries, "10, 20, 40, 80, 160 and 320 seconds apart")
-	require.Equal(t, []string{"*Write a plan* failed, and I went on."}, threadTexts(fs))
+	require.Equal(t, []string{"Write a plan failed. I'm on to the next step: Write the fix."}, threadTexts(fs))
 	end := ends(after, "implement", engine.StatusSucceeded)
 	end.Status, end.Close = string(completed), new(time.Now())
 	see(end)

@@ -370,10 +370,10 @@ func (b *Bridge) heard(t *thread, replies []reply) {
 	}
 }
 
-// answerPost answers replies in one post, and says who stopped the run in the first post after
-// they did. Its key is "" when there is nothing to say.
-func answerPost(run inbox.RunDetail, stopper string, posted map[string]bool, replies []reply) threadPost {
-	p := linePost("", standing(run, stopper)+became(run, replies)+missed(run, replies))
+// answerPost answers replies in one post after where, which says where the run is. It says who stopped
+// the run in the first post after they did. Its key is "" when there is nothing to say.
+func answerPost(run inbox.RunDetail, where, stopper string, posted map[string]bool, replies []reply) threadPost {
+	p := linePost("", strings.TrimSpace(where+became(run, replies)+missed(run, replies)))
 	p.replies = replies
 	switch {
 	case run.Close == nil && stopper != "" && !posted[stopKey]:
@@ -554,7 +554,7 @@ func lost(run inbox.RunDetail, t *thread, replies []reply) string {
 }
 
 // closingPost says how run ended, and answers replies. A count is all it says of those that the run
-// took or kept back.
+// took or kept back. It quotes no report that t has already.
 func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	others := slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 || r.held != "" })
 	for _, a := range t.answerPosts {
@@ -562,8 +562,18 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 			others = append(others, a.replies[0])
 		}
 	}
+	var says []string
+	if run.Result != nil {
+		if i := slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == run.Result.Quote && s.Report != "" }); i >= 0 {
+			says = []string{cameOut(run.Steps[i].Visit())}
+		}
+		if len(says) > 0 && t.posted[says[0]] {
+			result := *run.Result
+			result.Quote, run.Result = "", &result
+		}
+	}
 	p := resultPost(closedKey, ending(run, t.rejecters, t.stopper)+lost(run, t, replies)+became(run, others), run)
-	p.replies = replies
+	p.replies, p.says = replies, says
 	return p
 }
 
@@ -571,9 +581,12 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 // the run.
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
+	if !b.certain(ctx, t) {
+		return
+	}
 	b.revise(ctx, t, run)
 	b.mu.Lock()
-	p := answerPost(run, "", t.posted, b.answerable(t, run, nil))
+	p := answerPost(run, standing(run, ""), "", t.posted, b.answerable(t, run, nil))
 	b.mu.Unlock()
 	if p.key != "" {
 		b.statuses.want(ctx, t, "")

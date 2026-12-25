@@ -876,7 +876,7 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn, near
 		add(cutShort)
 	}
 	if len(near) > 0 {
-		add(hintNear + quoted(near, " or ") + "._")
+		add(hintNear + asCode(near, " or ") + "._")
 	}
 	switch {
 	case turn.N != 1:

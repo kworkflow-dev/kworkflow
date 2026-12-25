@@ -127,7 +127,7 @@ func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, perso
 	case len(heard.phrases) == 0:
 		conclude(ctx, ignored, "no_agent")
 	default:
-		refuse("no_request", "I don't know what to start for that. You can ask me one of these:\n"+quoted(heard.phrases, "\n"))
+		refuse("no_request", "I don't know what to start for that. You can ask me one of these:\n"+asCode(heard.phrases, "\n"))
 	}
 	return heard, true
 }
@@ -191,8 +191,8 @@ func elsewhere(f fit) string {
 	return ""
 }
 
-// quoted shows phrases as code.
-func quoted(phrases []string, sep string) string {
+// asCode shows phrases as code.
+func asCode(phrases []string, sep string) string {
 	var out []string
 	for _, p := range phrases {
 		out = append(out, "`"+escape(p)+"`")
@@ -233,7 +233,7 @@ func (b *Bridge) match(ctx context.Context, channel, ts, user string, person Per
 				h.near = append(h.near, p.String())
 			}
 			if m.Fit == phrase.Lacks && h.lacks == "" {
-				h.lacks = fmt.Sprintf("I need %s, so I started nothing. Write it like this: %s", m.Need, quoted([]string{p.String()}, ""))
+				h.lacks = fmt.Sprintf("I need %s, so I started nothing. Write it like this: %s", m.Need, asCode([]string{p.String()}, ""))
 			}
 			if m.Fit < phrase.Begins {
 				continue

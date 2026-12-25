@@ -16,6 +16,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -230,6 +231,9 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	return v, nil
 }
 
+// maxTurnReads is how many agents' turns ReadToolCalls reads at the same time.
+const maxTurnReads = 10
+
 // toolCallsTimeout is how long ReadToolCalls takes at most, because its callers can do without.
 const toolCallsTimeout = 2 * time.Second
 
@@ -243,12 +247,20 @@ func ReadToolCalls(ctx context.Context, c RunClient, v *RunView) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, toolCallsTimeout)
 	defer cancel()
-	var all ToolCalls
-	for _, turn := range v.turns {
-		d, err := c.DescribeWorkflow(ctx, turn.GetWorkflowId(), turn.GetRunId())
-		if err != nil {
+	turns := make([]*client.WorkflowExecutionDescription, len(v.turns))
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxTurnReads)
+	for i, turn := range v.turns {
+		g.Go(func() (err error) {
+			turns[i], err = c.DescribeWorkflow(ctx, turn.GetWorkflowId(), turn.GetRunId())
 			return err
-		}
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	var all ToolCalls
+	for _, d := range turns {
 		for _, act := range d.RawResponse.GetPendingActivities() {
 			if act.GetActivityType().GetName() != "AwaitTask" {
 				continue

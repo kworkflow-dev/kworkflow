@@ -404,7 +404,7 @@ While an agent works, a third line helps tell work from a hang:
 
 The message has no such line before the first tool call or while the agent waits for a person. It also
 has none when the agent's runtime saves no tool calls. When kworkflow can't read the count, such as
-while kagent doesn't answer, the line stays for at most two minutes after its last change. A long time
+while kagent doesn't answer, the line stays for up to two minutes. A long time
 since the latest call doesn't prove a hang, because one tool or the model can take that long.
 
 New tool calls change the message at most once a minute for each run, and the bridge never posts

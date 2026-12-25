@@ -1095,9 +1095,9 @@ first transition whose `when` is true, and the last transition leaves `when` out
 ends the run. Each stage keeps only its latest result, and a stage that hasn't run reads as
 `pending`. `steps.<stage>.visits` counts the stage's visits. In the stage's own expressions
 it includes the current visit. A step's result has `status` and `output`, and only a stage
-also has `visits`; the compiler rejects any other field. This review loop, from
-`examples/review-loop`, sends the coder's commit back after a failed CI run, a review that
-asks for changes or a rejection:
+also has `visits`; the compiler rejects any other field of the result read as
+`steps.<name>.<field>`. This review loop, from `examples/review-loop`, sends the coder's
+commit back after a failed CI run, a review that asks for changes or a rejection:
 
 ```yaml
 apiVersion: kworkflow.dev/v1alpha1

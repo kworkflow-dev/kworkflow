@@ -236,8 +236,8 @@ conversation:
 `steps.<stage>.visits` counts a stage's visits. In the stage's own `if`, templates and
 `next`, it counts the current visit, so it is 1 on the first. In another stage, it is the
 number of visits that have started. A step's result has `status` and `output`, and only a
-stage also has `visits`. The compiler rejects any other field, so a misspelled `visits`
-fails the compile, not the run.
+stage also has `visits`. The compiler rejects any other field of the result read as
+`steps.<name>.<field>`, so a misspelled `visits` fails the compile, not the run.
 
 To end a loop that doesn't converge, put a transition on `visits` before the others, and
 skip the stage's work on the visit that reaches the cap:

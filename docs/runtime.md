@@ -1276,19 +1276,22 @@ is an object with the changed keys.
   `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
   `TestAReplyToAMessageAddsToTheResult`.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
-  reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
+  reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
   wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
-  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`. A
+  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
+  When messages still wait as the step ends, because their turn failed or none was left for them, the last
+  entry is `{text: "", data: {}}`. So a verdict from before those messages isn't the last one. Test:
+  `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A
   step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
   has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
-  the agent said back, and not its first reply again. The thread shows nothing when the reply is blank,
+  the agent said back, and not its first reply again. The thread shows nothing when the turn fails,
   when the report comes out empty or fails, and when the report says what it would say of a blank reply,
   such as "Pull request 45" or "The coder left no summary.". Those words answer nobody. A step without
   a `report`, or one that `conversation.checklist` leaves out, shows no reply either. Tests:
@@ -1301,8 +1304,8 @@ is an object with the changed keys.
   says so in broken JSON. So before a step that can't be undone, read the approval from the `data` of the
   last of `output.replies`, and ask the agent again when it isn't there. Treat a request for changes the
   other way round. Read it from `output.data`, so that a later "OK" in prose doesn't drop it.
-- **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
-  say who may answer, or loses its session, the step succeeds with the result it had. It does so too
+- **Failures.** When a turn for messages fails, ends with a blank reply, runs out of time, asks for input
+  with no `policy` to say who may answer, or loses its session, the step succeeds with the result it had. It does so too
   when a reply would make the text longer than
   [a step or the run keeps](operations.md#large-payloads). The messages go back to the front of
   the queue, count as `unread` again, and go to the next agent step, which can repeat what the failed
@@ -1314,7 +1317,9 @@ is an object with the changed keys.
   repeat work, so make such work safe to repeat, or put it behind a tool approval.
 - **Limits.** Each attempt of a step gives its agent at most five such turns, all within the step's
   `timeout`. No turn starts with less than five minutes of it left, or a tenth of a `timeout` under
-  50 minutes. A message that comes too late for a turn waits for the next agent step. Tests:
+  50 minutes. A message that comes too late for a turn waits for the next agent step. When the run
+  starts no more agents, the message stays unread, and the end of the run's Slack thread
+  [counts it](slack.md#what-a-reply-gets-back). Tests:
   `TestAnAgentGetsFiveTurnsForMessages`, `TestATurnForMessagesKeepsTheStepsTimeout`.
 - **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
   with `continueFrom`, a later visit continues the same session, with these turns in it.

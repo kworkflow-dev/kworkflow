@@ -210,7 +210,6 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"note": "b"}`, map[string]any{"note": "b"})}},
 		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": null}`, map[string]any{"sha": nil})}},
 		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []any{first}},
-		"a blank reply":      {[]string{review, "\n"}, review, object("approve"), []any{first}},
 		"fenced replies": {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"},
 			[]any{said("Done:\n```json\n{\"sha\": \"a\"}\n```", map[string]any{"sha": "a"}), said("Now:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"})}},
 		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", none, []any{said("The plan.", none), said("Use the helper.", none)}},
@@ -267,6 +266,7 @@ func TestAFailedTurnForMessagesKeepsTheResult(t *testing.T) {
 		"it asks with no policy":     {append([]fakea2a.Stage{{State: working, Polls: 3}}, asks...), nil, engine.ErrNoPolicy},
 		"it never ends":              {[]fakea2a.Stage{{State: working}}, nil, engine.ErrTimedOut},
 		"its session is gone":        {nil, gone, engine.ErrConversationLost},
+		"it says nothing":            {busy(reply(" \n")), nil, engine.ErrAgentFailed},
 		"the replies pass the limit": {busy(reply(strings.Repeat("x", engine.MaxReplyBytes-5))), nil, engine.ErrOutputTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -307,6 +307,55 @@ func TestAFailedTurnForMessagesKeepsTheResult(t *testing.T) {
 			}
 			if got := logs.String(); !strings.Contains(got, "a turn for messages failed") || !strings.Contains(got, tt.failure) {
 				t.Errorf("the log doesn't say that a turn for messages failed with %s:\n%s", tt.failure, got)
+			}
+		})
+	}
+}
+
+// The guard that docs/stages.md gives a step that can't be undone sends the run back to the reviewer,
+// which gets the message then.
+func TestAnApprovalDoesNotOutliveAnUnansweredMessage(t *testing.T) {
+	const approve = `{"verdict": "approve"}`
+	for name, tt := range map[string]struct {
+		sent    []time.Duration
+		replies []string
+		opens   []string
+	}{
+		"a blank reply": {[]time.Duration{3 * time.Second}, []string{approve, " ", `{"verdict": "changes"}`},
+			[]string{"", "ctx-0 X is broken", "X is broken", ""}},
+		"after the last turn for messages": {
+			[]time.Duration{3 * time.Second, 18 * time.Second, 33 * time.Second, 48 * time.Second, 63 * time.Second, 78 * time.Second},
+			[]string{approve, approve, approve, approve, approve, approve, `{"verdict": "changes"}`},
+			[]string{"", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "X is broken", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i < len(tt.replies) {
+					return busy(reply(tt.replies[i]))
+				}
+				return []fakea2a.Stage{reply("ok")}
+			})
+			env := newEnv(t, fake)
+			for _, at := range tt.sent {
+				tell(env, at, "X is broken")
+			}
+			res, err := run(t, env, graph("review",
+				stage(agentStep("review", "Review."), 3,
+					when("steps.review.output.data.?verdict.orValue('') == 'changes'", "fix"),
+					when("steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'", "merge"),
+					to("review")),
+				stage(agentStep("merge", "Merge it."), 1, to(ir.End)),
+				stage(agentStep("fix", "Fix it."), 1, to(ir.End)),
+			), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, merged := res.Steps["merge"]; merged {
+				t.Error("the run merged with an approval from before the message")
+			}
+			wantOpenings(t, fake, tt.opens...)
+			if got := queryStatus(t, env).Unread; got != 0 {
+				t.Errorf("%d messages are unread, want none", got)
 			}
 		})
 	}

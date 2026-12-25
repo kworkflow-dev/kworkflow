@@ -144,6 +144,7 @@ func (b *Bridge) answerReply(ctx context.Context, t *thread, run inbox.RunDetail
 
 // ownPost is the post that answers r alone.
 func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, stopper string, r reply) threadPost {
+	run.Stopping = run.Stopping || stopper != ""
 	fate := strings.TrimSpace(became(run, []reply{r}))
 	said, title := standing(run, stopper), ""
 	blocks := []slack.Block{slack.NewSectionBlock(mrkdwn(said), nil, nil)}

@@ -1,6 +1,7 @@
 package slackbridge
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +10,11 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -284,4 +290,39 @@ func TestRunAnswersAreCounted(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, []float64{done + 1, fixed + 1}, []float64{before("answered"), before("fixed")})
+}
+
+// The poll that posts the answer is a trace of its own.
+func TestAnAnswerIsInTheTraceOfItsReply(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(tp) })
+	s, b, fs, root := talking(t)
+	write(t, b, fs, "C1", root, "UALICE", "one")
+	s.answer(1, "First.")
+	b.pollOnce(t.Context())
+
+	byID, byName := map[trace.SpanID]sdktrace.ReadOnlySpan{}, map[string]sdktrace.ReadOnlySpan{}
+	for _, span := range rec.Ended() {
+		byID[span.SpanContext().SpanID()], byName[span.Name()] = span, span
+	}
+	post := byName["slack post"]
+	require.Contains(t, post.Attributes(), attribute.String("slack.post", heardKey+answered(fs)[0]))
+	reply := byID[post.Parent().SpanID()]
+	require.Equal(t, "slack reply", reply.Name())
+	require.Contains(t, reply.Attributes(), attribute.Int("kworkflow.turn", 1))
+	require.Equal(t, "slack event", byID[reply.Parent().SpanID()].Name())
+	require.NotContains(t, fmt.Sprint(reply.Attributes()), "First.")
+}
+
+func TestAnAnswerAfterAStop(t *testing.T) {
+	s, b, fs, root := talking(t)
+	write(t, b, fs, "C1", root, "UALICE", "wait, one more thing")
+	write(t, b, fs, "C1", root, "UALICE", "stop")
+	clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
+	s.answer(1, "I'm listening.")
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Contains(t, said(fs), "I'm listening.\n\nPassed to the run, but it starts no more agent steps to read it.")
 }

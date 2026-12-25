@@ -46,6 +46,8 @@ type Definition struct {
 	Checklist []string `json:",omitempty"`
 	// Agent is the agent that answers people in a run's thread, or "".
 	Agent string `json:",omitempty"`
+	// Result is what the last message of a run's thread adds, or nil.
+	Result *Result `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
@@ -56,6 +58,20 @@ type Definition struct {
 	// kworkflow.dev/approval-gated annotation, so it can't call a Workflow or be called
 	// (TestWhoMayCall).
 	AgentWritten bool `json:",omitempty"`
+}
+
+// Result is what a run leaves for a person. A Definition has templates in Text and in each link's
+// URL, and a run's status has what they gave. Quote names a step with a Report.
+type Result struct {
+	Text  string `json:"text,omitempty"`
+	Links []Link `json:"links,omitempty"`
+	Quote string `json:"quote,omitempty"`
+}
+
+// Link is a button that opens URL. Text is never a template.
+type Link struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
 }
 
 // Senders are who may send a run a message. Starter is the run's initiator.
@@ -161,6 +177,8 @@ const (
 type Step struct {
 	Name        string
 	Description string `json:",omitempty"`
+	// Report is a template that says what came out of a top-level step, or "".
+	Report      string `json:",omitempty"`
 	Kind        StepKind
 	If          string
 	Timeout     time.Duration

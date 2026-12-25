@@ -194,17 +194,19 @@ func (b *Bridge) answerReply(ctx context.Context, t *thread, run inbox.RunDetail
 func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, r reply, under bool) threadPost {
 	fate := strings.TrimSpace(became(run, []reply{r}))
 	who := "<@" + r.user + ">"
-	said, title := standing(run, ""), ""
+	line, title := standing(run, ""), ""
 	if r.did == edited {
-		said = who + editedBefore
+		line = who + editedBefore
 	} else if r.unanswered(run) {
-		said = "I couldn't answer that. " + said
+		line = "I couldn't answer that. " + line
 	}
-	words := []slack.Block{slack.NewSectionBlock(mrkdwn(said), nil, nil)}
-	var foot []slack.Block
+	said, words := unbold(line), []slack.Block{slack.NewSectionBlock(mrkdwn(line), nil, nil)}
+	var plain, foot []slack.Block
 	if r.words != "" {
 		parts, whole := b.render(ctx, r.words)
 		said, words, title = parts[0].text, parts[0].blocks, agentsWords
+		// shortcut: a section holds 3,000 characters, so a longer answer that Slack won't format loses its end.
+		plain = []slack.Block{slack.NewSectionBlock(plainText(truncate(unescape(said), maxText)), nil, nil)}
 		if !whole || len(parts) > 1 {
 			foot = append(foot, hint(wordsCut))
 		}
@@ -218,11 +220,11 @@ func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, r reply, unde
 		top = []slack.Block{slack.NewContextBlock(quoteBlock, mrkdwn(who+": "+escape(quote)))}
 		fate = who + ": " + fate
 	}
-	p := linePost(heardKey+r.ts, said+"\n\n"+fate)
+	p := styledPost(heardKey+r.ts, said+"\n\n"+unbold(fate), slices.Concat(top, words, foot)...)
 	p.title, p.replies = title, []reply{r}
-	p.styled = slices.Concat(top, words, foot)
-	// shortcut: a section holds 3,000 characters, so a longer answer that Slack won't format loses its end.
-	p.plain = slices.Concat(top, []slack.Block{slack.NewSectionBlock(mrkdwn(truncate(said, maxText)), nil, nil)}, foot)
+	if len(plain) > 0 {
+		p.plain = slices.Concat(top, plain, foot)
+	}
 	return p
 }
 
@@ -265,16 +267,15 @@ type answerPosted struct {
 // words that a person changed or deleted. The agent's answer to a deleted message can repeat it, so
 // that goes too (TestADeletionTakesTheAnswer). ok says that the post differs from what was posted.
 func (a *answerPosted) asOf(did change) (p threadPost, ok bool) {
-	p = a.threadPost
-	said := cutLast(p.text, "\n\n")
-	fate := p.text[len(said):]
+	said, title := cutLast(a.text, "\n\n"), a.title
+	fate := a.text[len(said):]
 	if a.line != "" {
-		fate = "\n\n" + a.line
+		fate = "\n\n" + unbold(a.line)
 	}
 	var blocks []slack.Block
 	gone := did == deleted && (a.title == agentsWords || hasBlock(a.blocks, quoteBlock))
 	if gone {
-		said, p.title, ok = replyRemoved, "", true
+		said, title, ok = replyRemoved, "", true
 		blocks = append(blocks, slack.NewSectionBlock(mrkdwn(said), nil, nil))
 	}
 	for _, block := range a.blocks {
@@ -292,13 +293,27 @@ func (a *answerPosted) asOf(did change) (p threadPost, ok bool) {
 		}
 		blocks = append(blocks, block)
 	}
-	p.text, p.replies = said+fate, slices.Clone(p.replies)
-	p.opts = []slack.MsgOption{slack.MsgOptionText(p.text, false)}
+	p = styledPost(a.key, said+fate)
 	if len(a.blocks) > 0 {
 		p.opts = append(p.opts, slack.MsgOptionBlocks(blocks...))
 	}
-	p.shown = string(did) + " " + a.line
+	p.title, p.replies, p.shown = title, slices.Clone(a.replies), string(did)+" "+a.line
 	return p, ok
+}
+
+// answersOne says that p is a post of ownPost. The run's last post can also have one reply.
+func (p threadPost) answersOne() bool {
+	return strings.HasPrefix(p.key, heardKey) && len(p.replies) == 1
+}
+
+// keep has t's posts that answer one reply, for revise.
+func (b *Bridge) keep(t *thread, ts string, p threadPost, blocks []slack.Block) {
+	if !p.answersOne() {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t.answerPosts[ts] = &answerPosted{threadPost: p, blocks: blocks}
 }
 
 func hasBlock(blocks []slack.Block, id string) bool {

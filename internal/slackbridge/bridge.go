@@ -594,7 +594,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		b.mu.Lock()
 		b.heard(t, p.replies)
 		b.mu.Unlock()
-		if len(p.replies) == 1 && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
+		if p.answersOne() && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
 			p.replies[0].missed = hasBlock(msg.Blocks.BlockSet, passOnKey)
 			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
 		}
@@ -843,13 +843,10 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 
 // send posts p in t's thread, or in t's channel when t has no thread yet, and returns its
 // timestamp. When Slack refuses p's styled blocks, it posts the plain ones, and then the text
-// alone, as TestAReplySlackWontRender and TestAHeldReplyKeepsItsButton show. It leaves a rate limit
-// to the next try, and also an error after which Slack may have stored the post, because a second
-// post would repeat the text (TestAReplyKeepsItsBlocks).
+// alone, as TestAReplySlackWontRender, TestAResultSlackWontRender and TestAHeldReplyKeepsItsButton
+// show. It leaves a rate limit to the next try, and also an error after which Slack may have stored
+// the post, because a second post would repeat the text (TestAReplyKeepsItsBlocks).
 func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, error) {
-	if len(p.styled) == 0 {
-		return b.sendAs(ctx, t, p)
-	}
 	var refusal slack.SlackErrorResponse
 	for _, blocks := range [][]slack.Block{p.styled, p.plain} {
 		if len(blocks) == 0 {
@@ -858,10 +855,8 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, err
 		styled := p
 		styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(blocks...))
 		ts, err := b.sendAs(ctx, t, styled)
-		if len(p.replies) == 1 && err == nil {
-			b.mu.Lock()
-			t.answerPosts[ts] = &answerPosted{threadPost: p, blocks: blocks}
-			b.mu.Unlock()
+		if err == nil {
+			b.keep(t, ts, p, blocks)
 		}
 		var refused bool
 		refusal, refused = errors.AsType[slack.SlackErrorResponse](err)
@@ -870,14 +865,10 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, err
 		}
 	}
 	ts, err := b.sendAs(ctx, t, p)
-	if err == nil {
-		if len(p.replies) == 1 {
-			b.mu.Lock()
-			t.answerPosts[ts] = &answerPosted{threadPost: p}
-			b.mu.Unlock()
-		}
+	if err == nil && len(p.styled) > 0 {
+		b.keep(t, ts, p, nil)
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
-		b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
+		b.logger.WarnContext(ctx, "post without formatting", "channel", t.channel, "thread", t.ts, "key", p.key, "reason", refusal.Err)
 	}
 	return ts, err
 }
@@ -1326,6 +1317,11 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		span.SetAttributes(attribute.String("kworkflow.run", run))
 	}
 	button := cb.ActionCallback.BlockActions[0]
+	// Slack opens the page itself and tells the bridge.
+	if strings.HasPrefix(button.ActionID, linkKey) {
+		conclude(ctx, ignored, "opened_a_link")
+		return
+	}
 	var a answer
 	invalid := json.Unmarshal([]byte(button.Value), &a)
 	if a.ID != "" {

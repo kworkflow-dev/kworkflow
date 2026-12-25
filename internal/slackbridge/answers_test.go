@@ -117,7 +117,7 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 }
 
 func TestAReplyWithoutAnAnswerFromTheAgent(t *testing.T) {
-	const fixed = "I couldn't answer that. I'm on *implement*.\n\n" + passedOn
+	const fixed = "I couldn't answer that. I'm on implement.\n\n" + passedOn
 	for name, silent := range map[string]func(*stubInbox, *Bridge){
 		"its turn failed": func(s *stubInbox, _ *Bridge) {
 			s.update(func() { s.turns[0].State, s.turns[0].ErrorType = engine.TurnFailed, engine.ErrTimedOut })
@@ -210,7 +210,7 @@ func TestARunEndsWhileItsAgentThinks(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, said(fs), 1)
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent, and I didn't get to answer it.", said(fs)[0])
+	require.Equal(t, "I'm done. 1 message never reached an agent, and I didn't get to answer it.", said(fs)[0])
 	require.Equal(t, []string{ts}, answered(fs))
 }
 
@@ -379,7 +379,7 @@ func TestAPressIsSaid(t *testing.T) {
 
 			s.close(completed)
 			b.pollOnce(t.Context())
-			require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent.", last(said(fs)))
+			require.Equal(t, "I'm done. 1 message never reached an agent.", last(said(fs)))
 			restart(b).pollOnce(t.Context())
 			require.Len(t, said(fs), 3)
 		})
@@ -610,7 +610,7 @@ func TestADeletionAfterAPress(t *testing.T) {
 			for range 2 {
 				b.pollOnce(t.Context())
 				b.settleUpdates(t)
-				require.Equal(t, []string{replyRemoved + "\n\n" + c.line}, said(fs))
+				require.Equal(t, []string{replyRemoved + "\n\n" + unbold(c.line)}, said(fs))
 				require.Equal(t, c.line, contextOf(lastPost(fs)))
 				require.Nil(t, stopOn(lastPost(fs)))
 				b = restart(b)
@@ -703,7 +703,7 @@ func TestADeletionInTheMiddle(t *testing.T) {
 
 // Each message counts once, though it reached no agent and also got no answer.
 func TestTheLastLineCountsAMessageOnce(t *testing.T) {
-	const done = "That was my last step, so I'm done."
+	const done = "I'm done."
 	for want, happens := range map[string]func(s *stubInbox, write func(string)){
 		" 2 messages never reached an agent, and I didn't get to answer them.": func(_ *stubInbox, write func(string)) { write("one"); write("two") },
 		" I didn't get to answer 1 message.": func(s *stubInbox, write func(string)) {
@@ -755,6 +755,14 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		b.settleUpdates(t)
 		require.Equal(t, []string{"I can't see the plan itself.\n\n" + unsure, done + " 1 message never reached an agent. " + unsure}, said(fs))
 	})
+	t.Run("a run that leaves a result", func(t *testing.T) {
+		s, b, fs, root := talking(t)
+		write(t, b, fs, "C1", root, "UALICE", "one")
+		s.close(completed)
+		s.change(func(d *inbox.RunDetail) { d.Result = &ir.Result{Text: "Merge it.", Links: pullRequest} })
+		b.pollOnce(t.Context())
+		require.Equal(t, done+" 1 message never reached an agent, and I didn't get to answer it. text Merge it. [View the pull request · github.com]", last(visible(fs)))
+	})
 	t.Run("pressed just before the end", func(t *testing.T) {
 		s, b, fs, _, p := held(t)
 		clickStop(t, b, p, "UALICE")
@@ -778,13 +786,37 @@ func TestAHeldReplyKeepsItsButton(t *testing.T) {
 	}
 	fs.mu.Unlock()
 	write(t, b, fs, "C1", root, "UALICE", "is it safe?")
-	s.answer(1, "**Yes.**")
+	s.answer(1, "**Yes.** <!here> *I'm done.*")
 	b.pollOnce(t.Context())
 	p := lastPost(fs)
-	require.Equal(t, "Yes.", p.blocks.BlockSet[0].(*slack.SectionBlock).Text.Text)
+	require.Equal(t, plainText("Yes. <!here> I'm done."), p.blocks.BlockSet[0].(*slack.SectionBlock).Text)
 	require.Equal(t, keptBack, contextOf(p))
 	clickStop(t, b, p, "UALICE")
 	require.Len(t, s.texts[stubRun], 1)
+}
+
+// Slack takes only text, and formats nothing in it: not the agent's words, and not after a change.
+func TestAnAnswerWithoutBlocks(t *testing.T) {
+	s, b, fs, root := talking(t)
+	s.decide()
+	fs.mu.Lock()
+	fs.refusal = func(p post) string {
+		if p.thread != "" && len(p.blocks.BlockSet) > 0 {
+			return "invalid_blocks"
+		}
+		return ""
+	}
+	fs.mu.Unlock()
+	ts := write(t, b, fs, "C1", root, "UALICE", "is it safe?")
+	s.answer(1, `Yes. \*I'm done.\* <!here>`)
+	b.pollOnce(t.Context())
+	require.Equal(t, "Yes. *I'm done.* &lt;!here&gt;\n\n"+keptBack, lastPost(fs).text)
+	require.True(t, lastPost(fs).plain)
+	fs.change(t, b, ts, "")
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.Equal(t, replyRemoved+"\n\n"+notPassedOn, lastPost(fs).text)
+	require.True(t, lastPost(fs).plain)
 }
 
 func TestTheButtonOfADeletedMessage(t *testing.T) {
@@ -814,7 +846,7 @@ func TestAHeldReplyWithoutAnAnswer(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "is it safe?")
 	b.late()
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"I couldn't answer that. I'm waiting for a decision: *approve_plan*.\n\n" + keptBack}, said(fs))
+	require.Equal(t, []string{"I couldn't answer that. I'm waiting for a decision: approve_plan.\n\n" + keptBack}, said(fs))
 	require.NotNil(t, stopOn(lastPost(fs)))
 
 	write(t, b, fs, "C1", root, "UALICE", "hello?")
@@ -827,7 +859,7 @@ func TestAHeldReplyWithoutAnAnswer(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "bye")
 	s.close(completed)
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done. 3 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
+	require.Equal(t, "I'm done. 3 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
 }
 
 func TestRunAnswersAreCounted(t *testing.T) {

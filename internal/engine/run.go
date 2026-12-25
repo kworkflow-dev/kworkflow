@@ -416,6 +416,10 @@ type runner struct {
 	rows []StepState
 	now  *StepState
 	last *Return
+	// round has the steps that started or were skipped in the current round, in that order.
+	round []string
+	// result is the evaluated Result of the definition.
+	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
 	// step that ran is an approval that nobody approved.
 	decisions []TaskDecision
@@ -517,6 +521,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	} else {
 		err = r.runSteps(ctx, top, def.Steps)
 	}
+	r.conclude(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -627,6 +632,9 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 	for _, step := range steps {
 		began := workflow.Now(ctx)
 		sr, err := r.step(ctx, sc, step)
+		if sc == r.top {
+			sr.Visits = sc.visit
+		}
 		status := r.record(ctx, sc, step, began, sr, err)
 		if err != nil {
 			if sr.Output == nil {
@@ -644,6 +652,7 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 		}
 		sc.steps[step.Name] = sr
 		if sc == r.top {
+			r.report(ctx, step)
 			r.end(ctx, step.Name, sr.Status)
 			if sr.Status != StatusSkipped {
 				r.declined = sr.Status == StatusRejected

@@ -116,9 +116,13 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 		blocks = append(blocks, slack.NewActionBlock(stopKey, stopButton(run.ID).
 			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
 	}
+	all := strings.Join(text, "\n")
+	if short := withoutReports(run); len([]rune(all)) > maxUpdate && !slices.Equal(short.Steps, run.Steps) {
+		return firstMessage(short, since, asked)
+	}
 	content, _ := json.Marshal([]any{text, blocks})
 	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, opts: []slack.MsgOption{
-		slack.MsgOptionText(strings.Join(text, "\n"), false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}}
+		slack.MsgOptionText(all, false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}}
 }
 
 // named is what people read for a step: its description, or its name when it has none.
@@ -289,6 +293,9 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if step.Times > 1 && step.Kind != ir.KindApproval && step.Kind != ir.KindWaitEvent {
 			note = fmt.Sprintf("ran %d times", step.Times)
 		}
+		if step.Report != "" {
+			note = strings.TrimPrefix(note+" · "+gist(step.Report), " · ")
+		}
 		return done, note
 	case engine.StatusSkipped:
 		return passedBy, "skipped"
@@ -300,8 +307,10 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 			return wentWrong, "ran out of time"
 		case run.FailedStep == step.Name:
 			return wentWrong, "nothing came"
+		case step.Report != "":
+			return passedBy, gist(step.Report)
 		}
-		return done, "nothing came"
+		return passedBy, "nothing came"
 	case engine.StatusRejected:
 		if unanswered(run, step.Name) {
 			return wentWrong, "nobody answered"
@@ -339,9 +348,9 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 		post threadPost
 	}
 	var all []news
-	add := func(kind string, s engine.StepState, at *time.Time, text string) {
+	add := func(kind string, s engine.StepState, at *time.Time, line, from, report string) {
 		if !at.Before(since) {
-			all = append(all, news{*at, linePost(fmt.Sprintf("%s/%s/%d", kind, s.Name, s.Times), text)})
+			all = append(all, news{*at, reportPost(fmt.Sprintf("%s/%s/%d", kind, s.Name, s.Times), line, run, from, report)})
 		}
 	}
 	current := run.Current()
@@ -349,7 +358,7 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 		name := bold(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
-			add("back", s, s.Since, fmt.Sprintf("%s I've gone back to %s%s.", because(run, *s.Back), name, again(s)))
+			add("back", s, s.Since, fmt.Sprintf("%s I've gone back to %s%s.", because(run, *s.Back), name, again(s)), s.Back.From, s.Back.Report)
 		}
 		// The run went on when it is on another step, or ended well. Otherwise its end says why.
 		if goesOn := current != nil && current.Name != s.Name || run.Close != nil && run.Status == statusCompleted; !goesOn {
@@ -361,7 +370,7 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 			if s.Failed > 0 {
 				line = partly(s.Failed, s.Of, name)
 			}
-			add("failed", s, s.Ended, line+", and I went on.")
+			add("failed", s, s.Ended, line+", and I went on.", s.Name, s.Report)
 		}
 	}
 	slices.SortStableFunc(all, func(a, b news) int { return a.at.Compare(b.at) })

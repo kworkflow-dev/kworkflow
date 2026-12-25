@@ -14,6 +14,8 @@ var Checklist = checklist
 
 var Describe, MaxStateSteps = describe, maxStateSteps
 
+var Address = address
+
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
 
 func SetRunCheckInterval(d time.Duration) func() {

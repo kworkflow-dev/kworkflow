@@ -494,7 +494,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 			others = append(others, a.replies[0])
 		}
 	}
-	p := linePost(closedKey, ending(run, t.rejecters, t.stopper)+lost(run, t, replies)+became(run, others))
+	p := resultPost(closedKey, ending(run, t.rejecters, t.stopper)+lost(run, t, replies)+became(run, others), run)
 	p.replies = replies
 	return p
 }

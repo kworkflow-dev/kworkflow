@@ -95,7 +95,7 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "That was my last step, so I'm done.")
+	require.Contains(t, texts, "I'm done.")
 	require.Equal(t, 1, count(texts, ended("One?", endedWithRun))+count(texts, ended("One?", "<@UALICE> approved.")),
 		"the inbox applied alice's decision, so the thread says the task was decided: %q", texts)
 }
@@ -121,7 +121,7 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "That was my last step, so I'm done.")
+	require.Contains(t, texts, "I'm done.")
 	require.Equal(t, 1, count(texts, ended("One?", endedWithRun)), "%q", texts)
 }
 

@@ -15,6 +15,8 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // StatusQuery is the query a run answers with its RunStatus.
@@ -47,6 +49,8 @@ type RunStatus struct {
 	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
 	// one is left out.
 	Descriptions map[string]string `json:"descriptions,omitempty"`
+	// Result is what the Workflow's author says the run leaves, once its last step ended.
+	Result *ir.Result `json:"result,omitempty"`
 	// Messages is how many messages the run has accepted, and Unread how many of those no agent
 	// step took.
 	Messages int `json:"messages,omitempty"`
@@ -82,7 +86,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		return RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}, nil
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}, nil
 	})
 }
 

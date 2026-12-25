@@ -272,7 +272,7 @@ func TestALinkToARun(t *testing.T) {
 	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", run))
 	require.Equal(t, []string{
 		"kworkflow decision thread: *Plan A* => Approved in the inbox.",
-		"kworkflow notice thread: That was my last step, so I'm done.",
+		"kworkflow notice thread: I'm done.",
 		"bob person thread: skip the docs",
 	}, brief(s.last()))
 	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)

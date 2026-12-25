@@ -35,7 +35,15 @@ its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagen
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
 without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
 line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
-stage's `description` is its row there and in lines such as "Now: *Write the fix*." A maintainer can also send the run a message, such as a hint for the
+stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
+`implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
+the address of a failed CI run when they send the run back. `approve` has none, because a reason
+typed in the inbox is private.
+`conversation.result` ends the thread with what the maintainer can do next, buttons for the pull
+request and the branch, and the reviewer's last words. It does so for a run that failed or was
+stopped too. Everyone in the channel reads these texts, so the agents must keep secrets out of them.
+
+A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
 run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
 start receives the messages in its data, as

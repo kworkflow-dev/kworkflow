@@ -71,6 +71,35 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	}
 }
 
+// A tool call's arguments pass through Temporal twice, into the task and into its memo, before
+// a person sees them.
+func TestAToolCallShowsEveryDigit(t *testing.T) {
+	const args = `{"amount":78,"orders":[1234567890123456789,18446744073709551615]}`
+	c := serve(t, `{"jsonrpc":"2.0","id":"get","result":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{"messageId":"m1","parts":[],
+		"metadata":{"`+HITLExtension+`":{"type":"tool_approval_request","tools":[{"id":"call-1","name":"refund","args":`+args+`}]}}}}}}`, nil)
+	task, err := c.GetTask(context.Background(), "ns", "agent", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := task.PendingRequest()
+	if err != nil || req == nil {
+		t.Fatalf("PendingRequest = %v, %v", req, err)
+	}
+	for range 2 {
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req = &Request{}
+		if err := json.Unmarshal(b, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := json.Marshal(req.Tools[0].Args); err != nil || string(got) != args {
+		t.Errorf("args = %s, %v, want %s", got, err, args)
+	}
+}
+
 // claudeHarnessReply is the end of a task Claude Code ran on kagent v1.0.1's claude
 // harness: a tool call, then the reply streamed as one artifact of many text parts.
 const claudeHarnessReply = `{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},

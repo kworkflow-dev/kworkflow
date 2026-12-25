@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.38.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.38.0...v0.38.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **slackbridge:** leave empty text out of a run's first message ([3b0666c](https://github.com/kworkflow-dev/kworkflow/commit/3b0666cade1a4dda6e8aa3543d5db6df9fdf53e3))
+* **slackbridge:** leave empty text out of a run's first message ([866fa88](https://github.com/kworkflow-dev/kworkflow/commit/866fa88a8c769965f580d416aafbdb86198f162b))
+
 ## [0.38.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.37.0...v0.38.0) (2026-12-25)
 
 

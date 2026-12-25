@@ -3,6 +3,7 @@ package compiler
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +110,30 @@ func TestCompileTitle(t *testing.T) {
 	}
 	if def.Title != title || def.Senders != nil {
 		t.Errorf("title = %q, senders = %+v, want the template and the default senders", def.Title, def.Senders)
+	}
+}
+
+func TestCompileChecklist(t *testing.T) {
+	wf := valid()
+	plain, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation = &v1alpha1.Conversation{}
+	empty, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation.Checklist = []string{"approve", "analyze"}
+	listed, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(listed.Checklist, []string{"approve", "analyze"}) {
+		t.Errorf("checklist = %q, want the author's order", listed.Checklist)
+	}
+	if empty.Digest != plain.Digest || listed.Digest == plain.Digest {
+		t.Errorf("digests %s, %s and %s: only a checklist changes a definition", plain.Digest, empty.Digest, listed.Digest)
 	}
 }
 
@@ -705,6 +730,9 @@ func TestCompileErrors(t *testing.T) {
 		{"allowedSenders names no one", func(w *v1alpha1.Workflow) {
 			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{}}
 		}, "conversation.allowedSenders: name at least one person"},
+		{"checklist names no step", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Conversation = &v1alpha1.Conversation{Checklist: []string{"analyze", "nope"}}
+		}, `conversation.checklist: "nope" is not a top-level step or a stage`},
 		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
 		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
 		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {

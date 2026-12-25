@@ -382,9 +382,8 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 	}
 	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
 	if err != nil {
-		return nil, r.withRecord(err)
+		return nil, r.withCalls(err)
 	}
-	result.Unread = len(r.messages.queued)
 	return result, nil
 }
 
@@ -410,28 +409,27 @@ type runner struct {
 	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
 	// TestARetriedContinuationOpensANewSession).
 	sessions map[string]session
-	// top is the run's own scope. at is the top-level step or stage the run is in, and
-	// transitions the graph's latest moves, for StatusQuery.
-	top         *scope
-	at          string
-	transitions []Transition
+	// top is the run's own scope.
+	top *scope
+	// rows are the run's checklist for StatusQuery, and now the row that runs, or that ran last.
+	// last is the listed step that ended last.
+	rows []StepState
+	now  *StepState
+	last *Return
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
 	// step that ran is an approval that nobody approved.
 	decisions []TaskDecision
 	declined  bool
-	skipped   []Skip
 	// makesCalls says that the definition has a workflow step, and ended lists the calls that
 	// ended.
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
-	// repliedTask is the task the last reply closed, or "" when the reply came before its
-	// approval opened one. replies counts the replies. visited holds the stages visited since
-	// the last, and free how many of a stage's visits don't count toward its maxVisits.
-	repliedTask string
-	replies     int
-	visited     map[string]bool
-	free        map[string]int
+	// replies counts the messages that closed an approval. visited holds the stages visited
+	// since the last, and free how many of a stage's visits don't count toward its maxVisits.
+	replies int
+	visited map[string]bool
+	free    map[string]int
 	waits
 }
 
@@ -502,6 +500,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	for leaf := range ir.Leaves(def.AllSteps()) {
 		r.makesCalls = r.makesCalls || leaf.Kind == ir.KindWorkflow
 	}
+	r.rows = checklist(&def)
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
@@ -522,7 +521,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		return nil, err
 	}
 
-	result := &RunResult{Digest: def.Digest, Steps: top.steps, Declined: r.declined}
+	result := &RunResult{Digest: def.Digest, Steps: top.steps}
 	// A result too large to keep doesn't fail a run whose calls are done, or a called run
 	// (TestWavesAtEveryLimit, TestACallsLargeOutputIsDropped).
 	drop, limit, dropped := r.makesCalls || r.in.Call != nil, r.limit, ""
@@ -557,18 +556,6 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 		}
 	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
-	}
-	// What doesn't fit stays out, in this order (TestDecisionsNeverFailARun).
-	result.Decisions, result.Skipped, result.Descriptions = r.decisions, r.skipped, def.Descriptions()
-	for _, leaveOut := range []func(){
-		func() { result.Descriptions = nil },
-		func() { result.Skipped = nil },
-		func() { result.Decisions = nil },
-	} {
-		if _, over := tooLarge("", "", result, limit); !over {
-			break
-		}
-		leaveOut()
 	}
 	if dropped != "" {
 		workflow.GetLogger(ctx).Warn("the run ended without outputs that are too large to keep", "run", r.id, "reason", dropped)
@@ -638,9 +625,6 @@ func (r *runner) fits(extra int) error {
 // issues the same commands as before there was one.
 func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
 	for _, step := range steps {
-		if sc == r.top {
-			r.at = step.Name
-		}
 		began := workflow.Now(ctx)
 		sr, err := r.step(ctx, sc, step)
 		status := r.record(ctx, sc, step, began, sr, err)
@@ -653,15 +637,17 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			if sc.item == nil {
 				r.keep(step.Name, 0)
 			}
+			if sc == r.top {
+				r.end(ctx, step.Name, sr.Status)
+			}
 			return err
 		}
 		sc.steps[step.Name] = sr
-		switch {
-		case sc != r.top:
-		case sr.Status == StatusSkipped:
-			r.skipped = latest(r.skipped, Skip{Step: step.Name, Visit: sc.visit}, MaxSkipped)
-		default:
-			r.declined = sr.Status == StatusRejected
+		if sc == r.top {
+			r.end(ctx, step.Name, sr.Status)
+			if sr.Status != StatusSkipped {
+				r.declined = sr.Status == StatusRejected
+			}
 		}
 		// A forEach keeps its own size as its items end.
 		if sc.item == nil && step.Kind != ir.KindForEach {
@@ -730,6 +716,9 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 			}
 		}
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
+	}
+	if sc == r.top {
+		r.begin(ctx, step)
 	}
 	var sr StepResult
 	switch step.Kind {
@@ -868,7 +857,9 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			WaitForCancellation: true,
 		})
 		var res AgentStepResult
+		r.now.Agents++
 		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
+		r.now.Agents--
 		if err == nil {
 			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
 			if step.Agent.ContinueFrom != "" {
@@ -947,7 +938,6 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 // (TestAMessageRacesADecision).
 func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
 	waiting := func() bool { return len(r.messages.queued) > 0 }
-	r.repliedTask = ""
 	if waiting() {
 		m := r.messages.queued[0]
 		return Decision{Responder: m.From, Replied: true}, nil
@@ -964,9 +954,6 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	}
 	var d Decision
 	err = task.Get(ctx, &d)
-	if d.Replied {
-		r.repliedTask = opts.WorkflowID
-	}
 	return d, err
 }
 

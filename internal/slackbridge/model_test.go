@@ -86,10 +86,7 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: completed, Start: "2020-01-01 00:00:00Z"}} })
@@ -116,10 +113,7 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	for range 3 {

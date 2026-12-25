@@ -984,50 +984,40 @@ run that doesn't exist and for one the caller may not read, so the answer doesn'
 which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
 A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
-- **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
-  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). `workflow` is the name of the
-  run's Workflow, and `title` is the run's [title](#a-runs-title). A graph run reports `stage`,
-  `visits` for each stage it has visited, and its latest 20 `transitions`, each with `from`
-  and `to`. One that a message to an open approval caused also has `repliedTask`, the ID of
-  the task it closed. A linear run reports the top-level `step` it is in. `kind` is the kind
-  of that stage or step: `agent`, `approval`, `wait_event`, `parallel`, `for_each` or
-  `workflow`. `working` is true while an agent works on a step of the run. It is absent while
-  every agent the run started waits for a person's answer, whoever the caller is, and while
-  the run waits at an approval, for an event or for a run it called (test
-  `TestGetRunSaysWhetherAnAgentWorks`). `skipped` lists the latest 20 top-level steps or stage
-  visits that the run skipped because their `if` was false, each with its `step` and, for a
-  stage, its `visit`. It leaves out steps skipped inside a `parallel` or a `forEach` (test
-  `TestTheStatusQueryListsSkippedSteps`). `decisions` lists how the run's latest 20 approvals ended, each with its
-  `task` ID, `step` and `outcome`: `approved`, `rejected` or `timed_out`. `bridged` marks
-  one that a bridge answered for a person. It leaves out who decided and why. `tasks` lists
-  up to 20 of the run's open human tasks, from approval steps and agents' questions, in the
-  shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
-  caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
-  run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
-  reading the run and its tasks takes over 10 seconds, for example when no worker answers
-  the query (test `TestGetRun`).
-  `descriptions` maps the name of each step or stage that has a
-  [`description`](stages.md#describe-each-stage) to that text, also for steps the run hasn't reached
-  and steps inside a `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`). A client shows
-  it for any step name in the response, such as `stage`, `failedStep` or one in `skipped`.
-  `discussWith` is the agent stage that a message sends the run back to from the approval it waits
-  at, whoever may see the approval's task (test `TestAMessageLeavesTheApprovalOpen`).
-  `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those that no
-  agent step has started with. Messages are read in order, so the message with `number` 3 is read
-  once `messages` less `unread` is 3 or more. `stopping` is true after someone asked the run to
-  cancel (test `TestCancelRun`).
-- **A completed run.** It adds each stage's `visits` and the same `decisions`, `skipped` and
-  `descriptions` as an open run. `declined` is true when nobody approved the last approval and
-  the run did nothing after it, so the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
-  room for them leaves out `descriptions`, then `skipped`, and then `decisions` (test
-  `TestDecisionsNeverFailARun`).
-- **A failed run.** It adds `failedStep`, `failureType`, `decisions`, `skipped` and `descriptions`
-  (test `TestAFailedRunKeepsItsDecisions`).
+- **A run that is open, completed, failed, cancelled, terminated or timed out.** The inbox asks
+  the run's `kw-status` query, which adds no event to the run's history (test
+  `TestTheStatusQueryAddsNoHistoryEvents`). A closed run answers it too, for as long as Temporal
+  keeps the run (test `TestAClosedRunKeepsItsSteps`). `workflow` is the name of the run's
+  Workflow, and `title` is the run's [title](#a-runs-title).
+  - `steps` lists the run's top-level steps or stages, as [the next section](#the-steps-of-a-run)
+    describes.
+  - `descriptions` maps the name of each step or stage that has a
+    [`description`](stages.md#describe-each-stage) to that text, also for steps inside a
+    `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`).
+  - `decisions` lists how the run's latest 20 approvals ended, each with its `task` ID, `step`
+    and `outcome`: `approved`, `rejected`, `timed_out`, or `replied` when a message sent the run
+    back from an approval with `discussWith`. `bridged` marks one that a bridge answered for a
+    person. It leaves out who decided and why.
+  - `declined` is true when nobody approved the last approval and the run did nothing after it,
+    so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
+  - `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those
+    that no agent step has started with. Messages are read in order, so the message with `number`
+    3 is read once `messages` less `unread` is 3 or more (test
+    `TestAClosedRunCountsItsUnreadMessages`).
+- **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
+  and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
+  /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
+  hides a task from the run's initiator. `truncated` is true when more than 20 match.
+  `elsewhere` is true when the current step waits for a person on a task that the caller may not
+  answer (test `TestGetRunCountsTheAgentsAtWork`). `stopping` is true after someone asked the run
+  to cancel (test `TestCancelRun`). One visibility query reads all the tasks, whatever the
+  caller, so polling a run costs one (test `TestGetRun`).
+- **A failed run.** It adds `failedStep` and `failureType`.
 
-Each of the two also has `unread`, the messages that no agent step got. So has a cancelled run
-(test `TestAClosedRunCountsItsUnreadMessages`). A cancelled, terminated or timed-out run has no
-`decisions`, `skipped` or `descriptions`, and neither has a run that closed on a worker older than
-those fields.
+The call returns 503 when reading the run and its tasks takes over 10 seconds, for example when
+no worker answers the query (test `TestGetRun`). A closed run that can't answer,
+such as one that ended before its first workflow task, has only the fields that Temporal keeps
+for it.
 
 The response never holds a run's output, a step's input or output, or a failure message,
 because any of them can carry step data. Only the users in `server.codecAccess` read
@@ -1036,12 +1026,34 @@ payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
 who would see it in that list, and 404 to anyone else and once the task closes.
 
+### The steps of a run
+
+`steps` is one list that says what is done, what runs and what is left. Its order is
+[`conversation.checklist`](stages.md#choose-the-checklist), then the steps that the checklist
+leaves out, which have `unlisted: true`. Each has:
+
+| Field | What it says |
+|---|---|
+| `name`, `kind` | The step, and `agent`, `approval`, `wait_event`, `parallel`, `for_each` or `workflow` |
+| `status` | `pending`, `running`, `succeeded`, `failed`, `skipped`, `rejected`, `replied`, `timed_out` or `canceled`, in the current round. At most one step is `running` |
+| `times` | How many times the step has started in the run. A skip isn't one |
+| `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
+| `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
+| `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
+| `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
+| `back` | On a stage that the run returned to: the step it came `from`, the `status` that step had, and its `failed` and `of`. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue`, or an `unlisted` one that ended well |
+
+A round ends when the run returns to a stage that already ended. Every step after that stage in
+the list is then `pending` again and keeps its `times`, so a client doesn't have to work out which
+results are old (test `TestAReturnMakesTheLaterStepsPending`). A run that calls another shows the
+call as one step. The called run has its own list.
+
 ### A run's title
 
 `spec.conversation.title` on a Workflow says what a run is about, such as
 `'issue #${{ input.issue }}: ${{ input.title }}'`. The run's Slack thread
 [opens with it](slack.md#what-a-runs-thread-says), and `GET /v1/runs/{namespace}/{id}`
-returns it while the run is open. It is a template over `input`, `run` and `event`. Like other expressions, it
+returns it. It is a template over `input`, `run` and `event`. Like other expressions, it
 can't read `event` when the Workflow sets `allowedStarters`.
 
 The engine evaluates it once, before the run's first step (test `TestReadRunReadsTheTitle`). It

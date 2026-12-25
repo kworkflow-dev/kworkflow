@@ -29,6 +29,22 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
+// current is the name of the step that runs, or "".
+func current(v RunDetail) string {
+	if now := v.Current(); now != nil {
+		return now.Name
+	}
+	return ""
+}
+
+func statuses(v RunDetail) []engine.StepStatus {
+	var out []engine.StepStatus
+	for _, s := range v.Steps {
+		out = append(out, s.Status)
+	}
+	return out
+}
+
 func approve(name string) ir.Stage {
 	return ir.Stage{
 		Name: name, Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour,
@@ -87,7 +103,7 @@ func TestGetRun(t *testing.T) {
 			var code int
 			code, v, _ = get(path, "alice-token")
 			assert.Equal(c, http.StatusOK, code)
-			assert.Equal(c, stage, v.Stage)
+			assert.Equal(c, stage, current(v))
 			assert.Len(c, v.Tasks, 1)
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 		return v
@@ -102,8 +118,7 @@ func TestGetRun(t *testing.T) {
 	respond(v.Tasks[0].ID, true)
 	v = await(path, "ok")
 	require.Equal(t, "Running", v.Status)
-	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
-	require.Equal(t, []engine.Transition{{From: "first", To: "ok"}}, v.Transitions)
+	require.Equal(t, []engine.StepStatus{engine.StatusSucceeded, engine.StatusRunning}, statuses(v))
 	decided := engine.TaskDecision{Task: engine.RunID("team-a", trigger, "1") + "/s/first/v1/h", Step: "first", Outcome: engine.OutcomeApproved}
 	require.Equal(t, []engine.TaskDecision{decided}, v.Decisions)
 	require.False(t, v.Truncated)
@@ -115,8 +130,15 @@ func TestGetRun(t *testing.T) {
 	t.Run("a reader who isn't assigned sees where the run is but none of its tasks", func(t *testing.T) {
 		code, v, _ := get(path, "eve-token")
 		require.Equal(t, http.StatusOK, code)
-		require.Equal(t, "ok", v.Stage)
+		require.Equal(t, "ok", current(v))
 		require.Empty(t, v.Tasks)
+	})
+
+	t.Run("a read asks visibility one query", func(t *testing.T) {
+		counted, mux := &countedLists{Client: tc}, http.NewServeMux()
+		(&Inbox{Temporal: counted, Tokens: Tokens{"alice-token": {User: "alice"}}, Access: readableBy{"alice": {"team-a"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
+		require.Equal(t, http.StatusOK, call(mux, http.MethodGet, path, "alice-token", "").Code)
+		require.Equal(t, 1, counted.n)
 	})
 
 	t.Run("a bridge reads the run as the person it names", func(t *testing.T) {
@@ -170,7 +192,7 @@ func TestGetRun(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "Completed", v.Status)
 	require.NotNil(t, v.Close)
-	require.Equal(t, map[string]int{"first": 1, "ok": 1}, v.Visits)
+	require.Equal(t, []engine.StepStatus{engine.StatusSucceeded, engine.StatusSucceeded}, statuses(v))
 	require.Empty(t, v.Tasks)
 	require.NotContains(t, raw, "output", "a completed run's output is a payload")
 	require.Equal(t, []engine.TaskDecision{decided, {Task: task.ID, Step: "ok", Outcome: engine.OutcomeApproved}}, v.Decisions)
@@ -265,6 +287,17 @@ func TestGetRun(t *testing.T) {
 	})
 }
 
+// countedLists counts the visibility queries.
+type countedLists struct {
+	client.Client
+	n int
+}
+
+func (c *countedLists) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	c.n++
+	return c.Client.ListWorkflow(ctx, r)
+}
+
 // slowTasks is a Temporal client whose human task listing answers only after the caller's
 // deadline, or after a minute when the caller has none.
 type slowTasks struct{ client.Client }
@@ -327,9 +360,9 @@ func TestRespondRefusesAResponseOverItsEncodedLimit(t *testing.T) {
 	assert.Equal(t, "alice", d.Responder)
 }
 
-// TestGetRunSaysWhetherAnAgentWorks holds two agents, one of which asks bob for a tool. The
-// run is at work while either is, whoever reads it.
-func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
+// TestGetRunCountsTheAgentsAtWork holds two agents, one of which asks bob for a tool. That one
+// isn't at work, whoever reads the run.
+func TestGetRunCountsTheAgentsAtWork(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	var released sync.Map
@@ -375,32 +408,37 @@ func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
 	name := strings.ToLower(queue)
 	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
 	require.NoError(t, err)
-	reads := func(token, step string, working bool, tasks int) (v RunDetail) {
+	reads := func(token, step string, agents, tasks int) (v RunDetail) {
 		t.Helper()
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			r := call(mux, http.MethodGet, "/v1/runs/team-a/"+name+"/1", token, "")
 			v = RunDetail{}
 			assert.NoError(c, json.Unmarshal(r.Body.Bytes(), &v))
-			assert.Equal(c, step, v.Step)
-			assert.Equal(c, working, v.Working)
+			assert.Equal(c, step, current(v))
+			if now := v.Current(); now != nil {
+				assert.Equal(c, agents, now.Agents)
+			}
 			assert.Len(c, v.Tasks, tasks)
 		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 		return v
 	}
 
-	task := reads("bob-token", "both", true, 1).Tasks[0]
-	open := reads("alice-token", "both", true, 0)
-	require.Equal(t, []engine.Skip{{Step: "plan"}}, open.Skipped)
+	asked := reads("bob-token", "both", 1, 1)
+	require.False(t, asked.Elsewhere)
+	task := asked.Tasks[0]
+	open := reads("alice-token", "both", 1, 0)
+	require.True(t, open.Elsewhere, "only bob may answer")
+	require.Equal(t, []engine.StepStatus{engine.StatusSkipped, engine.StatusRunning, engine.StatusPending}, statuses(open))
 	require.Equal(t, described, open.Descriptions)
 	released.Store("build", true)
-	reads("alice-token", "both", false, 0)
+	reads("alice-token", "both", 0, 0)
 	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "bob-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task.ID)).Code)
-	reads("bob-token", "both", true, 0)
+	reads("bob-token", "both", 1, 0)
 	released.Store("asked", true)
-	ship := reads("alice-token", "ship", false, 1).Tasks[0]
+	ship := reads("alice-token", "ship", 0, 1).Tasks[0]
 	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, ship.ID)).Code)
 	require.NoError(t, run.Get(t.Context(), nil))
-	ended := reads("alice-token", "", false, 0)
-	require.Equal(t, []engine.Skip{{Step: "plan"}}, ended.Skipped)
+	ended := reads("alice-token", "", 0, 0)
+	require.Equal(t, []engine.StepStatus{engine.StatusSkipped, engine.StatusSucceeded, engine.StatusSucceeded}, statuses(ended))
 	require.Equal(t, described, ended.Descriptions)
 }

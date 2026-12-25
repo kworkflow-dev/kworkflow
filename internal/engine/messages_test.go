@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 	"sigs.k8s.io/yaml"
@@ -110,8 +108,7 @@ func TestAFullQueueRefusesAMessage(t *testing.T) {
 				send(env, time.Minute+time.Duration(i)*time.Second, m)
 			}
 			full, later := send(env, 30*time.Minute, m), send(env, 90*time.Minute, m)
-			res, err := run(t, env, definition(gate, agentStep("a", "go"), named("last", gate)), map[string]any{"v": "1"})
-			if err != nil {
+			if _, err := run(t, env, definition(gate, agentStep("a", "go"), named("last", gate)), map[string]any{"v": "1"}); err != nil {
 				t.Fatal(err)
 			}
 			if got := rejectionType(t, full); got != engine.ErrQueueFull {
@@ -120,8 +117,8 @@ func TestAFullQueueRefusesAMessage(t *testing.T) {
 			if got := len(openingData(t, fake.Opens()[0])["messages"].([]any)); got != tt.fit {
 				t.Errorf("a received %d messages, want %d", got, tt.fit)
 			}
-			if later.rejected != nil || res.Unread != 1 {
-				t.Errorf("after a started, a message got %v and %d are unread, want it taken and 1", later.rejected, res.Unread)
+			if unread := queryStatus(t, env).Unread; later.rejected != nil || unread != 1 {
+				t.Errorf("after a started, a message got %v and %d are unread, want it taken and 1", later.rejected, unread)
 			}
 		})
 	}
@@ -143,15 +140,11 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 			send(env, 90*time.Minute, engine.Message{From: "alice", Text: "too late"})
 			before, after, end := statusAt(t, env, 2*time.Minute), statusAt(t, env, 80*time.Minute), statusAt(t, env, 100*time.Minute)
 			def := definition(named("first", approvalStep(false)), agentStep("a", "go"), named("last", approvalStep(false)))
-			res, err := run(t, env, def, map[string]any{"v": "1"})
-			unread := 0
-			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-				err = app.Details(new([]engine.CallEnd), new([]engine.TaskDecision), new([]engine.Skip), &unread)
-			} else if err == nil {
-				unread = res.Unread
+			if _, err := run(t, env, def, map[string]any{"v": "1"}); (err == nil) != approved {
+				t.Errorf("the run ended with %v", err)
 			}
-			if err != nil || unread != 1 {
-				t.Errorf("the run ended with %d unread messages and %v, want 1", unread, err)
+			if got := queryStatus(t, env); got.Unread != 1 {
+				t.Errorf("the run ended with %d unread messages, want 1", got.Unread)
 			}
 			seen := [][2]int{{before.Messages, before.Unread}, {after.Messages, after.Unread}, {end.Messages, end.Unread}}
 			if want := [][2]int{{1, 1}, {1, 0}, {2, 1}}; !slices.Equal(seen, want) {

@@ -230,9 +230,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		// The inbox shows the run waiting for CI after implement's first visit.
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && v.Stage == "ci" && v.Status == "Running" &&
-				maps.Equal(v.Visits, map[string]int{"implement": 1, "ci": 1}) &&
-				slices.Equal(v.Transitions, []engine.Transition{{From: "implement", To: "ci"}})
+			return status == http.StatusOK && v.Status == "Running" && slices.Equal(checklist(v),
+				[]string{"implement succeeded 1", "ci running 1", "review pending 0", "approve pending 0", "stuck pending 0 unlisted"})
 		})
 		// Another workflow passes first, so only the named CI workflow's failure sends the run back.
 		ci(t, "Lint", sha(1, 1), "completed", "success")
@@ -274,8 +273,11 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			}
 		}
 		v, status := alice.Run(run.GetID())
-		if status != http.StatusOK || v.Status != "Completed" || !maps.Equal(v.Visits, visits(res)) {
-			t.Errorf("the inbox shows the finished run as %d %+v, want its visits %v", status, v, visits(res))
+		if want := []string{"implement succeeded 4", "ci succeeded 4", "review succeeded 3", "approve succeeded 2", "stuck pending 0 unlisted"}; status != http.StatusOK || v.Status != "Completed" || !slices.Equal(checklist(v), want) {
+			t.Errorf("the inbox shows the finished run as %d %+v, want its steps %v", status, v, want)
+		}
+		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected}) {
+			t.Errorf("implement ran again after %+v, want the rejected approve", back)
 		}
 		recordHistory(t, ctx, tc, run.GetID(), "workflow_run_review_loop_v1")
 	})
@@ -304,7 +306,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		// The inbox shows the run in stuck, waiting on the maintainers' task.
 		waitFor(t, time.Minute, "the run to wait on stuck's task", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && v.Stage == "stuck" && len(v.Tasks) == 1 &&
+			return status == http.StatusOK && current(v) == "stuck" && len(v.Tasks) == 1 &&
 				v.Tasks[0].Title == "Issue 3 has a review reply that couldn't be read. Take it over?"
 		})
 		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
@@ -349,7 +351,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && v.Stage == "ci"
+			return status == http.StatusOK && current(v) == "ci"
 		})
 		if status, body := alice.Message(run.GetID(), message); status != http.StatusAccepted {
 			t.Fatalf("send a message: %d %s, want 202", status, body)
@@ -370,7 +372,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		run := labelled(t, 8)
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
 			v, status := alice.Run(run.GetID())
-			return status == http.StatusOK && v.Stage == "ci"
+			return status == http.StatusOK && current(v) == "ci"
 		})
 		if status, body := alice.Message(run.GetID(), "never mind"); status != http.StatusAccepted {
 			t.Fatalf("send a message: %d %s, want 202", status, body)
@@ -411,7 +413,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		waitFor(t, time.Minute, "the approval with the answer", func() bool {
 			v, status := alice.Run(run.GetID())
 			return status == http.StatusOK && len(v.Tasks) == 1 && v.Tasks[0].Title == answered &&
-				slices.Contains(v.Transitions, engine.Transition{From: "approve", To: "review", RepliedTask: asked})
+				len(v.Decisions) == 1 && v.Decisions[0].Task == asked && v.Decisions[0].Outcome == engine.OutcomeReplied
 		})
 		if status, body := alice.Respond(asked, map[string]any{"approved": true}); status != http.StatusConflict {
 			t.Errorf("approve the closed task: %d %s, want 409", status, body)
@@ -438,7 +440,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
 			var status int
 			open, status = alice.Run(id)
-			return status == http.StatusOK && open.Stage == "ci"
+			return status == http.StatusOK && current(open) == "ci"
 		})
 		if got, want := open.Descriptions["ci"], "Wait for the CI run"; got != want || len(open.Descriptions) != 5 {
 			t.Errorf("the run describes its stages as %v, want all five, and ci as %q", open.Descriptions, want)
@@ -487,6 +489,27 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			t.Errorf("commit = %q, want pr-review's %q", keys["commit"], want)
 		}
 	})
+}
+
+// current is the step that a run is on, or "".
+func current(run inbox.RunDetail) string {
+	if step := run.Current(); step != nil {
+		return step.Name
+	}
+	return ""
+}
+
+// checklist is each of a run's steps with its status and how often it ran, in order.
+func checklist(run inbox.RunDetail) []string {
+	var out []string
+	for _, s := range run.Steps {
+		row := fmt.Sprintf("%s %s %d", s.Name, s.Status, s.Times)
+		if s.Unlisted {
+			row += " unlisted"
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // runURL is the html_url of the fake workflow run on a commit.

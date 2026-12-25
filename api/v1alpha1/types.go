@@ -421,6 +421,17 @@ type Conversation struct {
 	// fails to evaluate, the run goes on without a title.
 	// +optional
 	Title string `json:"title,omitempty"`
+	// Checklist names the top-level steps or stages that the checklist in the run's Slack thread
+	// shows, in the order it shows them. Put a stage after the stages that lead to it, because
+	// when the run returns to a stage, the ones listed after it are to do again. A step left out
+	// has no row, and its questions and failures are still posted. When it is unset, the
+	// checklist shows every step, each after the ones that lead to it.
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=63
+	// +optional
+	Checklist []string `json:"checklist,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional

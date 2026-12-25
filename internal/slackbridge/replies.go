@@ -3,10 +3,8 @@ package slackbridge
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
@@ -45,6 +43,8 @@ const (
 	noNote   = "Slack didn't let me answer you in private."
 	noAsk    = "Slack didn't let me ask you in private whether to stop, so I'm going on. Write `stop` again, or press Stop on this thread's first message if it has the button."
 	unsure   = "I restarted, so I can't tell whether the last messages here reached the run."
+	// askAgain follows what became of a reply that closed an approval.
+	askAgain = " After that, I'll ask for the decision again."
 	// maxAnswered bounds the replies one post answers, because Slack bounds a post's metadata.
 	maxAnswered = 100
 )
@@ -140,7 +140,7 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text st
 		err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, map[string]string{"text": unescape(text), "id": channel + "/" + r.ts}, &sent)
 		if err == nil {
 			conclude(ctx, accepted, "")
-			// A bridge from 0.34.0 or older sent this reply and ticked it, and its receipt has no number.
+			// A bridge from 0.35.0 or older sent this reply and ticked it, and its receipt has no number.
 			if r.number = sent.Number; r.number == 0 {
 				return
 			}
@@ -209,7 +209,7 @@ func messageRefusal(err error) string {
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case http.StatusTooManyRequests:
-		return "too many messages wait for the next agent step, so I didn't pass yours on. Send it again once that step has started."
+		return "too many messages wait for the next agent, so I didn't pass yours on. Send it again once that agent has started."
 	case http.StatusRequestEntityTooLarge:
 		return "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages."
 	}
@@ -249,8 +249,8 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
-		// A bridge from 0.34.0 or older, which gave the first message no button, refused in private.
-		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.stopTries == 0}
+		// A bridge from 0.35.0 or older, whose first message has no checklist, refused in private.
+		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.shown == ""}
 		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Text, person)
 		span.End()
 	}
@@ -309,8 +309,7 @@ func answerPost(run inbox.RunDetail, stopper string, posted map[string]bool, rep
 
 // standing is a sentence or two on where a run is.
 func standing(run inbox.RunDetail, stopper string) string {
-	name, visit := place(run)
-	on := "I'm on " + again(run)
+	step := run.Current()
 	switch {
 	case run.Close != nil:
 		return "This is over."
@@ -318,22 +317,23 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return "<@" + stopper + "> asked me to stop, so I'm stopping. " + keepsOn
 	case run.Stopping:
 		return "I'm stopping. " + keepsOn
-	case name == "":
-		return "I haven't started on a step yet."
-	case slices.Contains(run.Skipped, engine.Skip{Step: name, Visit: visit}):
+	case step == nil:
 		return "I'm between two steps."
-	case run.Kind == ir.KindApproval:
-		line := "I'm waiting for a decision: " + again(run) + "."
-		if run.DiscussWith == "" {
-			line += " A reply here doesn't decide it."
-		}
-		return line
-	case run.Kind == ir.KindWaitEvent:
-		return "I'm waiting for an event: " + again(run) + "."
-	case len(run.Tasks) > 0:
-		return on + ", and I'm waiting for an answer. A reply here doesn't give it."
 	}
-	return on + "."
+	on := bold(named(run.Descriptions, step.Name)) + again(*step)
+	switch {
+	case step.Kind == ir.KindApproval:
+		line := "I'm waiting for a decision: " + on + "."
+		if step.DiscussWith != "" {
+			return line
+		}
+		return line + " A reply here doesn't decide it."
+	case step.Kind == ir.KindWaitEvent:
+		return "I'm waiting for an event: " + on + "."
+	case asks(*step) || len(run.Tasks) > 0:
+		return "I'm on " + on + ", and I'm waiting for an answer. A reply here doesn't give it."
+	}
+	return "I'm on " + on + "."
 }
 
 // became says what became of replies, after run's standing.
@@ -363,26 +363,36 @@ func became(run inbox.RunDetail, replies []reply) string {
 	if lost {
 		out = " " + unsure + out
 	}
-	passed := func(n int, one, more string) {
+	yours := func(n int) string {
 		switch {
-		case n == 1 && read+waiting == 1:
-			out = " Passed to the run" + one + out
+		case n < read+waiting:
+			return fmt.Sprintf("%d of your messages", n)
 		case n == 1:
-			out = " Passed 1 message to the run" + one + out
-		case n > 1:
-			out = fmt.Sprintf(" Passed %d messages to the run%s", n, more) + out
+			return "your message"
+		}
+		return fmt.Sprintf("your %d messages", n)
+	}
+	step := cmp.Or(run.Current(), &engine.StepState{})
+	var had, next string
+	if read > 0 {
+		had = " The agent has " + yours(read) + "."
+		if step.Back != nil && step.Back.Status == engine.StatusReplied && !run.Stopping {
+			had += askAgain
 		}
 	}
-	switch {
-	case run.Close != nil:
-		passed(waiting, ", but it may have ended before an agent step read it.", ", but it may have ended before an agent step read them.")
-	case run.Stopping:
-		passed(waiting, ", but it starts no more agent steps to read it.", ", but it starts no more agent steps to read them.")
-	default:
-		passed(waiting, ". The next agent step will read it, if there is one.", ". The next agent step will read them, if there is one.")
+	if waiting > 0 {
+		switch {
+		case run.Close != nil:
+			next = " I may have ended before an agent read " + yours(waiting) + "."
+		case run.Stopping:
+			next = " I start no more agents, so none will read " + yours(waiting) + "."
+		case step.DiscussWith != "":
+			next = " The agent for " + bold(named(run.Descriptions, step.DiscussWith)) + " gets " + yours(waiting) + "." + askAgain
+		default:
+			next = " I'll pass " + yours(waiting) + " to the next agent that starts."
+		}
 	}
-	passed(read, ", and an agent step has it.", ", and an agent step has them.")
-	return out
+	return had + next + out
 }
 
 // closingPost says how run ended, and answers replies. How many messages no agent step read is
@@ -391,17 +401,17 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	text := ending(run, t.rejecters, t.stopper)
 	switch {
 	case run.Unread == 1:
-		text += " 1 message never reached an agent step."
+		text += " 1 message never reached an agent."
 	case run.Unread > 1:
-		text += fmt.Sprintf(" %d messages never reached an agent step.", run.Unread)
+		text += fmt.Sprintf(" %d messages never reached an agent.", run.Unread)
 	}
 	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })))
 	p.replies = replies
 	return p
 }
 
-// afterClose answers what people wrote once t said how its run ended, and takes the Stop button
-// off its first message. The bridge no longer reads the run.
+// afterClose answers what people wrote once t said how its run ended. The bridge no longer reads
+// the run.
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()
@@ -418,51 +428,6 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 			b.mu.Unlock()
 		}
 	}
-	if t.stopTries == 0 {
-		return
-	}
-	err := b.update(ctx, t, t.ts, threadPost{key: openKey, opts: t.opening.options("")})
-	if _, limited := errors.AsType[*slack.RateLimitedError](err); limited {
-		return
-	}
-	if err == nil {
-		t.stopTries = 0
-		return
-	}
-	b.logger.WarnContext(ctx, "take the Stop button off a thread", "run", t.run, "error", err)
-	if t.stopTries--; t.stopTries == 0 {
-		mark(ctx, giveUp, "button_not_removed", t.attributes()...)
-	}
-}
-
-// firstMessage is a thread's first message without its Stop button.
-type firstMessage struct {
-	text string
-	body slack.Block
-}
-
-// opening is the first message of a run's thread. The title goes in a rich text element, which
-// Slack shows as typed. Notifications show the text instead. A closed run doesn't say its
-// Workflow, so its ID does, by the name of its trigger or Workflow.
-func opening(id string, run inbox.RunDetail) firstMessage {
-	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(id)))
-	return firstMessage{fmt.Sprintf("I've started on %s.\nRun ID: %s", escape(about), escape(id)),
-		slack.NewRichTextBlock("", slack.NewRichTextSection(
-			slack.NewRichTextSectionTextElement("I've started on ", nil),
-			slack.NewRichTextSectionTextElement(about, &slack.RichTextSectionTextStyle{Bold: true}),
-			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
-			slack.NewRichTextSectionTextElement(id, &slack.RichTextSectionTextStyle{Code: true}),
-		))}
-}
-
-// options is the message, with a button that stops the run stop unless stop is "".
-func (o firstMessage) options(stop string) []slack.MsgOption {
-	blocks := []slack.Block{o.body}
-	if stop != "" {
-		blocks = append(blocks, slack.NewActionBlock(stopKey, stopButton(stop).
-			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
-	}
-	return []slack.MsgOption{slack.MsgOptionText(o.text, false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}
 }
 
 func stopButton(run string) *slack.ButtonBlockElement {

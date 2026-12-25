@@ -15,8 +15,9 @@ var endings = map[engine.ExecutionStatus]string{
 }
 
 var (
-	statusFailed   = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
-	statusCanceled = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
+	statusFailed    = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
+	statusCompleted = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED))
+	statusCanceled  = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
 )
 
 // unknownFailure is the reason for a failure that failureReasons lacks.

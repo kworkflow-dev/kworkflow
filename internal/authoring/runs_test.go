@@ -139,7 +139,8 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 
 	v, raw, msg := statusOf(t, reader, ok.ID)
 	require.Empty(t, msg)
-	require.Equal(t, authoring.RunDetail{ID: ok.ID, Status: "completed", Start: v.Start, Close: v.Close}, v)
+	require.Equal(t, "completed", v.Status)
+	require.Equal(t, engine.StatusSucceeded, v.Steps[0].Status)
 	v, raw, msg = statusOf(t, reader, bad.ID)
 	require.Empty(t, msg)
 	require.Equal(t, [4]string{"failed", "diff", engine.ErrExpression, bad.Failure}, [4]string{v.Status, v.FailedStep, v.FailureType, v.Failure})
@@ -168,7 +169,9 @@ func testListRuns(t *testing.T, admin, kube client.Client, assistant *mcp.Client
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
 			v, raw, _ := statusOf(t, reader, id)
-			assert.Equal(c, "s", v.Stage)
+			if now := v.Current(); assert.NotNil(c, now) {
+				assert.Equal(c, "s", now.Name)
+			}
 			assert.NotContains(c, raw, secret, "no title")
 		}, 10*time.Second, 200*time.Millisecond)
 		slow := httptest.NewServer(authoring.NewDirect(kube, slowTasks{tc}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).

@@ -67,10 +67,14 @@ func (f *fakeSlack) refuse(refuse func(post) bool) {
 	f.fail = refuse
 }
 
-// atStage is an open graph run in its nth visit of stage.
-func atStage(stage string, kind ir.StepKind, visit int, tasks ...inbox.TaskItem) inbox.RunDetail {
+// atStage is an open run that is on stage for the nth time. An agent works on it, unless there
+// are tasks.
+func atStage(stage string, kind ir.StepKind, times int, tasks ...inbox.TaskItem) inbox.RunDetail {
 	d := running(stage, tasks...)
-	d.Kind, d.Visits[stage] = kind, visit
+	d.Steps[0].Kind, d.Steps[0].Times = kind, times
+	if kind == ir.KindAgent && len(tasks) == 0 {
+		d.Steps[0].Agents = 1
+	}
 	return d
 }
 
@@ -108,7 +112,7 @@ func TestAThreadTellsARunsStory(t *testing.T) {
 			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
 			step(atStage("plan", ir.KindAgent, 1))
 			step(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
-			require.Equal(t, []string{"Now: *plan*.", "*Plan A* [Approve] [Reject]"}, visible(fs))
+			require.Equal(t, []string{"*Plan A* [Approve] [Reject]"}, visible(fs))
 
 			first := engine.TaskDecision{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeRejected}
 			again := atStage("plan", ir.KindAgent, 2)
@@ -123,16 +127,14 @@ func TestAThreadTellsARunsStory(t *testing.T) {
 			step(end)
 
 			want := []string{
-				"Now: *plan*.",
 				"*Plan A* Rejected in the inbox.",
-				"Now: *plan* again (2nd time).",
 				"*Plan B* <@UALICE> rejected.",
 				"<@UALICE> said no to *approve_plan*, so I've stopped.",
 			}
 			require.Equal(t, want, visible(fs))
 			step(end)
 			require.Equal(t, want, visible(fs))
-			require.Equal(t, 3, fs.updated(), "one change for each task and one for the Stop button")
+			require.Equal(t, 2, fs.updated(), "one change for each task")
 			require.Len(t, bridgeThreads(fs), 1)
 		})
 	}
@@ -157,10 +159,7 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 	old(root, "stage/approve_plan/2", "", "Stage *approve_plan*, visit 2.")
 	old(root, "task/"+gateTask(2), "Plan B", "Plan B", taskBlocks(approval(gateTask(2), "Plan B"))...)
 
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 2, approval(gateTask(2), "Plan B"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 2, approval(gateTask(2), "Plan B")))
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	want := []string{
@@ -190,10 +189,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 	isUpdate := func(p post) bool { return p.method == "chat.update" }
 	open := func(t *testing.T) (*stubInbox, *Bridge, *fakeSlack) {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-		})
+		s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 		b.pollOnce(t.Context())
 		return s, b, fs
 	}
@@ -205,7 +201,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		s.update(func() { s.details[stubRun] = atStage("ship", ir.KindAgent, 1) })
 		fs.refuse(nil)
 		b.pollOnce(t.Context())
-		require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
+		require.Equal(t, []string{"*One?* <@UALICE> approved."}, visible(fs))
 	})
 	t.Run("always", func(t *testing.T) {
 		s, b, fs := open(t)
@@ -215,7 +211,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		for range maxUpdates + 2 {
 			b.pollOnce(t.Context())
 		}
-		want := []string{"Now: *review*.", "*One?* [Approve] [Reject]", "Now: *ship*.", ended("One?", "<@UALICE> approved.")}
+		want := []string{"*One?* [Approve] [Reject]", ended("One?", "<@UALICE> approved.")}
 		require.Equal(t, want, visible(fs))
 		clickApprove(t, b, fs, "One?")
 		require.Equal(t, 1, toldAlice(fs, "This is already decided."), "a click on the old buttons")
@@ -227,7 +223,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		require.Equal(t, want, visible(fs), "a restart posts no second note")
 		fs.refuse(nil)
 		restart(b).pollOnce(t.Context())
-		want[1] = "*One?* <@UALICE> approved."
+		want[0] = "*One?* <@UALICE> approved."
 		require.Equal(t, want, visible(fs), "a restart tries the message again")
 	})
 	t.Run("lost in a restart", func(t *testing.T) {
@@ -270,12 +266,12 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		require.Equal(t, 1, tries, "the bridge waits as long as Slack asks")
 		fs.limited = nil
 		fs.mu.Unlock()
-		require.Equal(t, []string{"Now: *review*.", "*One?* [Approve] [Reject]", "Now: *ship*."}, visible(fs))
+		require.Equal(t, []string{"*One?* [Approve] [Reject]"}, visible(fs))
 		b.mu.Lock()
 		b.updateWait = time.Time{}
 		b.mu.Unlock()
 		b.pollOnce(t.Context())
-		require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
+		require.Equal(t, []string{"*One?* <@UALICE> approved."}, visible(fs))
 	})
 }
 
@@ -286,10 +282,7 @@ func TestTwoPeopleClick(t *testing.T) {
 	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
 	decided := false
 	wrapInbox(t, b, bobIsLate(&decided))
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
 	b.pollOnce(t.Context())
 	stale := taskMessage(t, fs, "Plan A")
 	clickOn(b, t, stale, "UALICE", 0)
@@ -305,10 +298,7 @@ func TestTwoPeopleClick(t *testing.T) {
 // TestALostAnswerToATaskPost has Slack store a task's message twice. Both lose their buttons.
 func TestALostAnswerToATaskPost(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	var lost *post
 	fs.refuse(func(p post) bool {
 		if lost != nil {
@@ -335,10 +325,7 @@ func TestALostAnswerToATaskPost(t *testing.T) {
 func TestADeletedCopyOfATask(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	d := atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = d
-	})
+	s.open(d)
 	stored := false
 	fs.refuse(func(p post) bool {
 		if stored || p.text != "One?" {
@@ -359,29 +346,19 @@ func TestADeletedCopyOfATask(t *testing.T) {
 	for range maxUpdates + 2 {
 		b.pollOnce(t.Context())
 	}
-	require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
+	require.Equal(t, []string{"*One?* <@UALICE> approved."}, visible(fs))
 	require.Empty(t, b.threads[stubRun].notes)
 }
 
 // TestADecisionAPollLate has a poll read the run before a decision and its tasks after it. The
 // thread waits for the next poll, which says how the task ended.
 func TestADecisionAPollLate(t *testing.T) {
-	linear := func(step string, kind ir.StepKind, tasks ...inbox.TaskItem) inbox.RunDetail {
-		var d inbox.RunDetail
-		d.Status, d.Step, d.Kind, d.Tasks = string(engine.ExecutionRunning), step, kind, tasks
-		return d
-	}
-	graph := func(step string, kind ir.StepKind, tasks ...inbox.TaskItem) inbox.RunDetail {
-		return atStage(step, kind, 1, tasks...)
-	}
 	for name, tt := range map[string]struct {
-		at   func(string, ir.StepKind, ...inbox.TaskItem) inbox.RunDetail
 		kind ir.StepKind
 		task string
 	}{
-		"linear":   {linear, ir.KindApproval, "/s/ok/h"},
-		"graph":    {graph, ir.KindApproval, "/s/ok/v1/h"},
-		"for each": {graph, ir.KindForEach, "/s/ok/0/s/gate/v1/h"},
+		"approval": {ir.KindApproval, "/s/ok/v1/h"},
+		"for each": {ir.KindForEach, "/s/ok/0/s/gate/v1/h"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, _ := newStub(t)
@@ -393,11 +370,11 @@ func TestADecisionAPollLate(t *testing.T) {
 			task := stubRun + tt.task
 			// A list that leaves the task out once doesn't end it.
 			for range 2 {
-				see(tt.at("ok", tt.kind, approval(task, "Plan A")))
-				see(tt.at("ok", tt.kind))
+				see(atStage("ok", tt.kind, 1, approval(task, "Plan A")))
+				see(atStage("ok", tt.kind, 1))
 			}
 			require.Contains(t, visible(fs), "*Plan A* [Approve] [Reject]")
-			decided := tt.at("ok", tt.kind)
+			decided := atStage("ok", tt.kind, 1)
 			decided.Decisions = []engine.TaskDecision{{Task: task, Step: "ok", Outcome: engine.OutcomeApproved}}
 			see(decided)
 			require.Contains(t, visible(fs), "*Plan A* Approved in the inbox.")
@@ -419,16 +396,16 @@ func TestHowATaskEnded(t *testing.T) {
 	failed.ID, failed.Status, failed.FailureType, failed.FailedStep = stubRun, "Failed", engine.ErrRejected, "ok"
 	failed.Decisions = []engine.TaskDecision{{Task: stubRun + "/s/ok/v2/h", Step: "ok", Outcome: engine.OutcomeRejected}}
 	replied := atStage("plan", ir.KindAgent, 2)
-	replied.Transitions = []engine.Transition{{From: "ok", To: "plan", RepliedTask: task}}
+	replied.Decisions = []engine.TaskDecision{{Task: task, Step: "ok", Outcome: engine.OutcomeReplied}}
 	cancelled := closedAt(time.Now())
 	cancelled.Status = "Canceled"
 	for want, d := range map[string]inbox.RunDetail{
-		"Approved in the inbox.":              by(engine.OutcomeApproved, false),
-		"Rejected in the inbox.":              by(engine.OutcomeRejected, false),
-		"Approved.":                           by(engine.OutcomeApproved, true),
-		"Rejected.":                           by(engine.OutcomeRejected, true),
-		"Nobody answered in time.":            by(engine.OutcomeTimedOut, false),
-		"A message sent this back to *plan*.": replied,
+		"Approved in the inbox.":                 by(engine.OutcomeApproved, false),
+		"Rejected in the inbox.":                 by(engine.OutcomeRejected, false),
+		"Approved.":                              by(engine.OutcomeApproved, true),
+		"Rejected.":                              by(engine.OutcomeRejected, true),
+		"Nobody answered in time.":               by(engine.OutcomeTimedOut, false),
+		"A message sent this back to the agent.": replied,
 		"This can't be answered here any more. It may have been answered in the inbox.": atStage("next", ir.KindAgent, 1),
 		"This is over, so it can't be answered any more.":                               cancelled,
 	} {
@@ -480,16 +457,13 @@ func TestEveryFailureTypeHasAReason(t *testing.T) {
 func TestAFailedRunHidesItsError(t *testing.T) {
 	for _, failure := range append(failureTypes(t), "*url.Error", "") {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
-		})
+		s.open(atStage("plan", ir.KindAgent, 1))
 		b.pollOnce(t.Context())
 		end := failedRun(failure)
 		end.Failure = "dial tcp 10.0.0.7: secret"
 		s.update(func() { s.details[stubRun] = end })
 		b.pollOnce(t.Context())
-		require.Len(t, visible(fs), 2)
+		require.Len(t, visible(fs), 1)
 		require.NotContains(t, fmt.Sprint(fs.sent(func(post) bool { return true })), "secret", failure)
 	}
 }
@@ -506,63 +480,37 @@ func TestAThreadSaysWhatItIsAbout(t *testing.T) {
 		s, b, fs, _ := newStub(t)
 		d := running("plan")
 		d.Title, d.Workflow = tt.title, tt.workflow
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = d
-		})
+		s.open(d)
 		b.pollOnce(t.Context())
 		restart(b).pollOnce(t.Context())
 		threads := bridgeThreads(fs)
 		require.Len(t, threads, 1)
-		require.Equal(t, "I've started on "+escape(tt.about)+".\nRun ID: "+stubRun, threads[0].text)
+		require.Equal(t, "*"+escape(tt.about)+"*\nNow: *plan*.\n\n▸ plan\n\nRun ID: "+stubRun, threads[0].text)
 		require.True(t, threads[0].plain)
-		require.Equal(t, []slack.Block{slack.NewRichTextBlock("", slack.NewRichTextSection(
-			slack.NewRichTextSectionTextElement("I've started on ", nil),
-			slack.NewRichTextSectionTextElement(tt.about, &slack.RichTextSectionTextStyle{Bold: true}),
-			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
-			slack.NewRichTextSectionTextElement(stubRun, &slack.RichTextSectionTextStyle{Code: true}),
-		))}, threads[0].blocks.BlockSet[:1])
+		require.Equal(t, "{b:"+tt.about+"}\nNow: {b:plan}.\n\n▸ plan\n\nRun ID: {c:"+stubRun+"}", strings.TrimPrefix(drawn(threads[0].blocks.BlockSet[:1]), "text "))
 		require.Equal(t, stubRun, stopOn(threads[0]).Value)
 	}
 }
 
-// TestAThreadWaitsForItsTitle opens no thread for a run that may still get a title, and opens
-// one for every run in the end.
-func TestAThreadWaitsForItsTitle(t *testing.T) {
-	const named, titled = "I've started on issue-to-pr.", "I've started on issue #12."
-	for name, tt := range map[string]struct {
-		// up is how long before the run the bridge started.
-		up          time.Duration
-		first, then string
-		next        func(*inbox.RunDetail)
-	}{
-		"the title comes with the first step": {time.Hour, "", titled, func(d *inbox.RunDetail) { d.Title, d.Step = "issue #12", "plan" }},
-		"the run closes first":                {time.Hour, "", "I've started on w.", func(d *inbox.RunDetail) { d.Status, d.Workflow, d.Close = string(completed), "", &d.Start }},
-		"no step for too long":                {time.Hour, "", named, func(d *inbox.RunDetail) { d.Start = d.Start.Add(-titleWait) }},
-		"started before the bridge":           {-time.Second, named, named, func(*inbox.RunDetail) {}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, b, fs, _ := newStub(t)
-			d := running("")
-			d.Workflow, d.Start = "issue-to-pr", time.Now()
-			b.started = d.Start.Add(-tt.up)
-			start := d.Start.UTC().Format(startLayout)
-			for _, want := range []string{tt.first, tt.then} {
-				s.update(func() {
-					s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionStatus(d.Status), Start: start}}
-					s.details[stubRun] = d
-				})
-				b.pollOnce(t.Context())
-				first := ""
-				for _, p := range bridgeThreads(fs) {
-					line, _, _ := strings.Cut(p.text, "\n")
-					first += line
-				}
-				require.Equal(t, want, first)
-				tt.next(&d)
-			}
-		})
+// TestAThreadShowsDescriptions has a step's description in the status line and in the hint
+// under a task.
+func TestAThreadShowsDescriptions(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	clocked(b)
+	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
+	step := func(d inbox.RunDetail) {
+		d.Descriptions = map[string]string{"plan": "Write the plan"}
+		s.update(func() { s.details[stubRun] = d })
+		b.pollOnce(t.Context())
+		b.statuses.settle(t.Context())
 	}
+	step(atWork("plan", 1))
+	require.Equal(t, []string{"is working: Write the plan"}, fs.shownStatuses())
+	gate := approval(gateTask(1), "Plan A")
+	gate.Step, gate.DiscussWith = "approve_plan", "plan"
+	step(atStage("approve_plan", ir.KindApproval, 1, gate))
+	hint := taskMessage(t, fs, "Plan A").blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
+	require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *Write the plan*.", hint.Text)
 }
 
 // TestARestartInAThreadWithTheOldWords restarts on threads that an older bridge wrote. Nothing
@@ -586,10 +534,7 @@ func TestARestartInAThreadWithTheOldWords(t *testing.T) {
 			} else {
 				want = append(want, "I couldn't finish *plan*: "+failureReasons[engine.ErrAgentFailed]+"."+stopped)
 			}
-			s.update(func() {
-				s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-				s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
-			})
+			s.open(atStage("plan", ir.KindAgent, 1))
 			b.pollOnce(t.Context())
 			require.Equal(t, want[:len(want)-1], visible(fs)[:len(want)-1])
 			end := closedAt(time.Now())
@@ -657,121 +602,6 @@ func TestHowARunEnded(t *testing.T) {
 	}
 }
 
-func TestStageLines(t *testing.T) {
-	linear := inbox.RunDetail{Step: "build"}
-	for _, tt := range []struct {
-		run  inbox.RunDetail
-		want string
-	}{
-		{atStage("plan", ir.KindAgent, 1), "Now: *plan*."},
-		{atStage("implement", ir.KindAgent, 2), "Now: *implement* again (2nd time)."},
-		{atStage("ci", ir.KindWaitEvent, 1), "Waiting for *ci*."},
-		{atStage("ci", ir.KindWaitEvent, 3), "Waiting for *ci* again (3rd time)."},
-		{atStage("approve_plan", ir.KindApproval, 1), "Waiting for a decision: *approve_plan*."},
-		{linear, "Now: *build*."},
-		{closedAt(time.Now()), ""},
-	} {
-		_, line := where(tt.run)
-		require.Equal(t, tt.want, line)
-	}
-	for n, want := range map[int]string{4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 22: "22nd", 23: "23rd", 50: "50th", 112: "112th"} {
-		require.Equal(t, want, ordinal(n))
-	}
-}
-
-// described are the descriptions of a run that takes an issue to a pull request.
-var described = map[string]string{
-	"triage": "Read the issue", "plan": "Write the plan", "approve_plan": "Approve the plan", "implement": "Write the fix",
-	"pushed": "Wait for the coder's new commit", "review": "Review the fix",
-}
-
-// TestAThreadShowsDescriptions follows a run whose steps have descriptions, with one bridge and
-// with a new bridge at each step. No line has a step's name, and each key has it.
-func TestAThreadShowsDescriptions(t *testing.T) {
-	for _, restarts := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restarts=%t", restarts), func(t *testing.T) {
-			s, b, fs, _ := newStub(t)
-			clocked(b)
-			step := func(d inbox.RunDetail) {
-				d.Descriptions = described
-				s.update(func() { s.details[stubRun] = d })
-				if restarts {
-					b = restart(b)
-				}
-				b.pollOnce(t.Context())
-				b.pollOnce(t.Context())
-				b.statuses.settle(t.Context())
-			}
-			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
-			step(atWork("plan", 1, engine.Skip{Step: "triage", Visit: 1}))
-			require.Equal(t, []string{"is working: Write the plan"}, fs.shownStatuses())
-			gate := approval(gateTask(1), "Plan A")
-			gate.Step, gate.DiscussWith = "approve_plan", "plan"
-			step(atStage("approve_plan", ir.KindApproval, 1, gate))
-			hint := taskMessage(t, fs, "Plan A").blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
-			require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *Write the plan*.", hint.Text)
-			again := atWork("plan", 2)
-			again.Transitions = []engine.Transition{{From: "approve_plan", To: "plan", RepliedTask: gateTask(1)}}
-			step(again)
-			step(atStage("approve_plan", ir.KindApproval, 2))
-			question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/a1/h1", Kind: engine.KindToolApproval, Step: "implement", Title: "coder wants to run a tool"}
-			step(atStage("implement", ir.KindAgent, 1, question))
-			clickOn(b, t, taskMessage(t, fs, "coder wants to run a tool"), "UALICE", 0)
-			step(atStage("pushed", ir.KindWaitEvent, 1))
-			end := closedAt(time.Now())
-			end.Status, end.FailureType, end.FailedStep = statusFailed, engine.ErrTimedOut, "pushed"
-			step(end)
-			require.Equal(t, []string{
-				"Skipped *Read the issue*.",
-				"Now: *Write the plan*.",
-				"*Plan A* A message sent this back to *Write the plan*.",
-				"Now: *Write the plan* again (2nd time).",
-				"Waiting for a decision: *Approve the plan* again (2nd time).",
-				"Now: *Write the fix*.",
-				"*coder wants to run a tool* <@UALICE> approved.",
-				"Now: *Wait for the coder's new commit*.",
-				"I couldn't finish *Wait for the coder's new commit*: I ran out of time, and some of the work may already be done." + stopped,
-			}, visible(fs))
-			var keys []string
-			for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" }) {
-				keys = append(keys, p.metadata.EventPayload["key"].(string))
-			}
-			require.Equal(t, []string{openKey, "skip/triage/1", "stage/plan/1", "answer/" + gateTask(1), "stage/plan/2", "stage/approve_plan/2",
-				"stage/implement/1", "answer/" + question.ID, "stage/pushed/1", closedKey}, keys)
-		})
-	}
-}
-
-// TestAnApprovalStageHasOneMessage posts no line for an approval whose task the inbox lists a
-// poll later, and one for an approval that the channel's reader can't see.
-func TestAnApprovalStageHasOneMessage(t *testing.T) {
-	s, b, fs, _ := newStub(t)
-	bare := atStage("approve_plan", ir.KindApproval, 1)
-	see := func(d inbox.RunDetail) {
-		s.update(func() { s.details[stubRun] = d })
-		b.pollOnce(t.Context())
-	}
-	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
-	see(bare)
-	require.Empty(t, visible(fs))
-	see(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
-	clickApprove(t, b, fs, "Plan A")
-	see(bare)
-	see(bare)
-	require.Equal(t, []string{"*Plan A* <@UALICE> approved."}, visible(fs))
-	see(atStage("approve_plan", ir.KindApproval, 2, approval(gateTask(2), "Plan B")))
-	seen := visible(fs)
-	see(atStage("approve_plan", ir.KindApproval, 2))
-	require.Equal(t, seen, visible(fs), "the task left the list before the run left the stage")
-	see(atStage("plan", ir.KindAgent, 2))
-	hidden := atStage("approve_ship", ir.KindApproval, 1)
-	see(hidden)
-	see(hidden)
-	see(hidden)
-	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "*Plan B* This can't be answered here any more. It may have been answered in the inbox.",
-		"Now: *plan* again (2nd time).", "Waiting for a decision: *approve_ship*."}, visible(fs))
-}
-
 // bobIsLate refuses every answer after the first, except a repeat of it by the same person, as
 // the inbox does.
 func bobIsLate(decided *bool) func(*http.Request) int {
@@ -828,16 +658,13 @@ func TestAnOldNoteInAConversation(t *testing.T) {
 func TestATaskKeepsItsTextWhenItEnds(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	title := strings.Repeat("Ship it? ", 50) + "End"
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", title))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", title)))
 	b.pollOnce(t.Context())
 	old := taskMessage(t, fs, title)
 	b = restart(b)
 	b.pollOnce(t.Context())
 	clickOn(b, t, old, "UALICE", 0)
-	want := []string{"Now: *review*.", "*" + title + "* <@UALICE> approved."}
+	want := []string{"*" + title + "* <@UALICE> approved."}
 	require.Equal(t, want, visible(fs))
 
 	b = restart(b)
@@ -851,10 +678,7 @@ func TestATaskKeepsItsTextWhenItEnds(t *testing.T) {
 // TestAPollDuringAnUpdate polls while Slack still works on the change a click asked for.
 func TestAPollDuringAnUpdate(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	polled := make(chan struct{})
 	first := true
@@ -877,10 +701,7 @@ func TestAPollDuringAnUpdate(t *testing.T) {
 // TestATaskSlackNeverShowed ends a task whose post Slack refused. The thread still says how.
 func TestATaskSlackNeverShowed(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	fs.refuse(func(p post) bool { return p.text == "One?" })
 	b.pollOnce(t.Context())
 	d := atStage("ship", ir.KindAgent, 1)
@@ -894,10 +715,7 @@ func TestATaskSlackNeverShowed(t *testing.T) {
 // rejects on the second.
 func TestAnApproverIsNoRejecter(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "Plan A")
 	end := closedAt(time.Now())
@@ -912,16 +730,13 @@ func TestAnApproverIsNoRejecter(t *testing.T) {
 func TestAFailedItemNamesNobody(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	item := func(i int) string { return fmt.Sprintf("%s/s/each/%d/s/ok/h", stubRun, i) }
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("each", ir.KindForEach, 1, approval(item(0), "One?"), approval(item(1), "Two?"))
-	})
+	s.open(atStage("each", ir.KindForEach, 1, approval(item(0), "One?"), approval(item(1), "Two?")))
 	b.pollOnce(t.Context())
 	clickOn(b, t, taskMessage(t, fs, "One?"), "UALICE", 1)
 	end := closedAt(time.Now())
 	end.Status, end.FailureType, end.FailedStep = "Failed", engine.ErrRejected, "ok"
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *each*.", "*One?* <@UALICE> rejected.",
+	require.Equal(t, []string{"*One?* <@UALICE> rejected.",
 		"*Two?* This is over, so it can't be answered any more.", "The answer to *ok* was no, so I've stopped."}, visible(fs))
 }

@@ -40,6 +40,8 @@ spec:
   conversation:
     # The first line of the run's Slack thread.
     title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    # The rows of the thread's checklist. Few runs reach stuck, so it has none.
+    checklist: [implement, ci, review, approve]
     allowedSenders:
       starter: true
       policies: [maintainers]

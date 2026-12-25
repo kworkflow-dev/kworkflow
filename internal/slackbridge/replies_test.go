@@ -38,10 +38,7 @@ func replied(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, string) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atWork("implement", 1)
-	})
+	s.open(atWork("implement", 1))
 	b.pollOnce(t.Context())
 	return s, b, fs, bridgeThreads(fs)[0].ts
 }
@@ -92,34 +89,31 @@ func clickStop(t *testing.T, b *Bridge, p post, user string) {
 }
 
 func TestEveryReplyGetsAnAnswer(t *testing.T) {
-	const waits = " Passed to the run. The next agent step will read it, if there is one."
+	const waits = " I'll pass your message to the next agent that starts."
 	question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/h", Kind: engine.KindQuestion, Title: "Which one?"}
-	// The channel's reader can't see the approval's task.
+	// The channel's reader can't see this approval's task.
 	discussed := atStage("approve_plan", ir.KindApproval, 1)
-	discussed.DiscussWith = "plan"
+	discussed.Steps[0].DiscussWith = "plan"
 	stopping := atWork("implement", 1)
 	stopping.Stopping = true
 	described := atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
 	described.Descriptions = map[string]string{"approve_plan": "Approve the plan"}
-	paused := atWork("implement", 1, engine.Skip{Step: "plan", Visit: 1})
-	paused.Working, paused.Tasks = false, []inbox.TaskItem{question}
-	linear := running("")
-	linear.Step = "build"
+	paused := atStage("implement", ir.KindAgent, 1, question)
+	between := running("implement")
+	between.Steps[0].Status = engine.StatusSucceeded
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
 	}{
 		"an agent works":             {atWork("implement", 1), "I'm on *implement*." + waits},
-		"it works again":             {atWork("implement", 2), "I'm on *implement* again (2nd time)." + waits},
-		"a linear run":               {linear, "I'm on *build*." + waits},
+		"it works again":             {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
 		"an agent waits for someone": {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
 		"an approval":                {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
 		"an approval that takes replies": {discussed,
-			"I'm waiting for a decision: *approve_plan*." + waits},
-		"an event":                  {atStage("checks", ir.KindWaitEvent, 1), "I'm waiting for an event: *checks*." + waits},
-		"no step yet":               {running(""), "I haven't started on a step yet." + waits},
-		"a step it's about to skip": {atWork("implement", 1, engine.Skip{Step: "implement", Visit: 1}), "I'm between two steps." + waits},
-		"it is stopping":            {stopping, "I'm stopping. An agent can keep working for a while. Passed to the run, but it starts no more agent steps to read it."},
+			"I'm waiting for a decision: *approve_plan*. The agent for *plan* gets your message. After that, I'll ask for the decision again."},
+		"an event":       {atStage("checks", ir.KindWaitEvent, 1), "I'm waiting for an event: *checks*." + waits},
+		"no step runs":   {between, "I'm between two steps." + waits},
+		"it is stopping": {stopping, "I'm stopping. An agent can keep working for a while. I start no more agents, so none will read your message."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, root := replied(t)
@@ -134,6 +128,24 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	}
 }
 
+// TestAReplyThatClosedAnApproval has the answer once the agent works on the reply, and once
+// someone stops the run then.
+func TestAReplyThatClosedAnApproval(t *testing.T) {
+	for stopping, want := range map[bool]string{
+		false: "I'm on *plan* (2nd time). The agent has your message. After that, I'll ask for the decision again.",
+		true:  "I'm stopping. An agent can keep working for a while. The agent has your message.",
+	} {
+		s, b, fs, root := replied(t)
+		write(t, b, fs, "C1", root, "UALICE", "why?")
+		s.change(func(d *inbox.RunDetail) {
+			d.Steps, d.Stopping, d.Unread = atWork("plan", 2).Steps, stopping, 0
+			d.Steps[0].Back = &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
+		})
+		b.pollOnce(t.Context())
+		require.Equal(t, want, last(said(fs)))
+	}
+}
+
 func TestQuickRepliesGetOneAnswer(t *testing.T) {
 	s, b, fs, root := replied(t)
 	var sent []string
@@ -144,15 +156,15 @@ func TestQuickRepliesGetOneAnswer(t *testing.T) {
 	sent = append(sent, write(t, b, fs, "C1", root, "UALICE", "still there?"),
 		write(t, b, fs, "C1", root, "UBOB", "me too"), write(t, b, fs, "C1", root, "UBOB", "me too!"))
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*.",
-		"I'm on *implement*. Passed 2 messages to the run, and an agent step has them. Passed 1 message to the run. The next agent step will read it, if there is one. " +
+	require.Equal(t, []string{
+		"I'm on *implement*. The agent has 2 of your messages. I'll pass 1 of your messages to the next agent that starts. " +
 			"<@UBOB>, I can't take messages from you here."}, said(fs))
 	require.Equal(t, sent, answered(fs))
 
 	// Slack delivers an event again when it saw no acknowledgement.
 	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "still there?", "ts": sent[2], "thread_ts": root}))
 	b.pollOnce(t.Context())
-	require.Len(t, said(fs), 2)
+	require.Len(t, said(fs), 1)
 	require.Len(t, s.texts[stubRun], 3)
 }
 
@@ -166,7 +178,7 @@ func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
 	require.Empty(t, answered(fs))
 	s.change(func(d *inbox.RunDetail) { d.Messages = 1 })
 	b.pollOnce(t.Context())
-	require.Equal(t, "I'm on *implement*. Passed to the run, and an agent step has it.", last(said(fs)))
+	require.Equal(t, "I'm on *implement*. The agent has your message.", last(said(fs)))
 }
 
 func TestAnAnswerSlackRefusedIsPostedLater(t *testing.T) {
@@ -189,14 +201,14 @@ func TestARunEndsWithRepliesToAnswer(t *testing.T) {
 	s.close(completed)
 	late := write(t, b, fs, "C1", root, "UALICE", "hello?")
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent step. I can't pass on messages any more.", last(said(fs)))
+	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent. I can't pass on messages any more.", last(said(fs)))
 	require.Equal(t, []string{first, late}, answered(fs))
 
 	write(t, b, fs, "C1", root, "UALICE", "are you sure?")
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Equal(t, "This is over. I can't pass on messages any more.", last(said(fs)))
-	require.Len(t, said(fs), 3)
+	require.Len(t, said(fs), 2)
 	require.Len(t, answered(fs), 3)
 	b.statuses.settle(t.Context())
 	require.Empty(t, fs.shownStatuses())
@@ -212,7 +224,7 @@ func TestAnAnswerThatLosesTheRaceWithTheEnd(t *testing.T) {
 	b.owed[stubRun] = []reply{{ts: "1.1", user: "UALICE", number: 1}}
 	b.mu.Unlock()
 	b.pollOnce(t.Context())
-	require.Equal(t, "This is over. Passed to the run, but it may have ended before an agent step read it.", last(said(fs)))
+	require.Equal(t, "This is over. I may have ended before an agent read your message.", last(said(fs)))
 }
 
 func TestTheBridgeGivesUpOnAnAnswerAfterTheEnd(t *testing.T) {
@@ -247,7 +259,7 @@ func TestRepliesWhileNoBridgeRan(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{answeredBefore, missed}, answered(fs))
 	require.Equal(t, map[string]string{"C1/" + answeredBefore: "skip the docs", "C1/" + missed: "use the helper"}, s.texts[stubRun])
-	require.Equal(t, "I'm on *implement*. Passed to the run. The next agent step will read it, if there is one.", last(said(fs)))
+	require.Equal(t, "I'm on *implement*. I'll pass your message to the next agent that starts.", last(said(fs)))
 
 	restart(b).pollOnce(t.Context())
 	require.Len(t, answered(fs), 2)
@@ -262,18 +274,19 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*.", "That was my last step, so I'm done. " + unsure}, said(fs))
+	require.Equal(t, []string{"That was my last step, so I'm done. " + unsure}, said(fs))
 	require.Equal(t, []string{missed}, answered(fs))
 
 	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
-	restart(b).pollOnce(t.Context())
+	b = restart(b)
+	b.pollOnce(t.Context())
+	b.settleChecklists(t)
 	require.Equal(t, []string{missed}, answered(fs), "a finished thread gets no more posts at a restart")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
 }
 
 // An older bridge refused three replies in private, and stopped before it sent another. The bridge
-// after it refuses none of them in the thread, passes that one on, and says nothing of a step the
-// run skipped before.
+// after it refuses none of them in the thread, and passes that one on.
 func TestOldRefusalsStayPrivate(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
@@ -295,11 +308,11 @@ func TestOldRefusalsStayPrivate(t *testing.T) {
 	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "and Y", bot: human})
 	s.update(func() {
 		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atWork("implement", 1, engine.Skip{Step: "triage", Visit: 1})
+		s.details[stubRun] = atWork("implement", 1)
 	})
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*.", "I'm on *implement*. Passed to the run. The next agent step will read it, if there is one."}, said(fs))
+	require.Equal(t, []string{"Now: *implement*.", "I'm on *implement*. I'll pass your message to the next agent that starts."}, said(fs))
 	require.Equal(t, []string{lost}, answered(fs))
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 }
@@ -311,7 +324,7 @@ func TestAReplyThatAnOlderBridgeSentGetsNoAnswer(t *testing.T) {
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*."}, said(fs))
+	require.Empty(t, said(fs))
 }
 
 func TestAStopAfterTheEndLeavesNoStatus(t *testing.T) {
@@ -444,12 +457,13 @@ func TestAPersonStopsARun(t *testing.T) {
 			b = restart(b)
 			b.pollOnce(t.Context())
 			b.pollOnce(t.Context())
-			require.Equal(t, []string{"Now: *implement*.",
+			require.Equal(t, []string{
 				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
-				"I've stopped, as <@UALICE> asked. 1 message never reached an agent step. " + unsure}, said(fs))
+				"I've stopped, as <@UALICE> asked. 1 message never reached an agent. " + unsure}, said(fs))
+			b.settleChecklists(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))
-			require.Equal(t, "I've started on w.\nRun ID: "+stubRun, opening.text)
+			require.Contains(t, opening.text, "\nStopped, <!date")
 			require.Len(t, opening.blocks.BlockSet, 1)
 		})
 	}
@@ -465,7 +479,7 @@ func TestSomeoneElseStoppedTheRun(t *testing.T) {
 	b.pollOnce(t.Context())
 	s.close(statusCanceled)
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*.", "This was canceled, so I've stopped."}, said(fs))
+	require.Equal(t, []string{"This was canceled, so I've stopped."}, said(fs))
 }
 
 // The poll after Alice's Stop reads the run from before it.
@@ -474,7 +488,7 @@ func TestAStopAfterTheRunIsRead(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "use the helper")
 	clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
 	b.pollOnce(t.Context())
-	require.Equal(t, "<@UALICE> asked me to stop, so I'm stopping. "+keepsOn+" Passed to the run, but it starts no more agent steps to read it.", last(said(fs)))
+	require.Equal(t, "<@UALICE> asked me to stop, so I'm stopping. "+keepsOn+" I start no more agents, so none will read your message.", last(said(fs)))
 }
 
 func TestOnlyALoneWordIsForTheBridge(t *testing.T) {
@@ -494,7 +508,7 @@ func TestAPersonWhoMayNotStopARun(t *testing.T) {
 	clickStop(t, b, bridgeThreads(fs)[0], "UEVE")
 	require.Contains(t, toldTo(fs, "UEVE")[0].text, "can't match your Slack account")
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *implement*."}, said(fs))
+	require.Empty(t, said(fs))
 	require.Empty(t, s.canceled)
 
 	s.close(completed)
@@ -504,34 +518,12 @@ func TestAPersonWhoMayNotStopARun(t *testing.T) {
 	require.Equal(t, "That was my last step, so I'm done.", last(said(fs)))
 }
 
-// The Stop button goes away with the run, and the bridge tries that only a few times.
-func TestTheStopButtonGoesWithTheRun(t *testing.T) {
-	s, b, fs, _ := replied(t)
-	s.close(completed)
-	fs.mu.Lock()
-	fs.limited = func(p post) bool { return p.method == "chat.update" }
-	fs.mu.Unlock()
-	b.pollOnce(t.Context())
-	require.NotNil(t, stopOn(bridgeThreads(fs)[0]))
-	fs.mu.Lock()
-	fs.limited = nil
-	fs.mu.Unlock()
-	b.mu.Lock()
-	b.updateWait = time.Time{}
-	b.mu.Unlock()
-	b.pollOnce(t.Context())
-	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
-	require.Equal(t, 1, fs.updated())
-	b.pollOnce(t.Context())
-	require.Equal(t, 1, fs.updated())
-}
-
 func TestARefusedReplyNamesNoAccount(t *testing.T) {
 	for status, want := range map[int]string{
 		http.StatusServiceUnavailable:    "I don't know whether I got your message. If nothing comes of it, send it again.",
 		http.StatusNotFound:              "I couldn't take your message: this is long over, or you don't have access to it.",
 		http.StatusForbidden:             "I can't take messages from you here.",
-		http.StatusTooManyRequests:       "too many messages wait for the next agent step, so I didn't pass yours on. Send it again once that step has started.",
+		http.StatusTooManyRequests:       "too many messages wait for the next agent, so I didn't pass yours on. Send it again once that agent has started.",
 		http.StatusRequestEntityTooLarge: "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages.",
 		http.StatusBadRequest:            "I couldn't take your message.",
 	} {

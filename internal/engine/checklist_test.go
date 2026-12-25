@@ -30,6 +30,9 @@ func rows(s engine.RunStatus) []string {
 		}
 		if st.Back != nil {
 			row += fmt.Sprintf(" after %s %s", st.Back.From, st.Back.Status)
+			if st.Back.Failed > 0 {
+				row += fmt.Sprintf(" %d/%d", st.Back.Failed, st.Back.Of)
+			}
 		}
 		if st.DiscussWith != "" {
 			row += " asks " + st.DiscussWith
@@ -147,6 +150,48 @@ func TestAReturnMakesTheLaterStepsPending(t *testing.T) {
 		t.Errorf("implement ended at %v, and its next round at %v, want only the first", first.Ended, now.Ended)
 	}
 	wantRows(t, queryStatus(t, env), "implement succeeded x4 after ok rejected", "review succeeded x4", "ok rejected x2", "check succeeded x4 unlisted")
+}
+
+// A fan-out that partly failed sends the run back, and is counted, listed or not. An unlisted step
+// after it that ends well doesn't hide it.
+func TestAReturnFromAFanOutThatPartlyFailed(t *testing.T) {
+	for unlisted, list := range map[string][]string{"": {"fix", "checks"}, " unlisted": {"fix"}} {
+		fake := okAgent()
+		fake.PlanText = func(text string) []fakea2a.Stage {
+			if text == "Lint." {
+				return []fakea2a.Stage{{State: failed}}
+			}
+			return []fakea2a.Stage{{State: completed, Text: "ok"}}
+		}
+		def := graph("fix",
+			stage(agentStep("fix", "Fix."), 3, when("steps.fix.visits < 2", "checks"), to(ir.End)),
+			stage(parallelStep(true, []ir.Step{agentStep("lint", "Lint.")}, []ir.Step{agentStep("test", "Test.")}), 3, to("note")),
+			stage(agentStep("note", "Note."), 3, to("fix")),
+		)
+		def.Checklist = list
+		env := newEnv(t, fake)
+		if _, err := run(t, env, def, map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+		wantRows(t, queryStatus(t, env), "fix succeeded x2 after checks succeeded 1/2", "checks pending x1"+unlisted, "note pending x1 unlisted")
+	}
+}
+
+// A wait that its author lets run out is no reason to go back, so the reason is the step before it.
+func TestAWaitThatGivesUpIsNoReasonToGoBack(t *testing.T) {
+	newer := waitStep("${{ 'x' }}", "true")
+	newer.Name, newer.WaitEvent.ContinueOnTimeout = "newer", true
+	def := graph("fix",
+		stage(agentStep("fix", "Fix."), 3, when("steps.fix.visits < 2", "review"), to(ir.End)),
+		stage(agentStep("review", "Review."), 3, to("newer")),
+		stage(newer, 3, to("fix")),
+	)
+	env := newEnv(t, okAgent())
+	newMailbox(env)
+	if _, err := run(t, env, def, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, queryStatus(t, env), "fix succeeded x2 after review succeeded", "review pending x1", "newer pending x1")
 }
 
 // A skip isn't a time, and a step the run never reached stays pending.

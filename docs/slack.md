@@ -129,9 +129,10 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
 - **A message that its writer deletes or edits.** A card quotes the message, so the card goes, and a
   line in its place says to ask again, also when the bridge restarted since
   (`TestACardGoesWithItsMessage`). The bridge finds the card by reading the thread, so the card stays when
-  Slack refuses that read or when the message changes while no bridge runs. A click on such a card starts
-  nothing, and the card goes then (`TestACardWhoseMessageChangedStartsNothing`). A run that has started goes
-  on, and its thread stays. To end it, [stop it](#stop-a-run).
+  Slack refuses that read or when the message changes while no bridge runs. If its message was deleted, a
+  click on such a card starts nothing, and the card goes then
+  (`TestACardWhoseMessageIsGoneStartsNothing`). A run that has started goes on, and its thread stays. To
+  end it, [stop it](#stop-a-run).
 - **An old card.** Start is refused when the Workflow changed after the card, or when the person
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).

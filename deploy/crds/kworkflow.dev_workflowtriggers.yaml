@@ -53,7 +53,8 @@ spec:
                       Group names the key space. Triggers in one namespace that name the same group
                       share keys, so their runs take turns. Empty means a group derived from the
                       trigger's name: the name itself when it is a DNS label, and otherwise the name's
-                      label characters cut short plus a hash of the name.
+                      label characters cut short plus a hash of the name. A trigger with the
+                      kworkflow.dev/authored-by label shares keys only with objects of the same author.
                     maxLength: 63
                     pattern: ^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string

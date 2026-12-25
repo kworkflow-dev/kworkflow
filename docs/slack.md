@@ -173,7 +173,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | What became of the reply | When |
 |---|---|
 | "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works) |
-| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. The run can end before another agent starts |
+| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. It says so too when the message [closed an approval and got no answer](stages.md#discuss-an-approval-with-an-agent). The run can end before another agent starts |
 | "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
 | "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message is about to close it |
 | "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
@@ -184,7 +184,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 When the run ends while messages wait, its last line counts them, such as "2 messages still waited
 for an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
 was cancelled. It includes a message whose turn [failed](runtime.md#a-message-while-an-agent-works),
-because the next agent would have got it.
+and one whose agent failed, because the next agent would have got it.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
 restart, the bridge takes and answers the replies written while it was down

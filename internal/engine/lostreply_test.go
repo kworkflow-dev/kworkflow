@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -255,6 +256,46 @@ func TestABlankFirstReplyStillCompletesTheStep(t *testing.T) {
 	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "\n"})))
 	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
 		t.Errorf("err = %v, want none for a reply that wasn't lost", err)
+	}
+}
+
+// An agent that only acts, such as one that deploys, may never write text, and must not act twice on
+// one message.
+func TestABlankFirstReplyLeavesTheMessagesForTheNextAgent(t *testing.T) {
+	for name, tt := range map[string]struct {
+		next   []ir.Step
+		opens  []string
+		unread int
+	}{
+		"an agent step follows": {[]ir.Step{agentStep("b", "go")}, []string{"use staging", "use staging,no, production"}, 0},
+		"no agent step follows": {nil, []string{"use staging"}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if i == 0 {
+					tell(env, time.Second, "no, production")
+					return busy(reply("\n"))
+				}
+				return []fakea2a.Stage{reply("ok")}
+			}
+			gate := approveAfter(env, time.Minute)
+			tell(env, 3*time.Second, "use staging")
+			def := definition(append([]ir.Step{gate, agentStep("deploy", "go")}, tt.next...)...)
+			def.Output = map[string]string{"last": "${{ steps.deploy.output.replies.last().value() }}"}
+			res, err := run(t, env, def, map[string]any{"v": "Go?"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOpenings(t, fake, tt.opens...)
+			if want := map[string]any{"text": "", "data": map[string]any{}}; !reflect.DeepEqual(res.Output["last"], want) {
+				t.Errorf("deploy's last reply reads %v, want %v", res.Output["last"], want)
+			}
+			if got := queryStatus(t, env).Unread; got != tt.unread {
+				t.Errorf("%d messages are unread, want %d", got, tt.unread)
+			}
+		})
 	}
 }
 

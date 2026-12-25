@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -282,7 +283,7 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 		trig.Schedules = append(trig.Schedules, sched)
 	}
 	if c := t.Spec.Concurrency; c != nil {
-		conc, err := lowerConcurrency(c, t.Name)
+		conc, err := lowerConcurrency(c, LaneGroup(t, c.Group))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("concurrency: %w", err))
 		}
@@ -294,16 +295,12 @@ func CompileTrigger(t *v1alpha1.WorkflowTrigger) (*ir.Trigger, error) {
 	return trig, nil
 }
 
-func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string) (*ir.Concurrency, error) {
+func lowerConcurrency(c *v1alpha1.TriggerConcurrency, group string) (*ir.Concurrency, error) {
 	var errs []error
 	if c.Key == "" {
 		errs = append(errs, errors.New("key is empty"))
 	} else if err := expr.CheckTemplate(c.Key, expr.TriggerScope); err != nil {
 		errs = append(errs, fmt.Errorf("key: %w", err))
-	}
-	group := c.Group
-	if group == "" {
-		group = DefaultGroup(trigger)
 	}
 	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
 	switch policy {
@@ -319,9 +316,23 @@ const (
 	maxGroupPrefix  = validation.DNS1123LabelMaxLength - 1 - groupHashLength
 )
 
-// DefaultGroup derives a concurrency group from the name of a trigger or a Workflow. A name is a
-// DNS subdomain, so it may have dots or run to 253 bytes, where a group must be a label.
-func DefaultGroup(name string) string {
+// LaneGroup is the group whose lanes the runs of obj, a trigger or a Workflow, take turns in, where
+// group is the one its spec names. An agent's object gets a group under the agent's name. The slash
+// keeps it apart from every group a spec can name and from other agents' groups
+// (TestAnAgentsGroupIsItsOwn for a trigger, TestStartRun for a Workflow).
+func LaneGroup(obj metav1.Object, group string) string {
+	if group == "" {
+		group = defaultGroup(obj.GetName())
+	}
+	if author, authored := obj.GetLabels()[v1alpha1.AuthoredByLabel]; authored {
+		return author + "/" + group
+	}
+	return group
+}
+
+// defaultGroup derives a concurrency group from a name. A name is a DNS subdomain, so it may have
+// dots or run to 253 bytes, where a group must be a label.
+func defaultGroup(name string) string {
 	if len(validation.IsDNS1123Label(name)) == 0 {
 		return name
 	}
@@ -334,29 +345,106 @@ func DefaultGroup(name string) string {
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-// MinInterval is the shortest time between two consecutive fires of a cron, and zero for
-// one that does not parse. A cron fires at the same times on every day it fires, so the
-// gaps are those between the times of one day and the gap across midnight. That last one
-// assumes the cron fires on consecutive days, so for one that does not it errs short.
-func MinInterval(c string) time.Duration {
-	s, err := cronParser.Parse(c)
-	if err != nil {
-		return 0
-	}
-	spec := s.(*cron.SpecSchedule)
-	var minutes []int
-	for h := range 24 {
-		for m := range 60 {
-			if spec.Hour&(1<<h) != 0 && spec.Minute&(1<<m) != 0 {
-				minutes = append(minutes, h*60+m)
+// CheckInterval refuses the sources of a compiled trigger when their schedules, taken together, fire
+// less than limit apart in the year after now, or around a one-time schedule after that.
+func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now time.Time) error {
+	year := now.AddDate(1, 0, 0)
+	next := map[int]func(time.Time) time.Time{}
+	var late []time.Time
+	for i, s := range sources {
+		switch {
+		case s.Schedule == nil:
+			continue
+		case s.Schedule.At != nil:
+			at := s.Schedule.At.Time
+			next[i] = func(after time.Time) time.Time {
+				if at.After(after) {
+					return at
+				}
+				return time.Time{}
 			}
+			if at.After(year) {
+				late = append(late, at)
+			}
+		default:
+			spec, err := cronParser.Parse(s.Schedule.Cron)
+			if err != nil {
+				return fmt.Errorf("sources[%d].schedule: cron: %w", i, err)
+			}
+			zone, err := time.LoadLocation(s.Schedule.TimeZone)
+			if err != nil {
+				return fmt.Errorf("sources[%d].schedule: timeZone: %w", i, err)
+			}
+			next[i] = func(after time.Time) time.Time { return nextInZone(spec, zone, after) }
 		}
 	}
-	gap := 24*60 - minutes[len(minutes)-1] + minutes[0]
-	for i := 1; i < len(minutes); i++ {
-		gap = min(gap, minutes[i]-minutes[i-1])
+	if err := checkFires(sources, next, limit, now, year.Add(limit)); err != nil {
+		return err
 	}
-	return time.Duration(gap) * time.Minute
+	for _, at := range late {
+		if err := checkFires(sources, next, limit, at.Add(-limit), at.Add(limit)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nextInZone is when spec fires next in zone. It runs spec on a clock without changes, because in a
+// zone that changes its clock spec.Next can return a time before after (TestCheckInterval). An hour
+// that the clock skips has no fires, and one that it repeats has them once.
+func nextInZone(spec cron.Schedule, zone *time.Location, after time.Time) time.Time {
+	local := after.In(zone)
+	wall := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	for {
+		if wall = spec.Next(wall); wall.IsZero() {
+			return wall
+		}
+		at := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), 0, 0, zone)
+		if at.After(after) && sameClock(at, wall) {
+			return at
+		}
+	}
+}
+
+func sameClock(a, b time.Time) bool { return a.Hour() == b.Hour() && a.Minute() == b.Minute() }
+
+// checkFires refuses two fires in a row less than limit apart between from and to. next has each
+// schedule's next fire after a time, by its source.
+func checkFires(sources []v1alpha1.TriggerSource, next map[int]func(time.Time) time.Time, limit time.Duration, from, to time.Time) error {
+	fires := map[int]time.Time{}
+	for i, n := range next {
+		fires[i] = n(from)
+	}
+	var last time.Time
+	previous := 0
+	for {
+		source := -1
+		for i := range sources {
+			if at := fires[i]; !at.IsZero() && (source < 0 || at.Before(fires[source])) {
+				source = i
+			}
+		}
+		if source < 0 || fires[source].After(to) {
+			return nil
+		}
+		at := fires[source]
+		gap := at.Sub(last)
+		if source == previous && sameClock(at, last) {
+			// A daily cron is 23 hours apart when its zone moves the clock forward, and still daily.
+			gap = gap.Round(24 * time.Hour)
+		}
+		switch {
+		case last.IsZero() || gap >= limit:
+		case source == previous:
+			return fmt.Errorf("sources[%d].schedule: %q can fire %s apart, and a trigger's schedules together may fire at most once every %s; use a cron with fewer fire times",
+				source, sources[source].Schedule.Cron, gap, limit)
+		default:
+			return fmt.Errorf("sources[%d].schedule and sources[%d].schedule can fire %s apart, and a trigger's schedules together may fire at most once every %s; move one further from the other, or remove one",
+				min(source, previous), max(source, previous), gap, limit)
+		}
+		last, previous = at, source
+		fires[source] = next[source](at)
+	}
 }
 
 func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {

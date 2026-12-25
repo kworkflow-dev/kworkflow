@@ -330,7 +330,8 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Unread: 1}
 	}
 	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, DiscussWith: "plan"})
-	stopping, stopped, closed := works, approval, works
+	stopping, stopped, closed, discussed := works, approval, works, approval
+	discussed.Discussed = 3
 	stopping.Stopping, stopped.Stopping, closed.Close = true, true, new(time.Now())
 	for name, tt := range map[string]struct {
 		run    engine.RunView
@@ -345,6 +346,7 @@ func TestWhatBecomesOfAMessage(t *testing.T) {
 		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, "", engine.FateNextAgent, "An agent that already works doesn't see it."},
 		"no step runs":                        {engine.RunView{Messages: 3, Unread: 1}, 3, "", engine.FateNextAgent, "The next agent that starts"},
 		"it closes the approval":              {approval, 3, "", engine.FateDiscussed, "closes the open decision"},
+		"it closed an earlier approval":       {discussed, 3, "", engine.FateNextAgent, "The next agent that starts"},
 		"the run stops":                       {stopping, 3, "", engine.FateNoAgent, "starts no more agents"},
 		"the run is over":                     {closed, 3, "", engine.FateNoAgent, "starts no more agents"},
 		"held for the open approval":          {approval, 0, "ok/2", engine.FateHeld, "The button approves nothing."},

@@ -1151,6 +1151,13 @@ attempt of an agent step failed, `retry` had already started the next attempt, a
 the next agent step starts. The run then counts the message as read, but no agent got it. Send it
 again.
 
+The first release after 0.38.1 changes what a run does with a message that no agent answered. An open
+run that took a message before the upgrade can stay `Running` with `[TMPRL1100]`. Let such runs finish or
+cancel them first. Runs that took no message replay. `output.replies` now ends with a blank entry when
+messages to an agent step got no answer. A Workflow that reads a key of the last reply without `.?`, such as
+`steps.review.output.replies.last().value().data.verdict`, fails the run then. Read it as
+`steps.review.output.replies.last().?data.?verdict.orValue('')`.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1289,7 +1296,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
-| `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
+| `kw_lane_events_total` | counter | `namespace`, `group`, `outcome` | Keyed events a lane received. `group` is `<agent>/<group>` for an agent-authored trigger or Workflow. `outcome` is `started` (the event's run exists, running or already closed), `queued`, `skipped`, `replaced` (the event cancelled the running run), `superseded` (a waiting event dropped for a newer one), `duplicate`, `unconfirmed` (the start got no answer, so the lane holds the key until a check finds the run running or absent, and starts the event again when absent; counted once per event, however many rounds of starts follow) or `abandoned` (no start of the event landed in a day, so the lane dropped it and logged it at ERROR). |
 | `kw_dispatch_dropped_total` | counter | `kind` | Starts and deliveries an event's dispatch dropped after a day of failed retries. `kind` is `start` or `delivery`. Each counts whether or not the rest of the dispatch succeeded. A workflow task that counted a drop and then failed is retried, and the retry counts and logs the drop again, so the counter can read more than the drops. A retry never hides a drop. A worker exports both kinds at 0 from its start. The worker logs `event dropped` at ERROR with the event's ID and namespace, the dispatch's ID `evt/<namespace>/<source>/...`, and the trigger or mailbox as `target`. |
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
@@ -2475,7 +2482,7 @@ generates the table from the code. After you change a flag, run
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack | Address for /metrics, /healthz and /readyz |
-| `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored schedule. Over 24h refuses every schedule |
+| `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together |
 | `--n` | `COMPILE_NAMESPACE` |  | compile | Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |

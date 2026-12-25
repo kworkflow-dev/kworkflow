@@ -588,7 +588,8 @@ type Starters struct {
 	// ${{ input.repo + '#' + string(input.issue) }}. While a run with the same key is running, a
 	// person or an agent who asks for another gets that run instead of a new one. A trigger shares the
 	// keys only when its concurrency group is this Workflow's name, which is the default for a
-	// trigger with that name. A call from another Workflow has no key.
+	// trigger with that name, and both have the same kworkflow.dev/authored-by label or none. A call
+	// from another Workflow has no key.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	ConcurrencyKey string `json:"concurrencyKey,omitempty"`
@@ -936,7 +937,8 @@ type TriggerConcurrency struct {
 	// Group names the key space. Triggers in one namespace that name the same group
 	// share keys, so their runs take turns. Empty means a group derived from the
 	// trigger's name: the name itself when it is a DNS label, and otherwise the name's
-	// label characters cut short plus a hash of the name.
+	// label characters cut short plus a hash of the name. A trigger with the
+	// kworkflow.dev/authored-by label shares keys only with objects of the same author.
 	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:MaxLength=63
 	// +optional

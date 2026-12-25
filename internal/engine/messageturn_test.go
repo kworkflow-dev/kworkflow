@@ -210,7 +210,6 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"note": "b"}`, map[string]any{"note": "b"})}},
 		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": null}`, map[string]any{"sha": nil})}},
 		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []any{first}},
-		"a blank reply":      {[]string{review, "\n"}, review, object("approve"), []any{first}},
 		"fenced replies": {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"},
 			[]any{said("Done:\n```json\n{\"sha\": \"a\"}\n```", map[string]any{"sha": "a"}), said("Now:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"})}},
 		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", none, []any{said("The plan.", none), said("Use the helper.", none)}},
@@ -267,6 +266,7 @@ func TestAFailedTurnForMessagesKeepsTheResult(t *testing.T) {
 		"it asks with no policy":     {append([]fakea2a.Stage{{State: working, Polls: 3}}, asks...), nil, engine.ErrNoPolicy},
 		"it never ends":              {[]fakea2a.Stage{{State: working}}, nil, engine.ErrTimedOut},
 		"its session is gone":        {nil, gone, engine.ErrConversationLost},
+		"it says nothing":            {busy(reply(" \n")), nil, engine.ErrAgentFailed},
 		"the replies pass the limit": {busy(reply(strings.Repeat("x", engine.MaxReplyBytes-5))), nil, engine.ErrOutputTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -309,6 +309,86 @@ func TestAFailedTurnForMessagesKeepsTheResult(t *testing.T) {
 				t.Errorf("the log doesn't say that a turn for messages failed with %s:\n%s", tt.failure, got)
 			}
 		})
+	}
+}
+
+// The guard that docs/stages.md gives a step that can't be undone sends the run back to the reviewer,
+// which gets the message then.
+func TestAnApprovalDoesNotOutliveAnUnansweredMessage(t *testing.T) {
+	const approve = `{"verdict": "approve"}`
+	for name, tt := range map[string]struct {
+		sent    []time.Duration
+		replies []string
+		opens   []string
+	}{
+		"a blank reply": {[]time.Duration{3 * time.Second}, []string{approve, " ", `{"verdict": "changes"}`},
+			[]string{"", "ctx-0 X is broken", "X is broken", ""}},
+		"after the last turn for messages": {
+			[]time.Duration{3 * time.Second, 18 * time.Second, 33 * time.Second, 48 * time.Second, 63 * time.Second, 78 * time.Second},
+			[]string{approve, approve, approve, approve, approve, approve, `{"verdict": "changes"}`},
+			[]string{"", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "ctx-0 X is broken", "X is broken", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i < len(tt.replies) {
+					return busy(reply(tt.replies[i]))
+				}
+				return []fakea2a.Stage{reply("ok")}
+			})
+			env := newEnv(t, fake)
+			for _, at := range tt.sent {
+				tell(env, at, "X is broken")
+			}
+			res, err := run(t, env, graph("review",
+				stage(agentStep("review", "Review."), 3,
+					when("steps.review.output.data.?verdict.orValue('') == 'changes'", "fix"),
+					when("steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'", "merge"),
+					to("review")),
+				stage(agentStep("merge", "Merge it."), 1, to(ir.End)),
+				stage(agentStep("fix", "Fix it."), 1, to(ir.End)),
+			), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, merged := res.Steps["merge"]; merged {
+				t.Error("the run merged with an approval from before the message")
+			}
+			wantOpenings(t, fake, tt.opens...)
+			if got := queryStatus(t, env).Unread; got != 0 {
+				t.Errorf("%d messages are unread, want none", got)
+			}
+		})
+	}
+}
+
+// A reviewer inside a parallel gets no turn for messages, so its approval waits for its next visit.
+func TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage(t *testing.T) {
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Review.") {
+			return busy(reply(`{"verdict": "approve"}`))
+		}
+		return []fakea2a.Stage{reply("ok")}
+	}
+	env := newEnv(t, fake)
+	tell(env, 3*time.Second, "X is broken")
+	checks := parallelStep(false, []ir.Step{agentStep("review", "Review.")}, []ir.Step{agentStep("lint", "Lint.")})
+	if _, err := run(t, env, graph("checks",
+		stage(checks, 2,
+			when("steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'", "merge"),
+			to("checks")),
+		stage(agentStep("merge", "Merge it."), 1, to(ir.End)),
+	), nil); err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, o := range fake.Opens() {
+		if len(texts(t, o)) > 0 {
+			told = append(told, o["parts"].([]map[string]any)[0]["text"].(string))
+		}
+	}
+	if len(told) != 1 || strings.HasPrefix(told[0], "Merge") {
+		t.Errorf("the message went to %q, want one of the checks when they run again", told)
 	}
 }
 
@@ -360,6 +440,90 @@ func TestAMessageDuringAFanOutWaitsForTheNextAgentStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantOpenings(t, fake, "", "", "use the helper")
+		})
+	}
+}
+
+// The next agent gets what a failed one had, also when the run goes on without its item or branch.
+func TestAMessageOutlivesTheItemThatHadIt(t *testing.T) {
+	fails := fakea2a.Stage{State: failed}
+	each := func(concurrency int) ir.Step { return forEachStep(concurrency, true, agentStep("x", "go")) }
+	short := each(1)
+	short.Timeout = 30 * time.Minute
+	gate := named("gate", approvalStep(false))
+	for name, tt := range map[string]struct {
+		fan   ir.Step
+		prs   int
+		plan  [][]fakea2a.Stage
+		opens []string
+	}{
+		"the next item gets it": {each(1), 3, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}, {reply("ok")}},
+			[]string{"", "first", "first,second", ""}},
+		"the step after a forEach gets it": {each(1), 2, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+		"items that fail in the order they took theirs": {each(2), 4,
+			[][]fakea2a.Stage{busy(reply("ok")), {{State: working, Polls: 6}, reply("ok")}, {{State: working, Polls: 5}, fails}, {{State: working, Polls: 8}, fails}, {reply("ok")}},
+			[]string{"", "", "first", "second", "first,second"}},
+		"an item whose agent says nothing": {each(1), 2, [][]fakea2a.Stage{busy(reply("ok")), busy(reply(" ")), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+		"the forEach runs out of time": {short, 2, [][]fakea2a.Stage{busy(reply("ok")), {{State: working}}, {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+		"a branch": {parallelStep(true, []ir.Step{agentStep("x", "go"), agentStep("y", "go")}, []ir.Step{gate}), 0, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{Approved: true}, nil)
+			tell(env, 3*time.Second, "first")
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if slices.Index(tt.opens, "first") == i {
+					tell(env, time.Millisecond, "second")
+				}
+				return tt.plan[i]
+			}
+			input := prs(tt.prs)
+			input["v"] = "Go?"
+			if _, err := run(t, env, definition(tt.fan, agentStep("b", "go")), input); err != nil {
+				t.Fatal(err)
+			}
+			wantOpenings(t, fake, tt.opens...)
+			if got := queryStatus(t, env).Unread; got != 0 {
+				t.Errorf("%d messages are unread, want none", got)
+			}
+		})
+	}
+}
+
+// A run that fails with the agent that had the message says that the message still waits. A stopped run
+// doesn't.
+func TestAMessageToAnAgentThatDidNotFinish(t *testing.T) {
+	for name, tt := range map[string]struct {
+		last   fakea2a.Stage
+		stop   bool
+		unread int
+	}{
+		"failed":  {fakea2a.Stage{State: failed}, false, 1},
+		"stopped": {fakea2a.Stage{State: working}, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			gate := approveAfter(env, time.Minute)
+			tell(env, 3*time.Second, "use the helper")
+			fake.Plan = func(int) []fakea2a.Stage {
+				if tt.stop {
+					env.RegisterDelayedCallback(env.CancelWorkflow, time.Second)
+				}
+				return []fakea2a.Stage{tt.last}
+			}
+			if _, err := run(t, env, definition(gate, agentStep("a", "go")), map[string]any{"v": "Go?"}); err == nil {
+				t.Fatal("the run completed")
+			}
+			wantOpenings(t, fake, "use the helper")
+			if got := queryStatus(t, env).Unread; got != tt.unread {
+				t.Errorf("%d messages are unread, want %d", got, tt.unread)
+			}
 		})
 	}
 }
@@ -416,6 +580,28 @@ func TestACanceledTurnForMessages(t *testing.T) {
 				t.Errorf("canceled %q, want %s", got, tt.stops)
 			}
 		})
+	}
+}
+
+// The run's result can still say what the agent did, and not that it approved after the message.
+func TestAStopDuringATurnForMessagesKeepsTheReply(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return busy(reply(`{"verdict": "approve"}`))
+		}
+		return []fakea2a.Stage{{State: working}}
+	})
+	env := newEnv(t, fake)
+	tell(env, 3*time.Second, "X is broken")
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+	def := definition(agentStep("review", "Review."))
+	def.Result = &ir.Result{Text: "${{ steps.review.status }}: ${{ steps.review.output.data.verdict }}, then '${{ steps.review.output.replies.last().?data.?verdict.orValue('') }}'"}
+	if _, err := run(t, env, def, nil); err == nil {
+		t.Fatal("the run completed")
+	}
+	wantOpenings(t, fake, "", "ctx-0 X is broken")
+	if got, want := queryStatus(t, env).Result.Text, "canceled: approve, then ''"; got != want {
+		t.Errorf("the run's result says %q, want %q", got, want)
 	}
 }
 

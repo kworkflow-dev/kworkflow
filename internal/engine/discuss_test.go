@@ -343,6 +343,54 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 	}
 }
 
+// A message that no agent read after it closed an approval waits beside the next one, which a newer
+// message still closes.
+func TestAMessageClosesOneApproval(t *testing.T) {
+	for name, tt := range map[string]struct {
+		skip  bool
+		opens []string
+	}{
+		"the agent is skipped":   {true, []string{"", "why?,and tests"}},
+		"the agent says nothing": {false, []string{"", "ctx-0 why?", "ctx-0 why?,and tests", "why?,and tests"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			def := planned(3)
+			def.Stages[1].Approval.Title = "Go ahead?"
+			if tt.skip {
+				def.Stages[0].If = "steps.plan.visits < 2"
+			}
+			fake := fakea2a.New(func(i int) []fakea2a.Stage {
+				if i == 0 || i == len(tt.opens)-1 {
+					return []fakea2a.Stage{reply("ok")}
+				}
+				return []fakea2a.Stage{reply(" ")}
+			})
+			env := newEnv(t, fake)
+			g := watchGates(env)
+			tell(env, time.Hour, "why?")
+			first := statusAt(t, env, 90*time.Minute)
+			tell(env, 2*time.Hour, "and tests")
+			second := statusAt(t, env, 150*time.Minute)
+			g.answer(3*time.Hour, 3, engine.Response{Responder: "alice", Approved: true})
+			if _, err := run(t, env, def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range []*engine.RunStatus{first, second} {
+				if now := s.Current(); now.Visit() != fmt.Sprintf("ok/%d", i+2) || now.DiscussWith != "plan" || len(s.Decisions) != i+1 || s.Unread != i+1 {
+					t.Errorf("after message %d the run is at %s, discussed with %q, with %d approvals closed and %d messages unread", i+1, now.Visit(), now.DiscussWith, len(s.Decisions), s.Unread)
+				}
+				if got := (engine.RunView{RunStatus: *s}).Fate(i+1, ""); got != engine.FateNextAgent {
+					t.Errorf("the fate of message %d is %d, want that the next agent gets it", i+1, got)
+				}
+			}
+			if got := g.opened[gateID(2)].DiscussWith; got != "plan" {
+				t.Errorf("the second approval's task says that a message goes to %q, want plan", got)
+			}
+			wantOpenings(t, fake, tt.opens...)
+		})
+	}
+}
+
 // Every stage here may run twice, and the check between the planner and the approval once.
 // After ten questions, a rejection still gets its new plan and approval, and the next
 // rejection fails the run as it does without the questions.

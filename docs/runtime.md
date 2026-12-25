@@ -483,7 +483,10 @@ digits of the name's SHA-256, such as `pr-review-86a8a738` for `pr.review`. Trig
 namespace that name the same group share lanes, so two triggers that act on one pull
 request take turns, as long as their keys render the same string for it. One event that
 matches two triggers in a group sends two runs to one lane, and the second queues or skips
-behind the first. A trigger with a `schedule` source can't have `concurrency`, because a
+behind the first. An object with the `kworkflow.dev/authored-by` label shares lanes only with
+objects of the same author. Its group is `<agent>/<group>` in the lane's ID, logs and metrics,
+so an agent's trigger can't cancel, queue or skip the runs of a person's trigger or of another
+agent's (`TestAnAgentsGroupIsItsOwn`). A trigger with a `schedule` source can't have `concurrency`, because a
 tick has no event to key on and a schedule has `overlap`. The lane logs each event's
 outcome and counts it under `kw_lane_events_total`.
 
@@ -506,7 +509,8 @@ A Workflow's `allowedStarters.concurrencyKey` is a template over `input`. It put
 people start through the inbox and agents through `startRun` in lanes too. The lane's group is the
 Workflow's name, or the label a trigger of that name would get. The runs share keys with a trigger
 only when the trigger's `group` is the Workflow's name, which is the default for a trigger of that
-name, and both keys render the same text. Nothing checks that. With another group, a person's run and
+name, and both keys render the same text. The trigger and the Workflow must also both carry the same
+`kworkflow.dev/authored-by` label, or neither. Nothing checks that. With another group, a person's run and
 a trigger's run about the same thing can overlap:
 
 ```yaml
@@ -702,8 +706,8 @@ An approval stage may set `discussWith` to an agent stage with a path to it. A m
 the run then ends the approval with the status `replied`, and the run goes to that stage
 without evaluating `next`. The human task decides between a message and a decision that
 race. The compiler rejects `discussWith` in `steps` and inside a `parallel` or `forEach`.
-Messages can close approvals 10 times in one run, and after each, the first visit to each
-stage doesn't count toward its `maxVisits`.
+A message closes at most one approval. Messages can do so 10 times in one run, and after each, the
+first visit to each stage doesn't count toward its `maxVisits`.
 [Discuss an approval with an agent](stages.md#discuss-an-approval-with-an-agent) has the rest.
 
 An agent step in a stage may set `continueFrom` to an agent stage with a path to it and the
@@ -1053,7 +1057,9 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
     that wait for an agent. Messages are read in order, so the message with `number`
     3 is read once `messages` less `unread` is 3 or more (test
     `TestAClosedRunCountsItsUnreadMessages`). When a [turn for messages](#a-message-while-an-agent-works)
-    fails, its messages wait again.
+    fails, its messages wait again. `discussed` is the `number` of the last message that the
+    run had when a message last [closed an approval](stages.md#discuss-an-approval-with-an-agent).
+    Messages up to it close no other.
   - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
     `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
     agent's reply to them alone. A turn whose report comes out empty isn't listed (test
@@ -1230,6 +1236,11 @@ the run's queue empties:
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
 - When an agent fails its task and the step retries, the new session gets the task, every message
   that the step took before, and those that wait. Test: `TestARetryGetsEveryMessage`.
+- When the agent fails for good, or its `parallel` or `forEach` runs out of time, the messages it had
+  wait again, in the order they were sent. With `onFailure: continue`, the next agent step to start
+  gets them, which can be the next item's. When the run fails, they count as `unread`. After a stop,
+  the messages that an agent already had don't. Tests: `TestAMessageOutlivesTheItemThatHadIt`,
+  `TestAMessageToAnAgentThatDidNotFinish`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
   message waits for its own next agent step. The called run's agent doesn't get it, and an
   approval in the called run stays open. To reach the called run, send the message to its ID.
@@ -1247,10 +1258,10 @@ the run's queue empties:
 - A step can't set the data key `messages`. The compiler refuses it.
 
 Each message lands in the run's history twice: in its update, and in the input of the agent
-step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
+step that receives it. It is there once more for each agent that failed with it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
-32 KiB of messages, or 64 KiB after a turn for messages failed, and a retry's input also repeats those
-that the step took before. A run's 200
+32 KiB of messages, plus those that a failed turn or agent step gave back, and a retry's input also
+repeats those that the step took before. A run's 200
 messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about ten
 events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
 out of the run's result, which only counts them.
@@ -1276,19 +1287,25 @@ is an object with the changed keys.
   `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
   `TestAReplyToAMessageAddsToTheResult`.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
-  reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
+  reply that repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
 - **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
   wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
-  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`. A
-  step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
+  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
+  The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop
+  cut it off, or the agent had no turn left for them. An agent inside a `parallel` gets no such turn, so
+  its last entry is blank when a message waits as it finishes. So a verdict from before those messages
+  isn't the last one. A transition that reads a key of the blank entry without `.?` fails the run. Tests:
+  `TestAnApprovalDoesNotOutliveAnUnansweredMessage`,
+  `TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage`. A step inside a `forEach` has no
+  `replies`, because it gets no message while it works. The run's result
   has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
-  the agent said back, and not its first reply again. The thread shows nothing when the reply is blank,
+  the agent said back, and not its first reply again. The thread shows nothing when the turn fails,
   when the report comes out empty or fails, and when the report says what it would say of a blank reply,
   such as "Pull request 45" or "The coder left no summary.". Those words answer nobody. A step without
   a `report`, or one that `conversation.checklist` leaves out, shows no reply either. Tests:
@@ -1301,31 +1318,45 @@ is an object with the changed keys.
   says so in broken JSON. So before a step that can't be undone, read the approval from the `data` of the
   last of `output.replies`, and ask the agent again when it isn't there. Treat a request for changes the
   other way round. Read it from `output.data`, so that a later "OK" in prose doesn't drop it.
-- **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
-  say who may answer, or loses its session, the step succeeds with the result it had. It does so too
+- **Failures.** When a turn for messages fails, ends with a blank reply, runs out of time, asks for input
+  with no `policy` to say who may answer, or loses its session, the step succeeds with the result it had. It does so too
   when a reply would make the text longer than
   [a step or the run keeps](operations.md#large-payloads). The messages go back to the front of
   the queue, count as `unread` again, and go to the next agent step, which can repeat what the failed
   turn already did. The worker logs `a turn for messages failed`, and the run's trace has a
   `messages not handled` span. Tests: `TestAFailedTurnForMessagesKeepsTheResult`,
   `TestAFailedTurnForMessagesIsInTheTrace`.
+- **A blank first reply.** The step still succeeds when its agent's first reply is blank, and its
+  `output.text` is empty. A blank reply answers nobody, so when the step started with messages, they wait
+  for the next agent step, together with any that came since. The same agent gets no turn for them,
+  because it may have acted on them already, such as with a deploy. So an agent that never writes text
+  leaves its messages for the next agent. In a loop or a `forEach`, that can be the same agent, which then
+  gets them again on each visit or item. When no agent step follows, they count as unread. Ask such an
+  agent to say what it did. Tests: `TestABlankFirstReplyStillCompletesTheStep`,
+  `TestABlankFirstReplyLeavesTheMessagesForTheNextAgent`, `TestAMessageOutlivesTheItemThatHadIt`.
 - **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit
   or a posted comment. The agent may change it, undo it or repeat it. Only the text asks it not to
   repeat work, so make such work safe to repeat, or put it behind a tool approval.
 - **Limits.** Each attempt of a step gives its agent at most five such turns, all within the step's
   `timeout`. No turn starts with less than five minutes of it left, or a tenth of a `timeout` under
-  50 minutes. A message that comes too late for a turn waits for the next agent step. Tests:
+  50 minutes. A message that comes too late for a turn waits for the next agent step. When the run
+  starts no more agents, the message stays unread, and the end of the run's Slack thread
+  [counts it](slack.md#what-a-reply-gets-back). Tests:
   `TestAnAgentGetsFiveTurnsForMessages`, `TestATurnForMessagesKeepsTheStepsTimeout`.
 - **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
   with `continueFrom`, a later visit continues the same session, with these turns in it.
 - **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,
   which can be one inside it. No agent in it gets another turn, because nothing says which of them
-  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
+  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`. When the agent that took
+  the message fails, the next one to start gets it.
 - **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
   after the answer, and it doesn't answer the question. Test:
   `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
 - **Stopping.** A run that is stopping gives its agents no more messages, and counts those that
-  wait as `unread`. Test: `TestACanceledTurnForMessages`.
+  wait as `unread`. Test: `TestACanceledTurnForMessages`. When the stop comes during a turn for messages,
+  the step reads as `canceled` and keeps the replies it had, with a blank entry last in `output.replies`.
+  So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
+  `TestAStopDuringATurnForMessagesKeepsTheReply`.
 
 ## Conversations with an agent
 

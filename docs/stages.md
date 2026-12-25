@@ -33,7 +33,8 @@ flowchart LR
   ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
-  review -- no verdict --> stuck
+  review -- no verdict --> review
+  review -- no verdict again --> stuck
   approve -- rejected --> implement
   approve -- approved --> done([end])
   implement -- 6th visit, skipped --> stuck
@@ -64,7 +65,7 @@ spec:
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
         - to: stuck
     approve:
@@ -388,13 +389,19 @@ review:
   next:
     - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
       to: implement
-    - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+    - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
       to: approve
     - to: stuck
 ```
 
+A message can make the reviewer answer "X is broken" after it approved, and `output.data` keeps the
+verdict then. So the second transition reads the
+[last reply](runtime.md#a-message-while-an-agent-works) alone.
+
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
-the run to a person instead of on to the merge approval. Reading a missing key is an error
+the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
+first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
+with "You're welcome!". Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.

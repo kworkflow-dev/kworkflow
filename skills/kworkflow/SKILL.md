@@ -1175,8 +1175,11 @@ spec:
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
+        # One more try for each round, because "You're welcome!" is no verdict either.
+        - when: steps.review.visits < 2 * steps.implement.visits
+          to: review
         - to: stuck
     approve:
       description: Approve the merge

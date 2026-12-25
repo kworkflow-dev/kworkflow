@@ -91,7 +91,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 
 	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
 	// issues 1 and 4 it asks for changes on visit 2's commit only, on issue 2 always, and on
-	// issue 3 it replies without a verdict.
+	// issue 3 it never gives a verdict.
 	var mu sync.Mutex
 	implemented := map[int]int{}
 	var interrupted atomic.Bool
@@ -320,7 +320,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("a review without a verdict goes to stuck", func(t *testing.T) {
+	t.Run("a reviewer without a verdict is asked again, and then the run goes to stuck", func(t *testing.T) {
 		run := labelled(t, 3)
 		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "completed", "success")
 		// The inbox shows the run in stuck, waiting on the maintainers' task.
@@ -331,7 +331,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
-		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 1, "stuck": 1}; !maps.Equal(got, want) {
+		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 2, "stuck": 1}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
 		}
 		if got, want := res.Output, map[string]any{"sha": sha(3, 1), "approved": false}; !maps.Equal(got, want) {

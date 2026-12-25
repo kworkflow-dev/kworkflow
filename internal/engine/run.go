@@ -901,7 +901,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if sc.item != nil {
 				// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
 				delete(output, "replies")
-			} else if sc == r.top && (stopped != nil || len(r.messages.queued) > 0) {
+			} else if stopped != nil || len(r.messages.queued) > 0 {
 				// A verdict from before a message that got no answer isn't the last one
 				// (TestAnApprovalDoesNotOutliveAnUnansweredMessage).
 				output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})

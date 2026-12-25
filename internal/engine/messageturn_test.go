@@ -361,6 +361,37 @@ func TestAnApprovalDoesNotOutliveAnUnansweredMessage(t *testing.T) {
 	}
 }
 
+// A reviewer inside a parallel gets no turn for messages, so its approval waits for its next visit.
+func TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage(t *testing.T) {
+	fake := fakea2a.New(nil)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Review.") {
+			return busy(reply(`{"verdict": "approve"}`))
+		}
+		return []fakea2a.Stage{reply("ok")}
+	}
+	env := newEnv(t, fake)
+	tell(env, 3*time.Second, "X is broken")
+	checks := parallelStep(false, []ir.Step{agentStep("review", "Review.")}, []ir.Step{agentStep("lint", "Lint.")})
+	if _, err := run(t, env, graph("checks",
+		stage(checks, 2,
+			when("steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'", "merge"),
+			to("checks")),
+		stage(agentStep("merge", "Merge it."), 1, to(ir.End)),
+	), nil); err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for _, o := range fake.Opens() {
+		if len(texts(t, o)) > 0 {
+			told = append(told, o["parts"].([]map[string]any)[0]["text"].(string))
+		}
+	}
+	if len(told) != 1 || strings.HasPrefix(told[0], "Merge") {
+		t.Errorf("the message went to %q, want one of the checks when they run again", told)
+	}
+}
+
 // Six replies fill most of what a run keeps, and code's fits in the rest.
 func TestAReplyToAMessageCantPassTheRunsLimit(t *testing.T) {
 	fake := fakea2a.New(nil)

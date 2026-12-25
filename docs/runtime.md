@@ -1291,8 +1291,11 @@ is an object with the changed keys.
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
   it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
   The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop
-  cut it off, or the agent had no turn left for them. So a verdict from before those messages isn't the
-  last one. Test: `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A step inside a `forEach` has no
+  cut it off, or the agent had no turn left for them. An agent inside a `parallel` gets no such turn, so
+  its last entry is blank when a message waits as it finishes. So a verdict from before those messages
+  isn't the last one. A transition that reads a key of the blank entry without `.?` fails the run. Tests:
+  `TestAnApprovalDoesNotOutliveAnUnansweredMessage`,
+  `TestAnApprovalInAParallelDoesNotOutliveAnUnreadMessage`. A step inside a `forEach` has no
   `replies`, because it gets no message while it works. The run's result
   has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's

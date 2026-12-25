@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -68,6 +69,23 @@ func TestGetTaskDecodesARealPause(t *testing.T) {
 	}
 	if got := task.FinalText(); got != "CHOSEN: PostgreSQL" {
 		t.Errorf("FinalText = %q", got)
+	}
+}
+
+// A person approves the call by its arguments, so an ID in them must be the one the tool gets.
+func TestAToolCallsLargeIntegerKeepsEveryDigit(t *testing.T) {
+	c := serve(t, `{"jsonrpc":"2.0","id":"get","result":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{"messageId":"m1","parts":[],
+		"metadata":{"`+HITLExtension+`":{"type":"tool_approval_request","tools":[{"id":"call-1","name":"refund","args":{"order":1234567890123456789,"amount":78}}]}}}}}}`, nil)
+	task, err := c.GetTask(context.Background(), "ns", "agent", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := task.PendingRequest()
+	if err != nil || req == nil {
+		t.Fatalf("PendingRequest = %v, %v", req, err)
+	}
+	if want := map[string]any{"order": "1234567890123456789", "amount": 78.0}; !reflect.DeepEqual(req.Tools[0].Args, want) {
+		t.Errorf("args = %#v, want %#v", req.Tools[0].Args, want)
 	}
 }
 

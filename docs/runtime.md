@@ -325,7 +325,8 @@ replies and run input hold every integer past ±9007199254740991 as a string of 
 each ID has its own mailbox (`TestNeighbouringLargeIDsStayApart`). A filter compares such an
 ID as text, as in `event.data.order.id == '1234567890123456789'`, and one that compares
 `event.data` with the bare number doesn't compile. `int(event.data.order.id)` gives a number
-for `<`, `>` and arithmetic. A number with a fraction or an exponent stays a double.
+for `<`, `>` and arithmetic. A number with a fraction or an exponent stays a double. A tool
+approval shows such an argument as text too, so the approver sees the ID the tool gets.
 
 Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
 One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.

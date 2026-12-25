@@ -21,6 +21,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 )
 
 // HITLExtension is the kagent human-in-the-loop extension URI.
@@ -270,13 +272,14 @@ func (p Part) answer() string {
 
 // Message is an A2A message.
 type Message struct {
-	MessageID  string         `json:"messageId"`
-	Role       string         `json:"role"`
-	TaskID     string         `json:"taskId,omitempty"`
-	ContextID  string         `json:"contextId,omitempty"`
-	Parts      []Part         `json:"parts"`
-	Extensions []string       `json:"extensions,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	MessageID  string   `json:"messageId"`
+	Role       string   `json:"role"`
+	TaskID     string   `json:"taskId,omitempty"`
+	ContextID  string   `json:"contextId,omitempty"`
+	Parts      []Part   `json:"parts"`
+	Extensions []string `json:"extensions,omitempty"`
+	// Metadata holds a pause's HITL request, whose tool arguments a person approves.
+	Metadata expr.Object `json:"metadata,omitempty"`
 }
 
 // Artifact is task output.

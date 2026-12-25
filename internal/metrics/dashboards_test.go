@@ -53,8 +53,9 @@ func TestChartQueriesOnlyMetricsTheCodeEmits(t *testing.T) {
 	}
 }
 
-// The promtool file tests the panel expressions for the counters the drop alerts watch.
-// They are the ones the dashboards query, character for character.
+// The promtool file tests the panel expressions for the counters the drop alerts watch, and
+// the ones for failure types. They are the ones the dashboards query, with all Workflows for
+// the $workflow variable.
 func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 	var promtool struct {
 		Tests []struct {
@@ -98,8 +99,8 @@ func TestPanelsMatchTheirPromtoolCases(t *testing.T) {
 		}
 		for _, p := range dashboard.Panels {
 			for _, target := range p.Targets {
-				if strings.Contains(target.Expr, "kw_dispatch_dropped_total") || strings.Contains(target.Expr, "kw_lane_events_total") {
-					panels = append(panels, target.Expr)
+				if strings.Contains(target.Expr, "kw_dispatch_dropped_total") || strings.Contains(target.Expr, "kw_lane_events_total") || strings.Contains(target.Expr, "failure_type") {
+					panels = append(panels, strings.ReplaceAll(target.Expr, "$workflow", ".*"))
 				}
 			}
 		}

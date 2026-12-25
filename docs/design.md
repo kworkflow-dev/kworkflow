@@ -57,7 +57,7 @@ be one step of a workflow. Its triggers cover everything #2185 proposes.
 
 | Resource | Holds |
 |---|---|
-| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. |
+| `Workflow` | Steps: `agent`, `approval`, `waitEvent`, `workflow`, `parallel`, `forEach`, each with `if`, `timeout` and `retry`. They run in order, or as `stages` in a graph whose transitions can loop back, with a cap on visits. Expressions are CEL. Human policies name who answers. `allowedStarters` names the people, agents and Workflows that may start a run without an event, and `conversation.allowedSenders` who may send a run messages. `conversation.title` says what a run is about. |
 | `EventSource` | A shared ingress: a signed webhook or an Alertmanager webhook with a bearer token, a CloudEvents endpoint (`direct`), a NATS JetStream stream or a Kafka topic, with correlation keys for `waitEvent`. |
 | `WorkflowTrigger` | Which sources or cron schedules start a workflow, with a CEL filter, an input mapping, and a concurrency key that queues, skips or replaces runs about the same thing. |
 
@@ -161,8 +161,8 @@ and who may answer, and the agent decides who to message and how to escalate. Pe
 in with OIDC.
 
 The inbox also starts runs and serves open ones. It starts a run for a person whom the
-Workflow's `allowedStarters` names, takes messages that the run's next agent step receives
-in its data, and reports which stage or step a run is in and the open tasks assigned to
+Workflow's `allowedStarters` names, takes messages that the run's working agent or its next
+agent step receives in its data, and reports which stage or step a run is in and the open tasks assigned to
 the reader. It also carries a conversation between people and one agent, for a person whom
 RBAC lets talk to that agent. The [Slack bridge](slack.md) carries both to Slack threads.
 
@@ -226,10 +226,10 @@ nothing per caller, so kworkflow enforces the boundaries itself:
 
 ### Operations
 
-Every process exports OpenTelemetry metrics and traces. One event is one trace from the
-webhook to the activity that calls kagent, and each message to an agent starts a trace of
-its own, linked to that activity. The run's trace, the agent traces it links to and one log
-query diagnose a failed run, without Temporal's UI.
+Every process exports OpenTelemetry metrics and traces. Each event, each run
+and each message to an agent has a trace of its own, linked to the one that started it. A failed
+step's span carries the type of its failure. The run's trace, the agent traces it links to and
+one log query diagnose a failed run, without Temporal's UI.
 
 Outputs over a threshold go to S3 through Temporal's External Storage. Payloads can be
 encrypted with AES-256-GCM and a rotating key ring. Temporal's UI decodes them through the
@@ -249,7 +249,7 @@ a real Kubernetes API server.
 | A `waitEvent` gets its event whichever arrives first | `TestWaitEventRace` |
 | A 50-item fan-out holds at most its concurrency in kagent sessions | `TestFanOutRespectsLimits` |
 | A 1 MB agent reply stays out of history | `TestLargePayloadsStayOutOfHistory` |
-| One run trace from webhook to the agent step's activities, and a linked trace per agent message | `TestTraceFromWebhookToKagent` |
+| A trace for the webhook, a linked one for the run it starts, and a linked one per agent message | `TestTraceFromWebhookToKagent` |
 | A conversation turn runs in the trace of the message that asked for it | `TestTraceFromAConversationMessageToKagent` |
 | A Kafka message starts one run and its offset commits after the durable start | `TestKafkaMessageStartsARun` |
 | Payloads are encrypted in Temporal | `TestPayloadsAreEncrypted` |

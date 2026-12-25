@@ -132,6 +132,7 @@ func TestTheAgentGetsWhatItHasntHad(t *testing.T) {
 		"left out before":                     {[]engine.Message{first, leftOut(inThread("two", 9, root, person(8, "new")), 6, 1)}, []string{"0, root, side", "0, new"}},
 		"an edit left out in the same second": {[]engine.Message{first, sameSecond}, []string{"0, root, side", "6, new"}},
 		"the agent's own left out":            {[]engine.Message{ownOut, inThread("two", 9, person(8, "new")), ownOut2}, []string{"3, root", "0, new", "none"}},
+		"what kworkflow posted":               {[]engine.Message{first, inThread("two", 5, root, side, wrote(engine.KindDecision, 3, "Run rm?"), wrote(engine.KindNotice, 4, "gone back"))}, []string{"0, root, side", "none"}},
 		"nothing new":                         {[]engine.Message{first, inThread("two", 5, root, side, person(2, "one"), replied(3, "mine"))}, []string{"0, root, side", "none"}},
 		"after a bridge that sent none":       {[]engine.Message{from("one"), inThread("two", 5, root, side, person(2, "one"), replied(3, "mine"))}, []string{"none", "0, root, side, one, mine"}},
 		"side talk":                           {[]engine.Message{first, inThread("two", 5, root, side, person(2, "one"), replied(3, "mine"), person(4, "new"))}, []string{"0, root, side", "0, new"}},
@@ -164,10 +165,29 @@ func TestTheAgentGetsWhatItHasntHad(t *testing.T) {
 }
 
 func TestAMessageInContextReachesTheAgentAsSent(t *testing.T) {
-	m := engine.ContextMessage{Author: "UEVE", Kind: engine.KindForwarded, At: second(1), Linked: engine.LinkedThread, Text: "look", Cut: true, Files: []string{"a.png"}}
-	got := around(t, talkInOrder(t, replies, inThread("one", 2, m))[0]).Messages
-	if !reflect.DeepEqual(got, []engine.ContextMessage{m}) {
-		t.Errorf("the agent got %+v, want %+v", got, m)
+	ms := []engine.ContextMessage{
+		{Author: "UEVE", Kind: engine.KindForwarded, At: second(1), Linked: engine.LinkedThread, Text: "look", Cut: true, Files: []string{"a.png"}},
+		{Author: "kworkflow", Kind: engine.KindDecision, At: second(1), Text: "Plan A", Outcome: "alice approved."},
+	}
+	got := around(t, talkInOrder(t, replies, inThread("one", 2, ms...))[0]).Messages
+	if !reflect.DeepEqual(got, ms) {
+		t.Errorf("the agent got %+v, want %+v", got, ms)
+	}
+}
+
+// The agent hears with every message what the person can start, and that it can't start it itself.
+func TestTheAgentKnowsWhatStartsARun(t *testing.T) {
+	const cannot = "The chat service starts those, and you can't."
+	ask := func(text string, at int) engine.Message {
+		m := inThread(text, at)
+		m.Context.Requests = []string{"fix issue"}
+		return m
+	}
+	got := talkInOrder(t, replies, ask("one", 1), ask("two", 3), inThread("three", 5, person(4, "side")))
+	for i, opening := range got {
+		if told := strings.Contains(opening, cannot) && strings.Contains(opening, `"requests":["fix issue"]`); told != (i < 2) {
+			t.Errorf("message %d: %s", i+1, opening)
+		}
 	}
 }
 

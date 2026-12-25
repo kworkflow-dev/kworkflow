@@ -225,6 +225,13 @@ type LeafStep struct {
 // LeafBody is a LeafStep without its name. A Stage embeds it, because a stage's name is
 // its key in stages.
 type LeafBody struct {
+	// Description says what the step does, such as "Write the fix". A run's Slack thread shows
+	// it wherever it would show the step's name. It is one line of plain text and can't hold a
+	// ${{ }} expression. A run keeps the descriptions it started with.
+	// +kubebuilder:validation:MaxLength=80
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +optional
+	Description string `json:"description,omitempty"`
 	// If is a CEL condition. The step is skipped when it is false.
 	// +optional
 	If string `json:"if,omitempty"`
@@ -303,6 +310,18 @@ type ForEachStep struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Step struct {
 	LeafStep `json:",inline"`
+	// Report says what came out of the step, such as
+	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+	// run. The engine drops invisible format characters, folds the report to one line and cuts it
+	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone, unless the
+	// reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+	// its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+	// without it.
+	// +optional
+	Report string `json:"report,omitempty"`
 	// +optional
 	Parallel *ParallelStep `json:"parallel,omitempty"`
 	// +optional
@@ -343,6 +362,18 @@ type Transition struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.agent) ? 1 : 0) + (has(self.approval) ? 1 : 0) + (has(self.waitEvent) ? 1 : 0) + (has(self.workflow) ? 1 : 0) + (has(self.parallel) ? 1 : 0) + (has(self.forEach) ? 1 : 0) == 1",message="set exactly one of agent, approval, waitEvent, workflow, parallel or forEach"
 type Stage struct {
 	LeafBody `json:",inline"`
+	// Report says what came out of the step, such as
+	// ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+	// run. The engine drops invisible format characters, folds the report to one line and cuts it
+	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone, unless the
+	// reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+	// its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+	// without it.
+	// +optional
+	Report string `json:"report,omitempty"`
 	// +optional
 	Parallel *ParallelStep `json:"parallel,omitempty"`
 	// +optional
@@ -363,7 +394,7 @@ type Stage struct {
 
 // Step returns the stage as a step with the given name.
 func (s *Stage) Step(name string) Step {
-	return Step{Name: name, LeafBody: s.LeafBody, Parallel: s.Parallel, ForEach: s.ForEach}
+	return Step{Name: name, LeafBody: s.LeafBody, Report: s.Report, Parallel: s.Parallel, ForEach: s.ForEach}
 }
 
 // WorkflowSpec defines a workflow. It sets steps, which run in order, or stages, which run
@@ -392,8 +423,9 @@ type WorkflowSpec struct {
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
-	// Conversation says who may send a run messages, which its next agent step receives in
-	// its data.
+	// Conversation says what a run is about and who may send it messages. The agent of a running
+	// agent step receives them in the data of another turn when it finishes its own. Otherwise
+	// the next agent step to start receives them in its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run. People start one through the inbox, with
@@ -405,12 +437,87 @@ type WorkflowSpec struct {
 	AllowedStarters *Starters `json:"allowedStarters,omitempty"`
 }
 
-// Conversation configures the messages people send to a run.
+// Conversation configures a run's thread and the messages people send to the run.
 type Conversation struct {
+	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
+	// thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
+	// once when the run starts. The engine drops invisible format characters, folds the title to
+	// one line and cuts it to 200 characters. Everyone who may read the run sees it. When it
+	// fails to evaluate, the run goes on without a title.
+	// +optional
+	Title string `json:"title,omitempty"`
+	// Checklist names the top-level steps or stages that the checklist in the run's Slack thread
+	// shows, in the order it shows them. Put a stage after the stages that lead to it, because
+	// when the run returns to a stage, the ones listed after it are to do again. A step left out
+	// has no row, and its questions and failures are still posted. When it is unset, the
+	// checklist shows every step, each after the ones that lead to it.
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MaxLength=63
+	// +optional
+	Checklist []string `json:"checklist,omitempty"`
+	// Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
+	// Everyone who may send the run a message may talk to it. With each message it gets where the
+	// run is: its title, what each step does, did and waits for, the steps' reports and the run's
+	// result. It also gets what the thread shows, such as the title of each approval, and nothing
+	// else of what a step produced.
+	// The message still goes to the run, except while an approval with discussWith is open: then a
+	// button under the answer sends it. Name an agent without tools, because it does what the
+	// people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
+	// thread gets a fixed answer.
+	// +optional
+	Agent *LocalRef `json:"agent,omitempty"`
+	// Result is what the last message in the run's Slack thread adds to how the run ended.
+	// +optional
+	Result *ConversationResult `json:"result,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional
 	AllowedSenders *Senders `json:"allowedSenders,omitempty"`
+}
+
+// ConversationResult says what a run leaves for a person. The engine evaluates it once, after the
+// last step, also when the run failed or was cancelled. A step that never ran has the status pending
+// there. Everyone who may read the run and everyone in its Slack channel sees it, and Temporal
+// stores it. A template that fails to evaluate is left out, and the run ends as it would have.
+// +kubebuilder:validation:MinProperties=1
+type ConversationResult struct {
+	// Text says what there is now and what the person can do next, such as "Pull request 45 is
+	// ready to merge." It follows a sentence from kworkflow that says how the run ended. May
+	// contain ${{ }} expressions over input, run and steps. The engine cleans it as it cleans a
+	// step's report.
+	// +optional
+	Text string `json:"text,omitempty"`
+	// Links are buttons that open a page, such as the pull request.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=5
+	// +listType=atomic
+	// +optional
+	Links []ResultLink `json:"links,omitempty"`
+	// Quote names a top-level step or a stage whose latest report the message quotes, such as the
+	// agent step that wrote the fix.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Quote string `json:"quote,omitempty"`
+}
+
+// ResultLink is a button that opens a page.
+type ResultLink struct {
+	// Text is what the button says, such as "View the pull request". It is plain text and can't
+	// hold a ${{ }} expression. The button also shows the host that the link goes to.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +required
+	Text string `json:"text"`
+	// URL is the page's address. May contain ${{ }} expressions over input, run and steps. The
+	// button is left out when the URL is empty or over 1,000 characters, is no http or https
+	// address, has a user name or a host with other characters than letters, digits, dots and
+	// hyphens, or has a space, a * or another character that an address must escape.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	URL string `json:"url"`
 }
 
 // Senders are the people who may send a run a message. A person may send when any field
@@ -466,6 +573,40 @@ type Starters struct {
 	// +listType=set
 	// +optional
 	Workflows []string `json:"workflows,omitempty"`
+	// Requests are the phrases by which the people in policies, users and groups ask for a run
+	// in Slack, in the channel that shows this Workflow's runs. A message that is one of them
+	// and nothing more starts a run at once. A message that begins with one and says more, or that
+	// has a question mark, a strikethrough, quotes, parentheses or a link in place of a number, gets a
+	// card to confirm. No model reads them.
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Requests []StartRequest `json:"requests,omitempty"`
+	// ConcurrencyKey is a template over input, such as
+	// ${{ input.repo + '#' + string(input.issue) }}. While a run with the same key is running, a
+	// person or an agent who asks for another gets that run instead of a new one. A trigger shares the
+	// keys only when its concurrency group is this Workflow's name, which is the default for a
+	// trigger with that name. A call from another Workflow has no key.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	ConcurrencyKey string `json:"concurrencyKey,omitempty"`
+}
+
+// StartRequest is a way to ask for a run, and the input that the run gets.
+type StartRequest struct {
+	// Text is the phrase, such as "fix issue <issue:number>". It starts with a word. Each value
+	// in angle brackets becomes a key of the run's input. <name> takes one word, <name:number> a
+	// whole number with or without a # before it, or a link that ends in one, and <name:text> the rest of the message, so it
+	// goes last. Case doesn't matter.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	// +required
+	Text string `json:"text"`
+	// Input is the rest of the run's input: a fixed text for each key that no value in text sets.
+	// It can't hold a ${{ }} expression.
+	// +optional
+	Input map[string]string `json:"input,omitempty"`
 }
 
 // AllSteps returns the steps, then each stage as a step, sorted by name.

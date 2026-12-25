@@ -2,7 +2,9 @@ package slackbridge
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,9 +12,6 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
-
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // Each reply comes to the bridge that saw the thread start, and to one that started since.
@@ -123,10 +122,7 @@ func TestAThreadABotStarts(t *testing.T) {
 // A run's thread that the bridge doesn't follow yet, as after a restart.
 func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	b = restart(b)
@@ -135,8 +131,7 @@ func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 	require.Empty(t, toldTo(fs, "UALICE"))
 
 	b.pollOnce(t.Context())
-	write(t, b, fs, "C1", thread, "UALICE", "skip the docs")
-	require.Contains(t, toldTo(fs, "UALICE")[0].text, "The run didn't take your message", "the run gets it once the bridge has the thread")
+	require.Equal(t, []string{"skip the docs"}, slices.Collect(maps.Values(runs.texts[stubRun])), "the run gets it once the bridge has the thread")
 	require.Empty(t, s.got())
 }
 
@@ -299,13 +294,10 @@ func TestAReplyTheBridgeCantPlace(t *testing.T) {
 	require.Empty(t, toldTo(fs, "UBOB"))
 
 	set(false, false)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
-	require.Contains(t, threadTexts(fs), "<@UALICE> approved.")
+	require.Contains(t, threadTexts(fs), ended("One?", "<@UALICE> approved."))
 	b.mu.Lock()
 	require.LessOrEqual(t, time.Until(b.slackWait), time.Second)
 	b.slackWait = time.Now()
@@ -335,13 +327,10 @@ func TestAStuckReadHoldsUpOnlyItsThread(t *testing.T) {
 	case <-done:
 		t.Fatal("the bridge didn't read the thread")
 	}
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
-	require.Contains(t, threadTexts(fs), "<@UALICE> approved.")
+	require.Contains(t, threadTexts(fs), ended("One?", "<@UALICE> approved."))
 	write(t, b, fs, "C1", "", "UALICE", mention+"hi")
 	require.Len(t, s.got(), 1)
 	close(release)

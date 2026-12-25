@@ -1097,6 +1097,12 @@ the run before it closes. Cancelling a run also cancels its agent steps and huma
 you cancel an approval, the agent must apply again. Let a conversation's running turn finish
 too.
 
+Do this too when you upgrade to the release where an agent step [asks the agent to
+finish](runtime.md#when-the-last-reply-is-lost) after a lost reply, or roll back from it. While
+old and new workers run together, a new one can record a lost reply and an old one can then fail
+the step. The new code can't replay that step. After a rollback, the old code can't replay a
+step that has asked the agent to finish. Steps that lose no reply replay on both.
+
 Leave the mailboxes (`EventMailbox_v1`) and lanes (`RunLane_v1`) open. A mailbox holds events
 for later runs, and a lane remembers which events it has handled. Each one closes by itself
 about a day after its last event, once no run uses it.
@@ -1129,6 +1135,19 @@ before the bridge and the inbox, or together with them, as the chart does. An ol
 drops the thread of each message it takes, and the agent doesn't get that part later. After a
 rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
 release is stuck with `[TMPRL1100]` until you terminate it.
+
+The first release after 0.36.0 gives an agent the messages sent while it works. Most open runs
+replay on both releases. These don't:
+
+- On the new release, an open run in which a message waited when an agent step outside a `parallel`
+  or `forEach` ended. It stays `Running` with `[TMPRL1100]` until you terminate it.
+- After a rollback, a run that gave an agent a turn for messages. The older release can't replay it,
+  so it stays `Running` with `[TMPRL1100]` too.
+
+An open run can also lose a message without an error. This happens when a message arrived while an
+attempt of an agent step failed, `retry` had already started the next attempt, and you upgrade before
+the next agent step starts. The run then counts the message as read, but no agent got it. Send it
+again.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
@@ -1263,7 +1282,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
-| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. |
+| `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
@@ -1273,11 +1292,16 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_event_waits_open` | gauge | none | Runs waiting in a `waitEvent` step, counted on each scrape. |
 | `kw_event_waits_overdue` | gauge | none | Open waits past their `KwDeadline`. A value that stays above zero means the worker is stuck or down. |
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
+| `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
 | `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
+| `kw_inbox_cancels_total` | counter | `outcome` | Requests to [stop a run](auth.md#who-may-stop-a-run) through the inbox. `outcome` is `requested`, `conflict` (the run was over), `forbidden`, `not_found`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
+| `kw_slack_checklist_updates_total` | counter | `outcome` | Changes to the [first message](slack.md#the-first-message) of a run's Slack thread, and to an [agent's answers](slack.md#an-agent-that-answers), when a button goes or a quoted message is deleted. `outcome` is `updated`, `limited` (Slack answered 429) or `failed`. The bridge tries the last two again. |
+| `kw_slack_statuses_total` | counter | `outcome` | Calls that change the [status line](slack.md#the-status-line) in a Slack thread. `outcome` is `set`, `refreshed` (the same text again, each minute or after a post), `cleared` or `failed`. |
+| `kw_slack_run_answers_total` | counter | `outcome` | Replies in runs' threads that a run's [agent](slack.md#an-agent-that-answers) was asked to answer. `outcome` is `answered`, or `fixed` when the thread got the fixed answer, because the turn failed or took over a minute, the person changed the message first, or the run ended or was stopping. |
 | `kw_slack_conversation_replies_total` | counter | `outcome` | Turns the bridge answered in Slack. `outcome` is `replied`, `failed_turn` (the turn failed, and the thread says so) or `gave_up` (the bridge stopped trying to read or post a conversation, and logged why). |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
 
@@ -1292,8 +1316,14 @@ Failed runs in the last hour, and the steps that failed them:
 
 ```promql
 sum by (namespace, workflow) (increase(kw_runs_total{status="failed"}[1h]))
-sum by (workflow, step, status) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
+sum by (workflow, step, status, failure_type) (increase(kw_steps_total{status=~"failed|timed_out"}[1h]))
 ```
+
+`increase()` misses the first count of a new series. So these queries miss a Workflow's first
+failed run since its worker started, and a step's first failure of each type.
+`KworkflowRunsFailing` misses that run too. `KworkflowStepsFailing` and the dashboard's failure
+panels count the first failure. They miss it when the worker's container restarted in the same
+pod within a day of the same failure.
 
 A [called run](runtime.md#calling-another-workflow) counts in `kw_runs_total` under its own
 Workflow's name, and the step that called it counts in `kw_steps_total` under the calling
@@ -1570,7 +1600,7 @@ standard `OTEL_*` variables apply. The service name is `kworkflow-<component>` u
 `OTEL_SERVICE_NAME` is set. The chart sets the endpoint from its `otlpEndpoint` value, empty
 by default.
 
-An event starts the run's trace, which spans the server and the worker:
+An event has a trace, which spans the server and the worker:
 
 ```text
 server  POST /hooks/{namespace}/{source}
@@ -1578,17 +1608,24 @@ server    StartWorkflow:EventDispatch_v2
 worker      RunWorkflow:EventDispatch_v2
 worker        StartActivity:StartRuns
 worker          RunActivity:StartRuns
-worker            StartWorkflow:WorkflowRun_v1
-worker              RunWorkflow:WorkflowRun_v1
-worker                StartChildWorkflow:AgentStep_v1
-worker                  RunWorkflow:AgentStep_v1
-worker                    StartActivity:PinOpening
-worker                      RunActivity:PinOpening
-worker                    StartActivity:SendOpening
-worker                      RunActivity:SendOpening
-worker                    StartActivity:AwaitTask
-worker                      RunActivity:AwaitTask
-worker                        POST
+```
+
+Each run that the event starts has a trace of its own:
+
+```text
+worker  start run                 link to RunActivity:StartRuns
+worker    StartWorkflow:WorkflowRun_v1
+worker      RunWorkflow:WorkflowRun_v1
+worker        StartChildWorkflow:AgentStep_v1
+worker          RunWorkflow:AgentStep_v1        link to kagent.SendMessage
+worker            StartActivity:PinOpening
+worker              RunActivity:PinOpening
+worker            StartActivity:SendOpening
+worker              RunActivity:SendOpening
+worker            StartActivity:AwaitTask
+worker              RunActivity:AwaitTask
+worker                POST
+worker        step failed
 ```
 
 Each message to an agent starts a trace of its own, linked to the activity that sends it:
@@ -1599,6 +1636,31 @@ worker    POST
 kagent      the agent's spans
 ```
 
+- `start run` links to the span that started the run: the event's activity, or the request to the
+  inbox or the authoring server. That span links back to `start run`. When a concurrency lane
+  held the run, `start run` links to the event's activity and to the lane's, and only the lane's
+  links back. Runs that one caller or one lane starts are never in one trace. Tests:
+  `TestALanesRunsHaveTheirOwnTraces` and `TestRunsThatShareAMailboxHaveTheirOwnTraces` in
+  `internal/engine`.
+- A called run is in the trace of the run that called it.
+- A signal has no span. A mailbox has a trace of its own, which starts at `subscribe to mailbox`
+  when a `waitEvent` step opened it, and a lane's spans are in the trace of the event that
+  opened it.
+- `RunWorkflow:WorkflowRun_v1` carries `kworkflow.namespace`, `kworkflow.workflow` and
+  `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
+  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
+  agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
+  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). When the run
+  or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
+  `kw_steps_total` can have.
+- `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
+  out. It lasts from the step's start to its failure, and carries the same attributes without
+  `kworkflow.attempt`. A step whose failure lets the run go on has one too. A step in a
+  `parallel` or `forEach` has one, and so does the fan-out when it fails. Tests:
+  `TestAFailedStepIsInTheTraceWithItsReason` and `TestAReplayAddsNoFailedStep`.
+- `messages not handled` marks a [turn for messages](runtime.md#a-message-while-an-agent-works) that
+  failed, with the same attributes. The step itself succeeded, so `kw_steps_total` doesn't count it.
+  Test: `TestAFailedTurnForMessagesIsInTheTrace`.
 - A Temporal span's name is `<operation>:<type>`, so a human task's span is
   `RunWorkflow:HumanTask_v1`.
 - `POST` is a call to kagent, which also receives the `traceparent` header. Polling
@@ -1609,6 +1671,13 @@ kagent      the agent's spans
 - The `kagent.SendMessage` root span carries `kworkflow.agent.namespace` and
   `kworkflow.agent.name`, and a span link to the activity span. The activity span carries
   the new trace's ID as `kworkflow.agent.trace_id`.
+- `RunWorkflow:AgentStep_v1` links to the trace of each opening that kagent accepted, and carries
+  the latest one's ID as `kworkflow.agent.trace_id`. `kworkflow.agent.context_id` is the ID of the
+  kagent session.
+- When a task failed and its [last reply may be lost](runtime.md#when-the-last-reply-is-lost),
+  its `RunActivity:AwaitTask` span has error status and `kworkflow.agent.reply_lost` set to
+  true. The step then asks the agent to finish. If that works, the `RunWorkflow:AgentStep_v1`
+  span above it has no error status. `TestALostReplyShowsInTheTrace` checks this.
 - `kagent.SendMessage` has error status when the send fails. An answer refused because the
   session is locked is an error there but not on `RunActivity:DeliverAnswer`, which retries it.
 - A workflow span ends when its workflow does, so a run waiting on a person keeps its span
@@ -1662,12 +1731,15 @@ The bridge's spans are:
 |---|---|---|
 | `slack poll` | Each `slack.pollInterval`, with a `GET` for each channel's list and each run it reads | Error status when the inbox fails or refuses a read. Its events name the channel or run |
 | `slack event` | Each event from Slack, from its arrival | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run` or the agent and `kworkflow.turn`. `slack.context.messages` and `slack.context.omitted` count the messages of the thread and of links that the bridge sent along and left out |
+| `slack missed reply` | Each reply in a run's thread that no post answers, when the bridge first reads the thread. It is under `slack poll` | The same as `slack event` |
 | `slack wait` | Under `slack event`, while a message waits for the one before it in its thread | None |
 | `slack interaction` | Each click | `slack.message`, `slack.outcome`, `slack.reason`, `kworkflow.run`, `kworkflow.task` |
 | `slack command` | Each `/kw`, with a `slack command reply` for each answer. It has no thread | `slack.command`, `slack.outcome`, `slack.reason`, and `kworkflow.run` for a run it started |
 | `slack post` | Each try to post in a channel or a thread, except a message that only one person sees | `slack.post` says what the message is, such as `open`, `stage/review/1` or `closed`. `slack.message`, `kworkflow.run`, `kworkflow.task` |
+| `slack update` | Each try to replace a task's buttons with how it ended | `slack.post`, such as `answer/<task ID>`, `slack.message`, `kworkflow.run`, `kworkflow.task` |
+| `slack status` | Each call that changes the text of a thread's [status line](slack.md#the-status-line), and each one that fails. It is in the trace of the read, the post or the message that caused it | `slack.status`, empty for a cleared line. `kworkflow.run` or the agent |
 | `slack conversations` | Each round of reads, only while a conversation has something to post, and for a minute after a start | `slack.conversations` |
-| `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome` |
+| `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome`. When Slack refused the formatting, `slack.plain_text` is its error |
 | `slack retry`, `slack give up` | A conversation's failed read or post that the bridge tries again, and anything it stops trying to do | `slack.try`, `kworkflow.run`, `kworkflow.task`, the agent |
 | `slack connect` | Each try to open the Socket Mode connection. It has no channel, and neither do the next two | Error status when the try fails |
 | `slack disconnect` | Each loss of the connection. Slack asks for a new one every few hours, so it isn't an error | `slack.reason` |
@@ -1676,8 +1748,12 @@ The bridge's spans are:
 - `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
   `unmapped` (the person isn't in `slack.people`), `unconfirmed` (the inbox failed before it
   confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
-  `not_mentioned`, `no_text`, `already_decided`, `inbox_403`, or `waits_at_approval` on an
-  accepted reply that no agent answers until someone decides. On `slack reply`, the outcome
+  `not_mentioned`, `no_text`, `already_decided`, `already_stopping`, `inbox_403`, or `asked_to_confirm` on an accepted
+  `stop` or [request for a run](slack.md#ask-for-a-run) that the person hasn't confirmed yet. A
+  request that started nothing has `several_workflows`, `lacks_a_value`, `no_request`, `too_long` or
+  `already_asked`, and a press on its card `not_the_asker`, `already_settled`, `thread_of_a_run` or
+  `not_shown_here`. A message in a run's thread that Slack delivers again is `ignored` with
+  `already_heard`. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
   thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message
@@ -1689,9 +1765,11 @@ The bridge's spans are:
   error status, and `error.type` is Slack's code, such as `channel_not_found`.
 - Each try of a call that Slack or the inbox fails is a span of its own.
 - `slack.thread` is the timestamp of the thread's first message, and `slack.message` the
-  timestamp of the message that the bridge got or posted.
+  timestamp of the message that the bridge got, posted or changed.
 - The bridge calls `apps.connections.open` outside `slack connect`, so that `POST` has a trace of
   its own.
+- A call that only keeps the same status line up has no span, because each thread gets one a
+  minute. `kw_slack_statuses_total` counts it. Test: `TestAStatusRefreshLeavesNoTrace`.
 - An idle bridge exports a `slack poll` span and one `GET` span for each channel and each open
   run at each poll. `TestAnIdlePollIsOneSpanAndItsReads` checks this.
 
@@ -1767,10 +1845,40 @@ query such as these:
 { name =~ "tools/call .*" && span.kworkflow.agent.name = "assistant" && status = error }
 ```
 
-To follow an agent step in Grafana, open the step's `RunActivity:SendOpening` span in the
-run's trace and paste its `kworkflow.agent.trace_id` into Tempo. From the agent's trace,
-the `kagent.SendMessage` span's link opens the run's trace. This query finds every agent
-trace for one agent:
+These two find the agent steps that recovered a lost reply, and those that didn't:
+
+```text
+{ name = "RunWorkflow:AgentStep_v1" && status != error } >> { span.kworkflow.agent.reply_lost = true }
+{ name = "RunWorkflow:AgentStep_v1" && status = error } >> { span.kworkflow.agent.reply_lost = true }
+```
+
+To see what the agent did when a step failed, for example the step `plan` of the Workflow
+`issue-to-pr`, run this query. It returns each failed attempt with its reason:
+
+```text
+{ name = "RunWorkflow:AgentStep_v1" && span.kworkflow.workflow = "issue-to-pr" && span.kworkflow.step = "plan" && span.kworkflow.failure.type != nil } | select(span.kworkflow.failure.type, span.kworkflow.run, span.kworkflow.attempt, span.kworkflow.agent.trace_id, span.kworkflow.agent.context_id)
+```
+
+Open the span. Its link opens the agent's trace. You can also paste its
+`kworkflow.agent.trace_id` into Tempo. From the agent's trace, the `kagent.SendMessage` span's
+link opens the run's trace.
+
+Each answer to an agent's question or tool approval starts another agent trace. The step's span
+doesn't link to those, but kagent records the session on its own spans, so this query finds
+everything the agent did in the session:
+
+```text
+{ span.gen_ai.conversation.id = "<kworkflow.agent.context_id>" }
+```
+
+This query finds every failed step, agent or not, and this one every failed run:
+
+```text
+{ name = "step failed" } | select(span.kworkflow.workflow, span.kworkflow.step, span.kworkflow.failure.type, span.kworkflow.run)
+{ name = "RunWorkflow:WorkflowRun_v1" && span.kworkflow.failure.type != nil } | select(span.kworkflow.workflow, span.kworkflow.failure.type, span.kworkflow.run)
+```
+
+This query finds every agent trace for one agent:
 
 ```text
 { span.kworkflow.agent.namespace = "team-a" && span.kworkflow.agent.name = "reviewer" }
@@ -1790,16 +1898,22 @@ sends Loki only agentevals' scores.
 ```mermaid
 flowchart LR
 	sender(["Event sender"]) -- "POST /hooks/{namespace}/{source}" --> post
+	subgraph eventTrace["The event's trace"]
+		post["server<br/>POST, StartWorkflow:EventDispatch_v2"] --> dispatch["worker<br/>EventDispatch_v2, StartRuns"]
+	end
 	subgraph runTrace["The run's trace"]
-		post["server<br/>POST, StartWorkflow:EventDispatch_v2"] --> run["worker<br/>EventDispatch_v2, WorkflowRun_v1, AgentStep_v1"]
+		run["worker<br/>start run, WorkflowRun_v1, AgentStep_v1"]
 		run --> activity["worker<br/>RunActivity:SendOpening, with kworkflow.agent.trace_id"]
 	end
+	dispatch -- "starts a new root" --> run
+	run -. "span link" .-> dispatch
 	subgraph agentTrace["An agent trace, one per message"]
 		send["worker<br/>kagent.SendMessage"] -- "POST with traceparent" --> agent["kagent<br/>the agent's spans"]
 	end
 	activity -- "starts a new root" --> send
 	send -. "span link" .-> activity
-	runTrace -- "OTLP from the server and worker" --> collector["OpenTelemetry Collector"]
+	eventTrace -- "OTLP from the server and worker" --> collector["OpenTelemetry Collector"]
+	runTrace -- "OTLP from the worker" --> collector
 	agentTrace -- "OTLP from the worker and kagent" --> collector
 	collector -- "every span" --> tempo[("Tempo")]
 	subgraph example["examples/agentevals-regression"]
@@ -1816,7 +1930,7 @@ flowchart LR
 	source -- "correlation key session" --> wait["waitEvent step in the run"]
 ```
 
-The sampler decides on the run's trace and on each agent trace separately, so
+The sampler decides on the event's trace, the run's and each agent trace separately, so
 `kworkflow.agent.trace_id` can name a trace that wasn't kept. agentevals needs every agent
 trace. Keep the worker's default sampler, or sample at the Collector with tail sampling.
 Don't set a ratio sampler, such as `parentbased_traceidratio`, in the worker.
@@ -1846,8 +1960,11 @@ In Tempo, this query returns the trace and its failed spans:
 { span.temporalWorkflowID =~ "run/team-a/review/<hash>.*" && status = error }
 ```
 
-A failed span carries the error as its status message. To go from a log line to its trace,
-paste its `TraceID` into Tempo.
+A failed span carries the error as its status message. Open the trace to see its `step failed`
+spans, whose status message is the failure's type.
+The "kworkflow / Workflows" dashboard lists the recent failed steps with a link to each trace. Its
+other failure panels show the reasons over time, and the steps that failed most. To go from a
+log line to its trace, paste its `TraceID` into Tempo.
 
 ### A called run failed
 
@@ -1859,7 +1976,8 @@ it first.
 
 | Type | Cause | What to do |
 |---|---|---|
-| `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow), or a [limit](runtime.md#calling-another-workflow) on the calling run | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. When no run started, the calling step's error has the reason. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
+| `CallRefused` | A rule in [who may call a Workflow](auth.md#who-may-call-a-workflow) | The worker logs `call refused` at WARN with `run`, `parent` and `reason`. Most often, add the caller to the called Workflow's `allowedStarters.workflows` |
+| `RunTooLarge` | The calling run's history, or the tree of runs it is in, is near a [limit](runtime.md#calling-another-workflow) | No called run started. The failure's message has the numbers. Start a new run for the work that is left |
 | `WorkflowUnavailable` | The worker couldn't read the called Workflow, or it didn't compile, for an hour or the step's `timeout` | The worker logs `called workflow unavailable` at WARN with the error, on each try. Create or fix the called Workflow, or fix the worker's Role. An open call goes on at its next try, up to a minute later. A wrong `workflowRef.name` is in the calling run's own definition, which an edit to its Workflow doesn't change. Cancel that run, fix the name and start a new run |
 | `CallConflict` | The run the call would start already exists, as after `temporal workflow reset` | Cancel the calling run and start a new one |
 
@@ -1992,7 +2110,11 @@ that limit:
   `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
 
 The result holds an agent reply once, as `text`. Expressions still read
-`steps.<name>.output.data`, which the worker parses from the text.
+`steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the
+text and the parsed data of each reply. So a step that passes on another's whole `output` passes the
+reply up to four times. Pass the key it needs. After a
+[turn for messages](runtime.md#a-message-while-an-agent-works), `text` has every reply, and the 256
+KiB limit counts them together.
 
 External storage moves each payload at or over a threshold to an S3 bucket and leaves a
 reference of about 500 bytes in history, and it turns off all these limits. The threshold

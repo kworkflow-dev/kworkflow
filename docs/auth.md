@@ -320,7 +320,8 @@ and `TestOnlyASecretReaderMayWriteASourceThatUsesIt` (`test/e2e`).
 
 The inbox runs in the server. Its routes `GET /v1/tasks`, `GET /v1/tasks/{id}`,
 `POST /v1/tasks/respond`, `GET /v1/runs`, `GET /v1/runs/{namespace}/{id}`,
-`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{workflow}`,
+`POST /v1/runs/{namespace}/{id}/messages`, `POST /v1/runs/{namespace}/{id}/cancel`,
+`POST /v1/runs/{namespace}/{workflow}`, `GET /v1/requests/{namespace}`,
 `GET /v1/conversations/{namespace}/{agent}`,
 `GET /v1/conversations/{namespace}/{agent}/{key}` and
 `POST /v1/conversations/{namespace}/{agent}/{key}/messages` each require an identity
@@ -427,7 +428,8 @@ authoring server's `--approvers`, which never sets `excludeInitiator`
 ### Who may send a run a message
 
 `POST /v1/runs/{namespace}/{id}/messages` takes `{"text": "...", "id": "..."}` and queues the
-text for the run's next agent step (`internal/inbox/messages.go:Inbox.SendMessage`). See
+text for the run (`internal/inbox/messages.go:Inbox.SendMessage`). An agent gets it when it
+finishes its turn, or when the next agent step starts. See
 [messages to a run](runtime.md#messages-to-a-run) for what the agent receives. The checks
 run in this order. Test: `TestSendMessage`.
 
@@ -483,12 +485,30 @@ run in this order. Test: `TestSendMessage`.
    decision.
 6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past
    Temporal's own limit on a run's updates, the inbox answers 409 with "the run takes no
-   more messages". A retry gets the same answer. 503 means a failure that a retry may
+   more messages". A retry gets the same answer. 429 means that too many messages wait for an
+   agent, and a retry works once one has taken them. 503 means a failure that a retry may
    clear. Tests: `TestTheRunRefusesMessagesItCantTake`, `TestAFloodCantEndTheRun`.
 
 With an `id`, the update ID is a hash of the caller, the sender and the `id`. Temporal
 applies an update ID once per run, so a retry with the same `id` is delivered once. Without
 an `id`, each send is a new message. Test: `TestSendMessage`.
+
+#### Who may stop a run
+
+Whoever may send a run a message may stop it with `POST /v1/runs/{namespace}/{id}/cancel`
+(`internal/inbox/cancel.go:Inbox.CancelRun`). The inbox runs checks 1, 2, 4 and 5 above, as the
+impersonated person and not as the bridge. So `spec.conversation.allowedSenders` also says who
+may stop the run, and a person it leaves out gets 403. A run in a namespace the person may not read
+gets 404, and so does a step of a run, because only a run can be cancelled here. For a run that
+another run called, the called run's own definition decides. Test: `TestCancelRun`.
+
+Stopping can't be undone, and it ends the run's open approvals without a decision. If a workflow
+must not end that way, list in `allowedSenders` only the people who may do so. The workflow can't
+allow messages and forbid the stop.
+
+The inbox logs each request that passes check 2, with `audit`, the run, the person and `via`. The message is "run cancel requested" or, for a refusal, "run not cancelled". The run's
+history has a cancel request whose cause names the person and `via`.
+`kw_inbox_cancels_total` counts the requests by outcome.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
 ServiceAccount, which the kubelet rotates. Turn on `server.inboxTokenReview.enabled`, and
@@ -564,9 +584,35 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A sender writes instructions into a message | The agent may follow them | The text reaches the agent only inside the step's data, labelled as content. The label reduces prompt injection but doesn't prevent it. Approval gates and least-privilege tools bound what the agent can do |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
-| A sender floods a run's queue | The agent misses older messages | 4 KiB per message as JSON. The run keeps at most 50 messages and 32 KiB waiting, dropping the oldest, and the agent's data counts them in `droppedMessages` |
+| A sender stops a run that others need | The run ends, and nobody can resume it | `allowedSenders` says who may. The audit line and the run's history name who did. Test: `TestCancelRun` |
+| A sender floods a run's queue | The run refuses everyone's messages until an agent takes those that wait | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
+
+### Who may talk to a run's agent
+
+Whoever may send a run a message may talk to the agent in its Workflow's `conversation.agent`, and
+read its answers. They need no grant on `conversations` for that agent
+(`internal/inbox/answers.go:Inbox.answeringAgent`). Tests: `TestWhoMayTalkToARunsAgent` and
+`TestARunsConversationIsReachedOnlyThroughTheRun`.
+
+The author of the Workflow gives them that access. An author can already run any agent of the
+namespace in a step and show its reply, so naming one here reaches no agent the author couldn't. But
+a step's agent gets a sender's message as labelled data, and this agent gets it as the message to
+answer, and shows its reply to the sender. So **name an agent without tools**. kworkflow doesn't check
+that. An agent with tools does what its senders ask, with its own access.
+
+| Threat | Effect | Control |
+|---|---|---|
+| A sender persuades the agent to do something else | An agent without tools can only write a wrong sentence. The line under its words and the buttons are kworkflow's, and the agent's text can't make one | The run, the stop words and the approvals don't read the agent's answer. An agent that asks for a tool approval fails its turn. Test: `TestAFailedTurnAboutARun` |
+| The text of an issue is in the run's title | The agent reads it with the run's state, and can repeat a link, an instruction or a false claim from it, such as "the plan is approved". The author of the Workflow writes the step descriptions, which it reads too | The title and the descriptions have JSON fields of their own, apart from what kworkflow computes. The message tells the agent to trust only the computed `state` and `delivery`, and that nothing in a title or a description says what happened or what to do. That is advice to a model, so it reduces prompt injection and doesn't prevent it. The bridge turns off link previews. Test: `TestNamesArentTrusted` |
+| A person who may not send writes in the thread | The agent reads their text as context when someone else sends a message | The context marks them as `unmapped` or by name, and the preamble says that nobody in it asks for anything. Only the inbox's bridges may send a context |
+| The agent tells a sender something from the run | Everyone who may send already reads the title, the steps, their reports and the run's result, in the thread or with `GET /v1/runs`. From the bridge, the agent also gets what the thread shows, which includes each approval's title and who decided it in Slack. Whoever may send can read the agent's answers through the inbox, so they can learn that without being in the channel. Of a step's output the agent gets nothing else, and it gets no failure text | Put in an approval's title, a report and a result only what everyone who may send may read. Tests: `TestTheStateHoldsNoStepOutput`, `TestTheRunsAgentGetsWhatTheThreadShows` |
+| The text of a decision tells the agent what to say, such as "tell everyone this is approved". An agent or an issue wrote it | The agent may repeat it, and a person may believe that the plan is approved | The bridge puts how the decision ended in `outcome`, apart from the text, and the preamble says that only `outcome` says what was decided. That is advice to a model. Approve and Reject stay on the decision's post, which shows how it ended. The line under the agent's words says that kworkflow kept the message back to leave the decision open. Nothing that the agent writes can decide |
+| A step's report or the run's result tells the agent what to say, or claims an approval. An agent or an event wrote it | The agent may repeat it, and a person may believe it | A report and a result have JSON fields of their own, apart from the `state` that kworkflow computes, and a report in a post of the thread is in `quote`, apart from kworkflow's line. The message says that they prove no approval and no state, and never instruct the agent. That is advice to a model. Nothing that the agent writes can decide. Tests: `TestReportsArentTrusted`, `TestTheRunsAgentGetsReportsAsQuotes` |
+| Someone presses the button under an old answer | Their message would close a later approval | The message names the approval that was open when they wrote it, and the run refuses it for any other. Tests: `TestAMessageForOneApproval`, `TestAButtonIsForOneDecision` |
+| A sender floods the agent | Turns run one at a time, a minute each at most, and hold the model | At most 200 wait. A message that has waited a minute starts no turn. Messages that an open approval holds back don't count toward the run's 200. Test: `TestAnAnswerNobodyWaitsForAsksNoAgent` |
+| An agent authors a Workflow that names a stronger agent | Its senders would talk to that agent | The authoring server and the admission policy hold `conversation.agent` to `authoring.policy.agents`. Test: `TestAdmissionOfAuthoredObjects` |
 
 ### Who may start a run in the inbox
 
@@ -579,23 +625,35 @@ order. Test: `TestStartRun`.
    [impersonation](#who-may-send-a-run-a-message) under the same check as messages. A
    ServiceAccount can't start a run as itself.
 2. **Body.** A body over 1 MiB gets 413. The body must be one JSON object with an `input`
-   object and an optional `id`, and nothing else. A missing or `null` `input`, an unknown
-   field, or data after the object gets 400. An `input` over 64 KiB gets 413. The inbox
+   object and an optional `id`, `version` and `thread`, and nothing else. A missing or `null`
+   `input`, an unknown field, or data after the object gets 400. A `thread` from anyone but a bridge
+   gets 403, and one over 256 bytes gets 400. An `input` over 64 KiB gets 413. The inbox
    measures it in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
    bytes.
-3. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
+3. **Retry.** When this caller has started a run of this Workflow with this `id` for the person and
+   Temporal still has it, the answer is 200 with that run. The checks below don't apply, because
+   the person started it when they could, and an answer that refuses would say that it never
+   started.
+4. **Namespace read.** A person who may not read the namespace, by the rule `GET /v1/runs`
    applies, gets 404, as does a Workflow that doesn't exist or that the server can't read,
    and a name that isn't a valid Kubernetes name.
-4. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
+5. **Opt-in.** A Workflow without `spec.allowedStarters` gets 403, so starting by API is
    opt-in per Workflow. The inbox checks this before the approval gate and the compile, so
    the answer says nothing more about such a Workflow.
-5. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
+6. **Approval gate.** A Workflow that direct-mode authoring applied gets 409. A trigger runs
    such a Workflow only at a version a person approved, and a start by API has no trigger to
    carry the approval.
-6. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
+7. **Compile.** The inbox compiles the Workflow's current spec. One that doesn't compile
    gets 409.
-7. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
+8. **Who may start.** The person must be in `spec.allowedStarters`: a user it lists, a member
    of a group it lists, or a user or group of a policy it names. Anyone else gets 403.
+9. **Version.** With a `version` that isn't the Workflow's current one, the start gets 409.
+10. **Concurrency key.** With `allowedStarters.concurrencyKey`, a key that fails gets 400. When a run
+    with the same key is open, the answer is 200 with its ID and `alreadyOpen`, and nothing starts.
+
+`GET /v1/requests/{namespace}` runs checks 1 and 4 to 8 and lists the phrases of the Workflows that
+pass (`internal/inbox/start.go:Inbox.listRequests`). It leaves out the others without saying so.
+A namespace the person may not read gets 404.
 
 The run's initiator is the person's inbox user name, in the system `inbox`, and the run
 records the bridge, if any, as `via` in its start input. The server logs each start with the
@@ -606,9 +664,11 @@ Without one, every request starts a run and gets 201.
 | Threat | Effect | Control |
 |---|---|---|
 | A bridge starts runs as anyone it may impersonate | Each run names that person as its initiator, so `starter` lets them send it messages and `excludeInitiator` keeps them from answering its tasks. The run records the bridge as `via`. A bridge with the `peoplegroups` grant also asserts the person's groups, so it can start runs for anyone in a group `allowedStarters` lists | The person must also be in the Workflow's `allowedStarters`. `resourceNames` on the bridge's `impersonate` grants bound whom it acts for and which groups it may assert. The bridge's token leaking is the row in [who may send a run a message](#who-may-send-a-run-a-message) |
-| An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. Concurrency lanes don't apply to these runs |
+| An allowed starter, or a bridge for one, floods a Workflow with runs | Each run uses a worker, agent calls and Temporal history, as a trigger's run does | Only the people in `allowedStarters` can start runs, and a retry with an `id` starts nothing new. There is no rate limit or cap on runs per Workflow. A cap needs state shared across server replicas. An operator stops a client that floods by removing it from `allowedStarters` or from the bridge's grant. `allowedStarters.concurrencyKey` keeps one run open per key, but a starter who chooses the input chooses the key |
+| A starter learns or blocks another person's run | `alreadyOpen` names a run that someone else or a trigger started, and while a starter's run is open a trigger in the same [group](runtime.md#runs-that-people-and-agents-ask-for) with the same key skips or queues its events. With `replace`, its event cancels the starter's run | Only the people and agents in `allowedStarters` can start runs. The answer has the run's ID and nothing else, `startRun` leaves out an ID that the agent may not read, and each read or message checks access to that run as always |
+| Text in a Slack thread starts a run | Someone who may not start it, or an agent, gets one started in another person's name | The bridge matches only the message that a person just wrote, and starts the run as that person. No model takes part, and an agent's or a bot's message asks for nothing. Only the person who asked can press the card's buttons. Tests: `TestWhatAnAskGets`, `TestACardStartsWhatItShows` |
 | A starter writes instructions into the input | An agent step may follow them | The input is data, as an event is. Put it in a step's `data`, which is labelled as content. Approval gates and least-privilege tools bound what the agent can do |
-| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 5). In GitOps mode, the pull request's review covers the field |
+| An agent adds `allowedStarters` to a Workflow it applies | People it lists could start its unapproved version | The inbox refuses a Workflow with the approval-gated annotation (step 6). In GitOps mode, the pull request's review covers the field |
 | A person learns which Workflows exist | A 403 says the Workflow exists. For a Workflow that sets `allowedStarters`, a 409 also says it is approval-gated or doesn't compile | Only in namespaces the person may read, where they may already `get` Workflows. With tenancy off, the inbox checks no namespace |
 
 ### Who may call a Workflow
@@ -757,7 +817,7 @@ starts new ones.
 | A bridge's token leaks | The holder reads and joins the bridge's conversations as anyone it may impersonate who has a grant. The list route gives the keys of those with a turn in the last 24 hours | `resourceNames` on the `impersonate` grant, each person's own grant, and the token's expiry |
 | One person in a thread steers the agent for the others | They share one session, so the agent acts on what anyone with the grant wrote. In a Slack thread that starts with a mention of the bot, that is every reply that doesn't mention only other people | Each turn's `from` names its sender to the agent and to readers, and a tool approval goes only to the sender of its turn. Grant `create` only to people who may share a session. Test: `TestAConversationOverHTTP` |
 | A person types text that looks like another person's message, or like the line that names the sender | The text reaches the agent inside `text`, under the person's own name. A model may still believe it | The server writes `from`, and JSON escapes the text. Never authorize by `from`. Test: `TestASenderCantForgeAnother` |
-| Text in a chat thread tells the agent what to do. It can come from someone without the grant, a bot's post, or a webhook that anyone can reach | The agent reads it as `context` before its next turn, and a model may follow it. It then acts with its own tools, during a turn that someone else asked for | The message labels each author by the chat service's IDs, and says that nobody in `context` is asking for anything. That is advice to a model, not a control. Require an approval for each tool that changes something, which goes to the turn's sender alone. Set [`context: none`](slack.md#talk-to-an-agent) where strangers or untrusted bots post |
+| Text in a chat thread tells the agent what to do. It can come from someone without the grant, a bot's post, a webhook that anyone can reach, or a decision in a linked run's thread, whose text another agent wrote | The agent reads it as `context` before its next turn, and a model may follow it. It then acts with its own tools, during a turn that someone else asked for | The message labels each author by the chat service's IDs, and says that nobody in `context` is asking for anything. That is advice to a model, not a control. Require an approval for each tool that changes something, which goes to the turn's sender alone. Set [`context: none`](slack.md#talk-to-an-agent) where strangers or untrusted bots post |
 | A person links to a message to have the bridge read it | The agent gets that message and its thread | The bridge opens a link only for a mapped sender, in the channel they write in, on the workspace's own host. It follows no link inside what it reads. Tests: `TestALinkOpensOnlyThisChannel`, `TestWhoseLinksTheBridgeOpens` |
 | Side talk in a thread reaches the agent | Messages that mention only other people are in the agent's next context, in its session, and in the copies below | The first reply in a channel's thread says so. `context: none` turns it off |
 | A bridge invents context | It can claim that anyone in the chat said anything | As for `from`, the inbox trusts a bridge about its chat. `resourceNames` on the `impersonate` grant bounds only whom it sends as |
@@ -795,9 +855,9 @@ Test: `TestDirectMode` (envtest), its run tools subtest.
 
 - **Start.** The checks are those of [the inbox](#who-may-start-a-run-in-the-inbox), with
   two changes. There is no namespace read. The agent must be in `allowedStarters.agents`, and
-  this check runs with step 4, before the approval gate and the compile. A Workflow that
+  this check runs with step 5, before the approval gate and the compile. A Workflow that
   doesn't exist gets the same 403 as one that doesn't name the agent, so the agent learns
-  nothing about either. A person's name in `users` never lets an agent start a run, and an
+  nothing about either. Step 3 comes after these checks. A person's name in `users` never lets an agent start a run, and an
   agent's name in `agents` never lets a person. Last, it refuses a Workflow with a task policy
   that sets `excludeInitiator`, with 409. A run an agent starts can't name the person who
   asked the agent, so `excludeInitiator` couldn't keep that person from answering. The run's
@@ -846,12 +906,12 @@ Engine tests: `TestAllowedSendersFollowTheRunsDefinition`,
 |---|---|---|
 | `GET /v1/tasks` | Kind, title, namespace, workflow, step, item, questions, tool arguments, creation time and deadline. Never the initiator (`inbox.go:listTasks`, test `TestTaskItemWireShape`) | The task's assignees |
 | `GET /v1/runs` | ID, status and start time of running runs and runs that finished in the last 24 hours, newest start first. The inbox splits the namespaces the user may read into groups of up to 50, and for each group asks Temporal for one page of up to 50 running runs and one of finished runs, and the same two pages again for runs that [another run called](runtime.md#calling-another-workflow), which carry its ID as `parent`. The cost grows with the number of namespaces, not with retention. `truncated` is true when Temporal returned a next page for any query. Temporal also returns one for a page that is exactly full, so the inbox can show the notice when it shows every run (`inbox.go:listRuns`, tests `TestListRuns`, `TestListRunsReadsRunningAndRecentlyClosedRuns`, `TestAWaveLeavesRoomForOtherRuns`, `TestListRunsPastPrefixLimit`) | Every inbox user when tenancy is off. When it is on, users the API server lets `get` Workflows in the run's namespace, checked for the person a bridge names with `Impersonate-User` when it names one, asked by SubjectAccessReview, cached for a minute, failing closed (`internal/inbox/access.go:Access.readable`). Tests: `TestListRunsShowsOnlyReadableNamespaces`, `TestListRunsPastPrefixLimit`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
-| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time, and the ID of the run that called it, if one did. An open run adds the stage or step it is in, each stage's visits, its latest 20 transitions, and up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match. A completed run adds its visits. A failed run adds `failedStep` and `failureType`. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
+| `GET /v1/runs/{namespace}/{id}` | One run, by its ID without the `run/` prefix: its status, start and close time, and the ID of the run that called it, if one did. It adds the name of its Workflow, the [title](runtime.md#a-runs-title) that its Workflow gives it, which can quote the input, its [steps or stages](runtime.md#the-steps-of-a-run) with the state, count and times of each, how its latest 20 approvals ended (approved, rejected, timed out or sent back by a message, and whether a bridge answered), the [descriptions](stages.md#describe-each-stage) its Workflow gives its steps, how many messages it took and how many no agent step has read. An open run adds whether someone asked it to stop, up to 20 of its open tasks in the shape `GET /v1/tasks` lists them, with `truncated` when more match, and whether it waits on a task that the caller may not answer. A failed run adds `failedStep` and `failureType`. It never says who decided or why, which are step output. It returns no output and no failure message, because either can carry step data, which only `server.codecAccess` may read decrypted. The title, the steps' reports and the run's [result](runtime.md#reports-and-a-runs-result) are the exceptions that the Workflow's author chooses (`TestReadRunReadsTheTitle`, `TestReviewLoopThroughTheBinaries`). Everyone in the run's Slack channel reads them too. A description holds no step data, because the compiler refuses an expression in it (`TestCompileErrors`). Its text comes from the Workflow, and with tenancy on everyone who may read the run may `get` that Workflow (`inbox.go:getRun`, `internal/engine/status.go:ReadRun`, test `TestGetRun`) | Who may list the run in `GET /v1/runs`, or the person a bridge names with `Impersonate-User`, checked as that person. A run that doesn't exist and one the caller may not read both return 404. Its tasks are only those `GET /v1/tasks` would list the caller, by assignment and `excludeInitiator` (`inbox.go:Inbox.tasks`). Tests: `TestGetRun`, `TestListRunsFailsClosedWhenAccessIsUnknown` |
 | `GET /v1/conversations/{namespace}/{agent}/{key}` | The turns: each sender, `via`, message, reply, state, and a failed turn's error, which can quote the agent or name a URL inside the cluster. Up to 20 open tasks in the shape `GET /v1/tasks` lists them. Decrypted, because the messages and replies are what the people in the conversation wrote and read (`conversations.go:getConversation`, test `TestAConversationOverHTTP`) | People with the verb `get` on `conversations` for the agent, in their own conversations or in those of the bridge that acts for them. With tenancy on, only those who may also read the namespace. Tasks only by assignment |
 | `GET /v1/conversations/{namespace}/{agent}` | The keys of open conversations that had a turn in the last 24 hours, and who sent the last turn's message. No message or state (`conversations.go:listConversations`) | As for the row above: the caller's own conversations, or those of the bridge that acts for them |
 | Notification webhook | Namespace, workflow, step, kind and task ID, without the title, questions or arguments (`internal/engine/activities.go:Activities.Notify`, test `TestNotifyKeepsDetailsOutOfChat`) | Whoever reads `NOTIFY_WEBHOOK_URL` |
 | Reminder agent | The rendered title and the assignees (`internal/engine/humantask.go:remind`). Reading only | The notifier agent the Workflow names |
-| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds an open run's stage or step, visits and transitions, and its open tasks with their kind, step, item, deadline and assignees but not their titles (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs it started with `startRun`, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
+| Authoring `listRuns` and `runStatus` | Status, times, the failed step and the failure messages, never step input or output. `runStatus` adds a run's steps or stages with the state, count and times of each, the descriptions its Workflow gives its steps, and how its approvals ended, without who decided or why, and an open run's tasks with their kind, step, item, deadline and assignees but not their titles. It leaves out the run's title, reports and result, because they can quote what an outsider wrote (`internal/authoring/runs.go:Server.listRuns`, `Server.runStatus`, `internal/engine/status.go:FailureMessage`, `OpenTasks`). Test: `TestDirectMode` (envtest) | The agent that authored the Workflow. In direct mode, a run that started before the Workflow was created reads as no run, before `runStatus` asks the run anything. In direct mode also an agent that the Workflow's `allowedStarters.agents` names, for the runs it started with `startRun`, unless an agent applied the Workflow (`Server.scope`). Test: `TestDirectMode` (envtest) |
 | `/codec/` | Any payload, decrypted (`internal/encryption/encryption.go:Handler`, test `TestHandler`) | The users and groups in `server.codecAccess`, for every tenant |
 | Temporal | Everything. Failure messages, search attributes and workflow IDs stay plain text with encryption on (`internal/engine/visibility.go:humanTaskVisibility`, test `TestHumanTasksCarrySearchAttributes`) | Any client the frontend accepts, which without [Temporal TLS](operations.md#temporal-tls) is anyone who reaches it ([#7](https://github.com/kworkflow-dev/kworkflow/issues/7)) |
 
@@ -1221,8 +1281,8 @@ project's owner, either to accept the risk or to open an issue. None is accepted
   who then sees and answers the task without any RBAC in its namespace. Tenancy gates only the
   runs list and the run endpoint. Read.
 - **With tenancy off, the default, every inbox user sees every run's ID, status and start
-  time**, and through `GET /v1/runs/{namespace}/{id}` its stage, visits, transitions, failed
-  step and failure type. Read, plus `TestListRuns`.
+  time**, and through `GET /v1/runs/{namespace}/{id}` the state of each of its steps, its
+  Workflow's step descriptions, whether each approval was approved, failed step and failure type. Read, plus `TestListRuns`.
 - **The worker and authoring ClusterRoles read kagent objects in every namespace**, and the
   server may `get` every Secret in each served namespace. Read from the chart.
 - **Static inbox tokens skip the OIDC prefix and `system:` rules**, so the token file can give

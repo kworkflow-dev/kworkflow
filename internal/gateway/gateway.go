@@ -481,7 +481,7 @@ func (g *Gateway) target(ctx context.Context, shares *shares, ns, source string,
 	}
 	target := &engine.Target{Trigger: t.Name, WorkflowID: engine.EventRunID(ns, t.Name, source, ev.ID), Input: run.Input}
 	if c := trig.Concurrency; c != nil {
-		key, err := laneKey(b, c.Key, ev)
+		key, err := engine.LaneKeyOf(b, c.Key, map[string]any{"event": ev.data()})
 		if err != nil {
 			return nil, nil, fmt.Errorf("concurrency.key: %w", err)
 		}
@@ -502,26 +502,6 @@ func keeps(ctx context.Context, shares *shares, filter string, ev Event) (bool, 
 		err = fmt.Errorf("%w: %w", errFilterFailed, err)
 	}
 	return keep, err
-}
-
-// maxKeyBytes bounds a concurrency key.
-const maxKeyBytes = 1 << 10
-
-// laneKey is the event's concurrency key. An empty one is an error, like a failed input,
-// because every event would otherwise share one lane and the trigger would look stuck.
-func laneKey(b *expr.Budget, tpl string, ev Event) (string, error) {
-	v, err := b.Value(tpl, map[string]any{"event": ev.data()})
-	if err != nil {
-		return "", err
-	}
-	key := expr.Format(v)
-	if v == nil || key == "" {
-		return "", errors.New("the key is empty")
-	}
-	if len(key) > maxKeyBytes {
-		return "", fmt.Errorf("the key is %d bytes, more than %d", len(key), maxKeyBytes)
-	}
-	return key, nil
 }
 
 func listens(t *v1alpha1.WorkflowTrigger, source string) bool {

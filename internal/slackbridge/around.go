@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/slack-go/slack"
-	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -37,6 +36,7 @@ const talkElsewhere = "The agent reads only links to messages in this channel. I
 var (
 	slackURL   = regexp.MustCompile(`<(https://[^|>\s]+)(?:\|[^>]*)?>`)
 	messageURL = regexp.MustCompile(`^/archives/([A-Z0-9]+)/p(\d{10})(\d{6})$`)
+	mentioned  = regexp.MustCompile(`<@([A-Z0-9]+)>`)
 	slackTime  = regexp.MustCompile(`^\d{10}\.\d{6}$`)
 )
 
@@ -83,14 +83,19 @@ func when(ts string) time.Time {
 	return time.Unix(s, us*1000).UTC()
 }
 
+// maxRequests bounds the phrases in a context. One takes up to about 200 bytes.
+const maxRequests = 20
+
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
-// linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel).
-func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.MessageEvent, thread []slack.Message, unread error) (around *engine.MessageContext, elsewhere bool) {
-	around = &engine.MessageContext{At: when(msg.TimeStamp), Files: fileNames(msg.Message.Files)}
+// linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel). requests
+// are the phrases by which the person can start a run.
+func (b *Bridge) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error, requests []string) (around *engine.MessageContext, elsewhere bool) {
+	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files), Requests: requests[:min(len(requests), maxRequests)]}
+	root := cmp.Or(msg.ThreadTimestamp, msg.Timestamp)
 	missing := func(what string, err error) {
 		if err != nil {
-			b.logger.WarnContext(ctx, "read context", "channel", msg.Channel, "thread", threadOf(msg), "missing", what, "error", err)
+			b.logger.WarnContext(ctx, "read context", "channel", channel, "thread", root, "missing", what, "error", err)
 		}
 		if !slices.Contains(around.Missing, what) {
 			around.Missing = append(around.Missing, what)
@@ -100,17 +105,17 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	if unread != nil {
 		missing(engine.MissingThread, unread)
 	} else {
-		read[threadOf(msg)] = b.said(team, thread)
+		read[root] = b.said(team, thread)
 	}
-	if !slices.ContainsFunc(thread, func(m slack.Message) bool { return m.Timestamp == msg.TimeStamp }) {
-		thread = append(slices.Clip(thread), slack.Message{Msg: *msg.Message})
+	if !slices.ContainsFunc(thread, func(m slack.Message) bool { return m.Timestamp == msg.Timestamp }) {
+		thread = append(slices.Clip(thread), slack.Message{Msg: msg})
 	}
 	var own, others []*engine.ContextMessage
 	for _, m := range b.said(team, thread) {
 		// What the person forwards with msg is context. The rest of msg is the request.
 		if m.At.Before(around.At) || m.At.Equal(around.At) && m.Kind == engine.KindForwarded {
 			own = append(own, m)
-			if m.Kind != engine.KindAgent {
+			if !m.FromBridge() {
 				others = append(others, m)
 			}
 		}
@@ -119,7 +124,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	var targets []*engine.ContextMessage
 	var linked [][]*engine.ContextMessage
 	for i, l := range linksIn(msg.Text, b.me.Load().URL) {
-		if l.channel != msg.Channel {
+		if l.channel != channel {
 			elsewhere = true
 			missing(engine.MissingLink, nil)
 			continue
@@ -137,7 +142,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 			msgs = b.said(team, found)
 			read[l.thread] = msgs
 			// The thread the person writes in is already there.
-			if l.thread != threadOf(msg) {
+			if l.thread != root {
 				for _, m := range msgs {
 					m.Linked = engine.LinkedThread
 				}
@@ -151,7 +156,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 		}
 		msgs[target].Linked = engine.LinkedMessage
 		targets = append(targets, msgs[target])
-		if l.thread == threadOf(msg) {
+		if l.thread == root {
 			linked = append(linked, msgs[target:target+1])
 		}
 	}
@@ -176,7 +181,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	for _, thread := range linked {
 		take(byWorth(thread), engine.MaxContextSize/2)
 	}
-	// The agent's own long replies don't push out what others said.
+	// The bridge's own long posts don't push out what others said.
 	take(byWorth(others), room/2)
 	take(byWorth(own), 0)
 	all := append(slices.Concat(linked...), own...)
@@ -186,7 +191,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 			around.Messages = append(around.Messages, *m)
 		case m.Linked != "":
 			around.LinkedOmitted++
-		case m.Kind == engine.KindAgent:
+		case m.FromBridge():
 			around.OmittedReplies++
 		default:
 			around.Omitted++
@@ -197,11 +202,18 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	return around, elsewhere
 }
 
-// byWorth orders a thread's messages as the bridge keeps them: the first one, then the newest.
+// byWorth orders a thread's messages as the bridge keeps them: the newest decision, the first
+// message, then the newest. That decision is in the list twice, and a
+// message is kept once.
 func byWorth(msgs []*engine.ContextMessage) []*engine.ContextMessage {
 	out := slices.Clone(msgs)
 	if len(out) > 1 {
 		slices.Reverse(out[1:])
+	}
+	for _, m := range slices.Backward(msgs) {
+		if m.Kind == engine.KindDecision {
+			return append([]*engine.ContextMessage{m}, out...)
+		}
 	}
 	return out
 }
@@ -223,20 +235,28 @@ func (b *Bridge) readAround(ctx context.Context, channel, ts string) ([]slack.Me
 	return read.all, err
 }
 
-// said is what people, bots and the agent said in msgs. It leaves out the bridge's own notes
-// and Slack's, such as that someone joined. Who said it comes from the IDs Slack gives
-// (TestWhoSaysWhat).
+const kworkflow = "kworkflow"
+
+// noticeKeys start the keys of the bridge's lines on what a run did.
+var noticeKeys = []string{"back", "failed", "elsewhere", closedKey}
+
+// said is what people, bots, the agent and kworkflow said in msgs. It leaves out a run's first
+// message, the bridge's fixed answers, and Slack's notes, such as that someone joined. Who said it
+// comes from the IDs Slack gives (TestWhoSaysWhat).
 func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessage {
 	me := b.me.Load()
 	var out []*engine.ContextMessage
-	add := func(m engine.ContextMessage) {
+	add := func(m engine.ContextMessage) *engine.ContextMessage {
 		m.Text = strings.TrimSpace(unescape(m.Text))
 		if m.Text == "" && len(m.Files) == 0 && !m.Cut {
-			return
+			return nil
 		}
 		cut(&m)
 		out = append(out, &m)
+		return &m
 	}
+	// A task can have two posts, when Slack lost an answer or refused a change.
+	decisions := map[string]*engine.ContextMessage{}
 	for _, msg := range msgs {
 		m := engine.ContextMessage{At: when(msg.Timestamp), Text: msg.Text, Files: fileNames(msg.Files)}
 		if msg.Edited != nil {
@@ -245,10 +265,34 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 		switch {
 		case msg.BotID != "" && msg.BotID == me.BotID:
 			_, key, title := b.ours(msg)
-			if !strings.HasPrefix(key, replyPrefix) || title == noReply {
+			kind, task, _ := strings.Cut(key, "/")
+			switch {
+			case kind == "task" || kind == "answer":
+				m.Kind, m.Author = engine.KindDecision, kworkflow
+				m.Text, m.Outcome, m.Cut = b.decision(team, msg, kind == "answer")
+				if d := decisions[task]; d == nil {
+					decisions[task] = add(m)
+				} else if kind == "answer" {
+					d.Outcome = m.Outcome
+					cut(d)
+				}
+				continue
+			case slices.Contains(noticeKeys, kind):
+				m.Kind, m.Author = engine.KindNotice, kworkflow
+				m.Text, m.Quote, _ = strings.Cut(b.withNames(team, msg.Text), "\n")
+				if m.Quote = unescape(m.Quote); kind == "elsewhere" {
+					m.Quote = "" // A hint follows this line.
+				}
+				add(m)
+				continue
+			case strings.HasPrefix(key, replyPrefix) && title != noReply:
+				m.Text = withoutHints(msg.Text)
+			case strings.HasPrefix(key, heardKey) && title == agentsWords:
+				m.Text = cutLast(msg.Text, "\n\n")
+			default:
 				continue
 			}
-			m.Kind, m.Author, m.Text = engine.KindAgent, me.UserID, withoutHints(msg.Text)
+			m.Kind, m.Author = engine.KindAgent, me.UserID
 		case msg.BotID != "" && slices.Contains([]string{"", slack.MsgSubTypeBotMessage, slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, msg.SubType):
 			m.Kind, m.Author = engine.KindBot, msg.BotID
 			m.Text, m.Cut = shown(msg)
@@ -274,21 +318,54 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 	return out
 }
 
+// decision is the text of a task's post, and how the task ended or where people answer it. lost
+// says that Slack couldn't show the whole text.
+func (b *Bridge) decision(team string, msg slack.Message, ended bool) (text, outcome string, lost bool) {
+	blocks := msg.Blocks.BlockSet
+	text = msg.Text
+	switch {
+	case ended:
+		text, outcome = splitNote(msg.Text)
+		outcome = unescape(b.withNames(team, outcome))
+	case slices.ContainsFunc(blocks, func(block slack.Block) bool { return block.BlockType() == slack.MBTAction }):
+		outcome = "No answer yet. The buttons that answer it are on this post."
+	default:
+		outcome = "No answer yet. People answer it in the inbox."
+	}
+	if len(blocks) > 0 {
+		body, _ := flatten(slack.Blocks{BlockSet: blocks[:1]})
+		text = cmp.Or(body, text)
+	}
+	return text, outcome, utf8.RuneCountInString(text) >= maxText && strings.HasSuffix(text, "…")
+}
+
+// withNames puts the names of mapped people in place of their mentions.
+func (b *Bridge) withNames(team, text string) string {
+	return mentioned.ReplaceAllStringFunc(text, func(mention string) string {
+		if p, ok := b.config.person(team, mention[2:len(mention)-1]); ok {
+			return p.User
+		}
+		return mention
+	})
+}
+
 func sizeOf(v any) int {
 	b, _ := json.Marshal(v)
 	return len(b)
 }
 
-// cut shortens m's text until m takes at most maxAround.
+// cut shortens m's quote and then its text until m takes at most maxAround.
 func cut(m *engine.ContextMessage) {
-	for over := max(sizeOf(m)-maxAround, len(m.Text)-maxAround); over > 0 && m.Text != ""; over = sizeOf(m) - maxAround {
-		m.Cut = true
-		// JSON writes a byte as at most six.
-		end := max(0, min(len(m.Text)-(over+5)/6, maxAround))
-		for end > 0 && !utf8.RuneStart(m.Text[end]) {
-			end--
+	for _, text := range []*string{&m.Quote, &m.Text} {
+		for over := max(sizeOf(m)-maxAround, len(*text)-maxAround); over > 0 && *text != ""; over = sizeOf(m) - maxAround {
+			m.Cut = true
+			// JSON writes a byte as at most six.
+			end := max(0, min(len(*text)-(over+5)/6, maxAround))
+			for end > 0 && !utf8.RuneStart((*text)[end]) {
+				end--
+			}
+			*text = (*text)[:end]
 		}
-		m.Text = m.Text[:end]
 	}
 }
 

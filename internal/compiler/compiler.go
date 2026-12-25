@@ -23,6 +23,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/phrase"
 )
 
 // defaultStepTimeout applies when a step doesn't set one. It has to outlast human waits.
@@ -64,7 +65,7 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	if s := wf.Spec.AllowedStarters; s != nil {
 		var err error
 		def.Starters, err = lowerPeople("allowedStarters", starters(s), s.Policies, policies)
-		errs = append(errs, err)
+		errs = append(errs, err, checkStarters(s))
 	}
 	// A step may read only the steps before it, so a misspelled or later step name
 	// fails here rather than mid-run. After a parallel, each inner step is read by its own
@@ -78,12 +79,6 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 		errs = append(errs, errors.New("set exactly one of steps or stages"))
 	}
 	if wf.Spec.Stages != nil || wf.Spec.Start != "" {
-		// For graph workflows, all stage names have .visits valid
-		// Set this before calling graph() so stage() can use it
-		l.stageNames = map[string]bool{}
-		for name := range wf.Spec.Stages {
-			l.stageNames[name] = true
-		}
 		var err error
 		def.Version, def.Start = ir.GraphVersion, wf.Spec.Start
 		def.Stages, seen, err = l.graph(&wf.Spec)
@@ -91,15 +86,15 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	for _, s := range wf.Spec.Steps {
 		step, err := l.step(s, seen)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
-		}
 		def.Steps = append(def.Steps, step)
 		seen[s.Name] = true
 		if s.Parallel != nil {
 			for _, inner := range s.Leaves() {
 				seen[inner.Name] = true
 			}
+		}
+		if err := errors.Join(err, l.report(s.Report, seen)); err != nil {
+			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 	}
 	for leaf := range ir.Leaves(def.Steps) {
@@ -110,8 +105,31 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			errs = append(errs, fmt.Errorf("step %q: discussWith is allowed only on a stage's approval step", leaf.Name))
 		}
 	}
+	if c := wf.Spec.Conversation; c != nil && c.Title != "" {
+		def.Title = c.Title
+		if err := expr.CheckTemplate(c.Title, l.hide(expr.StepScope(nil))); err != nil {
+			errs = append(errs, fmt.Errorf("conversation.title: %w", err))
+		}
+	}
+	if c := wf.Spec.Conversation; c != nil {
+		def.Checklist = slices.Clone(c.Checklist)
+		if c.Agent != nil {
+			def.Agent = c.Agent.Name
+		}
+		top := def.AllSteps()
+		for _, name := range c.Checklist {
+			if !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == name }) {
+				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
+			}
+		}
+		if c.Result != nil {
+			var err error
+			def.Result, err = lowerResult(c.Result, top, l.hide(expr.StepScope(seen)))
+			errs = append(errs, err)
+		}
+	}
 	for name, v := range wf.Spec.Output {
-		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen, nil))); err != nil {
+		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("output %q: %w", name, err))
 		}
 	}
@@ -140,6 +158,33 @@ func agentWritten(wf *v1alpha1.Workflow) bool {
 // starters are the callers s names itself, without its policies.
 func starters(s *v1alpha1.Starters) *ir.Senders {
 	return &ir.Senders{Users: s.Users, Groups: s.Groups, Agents: s.Agents, Workflows: s.Workflows}
+}
+
+// checkStarters refuses a phrase that nobody could start a run with, and a key that can't be
+// evaluated. They aren't in the definition, because a run doesn't read them.
+func checkStarters(s *v1alpha1.Starters) error {
+	var errs []error
+	if err := expr.CheckTemplate(s.ConcurrencyKey, expr.Scope{Vars: []string{"input"}}); err != nil {
+		errs = append(errs, fmt.Errorf("allowedStarters.concurrencyKey: %w", err))
+	}
+	if len(s.Requests) > 0 && len(s.Policies)+len(s.Users)+len(s.Groups) == 0 {
+		errs = append(errs, errors.New("allowedStarters.requests: only a person asks this way, so set policies, users or groups"))
+	}
+	for i, r := range s.Requests {
+		p, err := phrase.Parse(r.Text)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].text: %w", i, err))
+		}
+		for _, name := range slices.Sorted(maps.Keys(r.Input)) {
+			switch {
+			case slices.Contains(p.Names(), name):
+				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: text sets %q too", i, name))
+			case strings.Contains(r.Input[name], "${{"):
+				errs = append(errs, fmt.Errorf("allowedStarters.requests[%d].input: %q is a fixed text and can't hold an expression", i, name))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Load reads the Workflow ns/name and compiles it. For one that doesn't compile, it returns
@@ -258,7 +303,7 @@ func lowerConcurrency(c *v1alpha1.TriggerConcurrency, trigger string) (*ir.Concu
 	}
 	group := c.Group
 	if group == "" {
-		group = defaultGroup(trigger)
+		group = DefaultGroup(trigger)
 	}
 	policy := cmp.Or(ir.ConcurrencyPolicy(c.Policy), ir.Queue)
 	switch policy {
@@ -274,17 +319,17 @@ const (
 	maxGroupPrefix  = validation.DNS1123LabelMaxLength - 1 - groupHashLength
 )
 
-// defaultGroup derives a group from the trigger's name. A name is a DNS subdomain, so it may
-// have dots or run to 253 bytes, where a group must be a label.
-func defaultGroup(trigger string) string {
-	if len(validation.IsDNS1123Label(trigger)) == 0 {
-		return trigger
+// DefaultGroup derives a concurrency group from the name of a trigger or a Workflow. A name is a
+// DNS subdomain, so it may have dots or run to 253 bytes, where a group must be a label.
+func DefaultGroup(name string) string {
+	if len(validation.IsDNS1123Label(name)) == 0 {
+		return name
 	}
-	prefix := strings.Trim(strings.ReplaceAll(trigger, ".", "-"), "-")
+	prefix := strings.Trim(strings.ReplaceAll(name, ".", "-"), "-")
 	if len(prefix) > maxGroupPrefix {
 		prefix = strings.TrimRight(prefix[:maxGroupPrefix], "-")
 	}
-	return prefix + "-" + ids.Short(trigger)[:groupHashLength]
+	return prefix + "-" + ids.Short(name)[:groupHashLength]
 }
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -387,10 +432,6 @@ type lowerer struct {
 	idleBudget   time.Duration
 	// hidden is the scope's Hidden for every expression but a waitEvent's filter.
 	hidden map[string]string
-	// stageNames are the names of stages in a graph workflow where .visits is valid.
-	stageNames map[string]bool
-	// inStage is true when lowering steps of a graph workflow.
-	inStage bool
 }
 
 func (l *lowerer) hide(s expr.Scope) expr.Scope {
@@ -400,12 +441,13 @@ func (l *lowerer) hide(s expr.Scope) expr.Scope {
 
 // step lowers a top-level step that may read the steps in seen.
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
-	// For graph workflows, stageNames contains all stage names where visits is valid.
-	// For linear workflows, it's nil (visits is never valid).
 	if s.Parallel == nil && s.ForEach == nil {
-		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen, l.stageNames)), nil)
+		step, err := l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		step.Report = s.Report
+		return step, err
 	}
-	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen, l.stageNames)))
+	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))
+	step.Report = s.Report
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
@@ -433,9 +475,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
 			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
 		}
-		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen, nil))); err != nil {
-			errs = append(errs, fmt.Errorf("items: %w", err))
-		}
+		errs = append(errs, checkTemplate("items", f.Items, l.hide(expr.StepScope(seen))))
 		step.ForEach.ContinueOnFailure, err = switchSetting("onFailure", f.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
 		errs = append(errs, err)
 		step.ForEach.Steps, err = l.list(f.Steps, seen, true)
@@ -444,41 +484,70 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	return step, errors.Join(errs...)
 }
 
+// report checks a top-level step's report, which may read the steps in seen.
+func (l *lowerer) report(report string, seen map[string]bool) error {
+	return checkTemplate("report", report, l.hide(expr.StepScope(seen)))
+}
+
+func checkTemplate(field, template string, scope expr.Scope) error {
+	if err := expr.CheckTemplate(template, scope); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
+	}
+	return nil
+}
+
+func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope) (*ir.Result, error) {
+	out := &ir.Result{Text: r.Text, Quote: r.Quote}
+	errs := []error{checkTemplate("conversation.result.text", r.Text, scope)}
+	for i, link := range r.Links {
+		if strings.Contains(link.Text, "${{") {
+			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
+		}
+		errs = append(errs, checkTemplate(fmt.Sprintf("conversation.result.links[%d].url", i), link.URL, scope))
+		out.Links = append(out.Links, ir.Link{Text: link.Text, URL: link.URL})
+	}
+	if r.Quote != "" && !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == r.Quote && s.Report != "" }) {
+		errs = append(errs, fmt.Errorf("conversation.result.quote: %q is not a top-level step or a stage with a report", r.Quote))
+	}
+	return out, errors.Join(errs...)
+}
+
 // list lowers the steps of a branch or a forEach body. Each reads the steps in before and
 // the earlier steps of the list. In a body, it also reads item and index.
 func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEach bool) ([]ir.Step, error) {
 	seen := maps.Clone(before)
+	scope := expr.StepScope
+	var body map[string]bool
+	if forEach {
+		scope, body = expr.ItemScope, map[string]bool{}
+	}
 	var out []ir.Step
 	var errs []error
 	for _, s := range steps {
-		// In a forEach body, stageNames is nil (visits is only for stages)
-		// In a parallel branch, stageNames is also nil (parallel steps don't have visits)
-		scope := expr.StepScope(seen, nil)
-		if forEach {
-			scope = expr.ItemScope(seen, nil)
-		}
-		var body map[string]bool
-		if forEach {
-			body = maps.Clone(seen)
-		}
-		step, err := l.leaf(s, l.hide(scope), body)
+		step, err := l.leaf(s, l.hide(scope(seen)), body)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 		out = append(out, step)
 		seen[s.Name] = true
+		if forEach {
+			body[s.Name] = true
+		}
 	}
 	return out, errors.Join(errs...)
 }
 
 // common lowers the fields every step has.
 func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []error) {
-	step := ir.Step{Name: s.Name, If: s.If, Timeout: cmp.Or(s.Timeout.Duration, defaultStepTimeout), MaxAttempts: 1}
+	step := ir.Step{Name: s.Name, Description: s.Description, If: s.If, Timeout: cmp.Or(s.Timeout.Duration, defaultStepTimeout), MaxAttempts: 1}
 	var errs []error
 	if l.names[s.Name] {
 		errs = append(errs, errors.New("the name is used by another step; step names are unique across the workflow"))
 	}
 	l.names[s.Name] = true
+	if strings.Contains(s.Description, "${{") {
+		errs = append(errs, errors.New("description: it is plain text, so it can't hold a ${{ }} expression; describe what the step does in every run"))
+	}
 	if s.If != "" {
 		if err := expr.Check(s.If, scope); err != nil {
 			errs = append(errs, fmt.Errorf("if: %w", err))
@@ -621,7 +690,7 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 		errs = append(errs, fmt.Errorf("message: %w", err))
 	}
 	for k, v := range a.Data {
-		if k == ir.MessagesKey || k == ir.DroppedMessagesKey {
+		if k == ir.MessagesKey {
 			errs = append(errs, fmt.Errorf("data.%s: the engine sets this key to the messages people sent the run", k))
 		}
 		if err := expr.CheckTemplate(v, scope); err != nil {

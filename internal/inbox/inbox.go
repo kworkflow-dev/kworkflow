@@ -172,9 +172,10 @@ func (t Tokens) identify(r *http.Request) (Identity, bool) {
 
 // temporalAPI is the part of the Temporal client the inbox needs.
 type temporalAPI interface {
-	engine.RunClient
+	engine.LaneClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
+	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error
 	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
 }
 
@@ -234,8 +235,9 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.actingFor(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
+	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor(b.listRequests))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.actOnRun))
 	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor(b.listConversations)))
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor(b.getConversation)))
@@ -280,18 +282,21 @@ func (b *Inbox) countGauge(name, help string, query func() string) prometheus.Co
 	})
 }
 
-func responseOutcome(err error) string {
+// outcomeOf names how a request ended for a counter. done is its name when err is nil.
+func outcomeOf(err error, done string) string {
 	status := http.StatusOK
 	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
 		status = se.Status
 	}
 	switch status {
 	case http.StatusOK:
-		return "decided"
+		return done
 	case http.StatusConflict:
 		return "conflict"
 	case http.StatusForbidden:
 		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return "invalid"
 	}
@@ -458,6 +463,11 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 		b.Logger.ErrorContext(ctx, "list tasks", "error", err)
 		return nil, errUnavailable
 	}
+	return b.items(ctx, id, running)
+}
+
+// items reads the tasks, less any that excludes id as the initiator.
+func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.WorkflowExecutionInfo) ([]TaskItem, error) {
 	items := []TaskItem{}
 	for _, exec := range running {
 		var m engine.TaskMemo
@@ -500,7 +510,7 @@ type respondRequest struct {
 
 func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via string) (err error) {
 	defer func() {
-		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", responseOutcome(err))))
+		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err, "decided"))))
 	}()
 	var req respondRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ID == "" {
@@ -567,7 +577,7 @@ func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via
 
 var errResponseTooBig = httpx.Error(http.StatusRequestEntityTooLarge, fmt.Sprintf("the response is over %d KiB as JSON", engine.MaxResponseSize>>10))
 
-var errNoTask = httpx.Error(http.StatusConflict, "task is closed or does not exist")
+var errNoTask = httpx.Error(http.StatusConflict, "this is already over, or it doesn't exist")
 
 // classify maps a Temporal failure to what the responder is told.
 func classify(err error) *httpx.StatusError {
@@ -579,8 +589,12 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusForbidden, app.Message())
 		case engine.ErrInvalidResponse:
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
+		case engine.ErrApprovalOver:
+			return httpx.Error(http.StatusPreconditionFailed, app.Message())
 		case engine.ErrNoMoreMessages:
 			return errNoMoreMessages
+		case engine.ErrQueueFull:
+			return httpx.Error(http.StatusTooManyRequests, app.Message())
 		}
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
@@ -596,6 +610,8 @@ type RunItem struct {
 	Start  string                 `json:"start"`
 	// Parent is the ID of the run that called this one.
 	Parent string `json:"parent,omitempty"`
+	// Thread is where a bridge's person asked for the run, as the bridge named it.
+	Thread string `json:"thread,omitempty"`
 }
 
 const maxPrefixes = 50
@@ -662,11 +678,18 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 	})
 	runs := []RunItem{}
 	for _, e := range execs {
+		var by engine.RunMemo
+		if _, has := e.GetMemo().GetFields()[engine.RunMemoField]; has {
+			if err := b.memo(r.Context(), e, engine.RunMemoField, &by); err != nil {
+				b.Logger.WarnContext(r.Context(), "decode run", "run", e.Execution.WorkflowId, "error", err)
+			}
+		}
 		runs = append(runs, RunItem{
 			ID:     e.Execution.WorkflowId,
 			Status: engine.StatusOf(e.Status),
 			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
 			Parent: e.GetParentExecution().GetWorkflowId(),
+			Thread: by.Thread,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})
@@ -680,16 +703,23 @@ const maxRunTasks = 20
 
 // RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
 // tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
+// The current step's Agents leaves out an agent that waits for a person's answer, whoever the
+// task is assigned to.
 type RunDetail struct {
 	engine.RunView
 	Tasks     []TaskItem `json:"tasks,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
+	// Elsewhere says that the current step waits for a person on a task the caller may not answer.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
 // the caller may not read are both 404, as TestGetRun shows.
-func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
+func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via string) error {
 	ns := r.PathValue("namespace")
+	if run, ok := strings.CutSuffix(r.PathValue("id"), "/messages"); ok {
+		return b.runAnswers(w, r, "run/"+ns+"/"+run, Person(id, via))
+	}
 	if err := b.checkNamespace(r.Context(), id, ns, errNoRun); err != nil {
 		return err
 	}
@@ -708,7 +738,7 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 	v.Failure = ""
 	run := RunDetail{RunView: v}
 	if v.Close == nil {
-		if run.Tasks, run.Truncated, err = b.tasksUnder(ctx, id, runID); err != nil {
+		if err := b.readTasks(ctx, id, &run); err != nil {
 			return err
 		}
 	}
@@ -716,13 +746,54 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 	return nil
 }
 
-// tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a run or a
+// readTasks sets run's first maxRunTasks tasks that GET /v1/tasks would list id, whether there are
+// more, and which of its agents wait for a person. One query answers all of it, because each
+// poll of a Slack thread reads its run (TestGetRun).
+func (b *Inbox) readTasks(ctx context.Context, id Identity, run *RunDetail) error {
+	open, err := b.executions(ctx, openTasks+" AND WorkflowId STARTS_WITH "+engine.Quote(run.ID+"/"))
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "list the tasks of a run", "run", run.ID, "error", err)
+		return errUnavailable
+	}
+	// Visibility can still list a task of the last step for a moment.
+	var current []string
+	if now := run.Current(); now != nil {
+		for _, e := range open {
+			if !e.GetStartTime().AsTime().Before(*now.Since) {
+				current = append(current, e.GetExecution().GetWorkflowId())
+				run.Asked(e.GetExecution().GetWorkflowId())
+			}
+		}
+	}
+	terms := engine.Assignees([]string{id.User}, id.Groups)
+	assigned := slices.DeleteFunc(open, func(e *workflowpb.WorkflowExecutionInfo) bool {
+		var assignees []string
+		_ = converter.GetDefaultDataConverter().FromPayload(e.GetSearchAttributes().GetIndexedFields()[engine.AssigneesKey.GetName()], &assignees)
+		return !slices.ContainsFunc(assignees, func(a string) bool { return slices.Contains(terms, a) })
+	})
+	tasks, err := b.items(ctx, id, assigned)
+	if err != nil {
+		return err
+	}
+	run.Elsewhere = slices.ContainsFunc(current, func(id string) bool {
+		return !slices.ContainsFunc(tasks, func(t TaskItem) bool { return t.ID == id })
+	})
+	run.Tasks, run.Truncated = firstTasks(tasks)
+	return nil
+}
+
+func firstTasks(tasks []TaskItem) (first []TaskItem, more bool) {
+	slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
+	return tasks[:min(len(tasks), maxRunTasks)], len(tasks) > maxRunTasks
+}
+
+// tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a
 // conversation, and says whether there are more.
 func (b *Inbox) tasksUnder(ctx context.Context, id Identity, workflowID string) (tasks []TaskItem, more bool, err error) {
 	tasks, err = b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(workflowID+"/"))
 	if err != nil {
 		return nil, false, err
 	}
-	slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
-	return tasks[:min(len(tasks), maxRunTasks)], len(tasks) > maxRunTasks, nil
+	tasks, more = firstTasks(tasks)
+	return tasks, more, nil
 }

@@ -60,12 +60,15 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 	deadline := workflow.Now(ctx).Add(step.Timeout)
 	scopes := make([]*scope, len(p.Branches))
 	calls := r.parallelCalls(ctx, step)
+	r.now.Of = len(p.Branches)
 	for i := range scopes {
 		scopes[i] = sc.fork(nil, deadline)
 		scopes[i].calls = calls
 	}
 	errs, status, err := fanOut(ctx, step, len(p.Branches), len(p.Branches), p.ContinueOnFailure, nil, func(ctx workflow.Context, i int) error {
-		return r.runSteps(ctx, scopes[i], p.Branches[i])
+		err := r.runSteps(ctx, scopes[i], p.Branches[i])
+		r.bodyEnded(scopes[i], p.Branches[i], err)
+		return err
 	})
 	for i, branch := range p.Branches {
 		scopes[i].settle(branch, errs[i])
@@ -88,6 +91,7 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 // item's result in item order, whatever order they finished in.
 func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []any) (StepResult, error) {
 	f := step.ForEach
+	r.now.Of = len(items)
 	calls, err := r.forEachCalls(ctx, step, len(items))
 	if err != nil {
 		return StepResult{}, err
@@ -106,6 +110,7 @@ func (r *runner) forEach(ctx workflow.Context, sc *scope, step ir.Step, items []
 	size := 0
 	errs, status, err := fanOut(ctx, step, len(items), f.Concurrency, f.ContinueOnFailure, subscribe, func(ctx workflow.Context, i int) error {
 		err := r.runSteps(ctx, scopes[i], f.Steps)
+		r.bodyEnded(scopes[i], f.Steps, err)
 		size += itemSize(f.Steps, items[i], scopes[i])
 		if ferr := r.fits(size - r.sizes[step.Name]); ferr != nil {
 			return ferr

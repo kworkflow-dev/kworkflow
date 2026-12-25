@@ -51,10 +51,7 @@ func TestAClickIsOneTrace(t *testing.T) {
 	srv := httptest.NewServer(otelhttp.NewHandler(httputil.NewSingleHostReverseProxy(target), "server"))
 	t.Cleanup(srv.Close)
 	b.inbox.URL, b.inbox.HTTP = srv.URL, &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 
@@ -118,10 +115,7 @@ func TestARestartShowsInTheTrace(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 
 	s, old, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	old.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	restart(old).pollOnce(t.Context())
@@ -137,7 +131,7 @@ func TestARestartShowsInTheTrace(t *testing.T) {
 	for name, want := range map[string][]attribute.KeyValue{
 		"slack scan": {attribute.String("slack.channel", "C1"), attribute.Int("slack.threads_found", 1)},
 		"slack reuse thread": {attribute.String("kworkflow.run", stubRun), attribute.String("slack.channel", "C1"),
-			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 3)},
+			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 2)},
 	} {
 		span, ok := spans[name]
 		require.True(t, ok, "no %s span", name)
@@ -172,15 +166,16 @@ func newTraced(t *testing.T) *traced {
 	wrapInbox(t, b, func(r *http.Request) int { return e.status(r) })
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	b.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.statuses.slack = b.slack
 	b.relisted = nil
 	return e
 }
 
 // refuse makes Slack answer each call to method with ok:false.
-func (e *traced) refuse(method string) {
+func (e *traced) refuse(methods ...string) {
 	e.slack.mu.Lock()
 	defer e.slack.mu.Unlock()
-	e.slack.fail = func(p post) bool { return p.method == method }
+	e.slack.fail = func(p post) bool { return slices.Contains(methods, p.method) }
 }
 
 // waiting opens the thread of a run that waits on an approval, and returns the thread's
@@ -188,10 +183,7 @@ func (e *traced) refuse(method string) {
 func (e *traced) waiting() string {
 	task := approval("task/1", "hunter title")
 	task.Tools = []kagent.Tool{{Name: "shell", Args: map[string]any{"command": "hunter argument"}}}
-	e.runs.update(func() {
-		e.runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		e.runs.details[stubRun] = running("review", task)
-	})
+	e.runs.open(running("review", task))
 	e.pollOnce(e.Context())
 	return bridgeThreads(e.slack)[0].ts
 }
@@ -274,10 +266,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		"Slack refuses a thread": {
 			do: func(e *traced) {
 				e.refuse("chat.postMessage")
-				e.runs.update(func() {
-					e.runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-					e.runs.details[stubRun] = running("review")
-				})
+				e.runs.open(running("review"))
 				e.pollOnce(e.Context())
 			},
 			want: [][]string{
@@ -300,7 +289,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		"the bridge drops a note on a task": {
 			do: func(e *traced) {
 				e.waiting()
-				e.refuse("chat.postMessage")
+				e.refuse("chat.update", "chat.postMessage")
 				click(e)
 				e.runs.update(func() { e.runs.list, e.runs.details = nil, nil })
 				for range maxMisses {
@@ -308,7 +297,8 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 				}
 			},
 			want: [][]string{
-				{"slack post", "in slack interaction", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
+				{"slack update", "in slack interaction", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
+				{"slack post", "in slack poll", "error=internal_error", "kworkflow.task=task/1", "slack.post=answer/task/1"},
 				{"slack poll", "error=inbox_404"},
 				{"slack give up", "in slack poll", "error=inbox_404", "kworkflow.run=" + stubRun},
 				{"slack give up", "in slack poll", "error=note_not_posted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1"},
@@ -347,16 +337,70 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			},
 			want: [][]string{{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=refused", "slack.reason=inbox_403"}},
 		},
-		"the inbox fails on a reply, and Slack refuses to say so": {
+		"the inbox fails on a reply": {
 			do: func(e *traced) {
 				root := e.waiting()
 				e.status = inboxSays(503)
-				e.refuse("chat.postEphemeral")
 				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
 			},
+			want: [][]string{{"slack event", "error=inbox_503", "slack.outcome=unconfirmed", "slack.reason=inbox_503"}},
+		},
+		"Slack refuses to tell a stranger": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.refuse("chat.postEphemeral")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UEVE", "hunter2")
+			},
 			want: [][]string{
-				{"slack event", "error=internal_error", "slack.outcome=unconfirmed", "slack.reason=inbox_503"},
+				{"slack event", "error=internal_error", "slack.outcome=unmapped"},
 				{"POST", "in slack event", "error=internal_error"},
+			},
+		},
+		"the bridge's words": {
+			do: func(e *traced) {
+				root := e.waiting()
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "stop")
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
+				e.runs.update(func() { e.runs.details = nil })
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "status")
+			},
+			want: [][]string{
+				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted", "slack.reason=asked_to_confirm"},
+				{"slack event", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
+				{"slack event", "error=inbox_404", "slack.outcome=failed", "slack.reason=inbox_404"},
+			},
+		},
+		"a click on Stop": {
+			do: func(e *traced) { e.waiting(); clickStop(e.T, e.Bridge, bridgeThreads(e.slack)[0], "UALICE") },
+			want: [][]string{
+				{"slack interaction", "kworkflow.run=" + stubRun, "slack.outcome=accepted"},
+				{"POST", "in slack interaction"},
+			},
+		},
+		"a reply that no bridge got": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.slack.add(post{channel: "C1", thread: root, user: "UALICE", text: "hunter2", bot: human})
+				again := restart(e.Bridge)
+				again.pollOnce(e.Context())
+				again.pollOnce(e.Context())
+			},
+			want: [][]string{{"slack missed reply", "in slack poll", "kworkflow.run=" + stubRun, "slack.outcome=accepted"}},
+		},
+		"Slack refuses an answer after the run's end": {
+			do: func(e *traced) {
+				root := e.waiting()
+				e.runs.update(func() { e.runs.details[stubRun] = closedAt(time.Now()) })
+				e.pollOnce(e.Context())
+				write(e.T, e.Bridge, e.slack, "C1", root, "UALICE", "hunter2")
+				e.refuse("chat.postMessage")
+				for range maxCloseTries {
+					e.pollOnce(e.Context())
+				}
+			},
+			want: [][]string{
+				{"slack event", "slack.outcome=refused", "slack.reason=inbox_409"},
+				{"slack give up", "in slack poll", "error=internal_error", "kworkflow.run=" + stubRun},
 			},
 		},
 		"a reply from a stranger": {
@@ -521,7 +565,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			do: func(e *traced) { e.waiting(); click(e); click(e) },
 			want: [][]string{
 				{"slack interaction", "slack.outcome=accepted", "kworkflow.run=" + stubRun, "kworkflow.task=task/1", "slack.channel=C1"},
-				{"slack post", "in slack interaction", "slack.post=answer/task/1", "kworkflow.task=task/1"},
+				{"slack update", "in slack interaction", "slack.post=answer/task/1", "kworkflow.task=task/1", "kworkflow.run=" + stubRun, "slack.channel=C1"},
 				{"slack interaction", "slack.outcome=ignored", "slack.reason=already_decided"},
 			},
 		},

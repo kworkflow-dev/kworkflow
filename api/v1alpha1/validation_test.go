@@ -125,6 +125,40 @@ spec:
         items: "${{ input.prs }}"
         steps: [{name: a, agent: {agentRef: {name: a}, message: m}, workflow: {workflowRef: {name: child}}}]
 `, "set exactly one of agent, approval, waitEvent or workflow"},
+		{"a description of two lines", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {description: "Write\nthe fix", approval: {policy: p, title: t}, next: [{to: end}]}
+`, "spec.stages.b.description: Invalid value"},
+		{"an empty description", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {description: "", approval: {policy: p, title: t}, next: [{to: end}]}
+`, "spec.stages.b.description: Invalid value"},
+		{"a description over 80 characters", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      description: ` + strings.Repeat("é", 81) + `
+      approval: {policy: p, title: t}
+`, "spec.steps[0].description: Too long: may not be more than 80"},
+		{"a result that says nothing", `
+kind: Workflow
+spec:
+  conversation: {result: {}}
+  steps: [{name: a, approval: {policy: p, title: t}}]
+`, "spec.conversation.result: Invalid value"},
+		{"a button of two lines", `
+kind: Workflow
+spec:
+  conversation: {result: {links: [{text: "View\nit", url: "https://example.com"}]}}
+  steps: [{name: a, approval: {policy: p, title: t}}]
+`, "spec.conversation.result.links[0].text: Invalid value"},
 		{"a call names no workflow", `
 kind: Workflow
 spec:

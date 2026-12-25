@@ -100,7 +100,7 @@ func TestDocNamesExistInCode(t *testing.T) {
 		// Error types, condition reasons, workflow types such as `HumanTask_v1`, tests, and
 		// other Go names.
 		{"name", all("`([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+(?:_v[0-9]+)?)`"), func(_, n string) bool {
-			return code[n] || alerts[n] || strings.HasPrefix(n, "Test") && tests[n]
+			return code[n] || alerts[n] || (strings.HasPrefix(n, "Test") || strings.HasPrefix(n, "Fuzz")) && tests[n]
 		}},
 		// One-word condition reasons, such as reason `Missed`.
 		{"reason", all("reason\\s+`([A-Z][A-Za-z]+)`"), func(_, n string) bool { return code[n] }},

@@ -86,28 +86,14 @@ steps: [{name: ship, approval: {policy: owners, title: "Ship?"}}]
 		t.Helper()
 		ib := *ib
 		ib.Access = nil
-		id, _, err := ib.StartRun(t.Context(), Agent("coder"), "team-a", name, map[string]any{}, "")
+		run, err := ib.StartRun(t.Context(), Agent("coder"), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}})
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
-		return id
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.ID, "", "test over") })
+		return run.ID
 	}
 	called := func(parent string) string {
 		t.Helper()
-		var id string
-		require.Eventually(t, func() bool {
-			iter := tc.GetWorkflowHistory(t.Context(), parent, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-			for iter.HasNext() {
-				e, err := iter.Next()
-				if err != nil {
-					return false
-				}
-				if a := e.GetChildWorkflowExecutionStartedEventAttributes(); a != nil {
-					id = a.WorkflowExecution.WorkflowId
-				}
-			}
-			return id != ""
-		}, testutil.Scale(30*time.Second), 50*time.Millisecond)
-		return id
+		return r.called(t, parent)
 	}
 	get := func(id, token string) (int, RunDetail) {
 		w := call(mux, http.MethodGet, "/v1/runs/"+strings.TrimPrefix(id, "run/"), token, "")
@@ -254,6 +240,26 @@ func (r *callRig) start(t *testing.T, ns, name, input string) string {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 	t.Cleanup(func() { _ = r.tc.TerminateWorkflow(context.Background(), out.ID, "", "test over") })
 	return out.ID
+}
+
+// called waits for the run that run parent calls, and returns its ID.
+func (r *callRig) called(t *testing.T, parent string) string {
+	t.Helper()
+	var id string
+	require.Eventually(t, func() bool {
+		iter := r.tc.GetWorkflowHistory(t.Context(), parent, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		for iter.HasNext() {
+			e, err := iter.Next()
+			if err != nil {
+				return false
+			}
+			if a := e.GetChildWorkflowExecutionStartedEventAttributes(); a != nil {
+				id = a.WorkflowExecution.WorkflowId
+			}
+		}
+		return id != ""
+	}, testutil.Scale(30*time.Second), 50*time.Millisecond)
+	return id
 }
 
 // result waits for run id to end. The bound makes a run that never ends fail its test here.

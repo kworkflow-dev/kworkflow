@@ -15,13 +15,19 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // StatusQuery is the query a run answers with its RunStatus.
 const StatusQuery = "kw-status"
 
-// MaxTransitions is how many of a graph run's latest transitions RunStatus holds.
-const MaxTransitions = 20
+// MaxDecisions is how many of a run's latest approval decisions it keeps.
+const MaxDecisions = 20
+
+// maxMessageReports is how many of a run's latest MessageReports it keeps. shortcut: a bridge that
+// is down for more turns than this never shows the oldest; let it page them then.
+const maxMessageReports = 20
 
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
@@ -30,24 +36,63 @@ const maxTasks = 20
 // waits for a worker, and none may be running.
 const ReadTimeout = 10 * time.Second
 
-// RunStatus is where an open run is.
+// RunStatus is where a run is, or was when it closed.
 type RunStatus struct {
-	// Stage is the stage a graph run is in, and Step the top-level step a linear run is in.
-	Stage string `json:"stage,omitempty"`
-	Step  string `json:"step,omitempty"`
-	// Visits counts each stage's visits. A stage not yet visited is left out.
-	Visits map[string]int `json:"visits,omitempty"`
-	// Transitions are the latest MaxTransitions transitions, oldest first.
-	Transitions []Transition `json:"transitions,omitempty"`
+	// Workflow is the name of the run's Workflow.
+	Workflow string `json:"workflow,omitempty"`
+	// Title says what the run is about, from its Workflow's conversation.title.
+	Title string `json:"title,omitempty"`
+	// Agent answers people in the run's thread, or "" when its Workflow names none.
+	Agent string `json:"agent,omitempty"`
+	// Steps are the run's top-level steps or stages, in the order a reader sees them.
+	Steps []StepState `json:"steps,omitempty"`
+	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
+	Decisions []TaskDecision `json:"decisions,omitempty"`
+	// Declined says that nobody approved the last approval and that the run did nothing after it.
+	Declined bool `json:"declined,omitempty"`
+	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
+	// one is left out.
+	Descriptions map[string]string `json:"descriptions,omitempty"`
+	// Result is what the Workflow's author says the run leaves, once its last step ended.
+	Result *ir.Result `json:"result,omitempty"`
+	// Messages is how many messages the run has accepted, and Unread how many of those wait
+	// for an agent.
+	Messages int `json:"messages,omitempty"`
+	Unread   int `json:"unread,omitempty"`
+	// MessageReports are what came of the latest turns that agents had for messages, oldest first.
+	MessageReports []MessageReport `json:"messageReports,omitempty"`
+	// Stopping says that someone or something canceled the run and it hasn't closed yet.
+	Stopping bool `json:"stopping,omitempty"`
 }
 
-// Transition is one move from a stage to the next stage, or to end.
-type Transition struct {
-	From string `json:"from"`
-	To   string `json:"to"`
-	// RepliedTask is the ID of the human task that a message to the run closed, when that is
-	// what moved the run.
-	RepliedTask string `json:"repliedTask,omitempty"`
+// MessageReport is the step's report on what its agent replied to messages, and on that reply alone
+// (TestTheReportOnAReplyToAMessage).
+type MessageReport struct {
+	Step string `json:"step"`
+	// Number is the MessageReceipt's of the last message that the agent had in that turn.
+	Number int       `json:"number"`
+	At     time.Time `json:"at"`
+	Report string    `json:"report"`
+}
+
+// The outcomes of a TaskDecision.
+const (
+	OutcomeApproved = "approved"
+	OutcomeRejected = "rejected"
+	OutcomeTimedOut = "timed_out"
+	// OutcomeReplied says that a message to the run ended the approval, for the agent of its
+	// discussWith stage to answer. A message that waits already ends one before its task opens.
+	OutcomeReplied = "replied"
+)
+
+// TaskDecision is how an approval of a run ended. It leaves out who decided and why, which
+// are step output.
+type TaskDecision struct {
+	Task    string `json:"task"`
+	Step    string `json:"step"`
+	Outcome string `json:"outcome"`
+	// Bridged says that a bridge answered for the person.
+	Bridged bool `json:"bridged,omitempty"`
 }
 
 // setStatusQuery answers StatusQuery from r. A query handler issues no command, so it adds
@@ -55,31 +100,42 @@ type Transition struct {
 // (TestTheStatusQueryAddsNoHistoryEvents, TestReplayRecordedHistories).
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
-		if len(r.in.Definition.Stages) == 0 {
-			return RunStatus{Step: r.at}, nil
-		}
-		s := RunStatus{Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions)}
-		for name, sr := range r.top.steps {
-			if sr.Visits > 0 {
-				s.Visits[name] = sr.Visits
-			}
+		def := &r.in.Definition
+		s := RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), MessageReports: slices.Clone(r.messageReports), Stopping: ctx.Err() != nil}
+		if now := s.Current(); now != nil {
+			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
+			// of time.Now. No history records what a query reads.
+			now.TakesMessages = workflow.Now(ctx).Before(now.messagesUntil) && time.Now().Before(now.messagesUntil)
 		}
 		return s, nil
 	})
 }
 
-func (r *runner) moved(t Transition) {
-	r.transitions = append(r.transitions, t)
-	if len(r.transitions) > MaxTransitions {
-		r.transitions = slices.Delete(r.transitions, 0, 1)
+// latest is list with v added and at most n elements, the oldest dropped first.
+func latest[T any](list []T, v T, n int) []T {
+	list = append(list, v)
+	return slices.Delete(list, 0, max(0, len(list)-n))
+}
+
+// decided records how the approval task of step ended.
+func (r *runner) decided(task, step string, d Decision) {
+	outcome := OutcomeRejected
+	switch {
+	case d.Replied:
+		outcome = OutcomeReplied
+	case d.TimedOut:
+		outcome = OutcomeTimedOut
+	case d.Approved:
+		outcome = OutcomeApproved
 	}
+	r.decisions = latest(r.decisions, TaskDecision{Task: task, Step: step, Outcome: outcome, Bridged: d.Via != ""}, MaxDecisions)
 }
 
 // RunClient is the part of the Temporal client ReadRun uses.
 type RunClient interface {
 	DescribeWorkflow(ctx context.Context, workflowID, runID string) (*client.WorkflowExecutionDescription, error)
 	QueryWorkflow(ctx context.Context, workflowID, runID, queryType string, args ...any) (converter.EncodedValue, error)
-	GetWorkflow(ctx context.Context, workflowID, runID string) client.WorkflowRun
 	GetWorkflowHistory(ctx context.Context, workflowID, runID string, isLongPoll bool, filterType enumspb.HistoryEventFilterType) client.HistoryEventIterator
 	ListWorkflow(ctx context.Context, request *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error)
 }
@@ -96,8 +152,9 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 // ExecutionRunning is an open run's ExecutionStatus.
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
-// RunView is where a run stands: an open run's RunStatus, a completed run's visits, or how a
-// failed run failed. It holds no step input or output.
+// RunView is a run's RunStatus with when it ran, and how it failed. It holds no step input or
+// output, except what the Workflow's author puts in Title. A closed run whose worker can't
+// replay it has no RunStatus.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
@@ -139,27 +196,20 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	if d.ParentWorkflowExecution != nil {
 		v.Parent = d.ParentWorkflowExecution.ID
 	}
-	switch d.Status {
-	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
-		q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)
-		if err != nil {
-			return RunView{}, err
-		}
-		if err := q.Get(&v.RunStatus); err != nil {
-			return RunView{}, err
-		}
-	case enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED:
-		var res RunResult
-		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
-			return RunView{}, err
-		}
-		v.Visits = map[string]int{}
-		for name, sr := range res.Steps {
-			if sr.Visits > 0 {
-				v.Visits[name] = sr.Visits
-			}
-		}
-	case enumspb.WORKFLOW_EXECUTION_STATUS_FAILED:
+	closed := d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+	q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)
+	if err == nil {
+		err = q.Get(&v.RunStatus)
+	}
+	if _, refused := errors.AsType[*serviceerror.QueryFailed](err); err != nil && (!closed || !refused) {
+		return RunView{}, err
+	}
+	v.Stopping = v.Stopping && !closed
+	if now := v.Current(); closed && now != nil {
+		// A run that Temporal ended never saw its last step end.
+		now.Status, now.Until, now.Ended, now.Agents, now.DiscussWith, now.TakesMessages = StatusCanceled, nil, v.Close, 0, "", false
+	}
+	if d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 		f, err := CloseFailure(ctx, c, id, run)
 		if err != nil {
 			return RunView{}, err

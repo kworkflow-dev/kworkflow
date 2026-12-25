@@ -36,7 +36,7 @@ func canRespond(in TaskInput, r Response) error {
 			return nil
 		}
 	}
-	return rejection(ErrIneligible, "%s is not an assignee", r.Responder)
+	return rejection(ErrIneligible, "%s isn't one of the people who may answer this", r.Responder)
 }
 
 // InitiatorRefusal says why user, with accounts in other systems, may not answer a task
@@ -47,9 +47,9 @@ func canRespond(in TaskInput, r Response) error {
 func InitiatorRefusal(initiator, system, user string, accounts map[string]string) string {
 	switch {
 	case isInitiator(initiator, system, user, accounts):
-		return "the run's initiator may not respond"
+		return "whoever started this may not answer it"
 	case system != "" && account(system, user, accounts) == "":
-		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't cause this run", system, user)
+		return fmt.Sprintf("the inbox knows no %s account for %s, so it can't tell they didn't start this", system, user)
 	}
 	return ""
 }
@@ -264,7 +264,7 @@ func humanTask(ctx workflow.Context, in TaskInput, keys ResponseKeys) (*Decision
 				return rejection(ErrAlreadyDecided, "the deadline passed")
 			}
 			if decision != nil && decision.Replied {
-				return rejection(ErrAlreadyDecided, "a reply from %s closed the approval", decision.Responder)
+				return rejection(ErrAlreadyDecided, "%s replied, so this went back to the agent", decision.Responder)
 			}
 			if decision != nil {
 				return rejection(ErrAlreadyDecided, "already decided by %s", decision.Responder)

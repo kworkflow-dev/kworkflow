@@ -353,6 +353,8 @@ const RunClosedSignal = "run-closed"
 // WorkflowRun interprets a compiled definition. externalStorage turns off its size checks.
 func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunResult, error) {
 	r := newRunner(ctx, in, externalStorage)
+	span := workflowSpan(ctx)
+	span.SetAttributes(namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(r.id))
 	result, err := r.start(ctx)
 	if in.Lane != "" {
 		// Disconnected, so a cancelled run reports too. Awaited, because Temporal drops a
@@ -375,10 +377,14 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		status = "canceled"
 	case err != nil:
 		status = "failed"
+		span.SetAttributes(failureAttr.String(failureType(err)))
 		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
 	}
 	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
-	return result, err
+	if err != nil {
+		return nil, r.withCalls(err)
+	}
+	return result, nil
 }
 
 // count adds one to a counter. The workflow handler is replay-aware, so a replayed run
@@ -388,8 +394,9 @@ func count(ctx workflow.Context, name string, tags map[string]string) {
 }
 
 type runner struct {
-	id string
-	in RunInput
+	id    string
+	in    RunInput
+	title string
 	// run is the run variable. It holds scheduledTime only on runs a schedule started.
 	run map[string]any
 	// limit is maxValueBytes, or 0 when external storage holds large payloads. sizes holds
@@ -402,25 +409,32 @@ type runner struct {
 	// skipped visit or a failed attempt leaves it (TestASkippedVisitKeepsTheSession,
 	// TestARetriedContinuationOpensANewSession).
 	sessions map[string]session
-	// top is the run's own scope. at is the top-level step or stage the run is in, and
-	// transitions the graph's latest moves, for StatusQuery.
-	top         *scope
-	at          string
-	transitions []Transition
+	// top is the run's own scope.
+	top *scope
+	// rows are the run's checklist for StatusQuery, and now the row that runs, or that ran last.
+	// last is the listed step that ended last.
+	rows []StepState
+	now  *StepState
+	last *Return
+	// round has the steps that started or were skipped in the current round, in that order.
+	round          []string
+	messageReports []MessageReport
+	// result is the evaluated Result of the definition.
+	result *ir.Result
+	// decisions are the latest approvals' outcomes. declined says that the last top-level
+	// step that ran is an approval that nobody approved.
+	decisions []TaskDecision
+	declined  bool
 	// makesCalls says that the definition has a workflow step, and ended lists the calls that
 	// ended.
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
-	// gates are the open approval steps that a message leaves open. repliedTask is the task
-	// the last reply closed, or "" when the reply came before its approval opened one.
-	// replies counts the replies. visited holds the stages visited since the last, and free
-	// how many of a stage's visits don't count toward its maxVisits.
-	gates       []string
-	repliedTask string
-	replies     int
-	visited     map[string]bool
-	free        map[string]int
+	// replies counts the messages that closed an approval. visited holds the stages visited
+	// since the last, and free how many of a stage's visits don't count toward its maxVisits.
+	replies int
+	visited map[string]bool
+	free    map[string]int
 	waits
 }
 
@@ -445,11 +459,12 @@ type scope struct {
 }
 
 func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner {
-	r := &runner{id: workflow.GetInfo(ctx).WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
+	info := workflow.GetInfo(ctx)
+	r := &runner{id: info.WorkflowExecution.ID, in: in, sizes: map[string]int{}, sessions: map[string]session{}, waits: newWaits(ctx)}
 	if !externalStorage {
 		r.limit = maxValueBytes
 	}
-	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": in.Definition.Name}
+	r.run = map[string]any{"id": r.id, "initiator": in.Initiator, "initiatorSystem": in.InitiatorSystem, "workflow": in.Definition.Name, "startedAt": info.WorkflowStartTime}
 	// Search attributes set at start are in the started event, so a replay reads the same time.
 	if at, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartKey); ok {
 		r.run["scheduledTime"] = at
@@ -472,8 +487,7 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 	if r.in.Call != nil {
 		run = r.called
 	}
-	res, err := run(ctx)
-	return res, r.withCalls(err)
+	return run(ctx)
 }
 
 func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
@@ -492,10 +506,14 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	for leaf := range ir.Leaves(def.AllSteps()) {
 		r.makesCalls = r.makesCalls || leaf.Kind == ir.KindWorkflow
 	}
+	r.rows = checklist(&def)
 	if graph {
 		r.consumed = map[string]map[string]bool{}
 	}
 	defer r.unsubscribeAll(ctx)
+	if err := r.setTitle(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.subscribeEarly(ctx, top); err != nil {
 		return nil, err
 	}
@@ -505,6 +523,7 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	} else {
 		err = r.runSteps(ctx, top, def.Steps)
 	}
+	r.conclude(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -551,8 +570,14 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	return result, nil
 }
 
-// dropReplyData removes each agent step's data, which jsonData parses from its text, from
-// the run's result, forEach items included.
+// dropRepeats removes from an agent step's output what its text has too.
+func dropRepeats(output map[string]any) {
+	delete(output, "data")
+	delete(output, "replies")
+}
+
+// dropReplyData removes the repeats of each agent step from the run's result, forEach items
+// included.
 func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 	all := slices.Clone(def.Steps)
 	for _, st := range def.Stages {
@@ -564,7 +589,7 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 	}
 	for name, sr := range steps {
 		if agents[name] {
-			delete(sr.Output, "data")
+			dropRepeats(sr.Output)
 		}
 		items, _ := sr.Output["items"].([]any)
 		for _, it := range items {
@@ -573,7 +598,7 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 			for n, v := range inner {
 				result, _ := v.(map[string]any)
 				if out, _ := result["output"].(map[string]any); agents[n] {
-					delete(out, "data")
+					dropRepeats(out)
 				}
 			}
 		}
@@ -581,11 +606,11 @@ func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 }
 
 // keptSize is the JSON size of a step's output as the run's result keeps it, without an
-// agent's data.
+// agent's data and replies.
 func keptSize(kind ir.StepKind, output map[string]any) int {
 	if kind == ir.KindAgent {
 		output = maps.Clone(output)
-		delete(output, "data")
+		dropRepeats(output)
 	}
 	b, _ := json.Marshal(output)
 	return len(b)
@@ -612,16 +637,13 @@ func (r *runner) fits(extra int) error {
 // The top-level list runs in the run's own coroutine, so a definition without a fan-out
 // issues the same commands as before there was one.
 func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) error {
-	def := r.in.Definition
 	for _, step := range steps {
-		if sc == r.top {
-			r.at = step.Name
-		}
+		began := workflow.Now(ctx)
 		sr, err := r.step(ctx, sc, step)
-		status := stepStatus(sr, err)
-		count(ctx, "kw_steps_total", map[string]string{
-			"namespace": def.Namespace, "workflow": def.Name, "step": step.Name, "kind": string(step.Kind), "status": status,
-		})
+		if sc == r.top {
+			sr.Visits = sc.visit
+		}
+		status := r.record(ctx, sc, step, began, sr, err)
 		if err != nil {
 			if sr.Output == nil {
 				sr.Output = emptyOutput(step)
@@ -631,9 +653,21 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			if sc.item == nil {
 				r.keep(step.Name, 0)
 			}
+			if sc == r.top {
+				r.end(ctx, step.Name, sr.Status)
+			}
 			return err
 		}
 		sc.steps[step.Name] = sr
+		if sc == r.top {
+			if sr.Status != StatusSkipped {
+				r.row(step.Name).Report = r.report(ctx, step)
+			}
+			r.end(ctx, step.Name, sr.Status)
+			if sr.Status != StatusSkipped {
+				r.declined = sr.Status == StatusRejected
+			}
+		}
 		// A forEach keeps its own size as its items end.
 		if sc.item == nil && step.Kind != ir.KindForEach {
 			r.keep(step.Name, keptSize(step.Kind, sr.Output))
@@ -702,6 +736,9 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		}
 		return StepResult{Status: StatusSkipped, Output: emptyOutput(step)}, nil
 	}
+	if sc == r.top {
+		r.begin(ctx, step)
+	}
 	var sr StepResult
 	switch step.Kind {
 	case ir.KindAgent:
@@ -726,6 +763,39 @@ func (r *runner) step(ctx workflow.Context, sc *scope, step ir.Step) (StepResult
 		return sr, stepError(step.Name, err)
 	}
 	return sr, nil
+}
+
+// record counts how a step ended and traces a failure. It returns the status it counted.
+func (r *runner) record(ctx workflow.Context, sc *scope, step ir.Step, began time.Time, sr StepResult, err error) string {
+	status, failure := stepStatus(sr, err), stepFailure(sr, err)
+	r.countStep(ctx, step, status, failure)
+	if failure != "" {
+		r.traceFailure(ctx, "step failed", step.Name, sc.visit, began, failure)
+	}
+	return status
+}
+
+func (r *runner) countStep(ctx workflow.Context, step ir.Step, status, failure string) {
+	count(ctx, "kw_steps_total", map[string]string{
+		"namespace": r.in.Definition.Namespace, "workflow": r.in.Definition.Name, "step": step.Name, "kind": string(step.Kind),
+		"status": status, "failure_type": failure,
+	})
+}
+
+// stepFailure is the type of the failure that ended a step, or "". A step that let the run go
+// on after its failure has one too.
+func stepFailure(sr StepResult, err error) string {
+	switch {
+	case temporal.IsCanceledError(err):
+		return ""
+	case err != nil:
+		return failureType(err)
+	case sr.Status == StatusFailed || sr.Status == StatusTimedOut:
+		called, _ := sr.Output["failure"].(map[string]any)
+		kind, _ := called["type"].(string)
+		return knownFailure(cmp.Or(kind, ErrTimedOut))
+	}
+	return ""
 }
 
 // stepStatus is how kw_steps_total records a step's end.
@@ -771,7 +841,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Step:              step.Name,
 		Agent:             step.Agent.Agent,
 		Message:           rendered.Message,
-		Data:              r.takeMessages(rendered.Data),
+		Data:              rendered.Data,
 		Policy:            step.Agent.Policy,
 		Initiator:         r.in.Initiator,
 		InitiatorSystem:   r.in.InitiatorSystem,
@@ -780,6 +850,8 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 		Item:              sc.index(),
 		SessionIdleBudget: r.in.Definition.SessionIdleBudget,
 		FailOnMissing:     step.Agent.FailOnMissing,
+		Run:               r.id,
+		Visit:             sc.visit,
 	}
 	if s, ok := r.sessions[step.Agent.ContinueFrom]; ok {
 		input.ContextID, input.Tenant = s.contextID, s.tenant
@@ -790,33 +862,139 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	if strings.TrimSpace(input.Message) == "" {
 		return StepResult{}, finalError(ErrExpression, "the message is blank, so the agent has no prompt")
 	}
+	// The step still runs while its report is evaluated (TestAReportWaitsForNoMessage).
+	defer func() { r.now.messagesUntil = time.Time{} }()
 	for attempt := 1; ; attempt++ {
 		// Each attempt is a new child with a new messageId, and a retry opens a new session
 		// (TestARetriedContinuationOpensANewSession).
 		if attempt > 1 {
 			input.ContextID, input.Tenant = "", false
 		}
-		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-			WorkflowID:        fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt),
-			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
-			// Wait for the child's cleanup, or the run could close with an agent task running.
-			WaitForCancellation: true,
-		})
-		var res AgentStepResult
-		err := workflow.ExecuteChildWorkflow(cctx, AgentStepWorkflowName, input).Get(ctx, &res)
+		input.Attempt = attempt
+		input.Data = r.takeMessages(ctx, input.Data)
+		deadline := workflow.Now(ctx).Add(input.Timeout)
+		// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
+		// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
+		if sc == r.top {
+			r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
+		}
+		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
+		res, err := r.turn(ctx, id, input)
 		if err == nil {
-			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+			output := agentOutput(res)
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
+			// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
+			if sc.item != nil {
+				delete(output, "replies")
+			}
 			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
+			if sc == r.top {
+				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
+				if err := r.messageTurns(ctx, sc, step, id, input, output); err != nil {
+					return StepResult{}, err
+				}
+			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
 			return StepResult{}, err
 		}
+		r.countStep(ctx, step, "retried", failureType(err))
 		workflow.GetLogger(ctx).Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "error", err)
 	}
+}
+
+// agentOutput is a step's output when res is its agent's only reply. Expressions read it as it is,
+// so it holds no type of this package.
+func agentOutput(res AgentStepResult) map[string]any {
+	data := jsonData(res.Text)
+	return map[string]any{"text": res.Text, "data": maps.Clone(data), "replies": []map[string]any{{"text": res.Text, "data": data}}, "taskId": res.TaskID, "contextId": res.ContextID}
+}
+
+// messageTurns gives an agent that has replied the messages that wait, in a turn of the same
+// session, and does so again each time such a turn ends. It adds what the agent says to output, the
+// step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails changes nothing there and
+// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
+// run's own cancel returns an error.
+func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
+	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
+	in.Message, in.FailOnMissing = messagesTurn, true
+	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
+		if in.Turn > maxMessageTurns {
+			r.now.messagesUntil = time.Time{}
+		}
+		taken, number, began := r.messages.queued, r.messages.accepted, workflow.Now(ctx)
+		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
+		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
+		if err != nil && ctx.Err() != nil {
+			return err
+		}
+		text, alone := output["text"].(string), agentOutput(res)
+		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
+			replies = append(replies, alone["replies"].([]map[string]any)...)
+			text = strings.TrimSpace(text + "\n\n" + res.Text)
+			err = r.keeps(step.Name, text)
+		}
+		if err != nil {
+			r.messages.queued = slices.Concat(taken, r.messages.queued)
+			r.traceFailure(ctx, "messages not handled", step.Name, sc.visit, began, failureType(err))
+			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
+				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
+			return nil
+		}
+		if report := r.answer(ctx, sc, step, output, res); report != "" {
+			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
+		}
+		changed := alone["data"].(map[string]any)
+		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
+		maps.Copy(data, changed)
+		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
+	}
+	return nil
+}
+
+// answer is step's report on res alone, for the people whose messages res replies to. It is "" when
+// conversation.checklist leaves the step out, and when the report says the same of a blank reply, so
+// it isn't about what the agent said (TestTheReportOnAReplyToAMessage).
+func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
+	if r.row(step.Name).Unlisted || strings.TrimSpace(res.Text) == "" {
+		return ""
+	}
+	report := func() string {
+		alone := maps.Clone(output)
+		maps.Copy(alone, agentOutput(res))
+		sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
+		return r.report(ctx, step)
+	}
+	out := report()
+	if res.Text = ""; out == "" || out == report() {
+		return ""
+	}
+	return out
+}
+
+// keeps fails a text that a message made too long for the step or the run to keep.
+func (r *runner) keeps(step, text string) error {
+	if r.limit > 0 && len(text) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent's replies come to %d bytes, more than the %d a step keeps", len(text), MaxReplyBytes)
+	}
+	return r.fits(keptSize(ir.KindAgent, map[string]any{"text": text}) - r.sizes[step])
+}
+
+// turn runs one turn of an agent as the child workflow id.
+func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res AgentStepResult, err error) {
+	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID:        id,
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
+		// Wait for the child's cleanup, or the run could close with an agent task running.
+		WaitForCancellation: true,
+	})
+	r.now.Agents++
+	err = workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, in).Get(ctx, &res)
+	r.now.Agents--
+	return res, err
 }
 
 func retryable(err error) bool {
@@ -843,21 +1021,17 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Item:              sc.index(),
+		DiscussWith:       r.discussWith(step),
 	}
-	var d Decision
-	var err error
-	if with := step.Approval.DiscussWith; with != "" && r.replies < ir.MaxReplies {
-		task.DiscussWith = with
-		d, err = r.discuss(ctx, opts, task)
-	} else {
-		r.gates = append(r.gates, step.Name)
-		d, err = ExecuteHumanTask(ctx, opts, task)
-		i := slices.Index(r.gates, step.Name)
-		r.gates = slices.Delete(r.gates, i, i+1)
+	execute := ExecuteHumanTask
+	if task.DiscussWith != "" {
+		execute = r.discuss
 	}
+	d, err := execute(ctx, opts, task)
 	if err != nil {
 		return StepResult{}, err
 	}
+	r.decided(opts.WorkflowID, step.Name, d)
 	if d.TimedOut && policy.FailOnDeadline {
 		return StepResult{}, finalError(ErrHumanDeadline, "no decision before the deadline")
 	}
@@ -885,7 +1059,6 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 // (TestAMessageRacesADecision).
 func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
 	waiting := func() bool { return len(r.messages.queued) > 0 }
-	r.repliedTask = ""
 	if waiting() {
 		m := r.messages.queued[0]
 		return Decision{Responder: m.From, Replied: true}, nil
@@ -902,10 +1075,16 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	}
 	var d Decision
 	err = task.Get(ctx, &d)
-	if d.Replied {
-		r.repliedTask = opts.WorkflowID
-	}
 	return d, err
+}
+
+// discussWith is the agent stage that a message to the run goes to while step's approval is open,
+// or "" when the message leaves it open.
+func (r *runner) discussWith(step ir.Step) string {
+	if step.Approval == nil || r.replies >= ir.MaxReplies {
+		return ""
+	}
+	return step.Approval.DiscussWith
 }
 
 func minPositive(values ...time.Duration) time.Duration {

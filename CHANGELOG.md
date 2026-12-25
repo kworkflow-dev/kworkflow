@@ -1,5 +1,126 @@
 # Changelog
 
+## [0.38.1](https://github.com/kworkflow-dev/kworkflow/compare/v0.38.0...v0.38.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **slackbridge:** leave empty text out of a run's first message ([3b0666c](https://github.com/kworkflow-dev/kworkflow/commit/3b0666cade1a4dda6e8aa3543d5db6df9fdf53e3))
+* **slackbridge:** leave empty text out of a run's first message ([866fa88](https://github.com/kworkflow-dev/kworkflow/commit/866fa88a8c769965f580d416aafbdb86198f162b))
+
+## [0.38.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.37.0...v0.38.0) (2026-12-25)
+
+
+### Features
+
+* **engine:** give each of output.replies its text and its parsed data ([44231f4](https://github.com/kworkflow-dev/kworkflow/commit/44231f45c5fc0093df28e3ec1dbacef1badb3d78))
+* show in the thread what a working agent answers to a message ([6814b04](https://github.com/kworkflow-dev/kworkflow/commit/6814b040c08081462ed9e2de6401d57db65bad6e))
+* **slack:** start a run by asking for it ([87a7334](https://github.com/kworkflow-dev/kworkflow/commit/87a73341825e1dc7f84008341a1ebdd8966f5d5f))
+
+
+### Bug Fixes
+
+* **engine:** decode messages from 0.37.0, whose held was a bool ([505b006](https://github.com/kworkflow-dev/kworkflow/commit/505b006b4100e6a90795501807d5a0175e0f492a))
+* **engine:** post only an answer that is about what the agent said ([81340bb](https://github.com/kworkflow-dev/kworkflow/commit/81340bb7408cfc462598f6ec3abf62fc3ec612cc))
+* **examples:** count the reviewer's last verdict and show no JSON ([2106729](https://github.com/kworkflow-dev/kworkflow/commit/210672997fcc29b5d341e37f395ffb0d5d7cb475))
+* **slackbridge:** name the step that answers a message in one line ([36a1fcd](https://github.com/kworkflow-dev/kworkflow/commit/36a1fcd5ecd4556334f7bad6aa5dd9f9505e4903))
+
+## [0.37.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.36.0...v0.37.0) (2026-12-25)
+
+
+### Features
+
+* show what came out of a step and what a run leaves ([ef08152](https://github.com/kworkflow-dev/kworkflow/commit/ef08152cf8bd4b3ee1154f3b03770d75dec18873))
+* **slack:** have an agent answer replies in a run's thread ([a8ed10b](https://github.com/kworkflow-dev/kworkflow/commit/a8ed10bfc39c1da8c2ffb3140581cd3e130d71e6))
+* tell the agent in a run's thread what came out of each step ([d2f811d](https://github.com/kworkflow-dev/kworkflow/commit/d2f811d289bb25e769bca067dde801f343ab4607))
+
+
+### Bug Fixes
+
+* keep reports the thread doesn't show from the agent that answers ([dc114fc](https://github.com/kworkflow-dev/kworkflow/commit/dc114fcb8a50fd8a0e172a6986050168aa8720b4))
+* **slack:** take the answer away with a deleted message ([af71e9c](https://github.com/kworkflow-dev/kworkflow/commit/af71e9c65aa109bdc4eaff4d3650692382a69edf))
+
+## [0.36.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.35.0...v0.36.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** an agent step's data no longer has `droppedMessages`, and POST /v1/runs/{namespace}/{id}/messages answers 429 when 50 messages or 32 KiB wait.
+* **engine:** an agent step's data no longer has `droppedMessages`, and POST /v1/runs/{namespace}/{id}/messages answers 429 when 50 messages or 32 KiB wait.
+
+### Bug Fixes
+
+* **ci:** look up example schemas locally before asking GitHub ([b408210](https://github.com/kworkflow-dev/kworkflow/commit/b40821067a0c2a739debf5555fa5a1b7ed9a0a54))
+* **ci:** look up example schemas locally before asking GitHub ([c680fb5](https://github.com/kworkflow-dev/kworkflow/commit/c680fb52b8af2bd99cfb579b253e783d2651e334))
+* **engine:** refuse a message that doesn't fit in the queue ([5d937e6](https://github.com/kworkflow-dev/kworkflow/commit/5d937e657115bfa433936cc48de1600111bcdcf8))
+* **engine:** refuse a message that doesn't fit in the queue ([7b461ad](https://github.com/kworkflow-dev/kworkflow/commit/7b461adbf6c152a58449c3994f64d777ba85343c))
+* **engine:** say why a run went back when a fan-out partly failed ([d2e8cba](https://github.com/kworkflow-dev/kworkflow/commit/d2e8cbaed88a581adea2a11274525b9f8d1a234a))
+* **slackbridge:** keep a status within 50 characters ([aafc743](https://github.com/kworkflow-dev/kworkflow/commit/aafc7430989829073f46c59a3914325840b268e2))
+* **slackbridge:** keep a status within 50 characters ([326381b](https://github.com/kworkflow-dev/kworkflow/commit/326381b300c1cc09966a650ebca7f04069cf93b0))
+* **slackbridge:** make a run's thread true and plain at every point ([8cc1fde](https://github.com/kworkflow-dev/kworkflow/commit/8cc1fde498c3d2612e021556230ca88815f4eed5))
+* **slackbridge:** post nothing old after an upgrade, and take discussWith from the run ([a73f94d](https://github.com/kworkflow-dev/kworkflow/commit/a73f94d5642d401788626baba1b725bcdd9e8f93))
+* **slackbridge:** say whether a reply closes an approval from the run's state ([7d2aa86](https://github.com/kworkflow-dev/kworkflow/commit/7d2aa86a4d84bcdbdc0504c9df27d07b9a07fcda))
+* **slackbridge:** say whether a reply closes an approval from the run's state ([20b7f45](https://github.com/kworkflow-dev/kworkflow/commit/20b7f45f8dec1e1381dce4f5aba530b33c8dca73))
+* **slackbridge:** tell the truth after a restart and about who stopped a run ([8efce60](https://github.com/kworkflow-dev/kworkflow/commit/8efce60dec8d06db7cdb092a100832af0674874e))
+* **slackbridge:** tell the truth after a restart and about who stopped a run ([7809387](https://github.com/kworkflow-dev/kworkflow/commit/78093875e27df6416bf815879d5c6286bcbaa64f))
+* **test:** bound CPU time, not wall time, in the expression cost tests ([3ae7342](https://github.com/kworkflow-dev/kworkflow/commit/3ae73426b49d3e294d1667d218cfb9602a6bb3ea))
+* **test:** make the deadline tests deterministic and bound CPU time in the limit tests ([7031aad](https://github.com/kworkflow-dev/kworkflow/commit/7031aada843b1c25e8df8d0bca01edd5f4029318))
+
+## [0.35.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.34.0...v0.35.0) (2026-12-25)
+
+
+### Features
+
+* **inbox:** say whether an agent works on a run and what the run skipped ([8bfe0e2](https://github.com/kworkflow-dev/kworkflow/commit/8bfe0e24f4fcad495ad62b1a8221e3da95fd23da))
+* **slackbridge:** show each step by a description its author writes ([16333f3](https://github.com/kworkflow-dev/kworkflow/commit/16333f3515ee52f943a7759c5a12080b83918b1c))
+* **slackbridge:** show in a thread that an agent works, and what was skipped ([b99a26a](https://github.com/kworkflow-dev/kworkflow/commit/b99a26abc886ebedee0e85645cd0a9bcbcff083b))
+* **slackbridge:** show that an agent works, and what a run skipped ([f50b04b](https://github.com/kworkflow-dev/kworkflow/commit/f50b04bcc8405625dcebb5bd9689ffdc9b75f4d7))
+* **slack:** name steps by a description their author writes ([7fff8f4](https://github.com/kworkflow-dev/kworkflow/commit/7fff8f452483c3f77e5dc4e94148570bb16e5758))
+
+
+### Bug Fixes
+
+* **slackbridge:** name a stage skipped at every visit once ([cdbf1b7](https://github.com/kworkflow-dev/kworkflow/commit/cdbf1b75ee03b7293217d6979e34382b9002b9c3))
+* **slackbridge:** say that a wait without a description is a wait ([4edee4e](https://github.com/kworkflow-dev/kworkflow/commit/4edee4ec59885b1c5be07afcc5fd2889c79011e7))
+
+## [0.34.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.33.0...v0.34.0) (2026-12-24)
+
+
+### Features
+
+* **engine:** trace each run on its own and label why steps fail ([4456933](https://github.com/kworkflow-dev/kworkflow/commit/445693350092e9008a33e1e16bf4b2792c6cf3e1))
+
+## [0.33.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.32.0...v0.33.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **slack:** a run whose history or tree of runs is near its limit fails with RunTooLarge instead of CallRefused.
+* **engine:** Before you upgrade to this release or roll back from it, let open runs finish or cancel them. While old and new workers run together, an agent step that loses its reply can stop replaying.
+
+### Features
+
+* **engine:** keep the decisions of a closed run ([bb5d0b2](https://github.com/kworkflow-dev/kworkflow/commit/bb5d0b20e998d628c2c6034ea9227ecad716dc7d))
+* let a Workflow step run another Workflow ([1271828](https://github.com/kworkflow-dev/kworkflow/commit/1271828d23d1956463d3cebc3e0da1030d2497fe))
+* **slack:** build rich text from an agent's Markdown ([b7299b7](https://github.com/kworkflow-dev/kworkflow/commit/b7299b7841fb2ddd0b9746aa2d82673c88319044))
+* **slack:** render the Markdown of an agent's reply ([d646512](https://github.com/kworkflow-dev/kworkflow/commit/d646512f2eb66f65cfbadf4960023a621bc77fcf))
+* **slack:** render the Markdown of an agent's reply as rich text ([a85120f](https://github.com/kworkflow-dev/kworkflow/commit/a85120f89563ac7d96d604f44a611c28b2beacd0))
+* **slack:** say in the thread how each task and the run ended ([3dfba63](https://github.com/kworkflow-dev/kworkflow/commit/3dfba63e15b9841a494b72ef808bfa0dfce9f295))
+* **slack:** say in the thread how each task and the run ended ([5ef6776](https://github.com/kworkflow-dev/kworkflow/commit/5ef67767782a46a226a2b75c8f2930a919e359f6))
+* **slack:** write a run's thread in plain words ([bfa6433](https://github.com/kworkflow-dev/kworkflow/commit/bfa643357c552a14edfdf2f51e2e4782aabe8939))
+
+
+### Bug Fixes
+
+* **engine:** ask an agent with a lost reply to finish its work ([417376e](https://github.com/kworkflow-dev/kworkflow/commit/417376eadacfa5ae0849cb3e1ef04d081a6be8e6))
+* **engine:** ask once more for an agent reply that kagent lost ([261ce04](https://github.com/kworkflow-dev/kworkflow/commit/261ce043167c1ec2ed24b6ed5ea6258566c23226))
+* **slack:** bound what a hostile reply costs the bridge ([72aea93](https://github.com/kworkflow-dev/kworkflow/commit/72aea930bbb4c6c407935e0fb3fa44f7c842c690))
+* **slack:** close the second review of rich text replies ([75865d8](https://github.com/kworkflow-dev/kworkflow/commit/75865d81d2df509387cb17cf04e21101a36b6fc5))
+* **slack:** leave out table rows that have no text ([bebda70](https://github.com/kworkflow-dev/kworkflow/commit/bebda7055b3a4d7e443fb32ab589a0fff3e1b647))
+* **slack:** make every line of a run's thread true ([324b126](https://github.com/kworkflow-dev/kworkflow/commit/324b1268f8e75b9212b07d1fe5ff2d49621d086e))
+* **slack:** name a rejecter only when one task can have failed the run ([321e646](https://github.com/kworkflow-dev/kworkflow/commit/321e6460c274d5942bbcfd8c608b44f6963219a9))
+* **slack:** say only what the run knows about a task's end ([4dadc2c](https://github.com/kworkflow-dev/kworkflow/commit/4dadc2c066e607db0f3d79602b261fc49bea8419))
+
 ## [0.32.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.31.0...v0.32.0) (2026-12-24)
 
 

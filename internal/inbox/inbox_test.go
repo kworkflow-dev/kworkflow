@@ -309,6 +309,7 @@ func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 		{http.MethodGet, "/v1/tasks/run/team-a/t/abc/ship/h"},
 		{http.MethodPost, "/v1/tasks/respond"},
 		{http.MethodPost, "/v1/runs/team-a/t/abc/messages"},
+		{http.MethodPost, "/v1/runs/team-a/t/abc/cancel"},
 		{http.MethodPost, "/v1/runs/team-a/wf"},
 		{http.MethodPost, "/v1/conversations/team-a/coder/k/messages"},
 		{http.MethodGet, "/v1/conversations/team-a/coder"},
@@ -764,8 +765,8 @@ func TestRespond(t *testing.T) {
 			{"invalid", nil, nil, temporal.NewApplicationError("bad", engine.ErrInvalidResponse), http.StatusUnprocessableEntity, "bad", "invalid"},
 			// The worker doesn't trust the inbox's key, which no responder can fix.
 			{"unsigned", nil, nil, temporal.NewApplicationError("unsigned", engine.ErrUnsigned), http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
-			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "task is closed or does not exist", "conflict"},
-			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "task is closed or does not exist", "conflict"},
+			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
+			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"outage", nil, errors.New("connection refused"), nil, http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
 		}
 		for _, tt := range tests {

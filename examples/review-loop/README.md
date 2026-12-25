@@ -5,7 +5,7 @@ pushes a commit, the repository's CI workflow checks the commit, and the `review
 reviews it. A maintainer approves the merge in the inbox. A CI run that fails or times out,
 a review that asks for changes or a rejection sends the run back to `coder`, which continues
 the same kagent conversation and gets the feedback in its data. After five rounds, after a
-CI run that ends any other way, or when the reviewer's reply has no verdict, a maintainer
+CI run that ends any other way, or when the reviewer twice gives no verdict, a maintainer
 decides whether to take the issue over. The README's
 [issue to pull request](../../README.md#software-factory) use case adds a planner and a plan
 approval before `implement`.
@@ -18,7 +18,8 @@ flowchart LR
   ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
-  review -- no verdict --> stuck
+  review -- no verdict --> review
+  review -- no verdict again --> stuck
   approve -- rejected --> implement
   approve -- a message --> review
   approve -- approved --> done([end])
@@ -30,19 +31,46 @@ A maintainer can also start a run without the trigger, through the inbox, as
 [starting a run](../../docs/runtime.md#starting-a-run) describes. The body carries the input
 the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
 
-While a run is open, a maintainer can read which stage it is in, each stage's visits and
-the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
+In Slack, a maintainer writes `@kworkflow fix issue 6 in o/r` in the channel that shows this
+Workflow's runs. `allowedStarters.requests` declares that phrase, and the run and its checklist
+are in the thread of the message. The phrase gives no title, so the Workflow does without one. See
+[ask for a run](../../docs/slack.md#ask-for-a-run).
+
+While a run is open, a maintainer can read which stage it is in, what is done and what is left, how
+its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
-without `run/kagent/`. A maintainer can also send the run a message, such as a hint for the
+without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
+line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
+stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
+`implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
+the address of a failed CI run when they send the run back. `approve` has none, because a reason
+typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
+sees there what the agent said back, because the thread shows the `report` on that reply.
+The reports never show JSON, also when a reply is broken JSON (`TestReviewLoopReportsShowNoJSON`).
+`conversation.result` ends the thread with what the maintainer can do next, buttons for the pull
+request and the branch, and the reviewer's last words. It does so for a run that failed or was
+stopped too. Everyone in the channel reads these texts, so the agents must keep secrets out of them.
+
+A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
-run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
-start receives the messages in its data, as
+run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
+gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
+finishes, and `ci` waits for the commit that this turn's reply names. When that reply names none,
+`ci` waits for the coder's first commit, and the approval names that one. Otherwise the next agent
+stage to start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
 `message` tells the coder to follow them.
 
-At the merge approval, a maintainer can ask the reviewer about the change with the same call,
-or with a reply in the run's Slack thread. `discussWith: review` closes the approval and sends
+A reply in the run's Slack thread is such a message too. `conversation.agent` names the
+`coordinator`, which answers it in the thread, from where the run is, each stage's `report` and
+what the thread shows, such as the title of the merge approval. So it can say whether CI passed and
+what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
+[an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
+
+At the merge approval, a maintainer can ask the reviewer about the change with the same call. In
+the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
+under its answer sends the reply on. `discussWith: review` closes the approval and sends
 the message to the reviewer, which continues its conversation. The approval opens again as a
 new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
@@ -64,7 +92,9 @@ the `ci` stage then waits until its timeout.
 
 The example has no agents. Coding agents differ in their runtime and in how they push to
 GitHub, so bring your own and name them `coder` and `reviewer`, or change `agentRef` in
-the workflow. They must do the following:
+the workflow. `coordinator` needs only a model. Without an Agent of that name, the thread gets
+fixed answers. `coder` and `reviewer` must do
+the following:
 
 - `coder` pushes a commit to the branch `kw/issue-<number>`, opens or updates the pull
   request, and replies with JSON such as `{"sha": "<full 40-character commit SHA>"}`. It
@@ -74,8 +104,9 @@ the workflow. They must do the following:
 - `reviewer` reads the commit and replies with JSON such as
   `{"verdict": "approve", "findings": []}` or
   `{"verdict": "changes", "findings": ["<what to change>"]}`, plus an `answer` string when
-  a maintainer sent it messages. A reply without one of those
-  verdicts sends the run to `stuck`. The `pr-reviewer` agent in
+  a maintainer sent it messages. When its last
+  reply is without one of those verdicts, the run asks it once more, and then goes to `stuck`. That
+  holds after an approval too, so "X is broken" in answer to a message takes the approval back. The `pr-reviewer` agent in
   [`pr-review`](../pr-review/) can read a commit but replies with a different shape, so
   change its system prompt.
 
@@ -98,9 +129,11 @@ the workflow. They must do the following:
 
 - The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.
 
-The trigger has no `concurrency` key, so labelling the issue again while a run is open
-starts a second run on the same branch. Choose a policy for your repository. [How runs
-behave](../../docs/runtime.md#concurrency-keys) describes the options.
+Two runs for one issue would push to the same branch. The Workflow's
+`allowedStarters.concurrencyKey` and the trigger's `concurrency` render the same key, and the trigger's
+`group` is the Workflow's name, so one run is open per issue. Labelling the issue again starts
+nothing, and a maintainer who asks again gets a link to the open run. [Concurrency
+keys](../../docs/runtime.md#runs-that-people-and-agents-ask-for) describes the options.
 
 ## Try it
 

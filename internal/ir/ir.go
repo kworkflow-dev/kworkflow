@@ -39,6 +39,15 @@ type Definition struct {
 	// are sorted by name.
 	Start  string  `json:",omitempty"`
 	Stages []Stage `json:",omitempty"`
+	// Title is a template that says what a run is about, or "".
+	Title string `json:",omitempty"`
+	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
+	// them.
+	Checklist []string `json:",omitempty"`
+	// Agent is the agent that answers people in a run's thread, or "".
+	Agent string `json:",omitempty"`
+	// Result is what the last message of a run's thread adds, or nil.
+	Result *Result `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`
@@ -49,6 +58,20 @@ type Definition struct {
 	// kworkflow.dev/approval-gated annotation, so it can't call a Workflow or be called
 	// (TestWhoMayCall).
 	AgentWritten bool `json:",omitempty"`
+}
+
+// Result is what a run leaves for a person. A Definition has templates in Text and in each link's
+// URL, and a run's status has what they gave. Quote names a step with a Report.
+type Result struct {
+	Text  string `json:"text,omitempty"`
+	Links []Link `json:"links,omitempty"`
+	Quote string `json:"quote,omitempty"`
+}
+
+// Link is a button that opens URL. Text is never a template.
+type Link struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
 }
 
 // Senders are who may send a run a message. Starter is the run's initiator.
@@ -67,6 +90,19 @@ func (d *Definition) AllSteps() []Step {
 	out := slices.Clone(d.Steps)
 	for _, s := range d.Stages {
 		out = append(out, s.Step)
+	}
+	return out
+}
+
+// Descriptions are the steps' descriptions by step name, also of the steps inside a parallel
+// or a forEach. A step without one is left out.
+func (d *Definition) Descriptions() map[string]string {
+	out := map[string]string{}
+	top := d.AllSteps()
+	for _, s := range append(top, slices.Collect(Leaves(top))...) {
+		if s.Description != "" {
+			out[s.Name] = s.Description
+		}
 	}
 	return out
 }
@@ -140,6 +176,9 @@ const (
 // the first release are omitted when empty, so definitions without one keep their digest.
 type Step struct {
 	Name        string
+	Description string `json:",omitempty"`
+	// Report is a template that says what came out of a top-level step, or "".
+	Report      string `json:",omitempty"`
 	Kind        StepKind
 	If          string
 	Timeout     time.Duration
@@ -307,9 +346,6 @@ func (s Schedule) Key() string {
 	return ids.Short(s.Cron + "\x00" + s.TimeZone)
 }
 
-// The data keys an agent step receives the run's waiting messages under. The compiler
-// refuses a step that sets either (TestCompileErrors).
-const (
-	MessagesKey        = "messages"
-	DroppedMessagesKey = "droppedMessages"
-)
+// MessagesKey is the data key an agent step receives the run's waiting messages under. The
+// compiler refuses a step that sets it (TestCompileErrors).
+const MessagesKey = "messages"

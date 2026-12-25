@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -47,14 +49,21 @@ const (
 	failed    = string(kagent.StateFailed)
 )
 
+// newSuite leaves out the SDK's DEBUG lines, which hold whole payloads. When a test failed and
+// go test printed them, a GitHub runner stalled for over 15 minutes on each 1.5 MB line (#39).
 func newSuite() *testsuite.WorkflowTestSuite {
 	var suite testsuite.WorkflowTestSuite
+	suite.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	suite.SetMetricsHandler(opentelemetry.NewMetricsHandler(opentelemetry.MetricsHandlerOptions{
 		Meter:                metrics.Provider().Meter("go.temporal.io/sdk"),
 		UseMonotonicCounters: true,
 	}))
 	return &suite
 }
+
+// deadlockTimeout is the one the worker uses. The SDK's 1-second default failed tests with
+// large values under the race detector.
+const deadlockTimeout = 5 * time.Second
 
 func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
@@ -66,7 +75,13 @@ func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironme
 // in test time.
 func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
-	env := newSuite().NewTestWorkflowEnvironment()
+	return envOf(t, newSuite(), fake, timeout)
+}
+
+func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
+	t.Helper()
+	env := suite.NewTestWorkflowEnvironment()
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
 	a := &engine.Activities{}
 	if fake != nil {
 		t.Cleanup(fake.Close)
@@ -869,6 +884,28 @@ func TestRunScheduledTimeIsTheFireTimeOfAScheduledRun(t *testing.T) {
 	}
 	if res.Output["scheduled"] != false {
 		t.Errorf("a run no schedule started has no run.scheduledTime: %v", res.Output)
+	}
+}
+
+// TestRunStartedAtTellsAnOlderEventApart compares a time in the input with the run's start.
+func TestRunStartedAtTellsAnOlderEventApart(t *testing.T) {
+	def := definition(skippedStep())
+	def.Output = map[string]string{"older": "${{ timestamp(input.at) < run.startedAt }}"}
+	env := newEnv(t, nil)
+	started := env.Now()
+	for _, tc := range []struct {
+		at   time.Time
+		want bool
+	}{{started.Add(-time.Hour), true}, {started.Add(time.Hour), false}} {
+		env := newEnv(t, nil)
+		env.SetStartTime(started)
+		res, err := run(t, env, def, map[string]any{"at": tc.at.Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Output["older"] != tc.want {
+			t.Errorf("%s is older than the run: %v, want %v", tc.at, res.Output["older"], tc.want)
+		}
 	}
 }
 

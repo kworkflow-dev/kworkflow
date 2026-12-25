@@ -98,7 +98,7 @@ func (r *runner) callsOf(ctx workflow.Context, together, n int) callScope {
 func shareCalls(size, events, together, n int) callScope {
 	each := (callHistory - size) / 4 / n
 	if each < minCallBytes || events+n*callEvents > maxCallEvents {
-		return callScope{refused: finalError(ErrCallRefused,
+		return callScope{refused: finalError(ErrRunTooLarge,
 			"the run's history has %d bytes and %d events, too many for %d more calls; start a new run", size, events, n)}
 	}
 	return callScope{maxInput: min(maxValueBytes/together, each), maxOutput: min(maxCallOutput, maxForkOutput/n, each)}
@@ -116,11 +116,11 @@ func (r *runner) full(ctx workflow.Context, step string) error {
 	if !r.makesCalls || size <= fullHistory && events <= fullEvents {
 		return nil
 	}
-	return finalError(ErrCallRefused,
+	return finalError(ErrRunTooLarge,
 		"step %s: the run's history has %d bytes and %d events, too many for another step; start a new run for the work that is left", step, size, events)
 }
 
-// CallEnd is how a call ended, for RunResult and for the details of a failed run's failure.
+// CallEnd is how a call ended, for RunResult and for the detail of a failed run's failure.
 type CallEnd struct {
 	Step   string     `json:"step"`
 	Item   *int       `json:"item,omitempty"`
@@ -128,18 +128,13 @@ type CallEnd struct {
 	Status StepStatus `json:"status"`
 }
 
-// withCalls adds the calls that ended to a run's failure, because a failed run returns no
-// result (TestARunStopsBeforeItsHistoryIsFull). A called run's failure goes into its caller's
-// history, so a list over the caller's bound stays out.
+// withCalls adds the calls that ended to a run's failure, because a failed run returns no result
+// (TestARunStopsBeforeItsHistoryIsFull). A called run's failure goes into its caller's history,
+// so a list that passes the caller's bound stays out.
 func (r *runner) withCalls(err error) error {
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
-	if !ok || len(r.ended) == 0 {
+	if !ok || len(r.ended) == 0 || r.in.Call != nil && encodedSize(r.ended) > r.in.Call.MaxOutput {
 		return err
-	}
-	if r.in.Call != nil {
-		if _, over := tooLarge("", "", r.ended, r.in.Call.MaxOutput); over {
-			return err
-		}
 	}
 	return temporal.NewApplicationErrorWithOptions(app.Message(), app.Type(), temporal.ApplicationErrorOptions{
 		NonRetryable: app.NonRetryable(), Cause: app.Unwrap(), Details: []any{r.ended},
@@ -184,7 +179,7 @@ func (r *runner) treeFull(ctx workflow.Context, n int) (refused, err error) {
 	case err != nil:
 		workflow.GetLogger(ctx).Warn("could not count the runs under the root run, so the calls go ahead", "root", root, "error", err)
 	case runs+n > maxTreeRuns:
-		return finalError(ErrCallRefused, "%d runs under %s and %d more calls are over the limit of %d", runs, root, n, maxTreeRuns), nil
+		return finalError(ErrRunTooLarge, "%d runs under %s and %d more calls are over the limit of %d", runs, root, n, maxTreeRuns), nil
 	}
 	return nil, nil
 }

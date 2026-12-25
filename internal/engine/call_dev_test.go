@@ -61,9 +61,7 @@ func newCallLab(t *testing.T, plan func(n int) []fakea2a.Stage, defs ...ir.Defin
 	t.Helper()
 	engine.ShareCallBounds(t, labLoad, labCancel, labStuck)
 	spans := tracetest.NewSpanRecorder()
-	tracer, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{
-		Tracer: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"), SpanContextKey: engine.TraceSpanKey,
-	})
+	tracer, err := engine.NewTracingInterceptor(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)).Tracer("test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +329,9 @@ func TestAPartlyFailedWave(t *testing.T) {
 	for _, status := range []string{"succeeded", "failed", "timed_out"} {
 		counted[status] = growth(t, "kw_steps_total", map[string]string{"namespace": "ns", "workflow": partlyFailed, "step": "change", "kind": "workflow", "status": status})
 	}
+	for _, failure := range []string{engine.ErrTerminated, engine.ErrTimedOut} {
+		counted[failure] = growth(t, "kw_steps_total", map[string]string{"workflow": partlyFailed, "step": "change", "failure_type": failure})
+	}
 	run := l.start(def, in)
 	eventually(t, "five calls to open their tasks", func() bool { return len(l.fake.Opens()) == 5 })
 	for _, id := range l.calls(run.GetID()) {
@@ -356,7 +357,7 @@ func TestAPartlyFailedWave(t *testing.T) {
 		"succeeded: succeeded", "succeeded: failed AgentFailed", "succeeded: failed Canceled",
 		"succeeded: failed Terminated", "succeeded: timed_out StepTimedOut", "succeeded: failed ExpressionError",
 	})
-	for status, want := range map[string]float64{"succeeded": 1, "failed": 4, "timed_out": 1} {
+	for status, want := range map[string]float64{"succeeded": 1, "failed": 4, "timed_out": 1, engine.ErrTerminated: 1, engine.ErrTimedOut: 1} {
 		if n := counted[status](); n != want {
 			t.Errorf("kw_steps_total counted %v calls that %s, want %v", n, status, want)
 		}
@@ -980,7 +981,7 @@ func TestATreeOfRunsIsBounded(t *testing.T) {
 			res := l.result(run)
 			want := ""
 			if tt.refused {
-				want = engine.ErrCallRefused
+				want = engine.ErrRunTooLarge
 			}
 			if e, ok := res.Steps["each"]; ok {
 				for _, it := range e.Output["items"].([]any) {
@@ -1072,8 +1073,8 @@ func TestARefusedWaveRendersNoInput(t *testing.T) {
 	in := prs(200)
 	in["pad"] = strings.Repeat("x", 30000)
 	for _, it := range items(t, l.result(l.start(def, in))) {
-		if got := failureType(inner(it, "change")["output"]); got != engine.ErrCallRefused {
-			t.Fatalf("a call ended %q, want CallRefused", got)
+		if got := failureType(inner(it, "change")["output"]); got != engine.ErrRunTooLarge {
+			t.Fatalf("a call ended %q, want RunTooLarge", got)
 		}
 	}
 }
@@ -1097,7 +1098,7 @@ func TestShareCalls(t *testing.T) {
 		"one event too many for 200": {0, 38001, 50, 200, 0, 0, true},
 	} {
 		input, output, refused := engine.ShareCalls(tt.size, tt.events, tt.together, tt.n)
-		if input != tt.input || output != tt.output || (engine.ErrorType(refused) == engine.ErrCallRefused) != tt.refused {
+		if input != tt.input || output != tt.output || (engine.ErrorType(refused) == engine.ErrRunTooLarge) != tt.refused {
 			t.Errorf("%s: input %d, output %d, %v; want %d, %d, refused %v", name, input, output, refused, tt.input, tt.output, tt.refused)
 		}
 	}
@@ -1149,7 +1150,7 @@ func TestWavesAtEveryLimit(t *testing.T) {
 	}
 	wantEqual(t, "calls that kept their output", kept, []int{n, n, n, 0, 0})
 	wantEqual(t, "calls that dropped it", dropped, []int{0, 0, 0, n, 0})
-	if why, links := res.Output["why"], len(res.Output["links"].([]any)); why != engine.ErrCallRefused || links != n {
+	if why, links := res.Output["why"], len(res.Output["links"].([]any)); why != engine.ErrRunTooLarge || links != n {
 		t.Errorf("the run returned %d links and why = %v", links, why)
 	}
 	if sr := res.Steps["w1"]; sr.Status != engine.StatusSucceeded || len(sr.Output) != 0 {
@@ -1198,8 +1199,8 @@ func TestARunStopsBeforeItsHistoryIsFull(t *testing.T) {
 	def, in := waves(n, engine.MaxValueBytes/n-100, slices.Repeat([]int{1}, 40))
 	run := l.start(def, in)
 	err := run.Get(t.Context(), nil)
-	if engine.ErrorType(err) != engine.ErrCallRefused || !strings.Contains(err.Error(), "start a new run for the work that is left") {
-		t.Fatalf("the run ended with %.300v, want CallRefused", err)
+	if engine.ErrorType(err) != engine.ErrRunTooLarge || !strings.Contains(err.Error(), "start a new run for the work that is left") {
+		t.Fatalf("the run ended with %.300v, want RunTooLarge", err)
 	}
 	app, _ := errors.AsType[*temporal.ApplicationError](err)
 	var ended []engine.CallEnd
@@ -1324,9 +1325,10 @@ func TestACalledRunsVisitsAndEmptyOutput(t *testing.T) {
 		t.Errorf("change = %v, want an empty result", out)
 	}
 	v, err := engine.ReadRun(t.Context(), l.Client, l.calls(run.GetID())[0], time.Time{})
-	if err != nil || v.Visits["work"] != 2 {
-		t.Errorf("visits = %v, %v, want 2", v.Visits, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	wantRows(t, v.RunStatus, "work succeeded x2")
 }
 
 func TestCallsGoAheadWhenTheCountFails(t *testing.T) {
@@ -1359,8 +1361,8 @@ func TestACountWaitsForAWorker(t *testing.T) {
 	stop()
 	l.worker()
 	for _, it := range items(t, l.result(run)) {
-		if got := failureType(inner(it, "change")["output"]); got != engine.ErrCallRefused {
-			t.Errorf("a call ended %q, want CallRefused", got)
+		if got := failureType(inner(it, "change")["output"]); got != engine.ErrRunTooLarge {
+			t.Errorf("a call ended %q, want RunTooLarge", got)
 		}
 	}
 }

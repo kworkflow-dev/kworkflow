@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 var documentedLimits = map[string]int{
@@ -35,11 +38,15 @@ func TestDocumentedLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeout := EvalTimeout
-	EvalTimeout = elapsedBound
-	t.Cleanup(func() { EvalTimeout = timeout })
+	cheap := func(src string, start time.Duration) {
+		if took := testutil.CPUTime() - start; took > elapsedBound {
+			t.Errorf("%s: took %v of CPU time, more than it is charged for", src, took)
+		}
+	}
 	fits := func(src string, vars map[string]any) bool {
+		start := cpuStart()
 		_, err := Bool(src, vars)
+		cheap(src, start)
 		if err != nil && !strings.Contains(err.Error(), "cost limit") {
 			t.Fatalf("%s: %v", src, err)
 		}
@@ -84,7 +91,10 @@ func TestDocumentedLimits(t *testing.T) {
 			if n > 1_000_000 {
 				return false
 			}
-			_, err := Value(fmt.Sprintf("${{ lists.range(%d) }}", n), nil)
+			src := fmt.Sprintf("${{ lists.range(%d) }}", n)
+			start := cpuStart()
+			_, err := Value(src, nil)
+			cheap(src, start)
 			if err != nil && !strings.Contains(err.Error(), "cost limit") {
 				t.Fatal(err)
 			}

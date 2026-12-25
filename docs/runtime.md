@@ -316,6 +316,10 @@ flowchart LR
 	run -. "unsubscribe" .-> mailbox
 ```
 
+A key that outlives one run, such as a branch, can hold events from before the run. To skip
+them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
+`timestamp(event.data.workflow_run.created_at) > run.startedAt`.
+
 Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
 One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.
 A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires
@@ -375,10 +379,11 @@ person. The signal leaves the run one workflow task before Temporal records the 
 the lane confirms the close before it starts the next run. A short `DescribeRun` activity
 describes the latest execution under the run's ID, and the lane asks again each second, five
 times at most, then once more 30 seconds later, until Temporal shows the run closed. The
-lane also runs the check on its own
-15 minutes after the run started or after its last check, however many events arrive in
-between. That finds a run that `temporal workflow terminate` ended, which sends no signal,
-and keeps the key through `temporal workflow reset`, because the new execution is the
+lane also runs the check when a new event or start arrives for the key, before it applies the
+policy. A run that `temporal workflow terminate` ended sends no signal, and this check frees its key
+(`TestLaneAdmitsAnEventOnceItsRunWasTerminated`). Without a new event, the lane runs the check
+15 minutes after the run started or after its last timed check, so an event that waited for a
+terminated run starts then. The check keeps the key through `temporal workflow reset`, because the new execution is the
 latest and still running. A close costs the lane one signal and one or two activities,
 two in the recorded histories, because the first check ran before the close landed. Each
 check costs one timer and one activity, about a hundred of each per day of waiting. The
@@ -441,7 +446,7 @@ flowchart LR
 	dispatch["EventDispatch, started by the gateway"] -- "StartRuns: Signal-With-Start" --> lane["RunLane_v1 for one key value"]
 	lane -- "StartLaneRun" --> run["Run"]
 	run -- "run-closed signal" --> lane
-	lane -- "DescribeRun, on the signal and every 15 minutes" --> run
+	lane -- "DescribeRun, on the signal, on a new event and every 15 minutes" --> run
 	lane -. "CancelRun, under replace" .-> run
 ```
 
@@ -495,9 +500,51 @@ trigger or a correlation key changed, a trigger was suspended or deleted, or the
 skipped a trigger on the evaluation deadline. Then the response can name runs this event
 never started, or leave out runs it did start.
 
+### Runs that people and agents ask for
+
+A Workflow's `allowedStarters.concurrencyKey` is a template over `input`. It puts the runs that
+people start through the inbox and agents through `startRun` in lanes too. The lane's group is the
+Workflow's name, or the label a trigger of that name would get. The runs share keys with a trigger
+only when the trigger's `group` is the Workflow's name, which is the default for a trigger of that
+name, and both keys render the same text. Nothing checks that. With another group, a person's run and
+a trigger's run about the same thing can overlap:
+
+```yaml
+# In the Workflow
+allowedStarters:
+  policies: [maintainers]
+  concurrencyKey: ${{ input.repo + '#' + string(input.issue) }}
+---
+# In the trigger, where the Workflow is review-loop
+concurrency:
+  key: ${{ event.data.repository.full_name + '#' + string(event.data.issue.number) }}
+  group: review-loop
+  policy: skip
+```
+
+A start that finds the key taken starts nothing and gets the run that is open, whatever the
+trigger's policy is, because a person who waits for an answer can't use a queue. An event that comes
+while an asked-for run is open does what the trigger's policy says: `skip` drops it, `queue` starts
+its run once the asked-for run has closed, and `replace` cancels the run that the person asked for.
+Don't use `replace` on a trigger that shares keys with people whose work you want to keep. A key that
+fails, is empty or is over 1 KiB gets 400. A run that a `workflow` step calls has no key.
+
+The inbox hands the start to the lane and waits up to 10 seconds for the lane to decide, so it
+needs a running worker. After that it answers 503, and the run can still start once a worker
+runs. A retry with the same `id` finds it. A retry of a start that got `alreadyOpen` gets the same
+answer for a day, even once that run has closed, because the lane remembers its decision. To start
+the work after that, send another `id`. Test: `TestStartRun`.
+
 ## Cancelling a run
 
-A run that you cancel with `temporal workflow cancel`, or that a lane cancels under
+`POST /v1/runs/{namespace}/{id}/cancel`, without a body, asks a run to stop, for
+[anyone who may send it a message](auth.md#who-may-stop-a-run). `id` is the run's workflow ID
+without `run/<namespace>/`. The answer is 202 with the run's ID in `id`, also when the run is
+already stopping, and 409 once it has closed. A cancelled run can't be resumed. Cancelling a run
+that [another run called](#calling-another-workflow) stops that run alone. The calling step fails, as
+it does when a called run is cancelled any other way. Test: `TestCancelRun`.
+
+A run that you cancel this way or with `temporal workflow cancel`, or that a lane cancels under
 `replace`, ends `Canceled`, whatever its last step reported, and `kw_runs_total` counts it as
 `canceled`. This includes a cancel that arrives after a step has timed out, failed or
 succeeded, while the run is still open. `kw_steps_total` can still count that step as
@@ -506,6 +553,9 @@ succeeded, while the run is still open. `kw_steps_total` can still count that st
 If the cancel arrives in the few milliseconds in which the worker closes a failed run,
 `kw_runs_total` can count the run as `failed` too, and `KworkflowRunsFailing` can fire.
 [Metrics](operations.md#metrics) says why.
+
+From the cancel on, the run takes no messages, and the inbox answers 409. The messages it already
+holds stay unread, and [`unread`](#where-a-run-is) counts them.
 
 A cancel doesn't cut off an agent step's opening, because kagent may have created a task and
 lost the reply. The step finishes the opening. If the opening failed, the step sends it again
@@ -540,6 +590,35 @@ reject a blank prompt, and a `kagent` Harness agent would search its memory with
 alone. A run that reached a blank step on a worker without this check doesn't run the
 check for the rest of the run. The worker also refuses to send an opening whose message is
 blank, so a blank step in such a run still fails with `ExpressionError` and sends nothing.
+
+### When the last reply is lost
+
+On a `claude` or `codex` Harness, kagent can lose the end of a long turn after the agent has
+done its work ([kagent #3759](https://github.com/kagent-dev/kagent/issues/3759)). The task then
+fails with the status message `Harness runtime execution failed`, and the session stays usable.
+The step sends one more message to the same session. It says that the last reply was cut off,
+and asks the agent to do only the work that is left and then send its complete final reply in
+the form first asked for. That reply is the step's result, and `output.taskId` is the task that
+gave it. Test: `TestALostReplyIsAskedForAgain`.
+
+- kagent gives the same status message when the Harness breaks in the middle of the work, and
+  when its failure message is blank or over 512 bytes. The step sends the message only when the
+  task has an artifact, which shows that the agent started, not that it finished. Any other
+  failed task fails the step at once, a session that the Harness abandoned included. Tests:
+  `TestOnlyALostReplyIsAskedForAgain`, `TestAnyArtifactShowsTheAgentStarted`.
+- The agent can use its tools in the second task. Only the wording of the message asks it not to
+  repeat work, so an agent may still repeat a side effect, such as a comment, even in a step
+  without `retry`. Make such work safe to repeat, or put it behind a tool approval.
+- A tool approval or question during the second task goes to a person under the step's policy,
+  as in the first. Test: `TestAToolApprovalInTheFollowUpReachesAPerson`.
+- Each attempt sends the message once, within the step's `timeout`, and it doesn't count toward
+  `retry.maxAttempts`. When the second task fails too, or its reply is blank, the attempt fails
+  with that task's error, which decides whether `retry` starts a new session. Tests:
+  `TestAFailedFollowUpFailsTheStepWithItsOwnError`, `TestEachAttemptMayAskForItsLostReplyOnce`.
+- With no time left, the step sends nothing and fails with `StepTimedOut`. Test:
+  `TestALostReplyWithNoTimeLeftSendsNothing`.
+- The message has a fixed ID, so a worker that restarts while it sends gets the same task
+  back. Test: `TestACrashDuringTheFollowUpSendsItOnce`.
 
 ## Parallel and forEach
 
@@ -582,7 +661,7 @@ This section is the reference. [Stages](stages.md) is the guide to writing them,
 A run starts at `start` and runs one stage at a time. It runs the stage's step, then takes
 the first transition in the stage's `next` whose `when` is true, until a transition goes
 to `end`. Then it renders `output` as a run of `steps` does. A stage's step can be any kind
-of step. Its `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
+of step. Its `description`, `if`, `timeout`, `maxAttempts`, `onReject`, `onTimeout` and `onFailure` work
 as they do in `steps`. A stage whose `if` is false reads as `skipped`, and the run still
 takes its `next`. So does a `parallel` or `forEach` stage with `onFailure: continue` that
 times out, which reads as `timed_out`. One local activity picks each transition, so the
@@ -718,7 +797,7 @@ Later steps read these:
 | `steps.<name>.output.run` | The called run's ID, or `""` when no run started |
 | `steps.<name>.output.result` | The called Workflow's `output`. Set when the run succeeded and `resultDropped` is false |
 | `steps.<name>.output.resultDropped` | Set when the run succeeded. True when its `output` was over the size limit below |
-| `steps.<name>.output.failure.type` | Why the call failed, such as `AgentFailed`, `StepTimedOut`, `Canceled` or `CallRefused` |
+| `steps.<name>.output.failure.type` | Why the call failed, such as `AgentFailed`, `StepTimedOut`, `Canceled`, `CallRefused` or `RunTooLarge` |
 
 - **Failures.** With `onFailure: fail`, the default, a called run that fails, times out or is
   cancelled fails the step with `CalledRunFailed`, and the message names the run and its failure
@@ -762,11 +841,11 @@ These limits keep a run under Temporal's own, which end a run with no cleanup:
 | Limit | Value | Over it |
 |---|---|---|
 | Depth | 3 runs above a run, and no Workflow below itself | The called run fails with `CallRefused` |
-| Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `CallRefused` |
+| Runs in one tree | About 5,000. Temporal's count lags behind new runs, so a tree can pass it | Each call fails with `RunTooLarge` |
 | Input of one call | 1.5 MiB divided by the calls that start together, so 31 KiB at `concurrency: 50`. Less in a run with a long history | The call fails with `InputTooLarge` |
 | Output of one call | 1 MiB divided by the calls of the `forEach` or `parallel`, so about 5 KiB each for 200 calls, and never over 256 KiB | The step succeeds with `resultDropped: true` and no `result` |
-| History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `CallRefused` |
-| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `CallRefused`, and the failure's details list each call that ended |
+| History before a call | 40 MiB and 40,000 events, with the new calls counted | Each call fails with `RunTooLarge` |
+| History before any step of a run that makes calls | 45 MiB and 46,000 events | The run fails with `RunTooLarge`, and the failure's details list each call that ended |
 
 [External storage](operations.md#large-payloads) doesn't raise them. Return a link and a status
 from a called run, not logs.
@@ -880,7 +959,8 @@ sets the deadline, so keep both synced with NTP.
 ## Starting a run
 
 A person, or a bridge acting for one, starts a run of a Workflow with
-`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. A
+`POST /v1/runs/{namespace}/{workflow}` and the body `{"input": {...}, "id": "..."}`. In Slack,
+a person can [ask for it](slack.md#ask-for-a-run) in a phrase that the Workflow declares. A
 trigger isn't needed, and a Workflow's triggers keep working beside it. The inbox answers
 `{"id": "run/<namespace>/<workflow>/api<hash>"}`, the run's workflow ID, which
 [`GET /v1/runs/{namespace}/{id}`](#where-a-run-is) and the messages route take without
@@ -897,9 +977,15 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   `run.initiatorSystem` is `inbox`. When a bridge starts a run for a person, the inbox
   records the bridge as the run's `via`, in its start input. `starter` in `allowedSenders` and `excludeInitiator`
   match the person by inbox user name, exactly.
-- **Body.** The body is one JSON object with an `input` object and an optional `id`, at
-  most 1 MiB. A missing or `null` `input`, an unknown field, or data after the object gets
-  400.
+- **Body.** The body is one JSON object with an `input` object and an optional `id`, `version`
+  and `thread`, at most 1 MiB. A missing or `null` `input`, an unknown field, or data after the
+  object gets 400.
+- **Phrases.** `GET /v1/requests/{namespace}` lists the phrases in `allowedStarters.requests` of the
+  Workflows that the person may start now, each with its fixed `input` and the Workflow's
+  `version`. A start that sends this `version` gets 409 when the Workflow has changed since.
+- **Thread.** Only a bridge may send `thread`, at most 256 bytes that say where the person asked.
+  The run keeps it in its memo, and `GET /v1/runs` gives it back, so a bridge that restarts
+  still knows. Expressions don't see it.
 - **Input.** `input` becomes the run's `input`, as a trigger's mapped input does. It is at
   most 64 KiB in the JSON encoding Temporal stores, where each `<`, `>` and `&` counts 6
   bytes. Slack text has many of these, such as `<@U…>` in each mention, so a bridge that
@@ -913,11 +999,13 @@ trigger isn't needed, and a Workflow's triggers keep working beside it. The inbo
   `waitEvent` filter may still read `event`, the event the step waits for.
 - **Retries.** With an `id`, the run ID is a hash of the caller, the person and the `id`,
   so a retry answers 200 with the same run, whatever its input, while Temporal keeps the
-  run. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
+  run. That holds even when the Workflow has changed or the person may no longer start it. Past the namespace's retention, the same `id` starts a new run. Without an `id`,
   each request starts a new run and answers 201.
-- **Concurrency.** A run started this way joins no [concurrency lane](#concurrency-keys),
-  even when the Workflow's triggers set `concurrency`, and no schedule's overlap policy
-  applies to it.
+- **Concurrency.** With `allowedStarters.concurrencyKey`, a start whose key has an open run gets that
+  run. The inbox answers 200 with `{"id": "<the open run>", "alreadyOpen": true}` and starts nothing. See
+  [runs that people and agents ask for](#runs-that-people-and-agents-ask-for). Without the field,
+  the run joins no [concurrency lane](#concurrency-keys), even when the Workflow's triggers set
+  `concurrency`. No schedule's overlap policy applies to it.
 - **Approval-gated Workflows.** A Workflow that direct-mode authoring applied runs only at
   a version a person approved for a trigger, so the inbox answers 409 for one that sets
   `allowedStarters`, and 403 for one that doesn't.
@@ -945,27 +1033,137 @@ run that doesn't exist and for one the caller may not read, so the answer doesn'
 which runs exist. Each response has `id`, `status`, `start` and, once the run closes, `close`.
 A run that [another run called](#calling-another-workflow) has that run's ID as `parent`.
 
-- **An open run.** The inbox asks the run's `kw-status` query, which adds no event to the
-  run's history (test `TestTheStatusQueryAddsNoHistoryEvents`). A graph run reports
-  `stage`, `visits` for each stage it has visited, and its latest 20 `transitions`, each
-  with `from` and `to`. One that a message to an open approval caused also has
-  `repliedTask`, the ID of the task it closed. A linear run reports the top-level `step` it
-  is in. `tasks` lists up
-  to 20 of the run's open human tasks, from approval steps and agents' questions, in the
-  shape `GET /v1/tasks` lists them. It lists only the tasks `GET /v1/tasks` would list the
-  caller, so a task must be assigned to them, and `excludeInitiator` hides a task from the
-  run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
-  reading the run and its tasks takes over 10 seconds, for example when no worker answers
-  the query (test `TestGetRun`).
-- **A completed run.** It adds each stage's `visits`.
+- **A run that is open, completed, failed, cancelled, terminated or timed out.** The inbox asks
+  the run's `kw-status` query, which adds no event to the run's history (test
+  `TestTheStatusQueryAddsNoHistoryEvents`). A closed run answers it too, for as long as Temporal
+  keeps the run (test `TestAClosedRunKeepsItsSteps`). `workflow` is the name of the run's
+  Workflow, and `title` is the run's [title](#a-runs-title).
+  - `steps` lists the run's top-level steps or stages, as [the next section](#the-steps-of-a-run)
+    describes.
+  - `descriptions` maps the name of each step or stage that has a
+    [`description`](stages.md#describe-each-stage) to that text, also for steps inside a
+    `parallel` or a `forEach` (test `TestAStatusHasTheDescriptions`).
+  - `decisions` lists how the run's latest 20 approvals ended, each with its `task` ID, `step`
+    and `outcome`: `approved`, `rejected`, `timed_out`, or `replied` when a message sent the run
+    back from an approval with `discussWith`. `bridged` marks one that a bridge answered for a
+    person. It leaves out who decided and why.
+  - `declined` is true when nobody approved the last approval and the run did nothing after it,
+    so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
+  - `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those
+    that wait for an agent. Messages are read in order, so the message with `number`
+    3 is read once `messages` less `unread` is 3 or more (test
+    `TestAClosedRunCountsItsUnreadMessages`). When a [turn for messages](#a-message-while-an-agent-works)
+    fails, its messages wait again.
+  - `messageReports` has what came of the latest 20 such turns, oldest first. Each has the `step`, the
+    `number` of the last message in the turn, when the turn ended as `at`, and the step's `report` on the
+    agent's reply to them alone. A turn whose report comes out empty isn't listed (test
+    `TestTheReportOnAReplyToAMessage`). An agent that calls `runStatus` doesn't get it.
+- **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
+  and agents' questions, in the shape `GET /v1/tasks` lists them. It lists only the tasks `GET
+  /v1/tasks` would list the caller, so a task must be assigned to them, and `excludeInitiator`
+  hides a task from the run's initiator. `truncated` is true when more than 20 match.
+  `elsewhere` is true when the current step waits for a person on a task that the caller may not
+  answer (test `TestGetRunCountsTheAgentsAtWork`). `stopping` is true after someone asked the run
+  to cancel (test `TestCancelRun`). One visibility query reads all the tasks, whatever the
+  caller, so polling a run costs one (test `TestGetRun`).
 - **A failed run.** It adds `failedStep` and `failureType`.
 
+The call returns 503 when reading the run and its tasks takes over 10 seconds, for example when
+no worker answers the query (test `TestGetRun`). A closed run that can't answer,
+such as one that ended before its first workflow task, has only the fields that Temporal keeps
+for it.
+
+- **A run that ended by itself or was cancelled.** It adds `result`, when its Workflow has a
+  [`conversation.result`](#reports-and-a-runs-result).
+
 The response never holds a run's output, a step's input or output, or a failure message,
-because any of them can carry step data. Only the users in `server.codecAccess` read
+because any of them can carry step data. The title, the reports and the result are the texts that
+the Workflow's author chose to show. Only the users in `server.codecAccess` read
 payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
 
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
 who would see it in that list, and 404 to anyone else and once the task closes.
+
+### The steps of a run
+
+`steps` is one list that says what is done, what runs and what is left. Its order is
+[`conversation.checklist`](stages.md#choose-the-checklist), then the steps that the checklist
+leaves out, which have `unlisted: true`. Each has:
+
+| Field | What it says |
+|---|---|
+| `name`, `kind` | The step, and `agent`, `approval`, `wait_event`, `parallel`, `for_each` or `workflow` |
+| `status` | `pending`, `running`, `succeeded`, `failed`, `skipped`, `rejected`, `replied`, `timed_out` or `canceled`, in the current round. At most one step is `running` |
+| `times` | How many times the step has started in the run. A skip isn't one |
+| `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
+| `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
+| `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
+| `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |
+| `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
+| `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
+| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue` and has no `report`, or an `unlisted` one that ended well |
+
+A round ends when the run returns to a stage that already ended. Every step that ran since that
+stage is then `pending` again and keeps its `times`, so a client doesn't have to work out which
+results are old (tests `TestAReturnMakesTheLaterStepsPending` and
+`TestANewRoundDropsOldReportsInAnyOrder`). A run that calls another shows the
+call as one step. The called run has its own list.
+
+### A run's title
+
+`spec.conversation.title` on a Workflow says what a run is about, such as
+`'issue #${{ input.issue }}: ${{ input.title }}'`. The run's Slack thread
+[opens with it](slack.md#what-a-runs-thread-says), and `GET /v1/runs/{namespace}/{id}`
+returns it. It is a template over `input`, `run` and `event`. Like other expressions, it
+can't read `event` when the Workflow sets `allowedStarters`.
+
+The engine evaluates it once, before the run's first step (test `TestReadRunReadsTheTitle`). It
+drops Unicode's invisible format characters, such as direction marks and zero-width spaces,
+folds line breaks and repeated spaces to one space, and cuts the title to 200 characters (test
+`TestARunsTitle`). When the title fails to evaluate, the engine logs a warning and the run goes
+on without one (test `TestABadTitleDoesNotFailTheRun`).
+
+A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
+it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.
+
+### Reports and a run's result
+
+A step's output is private, so a run shows only what its Workflow's author picks from it. A `report`
+on a top-level step or a stage [says what came out of it](stages.md#report-what-came-out), and
+`conversation.result` [says what the run leaves](stages.md#say-what-a-run-leaves).
+
+- The engine evaluates a report when the step ends, before it takes the stage's `next`. A step that
+  was skipped, or whose failure ends the run, gets none.
+- It evaluates the result when the last step ended, also when the run failed or was cancelled. In it,
+  a step that never ran has the status `pending` and an empty output (test
+  `TestEveryEndHasItsResult`).
+- It cleans both as it cleans a [title](#a-runs-title), and cuts each to 500 characters (test
+  `TestAStepsReport`).
+- One that fails to evaluate is left out, and never fails the run or takes another with it (tests
+  `TestABadReportDoesNotFailTheRun` and `TestACostlyTextKeepsTheLinks`). The engine logs a warning with the field's name. The
+  reason is in the run's history, in the result of the `evalPublic` local activity, because it can
+  quote step data.
+- A link stays only when its address is `http` or `https`, has no user name, has a host of letters,
+  digits, dots and hyphens, is at most 1,000 characters, and has no space, `*` or other character that
+  could pass for text after the address (test `TestALinksAddress`).
+
+`GET /v1/runs/{namespace}/{id}` returns the texts, such as:
+
+```json
+"result": {
+  "text": "Issue #12: the fix is approved. Merge its pull request to finish.",
+  "links": [{"text": "View the pull request", "url": "https://github.com/acme/shop/pull/45"}],
+  "quote": "review"
+}
+```
+
+`quote` is the step whose `report` belongs with the text.
+
+Everyone who may read the run sees a report and the result, and so does everyone in the run's Slack
+channel. Temporal stores them with the run. So don't put a secret in one, or an agent's text that can
+hold one. With [payload encryption](operations.md#payload-encryption) on, Temporal's copy is encrypted,
+and the API and Slack still show the text. An agent that calls `runStatus` sees neither. The
+[agent that answers in the run's thread](slack.md#an-agent-that-answers) gets both.
 
 ## Messages to a run
 
@@ -978,22 +1176,49 @@ wrote it.
 was already used on the same run, the inbox returns 202 with the same response as the first
 message, even if the text differs, and the run does not receive the new text. Use a new `id`
 for each new message, and the same `id` only to retry one. The answer is 202 once the run
-has queued the message, with the body `{"id": "..."}`. When the run waits at an approval
-that the message doesn't close, the body also has `waitsAt`, the approval's step name,
-because no agent reads the message until someone decides.
+has queued the message, with the body `{"id": "...", "number": 1}`. `number` is the message's place
+among all that the run has taken. With the run's [`messages` and `unread`](#where-a-run-is), it says
+whether an agent step has the message.
 [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
 
-The run holds the messages until an agent step starts, in a stage or in a list of steps.
-That step receives them in its `data`, and the run's queue empties:
+With `"answer": true`, the agent in the Workflow's `conversation.agent` answers the message too. The
+body of the 202 then also has `turn`, the number of the agent's turn, or `held`, or both:
+
+- `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
+  [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
+  while the run is open. A turn has a minute from when the message arrived.
+- `held` says that the run didn't take the message, because an approval with `discussWith` is open and
+  the message would have closed it. It names that approval, such as `"approvePlan/2"` for the second
+  time the run asks. A held message adds nothing to the run's history.
+- To send a held message on, send it again without `answer` and with `"approval": "approvePlan/2"`. The
+  run takes a message with `approval` only while that approval is open, and otherwise the answer is
+  412. Test: `TestAMessageForOneApproval`.
+- To learn whether the run has a held message, such as after a request that got no answer, send its `id`
+  with a blank text, `"answer": true` and `"approval"`. That sends nothing and asks no agent. The answer
+  has the message's `number` when the run has it. Otherwise it is 412, or a `held` that names the
+  approval open now. Test:
+  `TestARunsAgentAnswersAMessage`.
+- Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
+  the message all the same, unless it is `held`.
+- A bridge can add the `context` that a conversation's message takes.
+
+A run has one conversation, and its turns run one at a time. An agent that works on a step
+doesn't hold them up, even when the worker runs one activity at a time
+(`TestARunsAgentOnTheDevServer`). Tests: `TestARunsAgentAnswersAMessage`,
+`TestARunWithoutAnAnsweringAgent`.
+
+The run holds the messages until an agent can take them. That is when an agent step starts, in a
+stage or in a list of steps, or when the agent of a running step
+[finishes its turn](#a-message-while-an-agent-works). The agent receives them in its `data`, and
+the run's queue empties:
 
 ```json
 {
   "messages": [
     {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
     {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
-  ],
-  "droppedMessages": 2
+  ]
 }
 ```
 
@@ -1003,29 +1228,104 @@ That step receives them in its `data`, and the run's queue empties:
   that a message closes an approval stage with `discussWith` and sends the run to the agent
   stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- When an agent fails its task and the step retries, the new session gets the task, every message
+  that the step took before, and those that wait. Test: `TestARetryGetsEveryMessage`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
-  message waits for its own next agent step, and an approval in the called run stays open.
-  To reach the called run, send the message to its ID. Test: `TestAMessageDoesNotReachACalledRun`.
-- A message waits until an agent step starts. A step that is running when it arrives doesn't
-  receive it.
+  message waits for its own next agent step. The called run's agent doesn't get it, and an
+  approval in the called run stays open. To reach the called run, send the message to its ID.
+  Test: `TestAMessageDoesNotReachACalledRun`.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
 - A message is at most 4 KiB as the JSON in the example, with escapes counted.
-- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
-  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
-  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
-  `TestTheQueueDropsTheOldestMessages`.
+- At most 50 messages and 32 KiB wait, measured the same way. The run refuses a message that
+  doesn't fit, and the inbox answers 429. There is room again once an agent takes those that wait,
+  and a retry with the same `id` then works. So each message that the run takes reaches an agent
+  step, if one starts. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+  `TestAFullQueueRefusesAMessage`.
 - A run accepts 200 messages in its life, and refuses the rest. Test:
   `TestTheRunRefusesMessagesItCantTake`.
-- A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
+- A step can't set the data key `messages`. The compiler refuses it.
 
 Each message lands in the run's history twice: in its update, and in the input of the agent
 step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
-32 KiB of messages. A
-run's 200 messages add about 1 MB and 1,000 events to its history
-(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
-Messages that no agent step takes stay out of the run's result.
+32 KiB of messages, or 64 KiB after a turn for messages failed, and a retry's input also repeats those
+that the step took before. A run's 200
+messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about ten
+events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
+out of the run's result, which only counts them.
+
+### A message while an agent works
+
+A message doesn't interrupt an agent. When the agent finishes its turn, the step gives it the
+messages that arrived meanwhile, as another turn in the same kagent session. The run moves on after
+that. So "use the helper instead" reaches the coder that is writing the code, and not only the
+reviewer after it. Test: `TestAMessageReachesTheAgentThatWorks`.
+
+The first turn's reply is the step's result. A turn for messages can add to it or change it. It
+can't erase it, fail the step or start the task over.
+
+The agent gets fixed text with the messages in its `data`. The text says that people sent them
+while it worked, that it should do what they ask if it fits the task, and that its work and its last
+reply still count. It then asks for only what changed. For a task that asked for a JSON object, that
+is an object with the changed keys.
+
+- **`output.data`.** The top-level keys of a later reply's JSON object replace those of the reply
+  before. After `{"verdict": "approve", "findings": []}`, the reply `{"verdict": "changes"}` changes
+  the verdict and keeps `findings`. A reply such as "ok, done" changes no key, and neither does a
+  `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
+  `TestAReplyToAMessageAddsToTheResult`.
+- **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
+  reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
+  two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
+  new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
+- **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
+  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
+  `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
+  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`. A
+  step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
+  has the text, so it leaves out `replies` as it does `data`.
+- **What the thread shows.** After each such turn, the engine evaluates the step's
+  [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
+  Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
+  the agent said back, and not its first reply again. The thread shows nothing when the reply is blank,
+  when the report comes out empty or fails, and when the report says what it would say of a blank reply,
+  such as "Pull request 45" or "The coder left no summary.". Those words answer nobody. A step without
+  a `report`, or one that `conversation.checklist` leaves out, shows no reply either. Tests:
+  `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
+- **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
+  value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
+  the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit
+  and review it. Take such a fact from its source when you can, such as the commit from a CI event.
+  A reviewer that approves and then answers "X is broken" leaves `verdict` at `approve`, also when it
+  says so in broken JSON. So before a step that can't be undone, read the approval from the `data` of the
+  last of `output.replies`, and ask the agent again when it isn't there. Treat a request for changes the
+  other way round. Read it from `output.data`, so that a later "OK" in prose doesn't drop it.
+- **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
+  say who may answer, or loses its session, the step succeeds with the result it had. It does so too
+  when a reply would make the text longer than
+  [a step or the run keeps](operations.md#large-payloads). The messages go back to the front of
+  the queue, count as `unread` again, and go to the next agent step, which can repeat what the failed
+  turn already did. The worker logs `a turn for messages failed`, and the run's trace has a
+  `messages not handled` span. Tests: `TestAFailedTurnForMessagesKeepsTheResult`,
+  `TestAFailedTurnForMessagesIsInTheTrace`.
+- **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit
+  or a posted comment. The agent may change it, undo it or repeat it. Only the text asks it not to
+  repeat work, so make such work safe to repeat, or put it behind a tool approval.
+- **Limits.** Each attempt of a step gives its agent at most five such turns, all within the step's
+  `timeout`. No turn starts with less than five minutes of it left, or a tenth of a `timeout` under
+  50 minutes. A message that comes too late for a turn waits for the next agent step. Tests:
+  `TestAnAgentGetsFiveTurnsForMessages`, `TestATurnForMessagesKeepsTheStepsTimeout`.
+- **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
+  with `continueFrom`, a later visit continues the same session, with these turns in it.
+- **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,
+  which can be one inside it. No agent in it gets another turn, because nothing says which of them
+  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
+- **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
+  after the answer, and it doesn't answer the question. Test:
+  `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
+- **Stopping.** A run that is stopping gives its agents no more messages, and counts those that
+  wait as `unread`. Test: `TestACanceledTurnForMessages`.
 
 ## Conversations with an agent
 
@@ -1080,11 +1380,13 @@ else may send it, because it says what other people wrote:
 |---|---|
 | `at` | When the chat service took the message itself. Required. |
 | `omitted`, `lastOmitted` | How many messages of the thread from people and bots the bridge left out for length, and when the last of them was sent or edited. |
-| `omittedReplies` | How many of the agent's own posts in the thread it left out. |
+| `omittedReplies` | How many of its own posts in the thread the bridge left out: `agent`, `decision` and `notice`. |
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `requests` | The phrases by which the person can start a run in the chat. The agent is told that it can't start one. |
+| `howToStop` | How a person stops the run in this chat, in the bridge's words. Only the [agent that answers in a run's thread](#messages-to-a-run) gets it. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did, and `quote` is what its post shows under that line, such as a step's report. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose
 turn finished and whose context doesn't lack the `thread`. It gives the agent only what came
@@ -1189,6 +1491,8 @@ arrived:
   the turn's deadline is a "no", as in an agent step.
 - A turn that fails records the error, and the next turn continues the same session. Test:
   `TestAFailedTurnLeavesTheConversationOpen`.
+- A turn whose last reply may be lost asks the agent once to finish, as
+  [an agent step does](#when-the-last-reply-is-lost). Test: `TestATurnsLostReplyIsAskedForAgain`.
 - A message that arrives during a turn waits and becomes a later turn. Test:
   `TestAMessageDuringATurnWaitsForTheNextTurn`.
 - At most 200 messages wait. The conversation refuses the next one with `NoMoreMessages`.

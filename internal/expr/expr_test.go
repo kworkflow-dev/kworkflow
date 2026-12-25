@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 var vars = map[string]any{
@@ -105,7 +104,7 @@ func TestBool(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
-	step := StepScope(map[string]bool{"a": true}, nil)
+	step := StepScope(map[string]bool{"a": true})
 	tests := []struct {
 		name, src string
 		scope     Scope
@@ -124,7 +123,7 @@ func TestCheck(t *testing.T) {
 		{"comprehension variables are not roots", "input.tags.exists(t, t == 'a')", step, ""},
 		{"step cannot read item", "item.number == 1", step, "item is not available here"},
 		{"step cannot read index", "index == 0", step, "index is not available here"},
-		{"forEach step reads item and index", "item.number == 1 && index == 0 && steps.a.status == 'succeeded'", ItemScope(map[string]bool{"a": true}, nil), ""},
+		{"forEach step reads item and index", "item.number == 1 && index == 0 && steps.a.status == 'succeeded'", ItemScope(map[string]bool{"a": true}), ""},
 		{"index into steps", "steps['b'].output.x == 1", step, "steps can only be read as steps.<name>"},
 		{"index into steps for an earlier step", "steps['a'].output.x == 1", step, "steps can only be read as steps.<name>"},
 		{"optional select of steps", "steps.?b.output.x.orValue(0) == 1", step, "steps can only be read as steps.<name>"},
@@ -137,15 +136,6 @@ func TestCheck(t *testing.T) {
 		{"steps compared", "steps == {}", step, "steps can only be read as steps.<name>"},
 		{"later step read inside a rewritten call", "steps.a.output.xs.sortBy(x, steps.b.output.n).size() > 0", step, "steps.b is not an earlier step"},
 		{"later step read inside a regex guard", "steps.a.output.s.matches(steps.b.output.p)", step, "steps.b is not an earlier step"},
-		// Test invalid fields on step results (linear workflow)
-		{"invalid field on step result", "steps.a.statsu", step, "steps.a.statsu is not a valid step result field"},
-		{"invalid visits field in linear workflow", "steps.a.visits", step, "steps.a.visits is not a valid step result field"},
-		{"valid status field", "steps.a.status == 'succeeded'", step, ""},
-		{"valid output field", "steps.a.output.data", step, ""},
-		// Test with stageNames (graph workflow)
-		{"valid visits field in stage workflow", "steps.implement.visits", StepScope(map[string]bool{"implement": true}, map[string]bool{"implement": true}), ""},
-		{"invalid visits on non-stage step in stage workflow", "steps.review.visits", StepScope(map[string]bool{"review": true}, map[string]bool{"implement": true}), "steps.review.visits is not a valid step result field"},
-		{"valid visits on earlier stage step", "steps.wave.visits", StepScope(map[string]bool{"wave": true, "implement": true}, map[string]bool{"wave": true, "implement": true}), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,7 +151,7 @@ func TestCheck(t *testing.T) {
 }
 
 func TestTemplateReadsNamesRootsAndSteps(t *testing.T) {
-	reads, err := TemplateReads("PR ${{ item.number }} after ${{ has(steps.a.output.data.risk) ? steps.a.output.data.risk : input.x }}", ItemScope(map[string]bool{"a": true}, nil))
+	reads, err := TemplateReads("PR ${{ item.number }} after ${{ has(steps.a.output.data.risk) ? steps.a.output.data.risk : input.x }}", ItemScope(map[string]bool{"a": true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +162,7 @@ func TestTemplateReadsNamesRootsAndSteps(t *testing.T) {
 }
 
 func TestTemplateReadsSeeStepsThroughRewrites(t *testing.T) {
-	scope := ItemScope(map[string]bool{"a": true, "b": true}, nil)
+	scope := ItemScope(map[string]bool{"a": true, "b": true})
 	reads, err := TemplateReads("${{ steps.a.output.s.matches(steps.b.output.p) }} ${{ json.encode(steps.b.output.x) }} ${{ steps.a.output.xs.distinct() }} ${{ steps.b.output.xs.all(k, has(steps.a.output.data)) }}", scope)
 	if err != nil {
 		t.Fatal(err)
@@ -219,16 +209,16 @@ func TestRewrittenCallsKeepTheirMeaning(t *testing.T) {
 }
 
 func TestDeadlineIsNotAbsorbed(t *testing.T) {
-	timeout := EvalTimeout
-	EvalTimeout = time.Millisecond
-	t.Cleanup(func() { EvalTimeout = timeout })
+	ctx, cancel := context.WithCancel(t.Context())
+	Overrun = func(string) { cancel() }
+	t.Cleanup(func() { Overrun = nil })
 	for _, src := range []string{
 		"lists.range(20000).all(i, input.huge.startsWith('a')) || true",
 		"(lists.range(20000).all(i, input.huge.startsWith('a')) ? 1 : 2) > 0 || true",
 	} {
-		_, err := Bool(src, costVars)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s: error = %v, want the deadline", src, err)
+		_, err := NewBudget(ctx).Bool(src, costVars)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: error = %v, want the cancellation", src, err)
 		}
 	}
 }
@@ -241,10 +231,10 @@ func TestValueReadsItemAndIndex(t *testing.T) {
 }
 
 func TestCheckTemplateFindsTheBadExpression(t *testing.T) {
-	if err := CheckTemplate("ok ${{ input.a }} bad ${{ input. }}", StepScope(nil, nil)); err == nil {
+	if err := CheckTemplate("ok ${{ input.a }} bad ${{ input. }}", StepScope(nil)); err == nil {
 		t.Error("expected an error")
 	}
-	if err := CheckTemplate("ok ${{ input.a }} bad ${{ steps.later.a }}", StepScope(nil, nil)); err == nil {
+	if err := CheckTemplate("ok ${{ input.a }} bad ${{ steps.later.a }}", StepScope(nil)); err == nil {
 		t.Error("expected an out-of-scope error")
 	}
 }

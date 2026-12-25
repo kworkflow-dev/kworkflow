@@ -53,6 +53,9 @@ const (
 	StatusCanceled StepStatus = "canceled"
 	// StatusPending is a stage that hasn't run yet in a graph run.
 	StatusPending StepStatus = "pending"
+	// StatusRunning is a StepState's while its step runs. Expressions never read it, because a
+	// step that runs has no result yet.
+	StatusRunning StepStatus = "running"
 )
 
 // Human task kinds.
@@ -98,6 +101,9 @@ const (
 	ErrResultTooLarge = "ResultTooLarge"
 	// ErrCallRefused fails a called run that its caller may not start.
 	ErrCallRefused = "CallRefused"
+	// ErrRunTooLarge fails a step or a call that a run's history, or the tree of runs it is in,
+	// has no room for.
+	ErrRunTooLarge = "RunTooLarge"
 	// ErrWorkflowUnavailable fails a called run whose Workflow could not be read or compiled.
 	ErrWorkflowUnavailable = "WorkflowUnavailable"
 	// ErrCalledRunFailed fails a workflow step whose run failed.
@@ -125,6 +131,7 @@ const ErrOpeningRefused = "OpeningRefused"
 // ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.
 const ErrForwardsToken = "AgentForwardsToken"
 
+// failures holds every type a step or a run fails with. TestFailureTypesAreListed checks it.
 var failures = map[string]struct {
 	retry  bool
 	status string
@@ -140,6 +147,39 @@ var failures = map[string]struct {
 	ErrTimedOut:       {retry: true, status: "timed_out"},
 	ErrHumanDeadline:  {status: "timed_out"},
 	ErrRejected:       {status: "rejected"},
+
+	ErrCallConflict:        {},
+	ErrCallRefused:         {},
+	ErrCalledRunFailed:     {},
+	ErrCanceled:            {},
+	ErrConversationLost:    {},
+	ErrExpression:          {},
+	ErrForwardsToken:       {},
+	ErrInitiatorUnmapped:   {},
+	ErrInputTooLarge:       {},
+	ErrMaxVisits:           {},
+	ErrNested:              {},
+	ErrNoPolicy:            {},
+	ErrResultTooLarge:      {},
+	ErrRunTooLarge:         {},
+	ErrStepFailed:          {},
+	ErrTerminated:          {},
+	ErrTooManyItems:        {},
+	ErrUnanswerable:        {},
+	ErrWorkflowUnavailable: {},
+}
+
+// failureType is err's type for a metric label or a span. An error of any other type, such as
+// a Go error's, is StepFailed.
+func failureType(err error) string {
+	return knownFailure(ErrorType(err))
+}
+
+func knownFailure(kind string) string {
+	if _, ok := failures[kind]; ok {
+		return kind
+	}
+	return ErrStepFailed
 }
 
 // ErrorType is the type of the first application error in err's chain, or "".
@@ -158,6 +198,13 @@ const (
 	ErrInvalidResponse = "InvalidResponse"
 	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
 	ErrNoMoreMessages = "NoMoreMessages"
+	// ErrApprovalOpen refuses a message with KeepApproval that would end an approval. Its detail is
+	// that approval's Visit.
+	ErrApprovalOpen = "ApprovalOpen"
+	// ErrApprovalOver refuses a message for an Approval that isn't open.
+	ErrApprovalOver = "ApprovalOver"
+	// ErrQueueFull refuses a message that doesn't fit beside those that wait for an agent step.
+	ErrQueueFull = "QueueFull"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"
@@ -197,6 +244,8 @@ type RunInput struct {
 	// Lane is the workflow ID of the lane that started the run, which the run tells when it
 	// closes. It is empty on a run no lane started.
 	Lane string `json:",omitempty"`
+	// Traceparent is the span that queued the run in its lane, as a W3C traceparent.
+	Traceparent string `json:",omitempty"`
 	// Call is set on a run that a workflow step started. Its Definition starts with only a
 	// namespace, a name and a session idle budget, and the run loads the rest.
 	Call *Call `json:",omitempty"`
@@ -259,6 +308,15 @@ type AgentStepInput struct {
 	ContextID     string `json:",omitempty"`
 	Tenant        bool   `json:",omitempty"`
 	FailOnMissing bool   `json:",omitempty"`
+	// Run, Visit and Attempt name the step's place in its run on its span. Run is empty for a
+	// conversation's turn, and Visit is 0 outside a graph run.
+	Run     string `json:",omitempty"`
+	Visit   int    `json:",omitempty"`
+	Attempt int    `json:",omitempty"`
+	// Turn is the turn's place in its attempt's session, from 2, and 0 for the first. DeadlineAt
+	// is when a later turn's attempt times out. Without it the step has Timeout from its start.
+	Turn       int       `json:",omitempty"`
+	DeadlineAt time.Time `json:",omitzero"`
 }
 
 // AgentStepResult is a completed agent task.
@@ -413,6 +471,8 @@ type DispatchTarget struct {
 	WorkflowID string
 	Run        RunInput
 	Lane       *Lane `json:",omitempty"`
+	// Memo is set on a run that a caller of the inbox or of startRun asked for.
+	Memo *RunMemo `json:",omitempty"`
 }
 
 // Lane is a target's concurrency lane and the policy its event brings to it.

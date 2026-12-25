@@ -1,0 +1,242 @@
+package engine
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+// StepState is where one top-level step or stage of a run is, in the run's current round. When
+// a run returns to a stage, the steps that ran since are pending again and keep Times.
+type StepState struct {
+	Name string      `json:"name"`
+	Kind ir.StepKind `json:"kind"`
+	// Status is running from when the step's if held until the step ended.
+	Status StepStatus `json:"status"`
+	// Times is how many times the step has started. A skip isn't one.
+	Times int `json:"times,omitempty"`
+	// Since is when the step last started, Until when an approval or a waitEvent that runs gives
+	// up, and Ended when the step ended in this round.
+	Since *time.Time `json:"since,omitempty"`
+	Until *time.Time `json:"until,omitempty"`
+	Ended *time.Time `json:"ended,omitempty"`
+	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
+	// person, and Asked takes it off.
+	Agents int `json:"agents,omitempty"`
+	// Of is how many branches or items a parallel or a forEach has, Done how many of them ended
+	// well and Failed how many failed.
+	Of     int `json:"of,omitempty"`
+	Done   int `json:"done,omitempty"`
+	Failed int `json:"failed,omitempty"`
+	// DiscussWith is the stage that a message to the run goes to while this approval waits.
+	DiscussWith string `json:"discussWith,omitempty"`
+	// TakesMessages says that a message to the run goes to this step's agent when its turn ends,
+	// if that is before messagesUntil.
+	TakesMessages bool `json:"takesMessages,omitempty"`
+	messagesUntil time.Time
+	// Back is set on a stage that the run returned to from a later one.
+	Back *Return `json:"back,omitempty"`
+	// Report is what the step's Workflow says came out of its latest visit in this round, on one
+	// line. Return has the report of the step the run came back from.
+	Report string `json:"report,omitempty"`
+	// Unlisted says that conversation.checklist is set and leaves the step out.
+	Unlisted bool `json:"unlisted,omitempty"`
+}
+
+// Visit names the step's latest start, such as "approve_plan/2".
+func (s *StepState) Visit() string { return fmt.Sprintf("%s/%d", s.Name, s.Times) }
+
+// Discussed is the Visit of an open approval that a message to the run would end, or "" for any
+// other step and for nil.
+func (s *StepState) Discussed() string {
+	if s == nil || s.DiscussWith == "" {
+		return ""
+	}
+	return s.Visit()
+}
+
+// Ordinal is n as in "2nd".
+func Ordinal(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return strconv.Itoa(n) + suffix
+}
+
+// Return is the step that ended before a run returned to an earlier one, and how it ended. A
+// step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
+// unless its author reports on that. Failed and Of are as in StepState.
+type Return struct {
+	From   string     `json:"from"`
+	Status StepStatus `json:"status"`
+	Failed int        `json:"failed,omitempty"`
+	Of     int        `json:"of,omitempty"`
+	Report string     `json:"report,omitempty"`
+}
+
+// checklist is the run's steps in the order of def's Checklist, then the rest. The rest of a
+// graph's stages are in the order of stageOrder.
+func checklist(def *ir.Definition) []StepState {
+	steps := def.Steps
+	if len(def.Stages) > 0 {
+		steps = stageOrder(def)
+	}
+	place := func(s ir.Step) int {
+		if i := slices.Index(def.Checklist, s.Name); i >= 0 {
+			return i
+		}
+		return len(def.Checklist)
+	}
+	steps = slices.Clone(steps)
+	slices.SortStableFunc(steps, func(a, b ir.Step) int { return place(a) - place(b) })
+	rows := make([]StepState, len(steps))
+	for i, s := range steps {
+		rows[i] = StepState{Name: s.Name, Kind: s.Kind, Status: StatusPending, Unlisted: len(def.Checklist) > 0 && place(s) == len(def.Checklist)}
+	}
+	return rows
+}
+
+// stageOrder puts each stage after the stages that lead to it, loops aside. Of the stages that
+// may come next, it takes the one a depth-first walk of the transitions meets first.
+func stageOrder(def *ir.Definition) []ir.Step {
+	stages := map[string]ir.Stage{}
+	for _, st := range def.Stages {
+		stages[st.Name] = st
+	}
+	var met []string
+	before := map[string]map[string]bool{}
+	open := map[string]bool{}
+	var walk func(string)
+	walk = func(name string) {
+		met, open[name] = append(met, name), true
+		for _, t := range stages[name].Next {
+			if t.To == ir.End || open[t.To] {
+				continue
+			}
+			if before[t.To] == nil {
+				before[t.To] = map[string]bool{}
+				walk(t.To)
+			}
+			before[t.To][name] = true
+		}
+		open[name] = false
+	}
+	before[def.Start] = map[string]bool{}
+	walk(def.Start)
+	for _, st := range def.Stages {
+		if before[st.Name] == nil {
+			before[st.Name] = map[string]bool{}
+			walk(st.Name)
+		}
+	}
+	var out []ir.Step
+	for len(met) > 0 {
+		i := slices.IndexFunc(met, func(name string) bool { return len(before[name]) == 0 })
+		name := met[i]
+		met = slices.Delete(met, i, i+1)
+		for _, b := range before {
+			delete(b, name)
+		}
+		out = append(out, stages[name].Step)
+	}
+	return out
+}
+
+// row is the state of a top-level step.
+func (r *runner) row(step string) *StepState {
+	return &r.rows[slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })]
+}
+
+// begin marks a top-level step as running. A step that already ended in this round starts the
+// next one, whatever the order of the checklist (TestANewRoundDropsOldReportsInAnyOrder).
+func (r *runner) begin(ctx workflow.Context, step ir.Step) {
+	row, now := r.row(step.Name), workflow.Now(ctx)
+	next := StepState{Name: row.Name, Kind: row.Kind, Status: StatusRunning, Times: row.Times + 1, Since: &now, Unlisted: row.Unlisted}
+	if i := slices.Index(r.round, step.Name); i >= 0 {
+		since := r.round[i+1:]
+		if r.last != nil && row.Times > 0 && slices.Contains(since, r.last.From) {
+			next.Back = r.last
+		}
+		for _, name := range since {
+			later := r.row(name)
+			*later = StepState{Name: later.Name, Kind: later.Kind, Status: StatusPending, Times: later.Times, Unlisted: later.Unlisted}
+		}
+		r.round = r.round[:i]
+	}
+	r.round = append(r.round, step.Name)
+	switch step.Kind {
+	case ir.KindApproval:
+		next.Until = new(now.Add(minPositive(step.Approval.Policy.Deadline, step.Timeout)))
+		next.DiscussWith = r.discussWith(step)
+	case ir.KindWaitEvent:
+		next.Until = new(now.Add(step.Timeout))
+	}
+	*row, r.now = next, row
+}
+
+// end marks a top-level step with how it ended.
+func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
+	if !slices.Contains(r.round, step) {
+		r.round = append(r.round, step)
+	}
+	row := r.row(step)
+	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
+	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
+	endedWell := status == StatusSucceeded && row.Failed == 0
+	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {
+		r.last = &Return{From: step, Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}
+	}
+}
+
+// broke says whether a branch or an item failed, by its error or by a step that failed and let
+// it go on.
+func (sc *scope) broke(steps []ir.Step, err error) bool {
+	return err != nil || slices.ContainsFunc(steps, func(s ir.Step) bool {
+		sr := sc.steps[s.Name]
+		return sr.Status == StatusFailed || sr.Status == StatusTimedOut && s.Kind == ir.KindWorkflow
+	})
+}
+
+// bodyEnded counts a branch or an item of the fan-out that runs, unless its cancel ended it.
+func (r *runner) bodyEnded(sc *scope, steps []ir.Step, err error) {
+	switch {
+	case temporal.IsCanceledError(err):
+	case sc.broke(steps, err):
+		r.now.Failed++
+	default:
+		r.now.Done++
+	}
+}
+
+// Current is the step that runs now, or nil. One runs at a time, because only the branches and
+// items inside a step run at once.
+func (s *RunStatus) Current() *StepState {
+	i := slices.IndexFunc(s.Steps, func(st StepState) bool { return st.Status == StatusRunning })
+	if i < 0 {
+		return nil
+	}
+	return &s.Steps[i]
+}
+
+// Asked takes the agent that asked the open human task off the current step's Agents. An
+// approval's task, whose ID ends in /h, has none.
+func (s *RunStatus) Asked(task string) {
+	if now := s.Current(); now != nil && now.Agents > 0 && !strings.HasSuffix(task, "/h") {
+		now.Agents--
+	}
+}

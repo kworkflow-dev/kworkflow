@@ -33,7 +33,8 @@ flowchart LR
   ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
-  review -- no verdict --> stuck
+  review -- no verdict --> review
+  review -- no verdict again --> stuck
   approve -- rejected --> implement
   approve -- approved --> done([end])
   implement -- 6th visit, skipped --> stuck
@@ -50,28 +51,32 @@ spec:
   start: implement
   stages:
     implement:
+      description: Write the fix
       agent:
         agentRef: {name: coder}
         message: 'Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.'
       next:
         - to: review
     review:
+      description: Review the fix
       agent:
         agentRef: {name: reviewer}
         message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"verdict": "approve" or "changes", "findings": [...]}.'
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
         - to: stuck
     approve:
+      description: Approve the merge
       approval:
         policy: maintainers
         title: Merge ${{ steps.implement.output.data.sha }}?
       next:
         - to: end
     stuck:
+      description: Decide whether to take the issue over
       approval:
         policy: maintainers
         title: The review of ${{ steps.implement.output.data.sha }} couldn't be read. Take it over?
@@ -91,6 +96,140 @@ A stage reads `steps.<stage>` of itself and of every stage with a path to it. In
 example, `implement` can read `review` and `approve`, because both lead back to it. A
 stage that hasn't run yet reads as `pending`, with an empty `output`. Each stage keeps
 only the result of its latest visit.
+
+## Describe each stage
+
+A run's Slack thread lists what is done, what the run does now and what is left. Give each
+stage a `description`, so the thread says it in words that a reader knows:
+
+```yaml
+pushed:
+  description: Wait for the coder's new commit
+  waitEvent:
+    sourceRef: {name: github}
+    correlation: {key: commit, value: "${{ input.repo + '@' + steps.implement.output.data.sha }}"}
+  next: [{to: review}]
+```
+
+The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
+"Waiting for *pushed*."
+
+- Write a short instruction, such as "Write the fix". The same text is a row of the checklist, and
+  also stands in "I couldn't finish *Write the fix*".
+- Say in a wait's description that it waits, and for what. The thread doesn't add "Waiting for".
+- Keep the description of a stage where an agent works to 38 characters, because
+  [Slack's status line](slack.md#the-status-line) cuts a longer one.
+- It is one line of at most 80 characters. The CRD refuses anything else.
+- It is plain text, so leave out Markdown such as `*` and `_`. The compiler refuses a `${{ }}`
+  expression in it, because people may read it before the stage runs, when an expression would
+  have nothing to read. Put what differs between runs in [`conversation.title`](runtime.md#a-runs-title).
+
+A step in `steps`, or inside a `parallel` or a `forEach`, takes a `description` too. While a
+`parallel` or a `forEach` runs, the thread shows its own description. It shows the description of a
+step inside one when that step fails the run. The description of a `workflow` step shows in the
+calling run's thread. The called run's thread shows the descriptions in its own Workflow.
+
+## Choose the checklist
+
+The first message of a run's Slack thread [lists the run's stages](slack.md#the-first-message).
+Set `conversation.checklist` to choose which stages it lists, and in what order:
+
+```yaml
+conversation:
+  checklist: [plan, approve_plan, implement, ci, review]
+```
+
+- List the stages in the order a run without trouble takes them. When the run goes back to a
+  stage, the stages that ran since are to do again, in any order of the list.
+- Leave out a stage that most runs never need, such as one that asks a person what to do next, or
+  one that is a detail, such as a check for a newer commit. While the run is on it, the message
+  still says so in its second line, and its questions and failures are still posted.
+- Each name is a top-level step or a stage. The compiler refuses any other name, such as one inside
+  a `parallel`. A checklist has 1 to 50 names, each once.
+
+Without a checklist, the message lists every stage. A graph has no order of its own, so the engine
+puts each stage after the stages that lead to it, leaving out the transitions that loop back. It can still put
+a side stage before the end of the main path (test `TestStageOrder`). Steps in `steps` are in the
+order you wrote them.
+
+A description is part of the compiled definition. Changing one changes the Workflow's digest, and
+an open run keeps the text it started with.
+
+## Report what came out
+
+The checklist says that the review is done. To say what the reviewer found, give the stage a
+`report`:
+
+```yaml
+review:
+  description: Review the fix
+  agent: {agentRef: {name: reviewer}, message: "Review the fix. Reply with JSON: {\"verdict\": \"approve\" or \"changes\", \"findings\": [\"<what to change, in a full sentence>\"]}."}
+  report: >-
+    ${{ steps.review.output.data.findings.size() > 0 ?
+    steps.review.output.data.findings.join(' ') :
+    steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
+    "The reviewer asked for changes and didn't say which." }}
+  next: [{to: end}]
+```
+
+- A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
+  `event` where the stage's other templates may.
+- Put the result first. The checklist shows about the first 60 characters, and a post about a step back
+  shows all of it, up to 500.
+- Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
+- Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
+  say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
+  thread shows none.
+- A report of `output.text` has the agent's reply to a
+  [message](runtime.md#a-message-while-an-agent-works) too, after the first reply, as in "Fixed it. ok,
+  done". A first reply of 500 characters or more leaves no room for it (test
+  `TestTheReportAfterAMessage`).
+- When a person writes while the agent works, the thread also shows the report on the agent's reply to
+  them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so
+  fall back to the text, as in `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`.
+  Without a `report`, the person sees no reply (test `TestTheReportOnAReplyToAMessage`).
+- For a step that needs a look, put the page's address at the end, such as "The tests failed:
+  https://github.com/acme/shop/actions/runs/1".
+- To say nothing in some runs, let the expression give an empty string, as in
+  `${{ steps.ci.status == 'timed_out' ? 'The tests never finished.' : '' }}`.
+- A reason that someone types when they reject in the inbox is private. A report that reads
+  `steps.<name>.output.reason` shows it to the whole channel.
+- Everyone in the run's Slack channel reads it, and Temporal stores it, so never report a secret.
+  [Who sees it](runtime.md#reports-and-a-runs-result) has the details.
+
+A top-level step in `steps` takes a `report` too. A step inside a `parallel` or a `forEach` can't
+have one, and the outer step's report can read what they did.
+
+## Say what a run leaves
+
+`conversation.result` is what the last message in the run's Slack thread adds to how the run ended:
+
+```yaml
+conversation:
+  result:
+    text: >-
+      ${{ steps.approve.status == 'succeeded' ? 'The fix is approved. Merge its pull request to finish.' :
+      'The work so far is on its branch. Label the issue again for a new try.' }}
+    links:
+      - text: View the branch
+        url: https://github.com/${{ input.repo }}/tree/kw/issue-${{ input.issue }}
+    quote: review
+```
+
+- `text` says what there is now and what the person can do next. Slack already says whether the run
+  succeeded and why it failed, so don't repeat that.
+- Write it for each way the run can end. It is evaluated for a failed, rejected or cancelled run too.
+  A stage that the run never reached reads as `pending` with an empty `output`, and a failed agent
+  has an empty `output` too. So read a field with `.?`, as in
+  `steps.implement.output.?data.?sha.hasValue()`.
+- `links` are up to five buttons. A link whose `url` comes out empty gets no button. When a page may
+  not exist, test for it, as in
+  `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. Build the address from the input or an event, because an agent can reply with any
+  address.
+- `quote` names a stage with a `report`. Put an agent's words there and not in `text`, because the
+  quote names the step they came from, and the text reads as the Workflow's own.
+
+[`review-loop`](../examples/review-loop/) uses both.
 
 ## Visits and loop caps
 
@@ -250,13 +389,19 @@ review:
   next:
     - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
       to: implement
-    - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+    - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
       to: approve
     - to: stuck
 ```
 
+A message can make the reviewer answer "X is broken" after it approved, and `output.data` keeps the
+verdict then. So the second transition reads the
+[last reply](runtime.md#a-message-while-an-agent-works) alone.
+
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
-the run to a person instead of on to the merge approval. Reading a missing key is an error
+the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
+first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
+with "You're welcome!". Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.
@@ -341,10 +486,16 @@ opens again as a new task with the new plan.
   the inbox refuses the decision. So a decision on an old plan never counts for a new one.
   Test: `TestAMessageRacesADecision`.
 - **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
-  can close the approval this way.
+  can close the approval this way. When the Workflow names
+  [an agent that answers](slack.md#an-agent-that-answers) in the run's Slack thread, a reply there
+  leaves the approval open, and a button under the answer sends it on.
 - **Several messages.** The planner gets every message that arrived before its step starts,
-  in order. A message sent while it works closes the next approval before it opens, and
-  goes to the planner, so no one is asked about a plan that is about to change. Test:
+  in order. A message sent while it works goes to it
+  [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
+  after that. The title above then shows the plan and, below it, what the planner replied to the
+  message. A message that comes too late for a turn, or whose turn fails, closes the approval
+  before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
+  change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
   sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
@@ -354,13 +505,17 @@ opens again as a new task with the new plan.
   around a loop, a stage's second visit counts. `steps.<stage>.visits` counts every visit, so
   a transition on it still ends a loop. Test: `TestADiscussionTakesNoVisits`.
 - **The end of a discussion.** Messages can close approvals 10 times in one run. After that,
-  an approval stays open and a message waits for the next agent step. A message sent while
-  the agent writes its tenth answer waits too, and the sender isn't told. Test:
+  an approval stays open and a message waits for the next agent step. Test:
   `TestAMessageLeavesTheApprovalOpen`.
 - **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
   wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so put the agent's answer there.
+The approver sees only the `title`, so put the agent's answer there. When a message can change a long
+plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
+later reply replaces a key and only adds to `output.text`. An agent can also answer a message only in
+prose, and then the key keeps its old value. So show
+the later entries of `output.replies` too, and give them to the agent that does the approved work. An
+entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

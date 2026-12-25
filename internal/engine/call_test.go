@@ -17,6 +17,7 @@ import (
 	sdklog "go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -220,6 +221,7 @@ func newCallEnv() *callEnv {
 	suite := newSuite()
 	suite.SetLogger(slog.New(slog.NewTextHandler(&env.logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	env.TestWorkflowEnvironment = suite.NewTestWorkflowEnvironment()
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
 	engine.Register(env, &engine.Activities{}, inboxkey.Keys)
 	// The parent has its own type, because the mock would replace it too.
 	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in engine.RunInput) (*engine.RunResult, error) {
@@ -264,11 +266,11 @@ func TestARunReadsItsHistoryBeforeAStep(t *testing.T) {
 		call, run string
 	}{
 		"room for a call":      {39 * mib, 39_000, "", ""},
-		"too large for a call": {41 * mib, 0, engine.ErrCallRefused, ""},
-		"too long for a call":  {0, 40_001, engine.ErrCallRefused, ""},
-		"too large for a step": {45*mib + 1, 0, "", engine.ErrCallRefused},
-		"too long for a step":  {0, 46_001, "", engine.ErrCallRefused},
-		"the last step's room": {45 * mib, 46_000, engine.ErrCallRefused, ""},
+		"too large for a call": {41 * mib, 0, engine.ErrRunTooLarge, ""},
+		"too long for a call":  {0, 40_001, engine.ErrRunTooLarge, ""},
+		"too large for a step": {45*mib + 1, 0, "", engine.ErrRunTooLarge},
+		"too long for a step":  {0, 46_001, "", engine.ErrRunTooLarge},
+		"the last step's room": {45 * mib, 46_000, engine.ErrRunTooLarge, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := newCallEnv()

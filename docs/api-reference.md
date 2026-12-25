@@ -105,7 +105,7 @@ _Appears in:_
 
 
 
-Conversation configures the messages people send to a run.
+Conversation configures a run's thread and the messages people send to the run.
 
 
 
@@ -114,7 +114,33 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
+| `checklist` _string array_ | Checklist names the top-level steps or stages that the checklist in the run's Slack thread<br />shows, in the order it shows them. Put a stage after the stages that lead to it, because<br />when the run returns to a stage, the ones listed after it are to do again. A step left out<br />has no row, and its questions and failures are still posted. When it is unset, the<br />checklist shows every step, each after the ones that lead to it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
+| `agent` _[LocalRef](#localref)_ | Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.<br />Everyone who may send the run a message may talk to it. With each message it gets where the<br />run is: its title, what each step does, did and waits for, the steps' reports and the run's<br />result. It also gets what the thread shows, such as the title of each approval, and nothing<br />else of what a step produced.<br />The message still goes to the run, except while an approval with discussWith is open: then a<br />button under the answer sends it. Name an agent without tools, because it does what the<br />people in the thread ask of it. When it is unset, or doesn't answer within a minute, the<br />thread gets a fixed answer. |  | Optional: \{\} <br /> |
+| `result` _[ConversationResult](#conversationresult)_ | Result is what the last message in the run's Slack thread adds to how the run ended. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
+
+
+#### ConversationResult
+
+
+
+ConversationResult says what a run leaves for a person. The engine evaluates it once, after the
+last step, also when the run failed or was cancelled. A step that never ran has the status pending
+there. Everyone who may read the run and everyone in its Slack channel sees it, and Temporal
+stores it. A template that fails to evaluate is left out, and the run ends as it would have.
+
+_Validation:_
+- MinProperties: 1
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text says what there is now and what the person can do next, such as "Pull request 45 is<br />ready to merge." It follows a sentence from kworkflow that says how the run ended. May<br />contain $\{\{ \}\} expressions over input, run and steps. The engine cleans it as it cleans a<br />step's report. |  | Optional: \{\} <br /> |
+| `links` _[ResultLink](#resultlink) array_ | Links are buttons that open a page, such as the pull request. |  | MaxItems: 5 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `quote` _string_ | Quote names a top-level step or a stage whose latest report the message quotes, such as the<br />agent step that wrote the fix. |  | MaxLength: 63 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### Correlation
@@ -307,6 +333,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -334,6 +361,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -353,6 +381,7 @@ LocalRef names an object in the same namespace.
 
 _Appears in:_
 - [AgentStep](#agentstep)
+- [Conversation](#conversation)
 - [KafkaSource](#kafkasource)
 - [NATSSource](#natssource)
 - [Remind](#remind)
@@ -517,6 +546,23 @@ _Appears in:_
 | `agentRef` _[LocalRef](#localref)_ | AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed. |  | Required: \{\} <br /> |
 
 
+#### ResultLink
+
+
+
+ResultLink is a button that opens a page.
+
+
+
+_Appears in:_
+- [ConversationResult](#conversationresult)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text is what the button says, such as "View the pull request". It is plain text and can't<br />hold a $\{\{ \}\} expression. The button also shows the host that the link goes to. |  | MaxLength: 40 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Required: \{\} <br /> |
+| `url` _string_ | URL is the page's address. May contain $\{\{ \}\} expressions over input, run and steps. The<br />button is left out when the URL is empty or over 1,000 characters, is no http or https<br />address, has a user name or a host with other characters than letters, digits, dots and<br />hyphens, or has a space, a * or another character that an address must escape. |  | MinLength: 1 <br />Required: \{\} <br /> |
+
+
 #### RetryPolicy
 
 
@@ -668,6 +714,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -675,10 +722,28 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when<br />the run goes back a step or goes on after a failure. When people send messages while the step's<br />agent works, the thread also shows the report on each of its replies to them alone, unless the<br />reply is blank or changes nothing in the report. Everyone who may read the run and everyone in<br />its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on<br />without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `maxVisits` _integer_ | MaxVisits is how many times the stage may run in one run. Defaults to 10. A<br />transition into a stage that has run maxVisits times fails the run. |  | Maximum: 50 <br />Minimum: 1 <br />Optional: \{\} <br /> |
+
+
+#### StartRequest
+
+
+
+StartRequest is a way to ask for a run, and the input that the run gets.
+
+
+
+_Appears in:_
+- [Starters](#starters)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text is the phrase, such as "fix issue <issue:number>". It starts with a word. Each value<br />in angle brackets becomes a key of the run's input. <name> takes one word, <name:number> a<br />whole number with or without a # before it, or a link that ends in one, and <name:text> the rest of the message, so it<br />goes last. Case doesn't matter. |  | MaxLength: 200 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `input` _object (keys:string, values:string)_ | Input is the rest of the run's input: a fixed text for each key that no value in text sets.<br />It can't hold a $\{\{ \}\} expression. |  | Optional: \{\} <br /> |
 
 
 #### Starters
@@ -703,6 +768,8 @@ _Appears in:_
 | `groups` _string array_ | Groups whose members may start a run. |  | Optional: \{\} <br /> |
 | `agents` _string array_ | Agents in the Workflow's namespace that may start a run with the authoring server's<br />startRun tool. |  | Optional: \{\} <br /> |
 | `workflows` _string array_ | Workflows in this Workflow's namespace that may call it with a workflow step. Naming one<br />trusts everyone who can edit it, start it, answer its tasks, send it messages or send the<br />events it reads, and the same for each Workflow that calls it. Such a call isn't checked<br />against policies, users, groups or agents. |  | items:Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `requests` _[StartRequest](#startrequest) array_ | Requests are the phrases by which the people in policies, users and groups ask for a run<br />in Slack, in the channel that shows this Workflow's runs. A message that is one of them<br />and nothing more starts a run at once. A message that begins with one and says more, or that<br />has a question mark, a strikethrough, quotes, parentheses or a link in place of a number, gets a<br />card to confirm. No model reads them. |  | MaxItems: 10 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `concurrencyKey` _string_ | ConcurrencyKey is a template over input, such as<br />$\{\{ input.repo + '#' + string(input.issue) \}\}. While a run with the same key is running, a<br />person or an agent who asks for another gets that run instead of a new one. A trigger shares the<br />keys only when its concurrency group is this Workflow's name, which is the default for a<br />trigger with that name. A call from another Workflow has no key. |  | MaxLength: 1024 <br />Optional: \{\} <br /> |
 
 
 #### Step
@@ -720,6 +787,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -727,6 +795,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when<br />the run goes back a step or goes on after a failure. When people send messages while the step's<br />agent works, the thread also shows the report on each of its replies to them alone, unless the<br />reply is blank or changes nothing in the report. Everyone who may read the run and everyone in<br />its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on<br />without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 
@@ -921,7 +990,7 @@ _Appears in:_
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
-| `conversation` _[Conversation](#conversation)_ | Conversation says who may send a run messages, which its next agent step receives in<br />its data. |  | Optional: \{\} <br /> |
+| `conversation` _[Conversation](#conversation)_ | Conversation says what a run is about and who may send it messages. The agent of a running<br />agent step receives them in the data of another turn when it finishes its own. Otherwise<br />the next agent step to start receives them in its data. |  | Optional: \{\} <br /> |
 | `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. Another Workflow starts one with a workflow step. When it is unset, nobody<br />may. Such a run has no event, so with this set, expressions may read event only in a<br />waitEvent's filter. |  | Optional: \{\} <br /> |
 
 

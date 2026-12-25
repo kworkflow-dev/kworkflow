@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
@@ -127,6 +129,8 @@ type TaskRef struct {
 	ContextID string
 	// Tenant says the session was opened as the namespace's invoker, not the worker.
 	Tenant bool `json:",omitempty"`
+	// Traceparent is the root span of the agent's trace, as a W3C traceparent.
+	Traceparent string `json:",omitempty"`
 }
 
 // kagent returns the client for the identity that opened a session.
@@ -183,7 +187,7 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 		}
 		return nil, err
 	}
-	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant}, nil
+	return &TaskRef{TaskID: task.ID, ContextID: task.ContextID, Tenant: tenant, Traceparent: traceparent(task.Trace)}, nil
 }
 
 // AwaitTaskInput says what the workflow has already handled.
@@ -277,6 +281,15 @@ func checkSnapshotSize(snap TaskSnapshot) error {
 // a timeout, so "no change" at the workflow means the step ran out of time.
 const errNoChange = "NoChange"
 
+// replyLost reports whether err is AwaitTask's failure for a task whose reply may be lost.
+// The failure's one detail says so. A failure recorded before the detail existed has none, and
+// gets no follow-up (TestAFailureWithoutTheLostReplyDetailSendsNoFollowUp).
+func replyLost(err error) bool {
+	app, ok := errors.AsType[*temporal.ApplicationError](err)
+	var lost bool
+	return ok && app.Details(&lost) == nil && lost
+}
+
 // AwaitTask returns when the task needs attention. Until then it fails with a retry
 // delay: failed attempts add no history events, so a long wait costs almost nothing,
 // where a workflow timer would add several events per poll.
@@ -292,6 +305,9 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	switch {
 	case err != nil:
 		return nil, err
+	case task.ReplyLost():
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("kworkflow.agent.reply_lost", true))
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("agent task ended in %s, and its last reply may be lost", task.Status.State), ErrAgentFailed, nil, true)
 	case snap.Outcome == OutcomeEnded:
 		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
 	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:
@@ -605,15 +621,7 @@ launch:
 }
 
 func (a *Activities) start(ctx context.Context, t DispatchTarget) error {
-	_, err := a.Temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID:                                       t.WorkflowID,
-		TaskQueue:                                activity.GetInfo(ctx).TaskQueue,
-		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-		WorkflowExecutionErrorWhenAlreadyStarted: true,
-	}, RunWorkflowName, t.Run)
-	if _, ok := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); ok {
-		return nil
-	}
+	_, err := StartRun(ctx, a.Temporal, activity.GetInfo(ctx).TaskQueue, t)
 	return err
 }
 
@@ -630,15 +638,21 @@ func (a *Activities) StartLaneRun(ctx context.Context, t DispatchTarget) (bool, 
 // it (TestAWorkerSendsEachLaneOneSignalAtATime). Signals sent at once can keep a lane from
 // getting a workflow task with none waiting, which it needs to continue as new.
 func (a *Activities) enqueue(ctx context.Context, t DispatchTarget) error {
-	k := t.Lane.LaneKey
-	leave, err := a.lanes.enter(ctx, k)
+	leave, err := a.lanes.enter(ctx, t.Lane.LaneKey)
 	if err != nil {
 		return err
 	}
 	defer leave()
-	_, err = a.Temporal.SignalWithStartWorkflow(ctx, k.ID(), StartSignal, t, client.StartWorkflowOptions{
+	return signalLane(ctx, a.Temporal, activity.GetInfo(ctx).TaskQueue, t)
+}
+
+// signalLane hands t to its lane, and starts the lane on queue if none is open.
+func signalLane(ctx context.Context, c LaneClient, queue string, t DispatchTarget) error {
+	k := t.Lane.LaneKey
+	t.Run.Traceparent = traceparent(trace.SpanContextFromContext(ctx))
+	_, err := c.SignalWithStartWorkflow(ctx, k.ID(), StartSignal, t, client.StartWorkflowOptions{
 		ID:                    k.ID(),
-		TaskQueue:             activity.GetInfo(ctx).TaskQueue,
+		TaskQueue:             queue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
 		TypedSearchAttributes: temporal.NewSearchAttributes(namespaceKey.ValueSet(k.Namespace)),
 	}, LaneWorkflowName, LaneState{Namespace: k.Namespace, Group: k.Group, Key: k.Key})
@@ -692,6 +706,9 @@ type SubscribeInput struct {
 // running. The mailbox replaces the same subscriber and forwards its buffer again, which
 // the run dedupes. Workflow code can't Signal-With-Start, so this is an activity.
 func (a *Activities) Subscribe(ctx context.Context, in SubscribeInput) error {
+	// The mailbox can outlive the run, so its span stays out of the run's trace.
+	ctx, span := newTrace(ctx, "subscribe to mailbox", runAttr.String(in.Subscriber.Run))
+	defer span.End()
 	return a.signalMailbox(ctx, in.MailboxKey, ir.MaxRetention, SubscribeSignal, in.Subscriber)
 }
 

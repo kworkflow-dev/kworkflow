@@ -1027,9 +1027,6 @@ type Scope struct {
 	Vars []string
 	// Steps are the names steps.<name> may select.
 	Steps map[string]bool
-	// StageNames are the names of stages in a graph workflow where .visits is valid.
-	// For linear workflows, this is nil (visits is never valid).
-	StageNames map[string]bool
 	// Hidden maps a variable to the reason an expression here may not read it.
 	Hidden map[string]string
 }
@@ -1039,14 +1036,14 @@ var TriggerScope = Scope{Vars: []string{"event"}}
 
 // StepScope is what a step's expressions see, given the steps defined before it, and
 // what the output sees given all of them.
-func StepScope(steps map[string]bool, stageNames map[string]bool) Scope {
-	return Scope{Vars: stepVariables, Steps: steps, StageNames: stageNames}
+func StepScope(steps map[string]bool) Scope {
+	return Scope{Vars: stepVariables, Steps: steps}
 }
 
 // ItemScope is what a step inside a forEach sees: a step's scope plus the element of the
 // list as item and its position as index.
-func ItemScope(steps map[string]bool, stageNames map[string]bool) Scope {
-	return Scope{Vars: variables, Steps: steps, StageNames: stageNames}
+func ItemScope(steps map[string]bool) Scope {
+	return Scope{Vars: variables, Steps: steps}
 }
 
 // Check validates a CEL expression against a scope.
@@ -1100,65 +1097,13 @@ func checkScope(ast *cel.Ast, scope Scope, reads map[string]bool) error {
 			reads["steps."+sel.FieldName()] = true
 			if !scope.Steps[sel.FieldName()] {
 				err = fmt.Errorf("steps.%s is not an earlier step", sel.FieldName())
-				return
 			}
-			// At this point we have steps.<name>. Check if this is the full
-			// step result access (steps.<name>) or if we're accessing a field
-			// of it (steps.<name>.status). A field access appears as a parent
-			// Select where this Select is the operand.
-			//
-			// We track the step name to check for valid fields later.
-			// The check for field validity happens in the parent Select,
-			// because the parent Select has the field name we need.
 		}
 	}))
-	// Now check for invalid field access on step results
-	// In CEL, steps.a.status is parsed as Select(Select(steps, "a"), "status")
-	// We need to detect when we have steps.<name> and then check the parent select
-	checkParentSelects(ast, scope, &err)
-
 	if err == nil && len(stepsIdents) > 0 {
 		err = errors.New("steps can only be read as steps.<name>, so the compiler can see which step")
 	}
 	return err
-}
-
-// checkParentSelects validates that fields accessed after steps.<name> are valid.
-// In CEL, steps.a.status is Select(Select(steps, "a"), "status") - a nested select.
-func checkParentSelects(ast *cel.Ast, scope Scope, errPtr *error) {
-	celast.PostOrderVisit(ast.NativeRep().Expr(), celast.NewExprVisitor(func(e celast.Expr) {
-		if *errPtr != nil {
-			return
-		}
-		if e.Kind() != celast.SelectKind {
-			return
-		}
-		sel := e.AsSelect()
-		if sel.Operand().Kind() != celast.SelectKind {
-			return
-		}
-		// This is a select where the operand is also a select
-		innerSel := sel.Operand().AsSelect()
-		if innerSel.Operand().Kind() != celast.IdentKind || innerSel.Operand().AsIdent() != "steps" {
-			return
-		}
-		// We have steps.<name> being accessed (innerSel), and now we're accessing a field
-		stepName := innerSel.FieldName()
-		if !scope.Steps[stepName] {
-			return
-		}
-		// Validate the field being accessed on steps.<name>
-		field := sel.FieldName()
-		if field == "status" || field == "output" {
-			// Always valid
-			return
-		}
-		if field == "visits" && scope.StageNames != nil && scope.StageNames[stepName] {
-			// visits is valid only in stage workflows and only for stage steps
-			return
-		}
-		*errPtr = fmt.Errorf("steps.%s.%s is not a valid step result field", stepName, field)
-	}))
 }
 
 // CheckTemplate validates every expression in a template.

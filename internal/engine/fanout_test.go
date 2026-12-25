@@ -122,6 +122,20 @@ func failAt7(fake *fakea2a.Server, rest []fakea2a.Stage) {
 	})
 }
 
+// An item holds its agent's reply twice, as text and parsed, because many Workflows give all items to
+// an agent.
+func TestAnItemHasNoReplies(t *testing.T) {
+	def := definition(forEachStep(1, false, agentStep("review", "Go.")))
+	def.Output = map[string]string{"review": "${{ steps.each.output.items[0].steps.review.output }}"}
+	res, err := run(t, newEnv(t, okAgent()), def, prs(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(res.Output["review"].(map[string]any))); !slices.Equal(got, []string{"contextId", "data", "taskId", "text"}) {
+		t.Errorf("an item's agent output has %v", got)
+	}
+}
+
 func TestForEachFailureCancelsTheOtherItems(t *testing.T) {
 	fake := fakea2a.New(nil)
 	failAt7(fake, []fakea2a.Stage{{State: working}})
@@ -548,6 +562,10 @@ func TestAFailureAsAForEachTimesOut(t *testing.T) {
 				dctx, _ := workflow.NewDisconnectedContext(ctx)
 				if *in.Item == 0 {
 					if tt.fails {
+						// Let the other item start. The failure cancels one that hasn't, and the step ends early.
+						if err := workflow.Sleep(ctx, time.Second); err != nil {
+							return nil, err
+						}
 						return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
 					}
 					return &engine.AgentStepResult{Text: big}, nil

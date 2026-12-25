@@ -107,16 +107,7 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 	send(env, time.Minute, engine.Message{From: "alice", Text: "and use pkg/foo"})
 	stale := g.answer(2*time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
 	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
-	var moved engine.RunStatus
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if err == nil {
-			err = v.Get(&moved)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}, 90*time.Minute)
+	moved := statusAt(t, env, 90*time.Minute)
 	var audited []engine.Decision
 	var a *engine.Activities
 	env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).Return(func(_ context.Context, _ engine.TaskInput, d engine.Decision) error {
@@ -150,9 +141,9 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 	if first.rejected != nil || stale.rejected == nil {
 		t.Errorf("message refused with %v, late approval of the closed task refused with %v", first.rejected, stale.rejected)
 	}
-	want := []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: gateID(1)}, {From: "plan", To: "ok"}}
-	if !slices.Equal(moved.Transitions, want) {
-		t.Errorf("transitions = %+v, want %+v", moved.Transitions, want)
+	wantRows(t, *moved, "plan succeeded x2 after ok replied", "ok running x2 asks plan", "code pending")
+	if want := []engine.TaskDecision{{Task: gateID(1), Step: "ok", Outcome: engine.OutcomeReplied, Bridged: true}}; !slices.Equal(moved.Decisions, want) {
+		t.Errorf("decisions = %+v, want %+v", moved.Decisions, want)
 	}
 	if ok := res.Steps["ok"]; ok.Status != engine.StatusSucceeded || ok.Visits != 2 {
 		t.Errorf("ok = %+v, want alice's approval on the second visit", ok)
@@ -166,7 +157,7 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 }
 
 // The agent stage reads how the approval ended.
-func TestARepliedApprovalIsNoDecision(t *testing.T) {
+func TestARepliedApprovalIsNoRejection(t *testing.T) {
 	for _, continueOnReject := range []bool{false, true} {
 		t.Run(fmt.Sprintf("onReject continue %v", continueOnReject), func(t *testing.T) {
 			fake := planner()
@@ -180,6 +171,9 @@ func TestARepliedApprovalIsNoDecision(t *testing.T) {
 			if _, err := run(t, env, def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
+			if got := queryStatus(t, env).Decisions; len(got) != 2 || got[0].Outcome != engine.OutcomeReplied || got[1].Outcome != engine.OutcomeApproved {
+				t.Errorf("decisions %+v, want a reply, then an approval", got)
+			}
 			want := `replied {"approved":false,"reason":"","responder":"bob","timedOut":false}`
 			if got := messages(fake)[1]; !strings.HasPrefix(got, want) {
 				t.Errorf("the planner was told %q, want %s", got, want)
@@ -188,54 +182,86 @@ func TestARepliedApprovalIsNoDecision(t *testing.T) {
 	}
 }
 
-// A message that no agent has read ends the next approval before anyone sees it.
+// Nobody is asked about a plan that is about to change. The planner gets a message in its next
+// turn, and one past its last turn ends the approval before it opens.
 func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testing.T) {
-	fake := fakea2a.New(func(i int) []fakea2a.Stage {
-		if i == 0 || i == 2 {
-			return []fakea2a.Stage{{State: working, Polls: 3}, {State: completed, Text: "plan 1"}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: fmt.Sprintf("plan %d", i+1)}}
-	})
+	for name, tt := range map[string]struct {
+		messages, visit int
+		title           string
+	}{
+		"in another turn": {1, 1, "plan 1\n\nplan 2"},
+		"in a new visit":  {6, 2, "plan 7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if i < tt.messages {
+					tell(env, 2*time.Second, fmt.Sprint(i))
+				}
+				return busy(reply(fmt.Sprintf("plan %d", i+1)))
+			}
+			g := watchGates(env)
+			def := planned(10)
+			def.Stages[0].Agent.Message = "${{ steps.plan.visits > 1 ? steps.ok.output.responder : 'nobody' }} replied."
+			g.answer(2*time.Hour, tt.visit, engine.Response{Responder: "alice"})
+			if _, err := run(t, env, def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{""}
+			for i := range tt.messages {
+				want = append(want, fmt.Sprintf("ctx-0 %d", i))
+			}
+			wantOpenings(t, fake, want...)
+			if got := messages(fake)[tt.messages]; strings.HasPrefix(got, "alice replied.") != (tt.visit > 1) {
+				t.Errorf("visit %d of the planner was told %q, want the sender only in a new visit", tt.visit, got)
+			}
+			if got := slices.Collect(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(tt.visit)}) || g.opened[gateID(tt.visit)].Title != tt.title {
+				t.Errorf("tasks = %+v, want one at visit %d for %s", g.opened, tt.visit, tt.title)
+			}
+			for i, d := range queryStatus(t, env).Decisions[:tt.visit-1] {
+				if want := (engine.TaskDecision{Task: gateID(i + 1), Step: "ok", Outcome: engine.OutcomeReplied}); d != want {
+					t.Errorf("decision %d = %+v, want %+v", i, d, want)
+				}
+			}
+		})
+	}
+}
+
+// The button sends a held message and ends the approval. While the planner answers it, one more message
+// goes to the planner too, also from a bridge that keeps approvals open.
+func TestAMessageAfterAHeldOne(t *testing.T) {
+	fake := fakea2a.New(nil)
 	env := newEnv(t, fake)
+	var during, open engine.RunStatus
+	var second *outcome
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i == 1 {
+			second = send(env, 2*time.Second, engine.Message{From: "alice", Text: "and the docs", KeepApproval: true})
+			env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 3*time.Second)
+		}
+		return busy(reply(fmt.Sprintf("plan %d", i+1)))
+	}
 	g := watchGates(env)
-	def := planned(10)
-	def.Stages[0].Agent.Message = "${{ steps.plan.visits > 1 ? steps.ok.output.responder : 'nobody' }} replied."
-	send(env, 3*time.Second, engine.Message{From: "bob", Text: "skip the docs"})
-	send(env, 4*time.Second, engine.Message{From: "carol", Text: "and the tests"})
-	send(env, time.Hour, engine.Message{From: "bob", Text: "why?"})
-	send(env, time.Hour+3*time.Second, engine.Message{From: "bob", Text: "quickly"})
-	var moved engine.RunStatus
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if err == nil {
-			err = v.Get(&moved)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}, 90*time.Minute)
-	g.answer(2*time.Hour, 4, engine.Response{Responder: "alice", Approved: true})
-	if _, err := run(t, env, def, map[string]any{}); err != nil {
+	held := send(env, time.Hour, engine.Message{From: "alice", Text: "add a test", KeepApproval: true})
+	send(env, time.Hour+time.Minute, engine.Message{From: "alice", Text: "add a test", Approval: "ok/1"})
+	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, 2*time.Hour)
+	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice"})
+	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	opens := fake.Opens()
-	if got := texts(t, opens[1]); !slices.Equal(got, []string{"skip the docs", "and the tests"}) {
-		t.Errorf("the planner received %q", got)
+	if engine.OpenApproval(held.rejected) != "ok/1" || second.rejected != nil {
+		t.Errorf("the messages got %v and %v, want the first held and the second taken", held.rejected, second.rejected)
 	}
-	if got := messages(fake)[1]; !strings.HasPrefix(got, "bob replied.") {
-		t.Errorf("the planner was told %q, want the first sender", got)
+	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
+	fate := func(s engine.RunStatus, number int, held string) engine.Fate {
+		return engine.RunView{RunStatus: s}.Fate(number, held)
 	}
-	if got := slices.Sorted(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(2), gateID(4)}) {
-		t.Errorf("tasks = %v, want only those of visits 2 and 4", got)
+	if got, want := []engine.Fate{fate(during, 1, ""), fate(during, 2, ""), fate(during, 0, "ok/1"), fate(open, 2, "")}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateHeldPast, engine.FateTaken}; !slices.Equal(got, want) {
+		t.Errorf("fates = %v, want %v", got, want)
 	}
-	var closed []string
-	for _, m := range moved.Transitions {
-		if m.From == "ok" {
-			closed = append(closed, m.RepliedTask)
-		}
-	}
-	if !slices.Equal(closed, []string{"", gateID(2), ""}) {
-		t.Errorf("the replies closed the tasks %q, want only that of visit 2", closed)
+	if now := open.Current(); now.Discussed() != "ok/2" || g.opened[gateID(2)].Title != "plan 2\n\nplan 3" {
+		t.Errorf("the run is at %+v with the title %q, want the second approval with both answers", now, g.opened[gateID(2)].Title)
 	}
 }
 
@@ -261,9 +287,11 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 		name  string
 		def   ir.Definition
 		visit int
+		// first is what the run's status says of a reply to its first approval.
+		first string
 	}{
-		{"without discussWith", plain, 1},
-		{"after the last reply", planned(1), ir.MaxReplies + 1},
+		{"without discussWith", plain, 1, ""},
+		{"after the last reply", planned(1), ir.MaxReplies + 1, "plan"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := planner()
@@ -287,20 +315,29 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 				return []fakea2a.Stage{{State: completed, Text: "a plan"}}
 			}
 			g.answer(20*time.Hour, tt.visit, engine.Response{Responder: "alice", Approved: true})
+			first, last := statusAt(t, env, 30*time.Minute), statusAt(t, env, 19*time.Hour)
 			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
+			if first, last := first.Current().DiscussWith, last.Current().DiscussWith; first != tt.first || last != "" {
+				t.Errorf("the status says a reply goes to %q, then %q, want %q, then none", first, last, tt.first)
+			}
 			want := make([]engine.MessageReceipt, tt.visit+1)
-			want[tt.visit-1].WaitsAt = "ok"
+			for i := range want {
+				want[i].Number = i + 1
+			}
 			if !slices.Equal(got, want) {
 				t.Errorf("receipts = %+v, want %+v", got, want)
 			}
 			if with := g.opened[gateID(tt.visit)].DiscussWith; with != "" {
 				t.Errorf("the task says a reply goes to %q", with)
 			}
-			opens := fake.Opens()
-			if got := texts(t, opens[len(opens)-1]); !slices.Equal(got, []string{fmt.Sprint(tt.visit - 1)}) {
-				t.Errorf("the coder received %q, want the last message before the decision", got)
+			var coder [][]string
+			for _, o := range fake.Opens()[tt.visit:] {
+				coder = append(coder, texts(t, o))
+			}
+			if want := [][]string{{fmt.Sprint(tt.visit - 1)}, {fmt.Sprint(tt.visit)}}; !reflect.DeepEqual(coder, want) {
+				t.Errorf("the coder received %q, want the message before the decision, then the one while it worked", coder)
 			}
 		})
 	}
@@ -404,7 +441,7 @@ func TestAReplyEndsOnlyAnOpenTaskThatTakesOne(t *testing.T) {
 			if tt.refused != (out.rejected != nil) || tt.refused && rejectionType(t, out) != engine.ErrAlreadyDecided {
 				t.Errorf("the response was refused with %v, want refused %v", out.rejected, tt.refused)
 			}
-			if d.Replied && !strings.Contains(out.rejected.Error(), "a reply from bob closed the approval") {
+			if d.Replied && !strings.Contains(out.rejected.Error(), "bob replied, so this went back to the agent") {
 				t.Errorf("the late approver was told %v", out.rejected)
 			}
 		})

@@ -65,6 +65,15 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  concurrencyKey:
+                    description: |-
+                      ConcurrencyKey is a template over input, such as
+                      ${{ input.repo + '#' + string(input.issue) }}. While a run with the same key is running, a
+                      person or an agent who asks for another gets that run instead of a new one. A trigger shares the
+                      keys only when its concurrency group is this Workflow's name, which is the default for a
+                      trigger with that name. A call from another Workflow has no key.
+                    maxLength: 1024
+                    type: string
                   groups:
                     description: Groups whose members may start a run.
                     items:
@@ -78,6 +87,40 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  requests:
+                    description: |-
+                      Requests are the phrases by which the people in policies, users and groups ask for a run
+                      in Slack, in the channel that shows this Workflow's runs. A message that is one of them
+                      and nothing more starts a run at once. A message that begins with one and says more, or that
+                      has a question mark, a strikethrough, quotes, parentheses or a link in place of a number, gets a
+                      card to confirm. No model reads them.
+                    items:
+                      description: StartRequest is a way to ask for a run, and the
+                        input that the run gets.
+                      properties:
+                        input:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            Input is the rest of the run's input: a fixed text for each key that no value in text sets.
+                            It can't hold a ${{ }} expression.
+                          type: object
+                        text:
+                          description: |-
+                            Text is the phrase, such as "fix issue <issue:number>". It starts with a word. Each value
+                            in angle brackets becomes a key of the run's input. <name> takes one word, <name:number> a
+                            whole number with or without a # before it, or a link that ends in one, and <name:text> the rest of the message, so it
+                            goes last. Case doesn't matter.
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                      required:
+                      - text
+                      type: object
+                    maxItems: 10
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
                   users:
                     description: Users who may start a run.
                     items:
@@ -98,9 +141,28 @@ spec:
                 type: object
               conversation:
                 description: |-
-                  Conversation says who may send a run messages, which its next agent step receives in
-                  its data.
+                  Conversation says what a run is about and who may send it messages. The agent of a running
+                  agent step receives them in the data of another turn when it finishes its own. Otherwise
+                  the next agent step to start receives them in its data.
                 properties:
+                  agent:
+                    description: |-
+                      Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
+                      Everyone who may send the run a message may talk to it. With each message it gets where the
+                      run is: its title, what each step does, did and waits for, the steps' reports and the run's
+                      result. It also gets what the thread shows, such as the title of each approval, and nothing
+                      else of what a step produced.
+                      The message still goes to the run, except while an approval with discussWith is open: then a
+                      button under the answer sends it. Name an agent without tools, because it does what the
+                      people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
+                      thread gets a fixed answer.
+                    properties:
+                      name:
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
                   allowedSenders:
                     description: |-
                       AllowedSenders says who may send a run a message. When it is unset, the run's
@@ -132,6 +194,77 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                     type: object
+                  checklist:
+                    description: |-
+                      Checklist names the top-level steps or stages that the checklist in the run's Slack thread
+                      shows, in the order it shows them. Put a stage after the stages that lead to it, because
+                      when the run returns to a stage, the ones listed after it are to do again. A step left out
+                      has no row, and its questions and failures are still posted. When it is unset, the
+                      checklist shows every step, each after the ones that lead to it.
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 50
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
+                  result:
+                    description: Result is what the last message in the run's Slack
+                      thread adds to how the run ended.
+                    minProperties: 1
+                    properties:
+                      links:
+                        description: Links are buttons that open a page, such as the
+                          pull request.
+                        items:
+                          description: ResultLink is a button that opens a page.
+                          properties:
+                            text:
+                              description: |-
+                                Text is what the button says, such as "View the pull request". It is plain text and can't
+                                hold a ${{ }} expression. The button also shows the host that the link goes to.
+                              maxLength: 40
+                              pattern: ^\S([^\r\n]*\S)?$
+                              type: string
+                            url:
+                              description: |-
+                                URL is the page's address. May contain ${{ }} expressions over input, run and steps. The
+                                button is left out when the URL is empty or over 1,000 characters, is no http or https
+                                address, has a user name or a host with other characters than letters, digits, dots and
+                                hyphens, or has a space, a * or another character that an address must escape.
+                              minLength: 1
+                              type: string
+                          required:
+                          - text
+                          - url
+                          type: object
+                        maxItems: 5
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      quote:
+                        description: |-
+                          Quote names a top-level step or a stage whose latest report the message quotes, such as the
+                          agent step that wrote the fix.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      text:
+                        description: |-
+                          Text says what there is now and what the person can do next, such as "Pull request 45 is
+                          ready to merge." It follows a sentence from kworkflow that says how the run ended. May
+                          contain ${{ }} expressions over input, run and steps. The engine cleans it as it cleans a
+                          step's report.
+                        type: string
+                    type: object
+                  title:
+                    description: |-
+                      Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
+                      thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
+                      once when the run starts. The engine drops invisible format characters, folds the title to
+                      one line and cuts it to 200 characters. Everyone who may read the run sees it. When it
+                      fails to evaluate, the run goes on without a title.
+                    type: string
                 type: object
               humanPolicies:
                 additionalProperties:
@@ -295,6 +428,14 @@ spec:
                       - policy
                       - title
                       type: object
+                    description:
+                      description: |-
+                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                        ${{ }} expression. A run keeps the descriptions it started with.
+                      maxLength: 80
+                      pattern: ^\S([^\r\n]*\S)?$
+                      type: string
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -413,6 +554,14 @@ spec:
                                 - policy
                                 - title
                                 type: object
+                              description:
+                                description: |-
+                                  Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                  it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                  ${{ }} expression. A run keeps the descriptions it started with.
+                                maxLength: 80
+                                pattern: ^\S([^\r\n]*\S)?$
+                                type: string
                               if:
                                 description: If is a CEL condition. The step is skipped
                                   when it is false.
@@ -672,6 +821,14 @@ spec:
                                       - policy
                                       - title
                                       type: object
+                                    description:
+                                      description: |-
+                                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                        ${{ }} expression. A run keeps the descriptions it started with.
+                                      maxLength: 80
+                                      pattern: ^\S([^\r\n]*\S)?$
+                                      type: string
                                     if:
                                       description: If is a CEL condition. The step
                                         is skipped when it is false.
@@ -807,6 +964,19 @@ spec:
                       required:
                       - branches
                       type: object
+                    report:
+                      description: |-
+                        Report says what came out of the step, such as
+                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+                        run. The engine drops invisible format characters, folds the report to one line and cuts it
+                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+                        the run goes back a step or goes on after a failure. When people send messages while the step's
+                        agent works, the thread also shows the report on each of its replies to them alone, unless the
+                        reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+                        its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+                        without it.
+                      type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new
                         session.
@@ -1012,6 +1182,14 @@ spec:
                       - policy
                       - title
                       type: object
+                    description:
+                      description: |-
+                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                        ${{ }} expression. A run keeps the descriptions it started with.
+                      maxLength: 80
+                      pattern: ^\S([^\r\n]*\S)?$
+                      type: string
                     forEach:
                       description: ForEachStep runs its steps once per element of
                         a list, read in them as item and index.
@@ -1130,6 +1308,14 @@ spec:
                                 - policy
                                 - title
                                 type: object
+                              description:
+                                description: |-
+                                  Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                  it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                  ${{ }} expression. A run keeps the descriptions it started with.
+                                maxLength: 80
+                                pattern: ^\S([^\r\n]*\S)?$
+                                type: string
                               if:
                                 description: If is a CEL condition. The step is skipped
                                   when it is false.
@@ -1359,6 +1545,14 @@ spec:
                                       - policy
                                       - title
                                       type: object
+                                    description:
+                                      description: |-
+                                        Description says what the step does, such as "Write the fix". A run's Slack thread shows
+                                        it wherever it would show the step's name. It is one line of plain text and can't hold a
+                                        ${{ }} expression. A run keeps the descriptions it started with.
+                                      maxLength: 80
+                                      pattern: ^\S([^\r\n]*\S)?$
+                                      type: string
                                     if:
                                       description: If is a CEL condition. The step
                                         is skipped when it is false.
@@ -1494,6 +1688,19 @@ spec:
                       required:
                       - branches
                       type: object
+                    report:
+                      description: |-
+                        Report says what came out of the step, such as
+                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+                        run. The engine drops invisible format characters, folds the report to one line and cuts it
+                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+                        the run goes back a step or goes on after a failure. When people send messages while the step's
+                        agent works, the thread also shows the report on each of its replies to them alone, unless the
+                        reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+                        its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+                        without it.
+                      type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new
                         session.

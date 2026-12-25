@@ -36,6 +36,10 @@ type fakeSlack struct {
 	next    int
 	// fail, when set, makes each Web API call it returns true for answer ok:false.
 	fail func(post) bool
+	// refusal, when set, is the error each Web API call gets, or "" to take it.
+	refusal func(post) string
+	// shows, when set, changes the bridge's own messages as the thread's read returns them.
+	shows func(map[string]any)
 	// limited, when set, makes each Web API call it returns true for answer 429 with a
 	// Retry-After of one second.
 	limited func(post) bool
@@ -44,6 +48,17 @@ type fakeSlack struct {
 	// calls counts the history and replies calls, by path, and pageCap caps their pages.
 	calls   map[string]int
 	pageCap int
+	// statuses holds the status Slack shows in each thread, by talkKey, and statusCalls how
+	// many calls Slack took. stuckStatus, when set, runs before the answer to such a call.
+	statuses    map[string]string
+	statusCalls int
+	stuckStatus func()
+	// stuckPost, when set, runs before Slack answers any other call.
+	stuckPost func(post)
+	// updates counts the changes to messages that Slack took.
+	updates int
+	// before holds each changed message as it was, for a click from a screen that still shows it.
+	before []post
 	// read holds the channel and the thread of each replies call.
 	read [][2]string
 	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
@@ -92,6 +107,8 @@ type post struct {
 	reaction                  string
 	metadata                  slack.SlackMetadata
 	bot                       string
+	// plain says that Slack shows text without formatting it.
+	plain bool
 	// more holds other fields of the message in Slack's JSON.
 	more map[string]any
 }
@@ -105,7 +122,7 @@ const (
 )
 
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
 		if f.openError != "" {
@@ -116,7 +133,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	})
 	mux.HandleFunc("GET /ws", f.socket)
 	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser, "url": "https://team.slack.com/"})
+		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser, "team_id": "T1", "url": "https://team.slack.com/"})
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)
@@ -182,12 +199,15 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		f.t.Errorf("parse %s: %v", r.URL.Path, err)
 	}
-	p := post{method: r.PathValue("method"), channel: r.Form.Get("channel"), thread: r.Form.Get("thread_ts"),
-		user: r.Form.Get("user"), text: r.Form.Get("text"), reaction: r.Form.Get("name"), ts: r.Form.Get("timestamp")}
-	if strings.HasPrefix(p.method, "chat.") && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
+	p := post{method: r.PathValue("method"), channel: cmp.Or(r.Form.Get("channel"), r.Form.Get("channel_id")), thread: r.Form.Get("thread_ts"),
+		user: r.Form.Get("user"), text: cmp.Or(r.Form.Get("text"), r.Form.Get("status")), reaction: r.Form.Get("name"), ts: cmp.Or(r.Form.Get("timestamp"), r.Form.Get("ts"))}
+	p.plain = r.Form.Get("mrkdwn") == "false"
+	changes := p.method == "chat.update"
+	if strings.HasPrefix(p.method, "chat.") && !changes && (r.Form.Get("unfurl_links") != "false" || r.Form.Get("unfurl_media") != "false") {
 		f.t.Errorf("%s lets Slack show link previews: %s", p.method, p.text)
 	}
-	if r.Form.Get("parse") != "" || r.Form.Get("link_names") != "" {
+	// chat.update looks for names unless parse says none, unlike the methods that post.
+	if parse := r.Form.Get("parse"); parse != "" && !changes || parse != "none" && changes || r.Form.Get("link_names") != "" {
 		f.t.Errorf("%s asks Slack to look for names in its text", p.method)
 	}
 	if r.Form.Has("thread_ts") && p.thread == "" {
@@ -196,6 +216,10 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	if blocks := r.Form.Get("blocks"); blocks != "" {
 		if err := json.Unmarshal([]byte(blocks), &p.blocks); err != nil {
 			f.t.Errorf("blocks: %v", err)
+		}
+		// Slack answers invalid_blocks to a block with an empty text.
+		if strings.Contains(blocks, `"text":""`) {
+			f.t.Errorf("%s has an empty text in a block: %s", p.method, blocks)
 		}
 		var raw any
 		_ = json.Unmarshal([]byte(blocks), &raw)
@@ -208,7 +232,22 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("metadata: %v", err)
 		}
 	}
+	if key, _ := p.metadata.EventPayload["key"].(string); strings.HasPrefix(key, replyPrefix) && len(p.blocks.BlockSet) > 0 {
+		if found := harm(p.blocks.BlockSet); found != "" {
+			f.t.Errorf("a reply has %s: %q", found, p.text)
+		}
+	}
+	if p.method == setStatus && f.stuckStatus != nil {
+		f.stuckStatus()
+	}
+	if f.stuckPost != nil {
+		f.stuckPost(p)
+	}
 	f.mu.Lock()
+	f.next++
+	if p.ts == "" {
+		p.ts = f.stamp()
+	}
 	if f.limited != nil && f.limited(p) {
 		f.mu.Unlock()
 		tooMany(w)
@@ -219,18 +258,65 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": false, "error": "internal_error"})
 		return
 	}
+	if f.refusal != nil {
+		if refusal := f.refusal(p); refusal != "" {
+			f.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": refusal})
+			return
+		}
+	}
 	if !f.allowed(p.method, p.channel) {
 		f.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": false, "error": "missing_scope"})
 		return
 	}
-	f.next++
-	if !strings.HasPrefix(p.method, "reactions.") {
-		p.ts = f.stamp()
+	switch thread := talkKey(p.channel, p.thread); p.method {
+	case setStatus:
+		f.statuses[thread] = p.text
+		f.statusCalls++
+		f.mu.Unlock()
+		writeJSON(w, map[string]any{"ok": true})
+		return
+	case "chat.postMessage":
+		// Slack takes the status away when the app posts in the thread.
+		delete(f.statuses, thread)
 	}
-	f.posts = append(f.posts, p)
+	if changes {
+		i := slices.IndexFunc(f.posts, func(q post) bool {
+			return q.method == "chat.postMessage" && q.channel == p.channel && q.ts == p.ts && q.bot == ""
+		})
+		if i < 0 {
+			f.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error": "message_not_found"})
+			return
+		}
+		f.updates++
+		f.before = append(f.before, f.posts[i])
+		f.posts[i].text, f.posts[i].blocks = p.text, p.blocks
+		if p.metadata.EventType != "" {
+			f.posts[i].metadata = p.metadata
+		}
+	} else {
+		f.posts = append(f.posts, p)
+	}
 	f.mu.Unlock()
 	writeJSON(w, map[string]any{"ok": true, "channel": p.channel, "ts": p.ts, "message_ts": p.ts})
+}
+
+const setStatus = "assistant.threads.setStatus"
+
+// shownStatuses are the statuses Slack shows, of all threads.
+func (f *fakeSlack) shownStatuses() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Sorted(maps.Values(f.statuses)), func(s string) bool { return s == "" })
+}
+
+// calledStatus is how many calls set or cleared a status.
+func (f *fakeSlack) calledStatus() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statusCalls
 }
 
 // tooMany refuses a call as Slack does past a rate limit.
@@ -364,7 +450,11 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	var all []map[string]any
 	for _, p := range f.posts {
 		if p.method == "chat.postMessage" && keep(p) {
-			all = append(all, message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read")))
+			m := message(p, r.Form.Get("include_all_metadata") == "1" && slices.Contains(f.scopes, "metadata.message:read"))
+			if f.shows != nil && p.bot == "" {
+				f.shows(m)
+			}
+			all = append(all, m)
 		}
 	}
 	f.mu.Unlock()

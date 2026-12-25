@@ -10,6 +10,12 @@ const SettleChecks = settleChecks
 
 const MaxValueBytes = maxValueBytes
 
+var Checklist = checklist
+
+var Describe, MaxStateSteps, Deliveries = describe, maxStateSteps, deliveries
+
+var Address = address
+
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
 
 func SetRunCheckInterval(d time.Duration) func() {
@@ -68,7 +74,7 @@ func share(t *testing.T, setting *time.Duration, d time.Duration) {
 	})
 }
 
-var StartRun = (*Activities).startRun
+var StartTarget = (*Activities).startRun
 
 const MaxBatches = maxBatches
 
@@ -94,3 +100,5 @@ func ShareCallBounds(t *testing.T, load, cancel, stuck time.Duration) {
 	share(t, &cancelBound, cancel)
 	share(t, &backstop, stuck)
 }
+
+var KnownFailure = knownFailure

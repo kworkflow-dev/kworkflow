@@ -19,68 +19,62 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
+func queryStatus(t *testing.T, env *testsuite.TestWorkflowEnvironment) engine.RunStatus {
+	t.Helper()
+	v, err := env.QueryWorkflow(engine.StatusQuery)
+	var got engine.RunStatus
+	if err == nil {
+		err = v.Get(&got)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	return got
+}
+
+// statusAt is what StatusQuery answers at d after the run starts.
+func statusAt(t *testing.T, env *testsuite.TestWorkflowEnvironment, d time.Duration) *engine.RunStatus {
+	got := new(engine.RunStatus)
+	env.RegisterDelayedCallback(func() { *got = queryStatus(t, env) }, d)
+	return got
+}
+
 // statusWhileApproving runs def with every human task held open for an hour, and returns
 // what StatusQuery answers a minute in.
 func statusWhileApproving(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition) engine.RunStatus {
 	t.Helper()
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
-	var got engine.RunStatus
-	var qerr error
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if qerr = err; err == nil {
-			qerr = v.Get(&got)
-		}
-	}, time.Minute)
+	got := statusAt(t, env, time.Minute)
 	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if qerr != nil {
-		t.Fatal(qerr)
-	}
-	return got
+	return *got
 }
 
-func TestTheStatusQueryNamesTheStageItsVisitsAndTransitions(t *testing.T) {
-	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
-	ship := approvalStep(false)
-	def := graph("implement",
-		stage(agentStep("implement", "Implement it."), 2, to("review")),
-		stage(agentStep("review", "Review it."), 2, when("steps.review.visits < 2", "implement"), to("ok")),
-		stage(ship, 1, to(ir.End)),
-	)
-	got := statusWhileApproving(t, env, def)
-	want := engine.RunStatus{
-		Stage:  "ok",
-		Visits: map[string]int{"implement": 2, "review": 2, "ok": 1},
-		Transitions: []engine.Transition{
-			{From: "implement", To: "review"}, {From: "review", To: "implement"},
-			{From: "implement", To: "review"}, {From: "review", To: "ok"},
-		},
+// TestAStatusHasTheDescriptions wants the text of steps the run hasn't reached and of steps
+// inside a parallel and a forEach.
+func TestAStatusHasTheDescriptions(t *testing.T) {
+	does := func(what string, s ir.Step) ir.Step {
+		s.Description = what
+		return s
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("status = %+v, want %+v", got, want)
-	}
-}
-
-func TestTheStatusQueryKeepsTheLatestTransitions(t *testing.T) {
-	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
-	loops := engine.MaxTransitions + 5
-	def := graph("a",
-		stage(agentStep("a", "Go."), loops, when(fmt.Sprint("steps.a.visits < ", loops), "a"), to("ok")),
-		stage(approvalStep(false), 1, to(ir.End)),
-	)
-	got := statusWhileApproving(t, env, def)
-	if len(got.Transitions) != engine.MaxTransitions || got.Transitions[engine.MaxTransitions-1] != (engine.Transition{From: "a", To: "ok"}) {
-		t.Errorf("transitions = %v, want the last %d, ending a to ok", got.Transitions, engine.MaxTransitions)
-	}
-}
-
-func TestTheStatusQueryNamesALinearRunsStep(t *testing.T) {
-	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
-	got := statusWhileApproving(t, env, definition(agentStep("a", "Go."), approvalStep(false)))
-	if want := (engine.RunStatus{Step: "ok"}); !reflect.DeepEqual(got, want) {
-		t.Errorf("status = %+v, want %+v", got, want)
+	inParallel := does("Lint the change", named("lint", agentStep("lint", "Go.")))
+	inForEach := does("Review one file", named("each", agentStep("each", "Go.")))
+	fan := does("Check the change", named("checks", parallelStep(false, []ir.Step{inParallel}, []ir.Step{named("bare", agentStep("bare", "Go."))})))
+	want := map[string]string{"ok": "Approve the plan", "checks": "Check the change", "lint": "Lint the change", "files": "Review each file", "each": "Review one file"}
+	files := does("Review each file", ir.Step{Name: "files", Kind: ir.KindForEach, Timeout: time.Hour, ForEach: &ir.ForEachStep{Items: "${{ ['a'] }}", Concurrency: 1, Steps: []ir.Step{inForEach}}})
+	gate := does("Approve the plan", approvalStep(false))
+	for name, def := range map[string]ir.Definition{
+		"steps":  definition(gate, fan, files),
+		"stages": graph("ok", stage(gate, 1, to("checks")), stage(fan, 1, to("files")), stage(files, 1, to(ir.End))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+			got := statusWhileApproving(t, env, def)
+			if !reflect.DeepEqual(got.Descriptions, want) {
+				t.Errorf("the query has %v, want %v", got.Descriptions, want)
+			}
+		})
 	}
 }
 
@@ -130,9 +124,7 @@ func TestTheStatusQueryAddsNoHistoryEvents(t *testing.T) {
 		if err := v.Get(&got); err != nil {
 			t.Fatal(err)
 		}
-		if want := (engine.RunStatus{Stage: "ok", Visits: map[string]int{"ok": 1}}); !reflect.DeepEqual(got, want) {
-			t.Errorf("status = %+v, want %+v", got, want)
-		}
+		wantRows(t, got, "ok running x1")
 	}
 	if after := length(); after != before {
 		t.Errorf("three queries took the history from %d events to %d", before, after)
@@ -142,5 +134,55 @@ func TestTheStatusQueryAddsNoHistoryEvents(t *testing.T) {
 	}
 	if err := r.Get(t.Context(), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDecisionsSayHowApprovalsEnded(t *testing.T) {
+	gate := func(name string) ir.Step { return named(name, approvalStep(true)) }
+	skipped := agentStep("build", "Build.")
+	skipped.If = "steps.last.output.approved"
+	last := func(outcome string, bridged bool) []engine.TaskDecision {
+		return []engine.TaskDecision{{Task: "default-test-workflow-id/s/last/h", Step: "last", Outcome: outcome, Bridged: bridged}}
+	}
+	for _, tt := range []struct {
+		name     string
+		steps    []ir.Step
+		decision engine.Decision
+		want     []engine.TaskDecision
+		declined bool
+	}{
+		{"approved", []ir.Step{gate("last")}, engine.Decision{Responder: "alice", Approved: true}, last(engine.OutcomeApproved, false), false},
+		{"rejected through a bridge", []ir.Step{gate("last")}, engine.Decision{Responder: "alice", Via: "slack", Reason: "secret"}, last(engine.OutcomeRejected, true), true},
+		{"timed out", []ir.Step{gate("last")}, engine.Decision{TimedOut: true}, last(engine.OutcomeTimedOut, false), true},
+		{"a skipped step after a rejection", []ir.Step{gate("last"), skipped}, engine.Decision{Responder: "alice"}, last(engine.OutcomeRejected, false), true},
+		{"a step after a rejection", []ir.Step{gate("last"), agentStep("build", "Build.")}, engine.Decision{Responder: "alice"}, last(engine.OutcomeRejected, false), false},
+		{"no approval", []ir.Step{agentStep("build", "Build.")}, engine.Decision{}, nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+			decide(env, tt.decision)
+			if _, err := run(t, env, definition(tt.steps...), map[string]any{"v": "1"}); err != nil {
+				t.Fatal(err)
+			}
+			if got := queryStatus(t, env); !reflect.DeepEqual(got.Decisions, tt.want) || got.Declined != tt.declined {
+				t.Errorf("decisions = %+v, declined = %t, want %+v, %t", got.Decisions, got.Declined, tt.want, tt.declined)
+			}
+		})
+	}
+}
+
+// TestTheStatusQueryKeepsTheLatestDecisions visits an approval more often than RunStatus holds.
+func TestTheStatusQueryKeepsTheLatestDecisions(t *testing.T) {
+	env := newEnv(t, nil)
+	decide(env, engine.Decision{Responder: "alice"})
+	loops := engine.MaxDecisions + 5
+	def := graph("ok", stage(approvalStep(true), loops, when(fmt.Sprint("steps.ok.visits < ", loops), "ok"), to(ir.End)))
+	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := queryStatus(t, env)
+	want := engine.TaskDecision{Task: fmt.Sprintf("default-test-workflow-id/s/ok/v%d/h", loops), Step: "ok", Outcome: engine.OutcomeRejected}
+	if len(got.Decisions) != engine.MaxDecisions || got.Decisions[engine.MaxDecisions-1] != want {
+		t.Errorf("decisions = %+v, want the last %d, ending with %+v", got.Decisions, engine.MaxDecisions, want)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
@@ -29,7 +30,8 @@ import (
 
 // TestAgentStepOutcomesThroughTheBinaries runs the worker and server binaries against the
 // fake gateway. A tool approval shows the tool in the inbox and alice's decision reaches the
-// agent. A failed attempt opens a new task. A revisited stage with continueFrom continues
+// agent. The inbox says whether an agent works and which step was skipped. A failed attempt
+// opens a new task. A revisited stage with continueFrom continues
 // its session, or follows onMissing when it is gone. A failed run writes the one ERROR line the
 // runbook looks for. The worker's metrics count each. It runs in a Temporal namespace of
 // its own.
@@ -58,8 +60,12 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		"retry":   {{failed}, {completed("second try")}},
 		"fail":    {{failed}},
 	}
-	// A continueFrom loop's two visits of coder, with a held stage between them.
 	var released sync.Map
+	sessions["busy"] = [][]fakea2a.Stage{{
+		{State: "TASK_STATE_WORKING", Until: func() bool { _, ok := released.Load("busy"); return ok }},
+		toolApproval, completed("done"),
+	}}
+	// A continueFrom loop's two visits of coder, with a held stage between them.
 	for _, name := range []string{"kept", "fresh", "lost"} {
 		sessions["coder "+name+" 1"] = [][]fakea2a.Stage{{completed("first")}}
 		sessions["coder "+name+" 2"] = [][]fakea2a.Stage{{completed("second")}}
@@ -163,6 +169,39 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			}
 			counted(t, "kw_human_tasks_total", map[string]string{"namespace": "ns", "workflow": tt.workflow, "step": "a", "kind": engine.KindToolApproval, "decision": tt.decision})
 		}
+	})
+
+	t.Run("the inbox says how many agents work, and which step was skipped", func(t *testing.T) {
+		alice := inboxClient{t, serverURL, aliceToken}
+		agent := &ir.AgentStep{Agent: "agent", Message: "busy", Policy: &ir.Policy{Users: []string{"alice"}}}
+		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "busy", Digest: "sha256:busy", Steps: []ir.Step{
+			{Name: "plan", If: "false", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: 2 * time.Minute, Agent: agent},
+			{Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: 2 * time.Minute, Agent: agent},
+		}}
+		run, err := tc.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: "run/ns/busy/1", TaskQueue: engine.TaskQueue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got inbox.RunDetail
+		reads := func(what string, status engine.StepStatus, agents, tasks int) {
+			t.Helper()
+			waitFor(t, 30*time.Second, what, func() bool {
+				var code int
+				got, code = alice.Run(run.GetID())
+				return code == http.StatusOK && len(got.Steps) == 2 && got.Steps[0].Status == engine.StatusSkipped &&
+					got.Steps[1].Status == status && got.Steps[1].Agents == agents && len(got.Tasks) == tasks
+			})
+		}
+		reads("the agent to work", engine.StatusRunning, 1, 0)
+		released.Store("busy", true)
+		reads("the agent to wait for alice", engine.StatusRunning, 0, 1)
+		if status, body := alice.Respond(got.Tasks[0].ID, map[string]any{"approved": true}); status != http.StatusOK {
+			t.Fatalf("respond: %d %s", status, body)
+		}
+		if err := run.Get(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		reads("the run to end", engine.StatusSucceeded, 0, 0)
 	})
 
 	t.Run("a failed attempt opens a new task", func(t *testing.T) {

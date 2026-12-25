@@ -244,11 +244,18 @@ func (s *Server) runStatus(ctx context.Context, agent string, in runInput) (RunD
 		return RunDetail{}, err
 	}
 	v.Status = strings.ToLower(v.Status)
+	// The texts can quote the run's input, which anyone who sends an event may have written.
+	v.RunStatus = v.WithoutQuotes()
 	d := RunDetail{RunView: v}
 	if v.Close == nil {
-		d.Tasks, err = engine.OpenTasks(ctx, s.runs, in.ID)
+		if d.Tasks, err = engine.OpenTasks(ctx, s.runs, in.ID); err != nil {
+			return RunDetail{}, err
+		}
+		for _, t := range d.Tasks {
+			d.Asked(t.ID)
+		}
 	}
-	return d, err
+	return d, nil
 }
 
 type startInput struct {
@@ -259,14 +266,22 @@ type startInput struct {
 
 // StartedRun is what startRun returns.
 type StartedRun struct {
-	// ID is the run's ID, which runStatus and sendToRun take.
-	ID string `json:"id"`
+	// ID is the run's ID, which runStatus takes. It is empty when the agent may not read the run that
+	// is already open.
+	ID string `json:"id,omitempty"`
+	// AlreadyOpen says that nothing started, because an open run has the same concurrency key.
+	AlreadyOpen bool `json:"alreadyOpen,omitempty"`
 }
 
 // startRun starts a run as the agent, who becomes its initiator.
 func (s *Server) startRun(ctx context.Context, agent string, in startInput) (StartedRun, error) {
-	id, _, err := s.starter.StartRun(ctx, inbox.Agent(agent), s.namespace, in.Name, in.Input, in.ID)
-	return StartedRun{ID: id}, err
+	started, err := s.starter.StartRun(ctx, inbox.Agent(agent), inbox.Start{Namespace: s.namespace, Workflow: in.Name, Input: in.Input, Key: in.ID})
+	if started.AlreadyOpen {
+		if _, unreadable := s.readable(ctx, agent, started.ID); unreadable != nil {
+			started.ID = ""
+		}
+	}
+	return StartedRun{ID: started.ID, AlreadyOpen: started.AlreadyOpen}, err
 }
 
 type sendInput struct {

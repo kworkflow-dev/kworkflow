@@ -10,7 +10,7 @@ repo=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-curl -sSfL -o "$work/openapi2jsonschema.py" \
+curl -sSfL -o "$work/openapi2jsonschema.py" --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 10000 --speed-time 60 \
   https://raw.githubusercontent.com/yannh/kubeconform/v0.8.0/scripts/openapi2jsonschema.py
 helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --version 1.1.0 \
   > "$work/kagent-crds.yaml"
@@ -21,12 +21,13 @@ mkdir "$work/schemas"
   python3 "$work/openapi2jsonschema.py" "$repo"/deploy/crds/*.yaml "$work/kagent-crds.yaml")
 
 # The Helm values file for the grafana-mcp chart and the Home Assistant package are not
-# Kubernetes objects.
+# Kubernetes objects. The default location is on GitHub and has no schema for a custom
+# resource, so the local schemas come first.
 kubeconform -strict -summary \
   -ignore-filename-pattern '.*-values\.yaml' \
   -ignore-filename-pattern '.*/home-assistant-approvals/.*\.yaml' \
-  -schema-location default \
   -schema-location "$work/schemas/{{.ResourceKind}}_{{.Group}}_{{.ResourceAPIVersion}}.json" \
+  -schema-location default \
   examples/*/*.yaml
 
 # docs/operations.md shows this example in full.

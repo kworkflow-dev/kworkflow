@@ -294,6 +294,8 @@ type Task struct {
 	} `json:"status"`
 	History   []Message  `json:"history"`
 	Artifacts []Artifact `json:"artifacts"`
+	// Trace is the root span of the message that returned the task. GetTask leaves it empty.
+	Trace trace.SpanContext `json:"-"`
 }
 
 // Question is one question an agent asked.
@@ -352,6 +354,22 @@ func (r *Request) Key() string {
 		ids = append(ids, t.ID)
 	}
 	return strings.Join(ids, ",")
+}
+
+// harnessFailed is the status message a claude or codex Harness gives a failed task when it
+// reports no cause: its runtime broke, or its own failure message was blank or over 512 bytes
+// (safeFailure in go/harness/runtime/a2a/executor.go at kagent v1.1.1).
+const harnessFailed = "Harness runtime execution failed"
+
+// ReplyLost reports whether a failed task may lack only its last reply (kagent #3759). An
+// artifact shows that the agent started, not that it finished: one word or one tool call makes
+// one.
+func (t *Task) ReplyLost() bool {
+	if t.Status.State != StateFailed || t.Status.Message == nil || len(t.Artifacts) == 0 {
+		return false
+	}
+	parts := t.Status.Message.Parts
+	return len(parts) == 1 && parts[0].Text == harnessFailed
 }
 
 // PendingRequest returns the human request on a task, or nil if there is none.
@@ -465,7 +483,7 @@ func decodeTask(raw json.RawMessage) (*Task, error) {
 	return &t, nil
 }
 
-func (c *Client) send(ctx context.Context, namespace, agent string, msg Message) (_ *Task, err error) {
+func (c *Client) send(ctx context.Context, namespace, agent string, msg Message) (task *Task, err error) {
 	msg.Role = "ROLE_USER"
 	msg.Extensions = []string{HITLExtension}
 	ctx, span := startAgentTrace(ctx, namespace, agent)
@@ -483,7 +501,11 @@ func (c *Client) send(ctx context.Context, namespace, agent string, msg Message)
 	if err != nil {
 		return nil, err
 	}
-	return decodeTask(raw)
+	if task, err = decodeTask(raw); err != nil {
+		return nil, err
+	}
+	task.Trace = span.SpanContext()
+	return task, nil
 }
 
 // startAgentTrace starts a trace for one message to an agent, linked to the span in ctx,

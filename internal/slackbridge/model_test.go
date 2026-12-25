@@ -22,7 +22,7 @@ func approveOn(p post) slack.InteractionCallback {
 	var cb slack.InteractionCallback
 	cb.Type = slack.InteractionTypeBlockActions
 	cb.Team.ID, cb.User.ID = "T1", "UALICE"
-	cb.Container.ChannelID, cb.Container.ThreadTs = "C1", p.thread
+	cb.Container.ChannelID, cb.Container.ThreadTs, cb.Container.MessageTs = "C1", p.thread, p.ts
 	cb.ActionCallback.BlockActions = []*slack.BlockAction{{ActionID: button.ActionID, Value: button.Value}}
 	return cb
 }
@@ -69,8 +69,8 @@ func TestModelClickBeforeTheTaskIsRecorded(t *testing.T) {
 	b.pollOnce(t.Context())
 
 	texts := threadTexts(fs)
-	require.Zero(t, count(texts, "*One?* is no longer open."), "alice decided in Slack: %q", texts)
-	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
+	require.Zero(t, count(texts, ended("One?", noLongerOpen)), "alice decided in Slack: %q", texts)
+	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
 }
 
 // TestModelRunClosesWhileAClickWaits replays the model's SlackDecisionNoted trace. Alice's
@@ -86,10 +86,7 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: completed, Start: "2020-01-01 00:00:00Z"}} })
@@ -98,8 +95,8 @@ func TestModelRunClosesWhileAClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, "*One?* is no longer open.")+count(texts, "<@UALICE> approved."),
+	require.Contains(t, texts, "I'm done.")
+	require.Equal(t, 1, count(texts, ended("One?", endedWithRun))+count(texts, ended("One?", "<@UALICE> approved.")),
 		"the inbox applied alice's decision, so the thread says the task was decided: %q", texts)
 }
 
@@ -116,10 +113,7 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	for range 3 {
@@ -127,8 +121,8 @@ func TestModelRunClosesWhileARefusedClickWaits(t *testing.T) {
 	}
 
 	texts := threadTexts(fs)
-	require.Contains(t, texts, "Run completed.")
-	require.Equal(t, 1, count(texts, "*One?* is no longer open."), "%q", texts)
+	require.Contains(t, texts, "I'm done.")
+	require.Equal(t, 1, count(texts, ended("One?", endedWithRun)), "%q", texts)
 }
 
 // TestClickOnATaskWhosePostErrored is a task post Slack stores while its call errors. Alice
@@ -154,6 +148,7 @@ func TestClickOnATaskWhosePostErrored(t *testing.T) {
 			return false
 		}
 		fired = true
+		fs.posts = append(fs.posts, p)
 		click.Go(func() { b.HandleInteraction(t.Context(), approveOn(p)) })
 		<-responding
 		return true
@@ -166,8 +161,8 @@ func TestClickOnATaskWhosePostErrored(t *testing.T) {
 	b.pollOnce(t.Context())
 
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
-	require.Zero(t, count(texts, "*One?* is no longer open."), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
+	require.Zero(t, count(texts, ended("One?", noLongerOpen)), "%q", texts)
 }
 
 // TestHungSlackPostIsCutShort is a task post Slack stores and never answers. The client
@@ -205,6 +200,6 @@ func TestHungSlackPostIsCutShort(t *testing.T) {
 	clickApprove(t, b, fs, "One?")
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, "<@UALICE> approved."), "%q", texts)
-	require.Zero(t, count(texts, "*One?* is no longer open."), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("One?", "<@UALICE> approved.")), "%q", texts)
+	require.Zero(t, count(texts, ended("One?", noLongerOpen)), "%q", texts)
 }

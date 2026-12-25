@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -469,14 +470,42 @@ func TestATransitionIntoAStageAtItsMaxVisitsFailsTheRun(t *testing.T) {
 	decide(env, engine.Decision{Responder: "alice", Approved: true})
 	tr := traceRun(env)
 	def := graph("poll", stage(named("poll", approvalStep(false)), 2, when("false", ir.End), to("poll")))
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "poll", "status": "failed", "failure_type": engine.ErrMaxVisits})
 	_, err := run(t, env, def, map[string]any{"v": "1"})
 	if engine.ErrorType(err) != engine.ErrMaxVisits || !strings.Contains(err.Error(), "step poll: the stage has used its maxVisits of 2") {
 		t.Fatalf("err = %v, want a %s failure that names poll", err, engine.ErrMaxVisits)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted %v failed steps, want 1", n)
 	}
 	// Each visit of the approval is a new human task.
 	want := []string{"default-test-workflow-id/s/poll/v1/h", "default-test-workflow-id/s/poll/v2/h"}
 	if !slices.Equal(tr.children, want) {
 		t.Errorf("children = %v, want %v", tr.children, want)
+	}
+}
+
+func TestATransitionThatFailsCountsItsStage(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "a", "status": "failed", "failure_type": engine.ErrExpression})
+	def := graph("a", stage(agentStep("a", "go"), 1, when("steps.a.output.data.missing", "a"), to(ir.End)))
+	if _, err := run(t, env, def, nil); engine.ErrorType(err) != engine.ErrExpression {
+		t.Fatalf("err = %v, want %s", err, engine.ErrExpression)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted %v failed steps, want 1", n)
+	}
+}
+
+func TestACancelDuringATransitionCountsItsStageOnce(t *testing.T) {
+	env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+	env.SetOnChildWorkflowCompletedListener(func(*workflow.Info, converter.EncodedValue, error) { env.CancelWorkflow() })
+	counted := growth(t, "kw_steps_total", map[string]string{"step": "a"})
+	if _, err := run(t, env, graph("a", stage(agentStep("a", "go"), 1, to(ir.End))), nil); !temporal.IsCanceledError(err) {
+		t.Fatalf("err = %v, want canceled", err)
+	}
+	if n := counted(); n != 1 {
+		t.Errorf("counted the stage %v times, want once", n)
 	}
 }
 
@@ -491,7 +520,7 @@ func TestVisitsCountTheCurrentVisitAndAStageNotRunIsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := messages(fake)
-	want := []string{"a 1, b 0 pending 0", "b 1, a 1 succeeded", "a 2, b 1 succeeded 4"}
+	want := []string{"a 1, b 0 pending 0", "b 1, a 1 succeeded", "a 2, b 1 succeeded 5"}
 	if !slices.Equal(got, want) {
 		t.Errorf("messages = %q, want %q", got, want)
 	}
@@ -723,9 +752,10 @@ func TestWaitsInTwoStagesTakeTheSameEvent(t *testing.T) {
 	}
 }
 
-// Each visit subscribes once, so w2, and w1 or w3, read a feed another wait subscribed,
-// from its start. On the second visit, that feed holds e1 again, and neither w1 nor w2
-// takes it.
+// w1 and w2 can read a feed that another wait subscribed, from its start. On the second
+// visit, that feed holds e1 again, and neither w1 nor w2 takes it. The branches race, so a
+// wait that ends before the next one starts closes the feed, and a visit can subscribe more
+// than once.
 func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	env := newEnv(t, nil)
 	mb := newMailbox(env)
@@ -741,11 +771,8 @@ func TestRevisitedWaitsOnAnotherWaitsFeedTakeANewEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(mb.paths) != 2 {
-		t.Fatalf("subscribers = %v, want one per visit", mb.paths)
-	}
 	if eventID(res, "w1") != "e2" || eventID(res, "w2") != "e2" {
-		t.Errorf("on the second visit w1 took %v and w2 %v, want e2 for both", eventID(res, "w1"), eventID(res, "w2"))
+		t.Errorf("on the second visit w1 took %v and w2 %v, want e2 for both, with subscribers %v", eventID(res, "w1"), eventID(res, "w2"), mb.paths)
 	}
 }
 

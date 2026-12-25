@@ -115,9 +115,10 @@ type mode interface {
 
 // Approvals is the part of the Temporal client the direct submitter and the run tools use.
 type Approvals interface {
-	engine.RunClient
+	engine.LaneClient
 	ApprovalReader
 	ExecuteWorkflow(ctx context.Context, options temporalclient.StartWorkflowOptions, workflow any, args ...any) (temporalclient.WorkflowRun, error)
+	CancelWorkflowWithOptions(ctx context.Context, options temporalclient.CancelWorkflowOptions) error
 	TerminateWorkflow(ctx context.Context, workflowID, runID, reason string, details ...any) error
 	UpdateWorkflow(ctx context.Context, options temporalclient.UpdateWorkflowOptions) (temporalclient.WorkflowUpdateHandle, error)
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)

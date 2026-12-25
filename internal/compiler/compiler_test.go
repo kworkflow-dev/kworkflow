@@ -3,6 +3,7 @@ package compiler
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,108 @@ func TestCompileAllowedSenders(t *testing.T) {
 	}
 	if want := (ir.Senders{Starter: true, Users: []string{"alice"}, Groups: []string{"sre", "team-a"}}); !reflect.DeepEqual(*def.Senders, want) {
 		t.Errorf("senders = %+v, want %+v", *def.Senders, want)
+	}
+}
+
+// requested sets allowedStarters to starters, or to alice, with requests.
+func requested(starters *v1alpha1.Starters, requests ...v1alpha1.StartRequest) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) {
+		if w.Spec.AllowedStarters = starters; starters == nil {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}
+		w.Spec.AllowedStarters.Requests = requests
+	}
+}
+
+func titled(title string) func(*v1alpha1.Workflow) {
+	return func(w *v1alpha1.Workflow) { w.Spec.Conversation = &v1alpha1.Conversation{Title: title} }
+}
+
+func TestCompileTitle(t *testing.T) {
+	const title = "${{ input.repo }} ${{ event.data.pr }} by ${{ run.initiator }}"
+	wf := valid()
+	titled(title)(wf)
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Title != title || def.Senders != nil {
+		t.Errorf("title = %q, senders = %+v, want the template and the default senders", def.Title, def.Senders)
+	}
+}
+
+// TestRequestsAreNotInTheDefinition shows that a new phrase or concurrency key leaves the digest of a Workflow alone.
+func TestRequestsAreNotInTheDefinition(t *testing.T) {
+	wf := valid()
+	requested(nil)(wf)
+	plain, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested(nil, v1alpha1.StartRequest{Text: "fix issue <issue:number>", Input: map[string]string{"repo": "a/b"}})(wf)
+	wf.Spec.AllowedStarters.ConcurrencyKey = "${{ input.repo }}"
+	with, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Digest != with.Digest {
+		t.Errorf("digests %s and %s, want one", plain.Digest, with.Digest)
+	}
+}
+
+func TestCompileConversationAgent(t *testing.T) {
+	wf := valid()
+	wf.Spec.Conversation = &v1alpha1.Conversation{Title: "about it"}
+	without, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation.Agent = &v1alpha1.LocalRef{Name: "lead"}
+	with, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Agent != "" || with.Agent != "lead" || with.Digest == without.Digest {
+		t.Errorf("agents = %q and %q with digests %s and %s, want lead in its own revision", without.Agent, with.Agent, without.Digest, with.Digest)
+	}
+}
+
+func TestCompileChecklist(t *testing.T) {
+	wf := valid()
+	plain, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation = &v1alpha1.Conversation{}
+	empty, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation.Checklist = []string{"approve", "analyze"}
+	listed, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(listed.Checklist, []string{"approve", "analyze"}) {
+		t.Errorf("checklist = %q, want the author's order", listed.Checklist)
+	}
+	if empty.Digest != plain.Digest || listed.Digest == plain.Digest {
+		t.Errorf("digests %s, %s and %s: only a checklist changes a definition", plain.Digest, empty.Digest, listed.Digest)
+	}
+}
+
+func TestCompileReportsAndResult(t *testing.T) {
+	wf := valid()
+	wf.Spec.Steps[0].Report = "${{ steps.analyze.output.text }}"
+	wf.Spec.Conversation = &v1alpha1.Conversation{Result: &v1alpha1.ConversationResult{
+		Text: "${{ steps.approve.status }}", Quote: "analyze", Links: []v1alpha1.ResultLink{{Text: "View", URL: "${{ input.url }}"}}}}
+	def, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &ir.Result{Text: "${{ steps.approve.status }}", Quote: "analyze", Links: []ir.Link{{Text: "View", URL: "${{ input.url }}"}}}
+	if def.Steps[0].Report != "${{ steps.analyze.output.text }}" || !reflect.DeepEqual(def.Result, want) {
+		t.Errorf("report = %q, result = %+v, want the templates", def.Steps[0].Report, def.Result)
 	}
 }
 
@@ -629,6 +732,32 @@ func TestCompileCorrelation(t *testing.T) {
 	}
 }
 
+// TestADescriptionIsInTheDigest wants a new revision for a changed description, and the old
+// digest for a Workflow without one, as exampleDigests pins too.
+func TestADescriptionIsInTheDigest(t *testing.T) {
+	digest := func(description string) string {
+		wf := loop(t)
+		ci := wf.Spec.Stages["ci"]
+		ci.Description = description
+		wf.Spec.Stages["ci"] = ci
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := def.Descriptions()["ci"]; got != description {
+			t.Errorf("the definition describes ci as %q, want %q", got, description)
+		}
+		return def.Digest
+	}
+	if none, one, other := digest(""), digest("Wait for CI"), digest("Wait for the checks"); none == one || one == other {
+		t.Errorf("the digests are %s, %s and %s, want three", none, one, other)
+	}
+}
+
+func resulting(r v1alpha1.ConversationResult) func(*v1alpha1.Workflow) {
+	return func(wf *v1alpha1.Workflow) { wf.Spec.Conversation = &v1alpha1.Conversation{Result: &r} }
+}
+
 func TestCompileErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -642,6 +771,8 @@ func TestCompileErrors(t *testing.T) {
 		}, `step "analyze": data.diff: `},
 		{"blank message", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = " \n" }, `step "analyze": message is blank`},
 		{"bad message expression", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = "${{ input. }}" }, "analyze"},
+		{"an expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue }}" }, `step "analyze": description: it is plain text`},
+		{"an unclosed expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue" }, `step "analyze": description: it is plain text`},
 		{"bad if", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "((" }, "if"},
 		{"bad output", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ nope.a }}" }, "output"},
 		{"if reads a later step", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].If = "steps.approve.output.approved" }, "steps.approve is not an earlier step"},
@@ -664,10 +795,35 @@ func TestCompileErrors(t *testing.T) {
 		{"allowedSenders names no one", func(w *v1alpha1.Workflow) {
 			w.Spec.Conversation = &v1alpha1.Conversation{AllowedSenders: &v1alpha1.Senders{}}
 		}, "conversation.allowedSenders: name at least one person"},
+		{"checklist names no step", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Conversation = &v1alpha1.Conversation{Checklist: []string{"analyze", "nope"}}
+		}, `conversation.checklist: "nope" is not a top-level step or a stage`},
+		{"a report reads a later step", func(wf *v1alpha1.Workflow) { wf.Spec.Steps[0].Report = "${{ steps.approve.status }}" }, `step "analyze": report: `},
+		{"allowedStarters with a report that reads event", func(wf *v1alpha1.Workflow) {
+			wf.Spec.Steps[0].Report = "${{ event.data.pr }}"
+			wf.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `step "analyze": report: "event.data.pr": event is not available here`},
+		{"a result reads no step", resulting(v1alpha1.ConversationResult{Text: "${{ steps.nope.status }}"}), "conversation.result.text: "},
+		{"a link's address doesn't parse", resulting(v1alpha1.ConversationResult{Links: []v1alpha1.ResultLink{{Text: "View", URL: "${{ input. }}"}}}), "conversation.result.links[0].url: "},
+		{"a link's text is an expression", resulting(v1alpha1.ConversationResult{Links: []v1alpha1.ResultLink{{Text: "${{ input.a }}", URL: "https://x.example"}}}), "conversation.result.links[0].text: it is plain text"},
+		{"a quote of a step without a report", resulting(v1alpha1.ConversationResult{Quote: "analyze"}), `conversation.result.quote: "analyze" is not a top-level step or a stage with a report`},
+		{"title doesn't parse", titled("${{ input. }}"), "conversation.title: "},
+		{"title reads a step", titled("${{ steps.analyze.output.text }}"), "conversation.title: "},
+		{"allowedStarters with a title that reads event", func(w *v1alpha1.Workflow) {
+			titled("${{ event.data.pr }}")(w)
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
+		}, `conversation.title: "event.data.pr": event is not available here: allowedStarters is set`},
 		{"allowedStarters names an unknown policy", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Policies: []string{"nope"}}
 		}, `allowedStarters: unknown policy "nope"`},
 		{"allowedStarters names no one", func(w *v1alpha1.Workflow) { w.Spec.AllowedStarters = &v1alpha1.Starters{} }, "allowedStarters: name at least one person"},
+		{"a request that isn't a phrase", requested(nil, v1alpha1.StartRequest{Text: "<issue>"}), "allowedStarters.requests[0].text: a phrase starts with a word"},
+		{"a request's input repeats a value", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"issue": "7"}}), `allowedStarters.requests[0].input: text sets "issue" too`},
+		{"a request's input holds an expression", requested(nil, v1alpha1.StartRequest{Text: "fix <issue>", Input: map[string]string{"repo": "${{ input.repo }}"}}), `allowedStarters.requests[0].input: "repo" is a fixed text`},
+		{"a concurrency key that reads the event", func(w *v1alpha1.Workflow) {
+			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}, ConcurrencyKey: "${{ event.id }}"}
+		}, "allowedStarters.concurrencyKey: "},
+		{"requests for agents only", requested(&v1alpha1.Starters{Agents: []string{"factory"}}, v1alpha1.StartRequest{Text: "fix <issue>"}), "allowedStarters.requests: only a person asks this way"},
 		{"allowedStarters with a step that reads event", func(w *v1alpha1.Workflow) {
 			w.Spec.AllowedStarters = &v1alpha1.Starters{Users: []string{"alice"}}
 			w.Spec.Steps[0].Agent.Message = "Review ${{ event.data.pr }}"
@@ -677,7 +833,6 @@ func TestCompileErrors(t *testing.T) {
 			w.Spec.Output = map[string]string{"pr": "${{ has(event.data) ? event.data.pr : input.pr }}"}
 		}, `output "pr": `},
 		{"data sets the messages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"messages": "x"} }, `data.messages: the engine sets this key`},
-		{"data sets the droppedMessages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"droppedMessages": "x"} }, `data.droppedMessages: the engine sets this key`},
 		{"reminders too often", func(w *v1alpha1.Workflow) { remind(w, 30*time.Second) }, `policy "reviewers": remind.every is 30s, must be at least 1m0s`},
 		{"no reminder before the deadline", func(w *v1alpha1.Workflow) { remind(w, time.Hour) }, "remind.every is 1h0m0s, must be shorter than the 1h0m0s deadline"},
 	}

@@ -184,7 +184,7 @@ func TestEligibleRespondersDecide(t *testing.T) {
 }
 
 func TestTheInitiatorIsTheResponderWithTheirAccountInItsSystem(t *testing.T) {
-	const refused = "the run's initiator may not respond"
+	const refused = "whoever started this may not answer it"
 	github := func(account string) map[string]string { return map[string]string{"github": account} }
 	tests := []struct {
 		name              string
@@ -515,6 +515,10 @@ func (c liveTemporal) startWorker(queue string) worker.Worker {
 }
 
 func (c liveTemporal) respond(id string, at time.Time) <-chan error {
+	return c.answer(id, engine.Response{Responder: "alice", Approved: true, At: at})
+}
+
+func (c liveTemporal) answer(id string, r engine.Response) <-chan error {
 	got := make(chan error, 1)
 	go func() {
 		task, err := c.DescribeWorkflow(c.t.Context(), id, "")
@@ -522,7 +526,7 @@ func (c liveTemporal) respond(id string, at time.Time) <-chan error {
 		if err == nil {
 			h, err = c.UpdateWorkflow(c.t.Context(), client.UpdateWorkflowOptions{
 				WorkflowID: id, RunID: task.WorkflowExecution.RunID, UpdateName: engine.RespondUpdate, WaitForStage: client.WorkflowUpdateStageCompleted,
-				Args: []any{inboxkey.Sign(task.WorkflowExecution, engine.Response{Responder: "alice", Approved: true, At: at})},
+				Args: []any{inboxkey.Sign(task.WorkflowExecution, r)},
 			})
 		}
 		if err == nil {

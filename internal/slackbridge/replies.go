@@ -24,7 +24,10 @@ type reply struct {
 	number int
 	// late says that the run was over, or took nothing more.
 	late bool
-	// refusal says to user why the run didn't get the reply.
+	// missed says that a restarted bridge found the reply, which the bridge before it may have sent
+	// to the run. old says that user may have had a refusal in private already.
+	missed, old bool
+	// refusal says to user why the run didn't get the reply, or why user got no private note.
 	refusal string
 }
 
@@ -37,6 +40,9 @@ const (
 	keepsOn  = "An agent can keep working for a while."
 	askStop  = "Stop this run? It can't be resumed. " + keepsOn
 	noStatus = "I can't see where this run is right now. Try again in a minute."
+	noNote   = "Slack didn't let me answer you in private."
+	noAsk    = "Slack didn't let me ask you in private whether to stop, so I'm going on. Write `stop` again, or press Stop on this thread's first message if it has the button."
+	unsure   = "I restarted, so I can't tell whether the last messages here reached the run."
 	// maxAnswered bounds the replies one post answers, because Slack bounds a post's metadata.
 	maxAnswered = 100
 )
@@ -83,7 +89,11 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, t
 			return
 		}
 		conclude(ctx, accepted, "asked_to_confirm")
-		b.note(ctx, run, channel, root, r, askStop, slack.NewSectionBlock(mrkdwn(askStop), nil, nil), slack.NewActionBlock(stopKey, stopButton(run)))
+		if b.tellWith(ctx, channel, root, r.user, slack.MsgOptionText(askStop, false),
+			slack.MsgOptionBlocks(slack.NewSectionBlock(mrkdwn(askStop), nil, nil), slack.NewActionBlock(stopKey, stopButton(run)))) != nil {
+			r.refusal = noAsk
+			b.owe(run, r)
+		}
 	default:
 		b.take(ctx, run, channel, r, text, person)
 	}
@@ -106,25 +116,18 @@ func (b *Bridge) status(ctx context.Context, run string) (line string, ends bool
 	return standing(detail, t.stopper), detail.Stopping || t.stopper != "", nil
 }
 
-// note answers r with text that only its writer sees, or in the thread when Slack doesn't take
-// that.
-func (b *Bridge) note(ctx context.Context, run, channel, root string, r reply, text string, blocks ...slack.Block) {
-	opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
-	if len(blocks) > 0 {
-		opts = append(opts, slack.MsgOptionBlocks(blocks...))
-	}
-	if b.tellWith(ctx, channel, root, r.user, opts...) == nil {
-		return
-	}
-	b.mu.Lock()
-	t := b.threads[run]
-	b.mu.Unlock()
-	if t != nil {
-		_ = b.post(ctx, t, []threadPost{{key: heardKey + r.ts, opts: opts, replies: []reply{r}}})
+// note answers r with where run is, which only its writer sees. When Slack doesn't take that, the
+// next poll answers in the thread.
+func (b *Bridge) note(ctx context.Context, run, channel, root string, r reply, line string) {
+	if b.tellWith(ctx, channel, root, r.user, slack.MsgOptionText(line, false)) != nil {
+		r.refusal = noNote
+		b.owe(run, r)
 	}
 }
 
-// take passes r to the run as person. The next poll posts what came of it.
+// take passes r to the run as person. The next poll posts what came of it, but not that the run
+// refused an old reply, because its writer may have heard that in private
+// (TestOldRefusalsStayPrivate).
 func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text string, person Person) {
 	b.expectAnswer(ctx, run)
 	if text == "" {
@@ -133,21 +136,26 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text st
 	} else {
 		var sent inbox.SentMessage
 		err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, map[string]string{"text": unescape(text), "id": channel + "/" + r.ts}, &sent)
-		switch {
-		case err == nil:
+		if err == nil {
 			conclude(ctx, accepted, "")
 			// A bridge from 0.34.0 or older sent this reply and ticked it, and its receipt has no number.
 			if r.number = sent.Number; r.number == 0 {
 				return
 			}
-		case statusOf(err) == http.StatusConflict:
+		} else {
 			b.refusedBy(ctx, "take a message", r.user, err)
-			r.late = true
-		default:
-			b.refusedBy(ctx, "take a message", r.user, err)
-			r.refusal = messageRefusal(err)
+			if r.late = statusOf(err) == http.StatusConflict; !r.late {
+				r.refusal = messageRefusal(err)
+			}
 		}
 	}
+	if r.number > 0 || !r.old {
+		b.owe(run, r)
+	}
+}
+
+// owe has the next poll answer r in run's thread.
+func (b *Bridge) owe(run string, r reply) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !slices.ContainsFunc(b.owed[run], func(o reply) bool { return o.ts == r.ts }) {
@@ -165,8 +173,14 @@ func (b *Bridge) expectAnswer(ctx context.Context, run string) {
 	}
 }
 
-// stopClicked stops run for the person who confirmed it with a Stop button.
+// stopClicked stops run for the person who confirmed it with a Stop button. A run that is stopping
+// already, or over, isn't stopped by them (TestSomeoneElseStoppedTheRun).
 func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user string, person Person) {
+	if line, ends, _ := b.status(ctx, run); ends {
+		conclude(ctx, ignored, "already_stopping")
+		b.tell(ctx, channel, thread, user, line)
+		return
+	}
 	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/cancel", person, nil, nil); err != nil {
 		b.refusedBy(ctx, "stop a run", user, err)
 		b.tell(ctx, channel, thread, user, stopRefusal(err))
@@ -175,14 +189,9 @@ func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user str
 	conclude(ctx, accepted, "")
 	b.expectAnswer(ctx, run)
 	b.mu.Lock()
-	t := b.threads[run]
-	again := t != nil && t.stopper != ""
-	if t != nil && !again {
+	defer b.mu.Unlock()
+	if t := b.threads[run]; t != nil && t.stopper == "" {
 		t.stopper = user
-	}
-	b.mu.Unlock()
-	if again {
-		b.tell(ctx, channel, thread, user, "I'm already stopping.")
 	}
 }
 
@@ -197,6 +206,8 @@ func messageRefusal(err error) string {
 		return "I can't take messages from you here."
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
+	case http.StatusTooManyRequests:
+		return "too many messages wait for the next agent step, so I didn't pass yours on. Send it again once that step has started."
 	case http.StatusRequestEntityTooLarge:
 		return "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages."
 	}
@@ -236,7 +247,9 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
-		b.hear(ctx, t.run, t.channel, t.ts, reply{ts: msg.Timestamp, user: msg.User}, msg.Text, person)
+		// A bridge from 0.34.0 or older, whose first message has no checklist, refused in private.
+		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.shown == ""}
+		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Text, person)
 		span.End()
 	}
 }
@@ -279,6 +292,8 @@ func (b *Bridge) heard(t *thread, replies []reply) {
 // answerPost answers replies in one post, and says who stopped the run in the first post after
 // they did. Its key is "" when there is nothing to say.
 func answerPost(run inbox.RunDetail, stopper string, posted map[string]bool, replies []reply) threadPost {
+	// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
+	run.Stopping = run.Stopping || stopper != ""
 	p := linePost("", standing(run, stopper)+became(run, replies))
 	p.replies = replies
 	switch {
@@ -322,23 +337,29 @@ func standing(run inbox.RunDetail, stopper string) string {
 // became says what became of replies, after run's standing.
 func became(run inbox.RunDetail, replies []reply) string {
 	var out string
-	var read, waiting, late int
+	var read, waiting int
+	var late, lost bool
 	for _, r := range replies {
 		switch {
 		case r.refusal != "":
 			if line := " <@" + r.user + ">, " + r.refusal; !strings.Contains(out, line) {
 				out += line
 			}
+		case r.late && r.missed && run.Close != nil:
+			lost = true
 		case r.late:
-			late++
+			late = true
 		case run.Close == nil && r.number <= run.Messages-run.Unread:
 			read++
 		default:
 			waiting++
 		}
 	}
-	if late > 0 {
+	if late {
 		out = " " + noMore + out
+	}
+	if lost {
+		out = " " + unsure + out
 	}
 	passed := func(n int, one, more string) {
 		switch {

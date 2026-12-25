@@ -246,7 +246,7 @@ func TestFailureTypesAreListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// These refuse one answer or message and fail no step.
-	refusals := []string{engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrUnsigned}
+	refusals := []string{engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrQueueFull, engine.ErrUnsigned}
 	seen := 0
 	ast.Inspect(f, func(n ast.Node) bool {
 		c, ok := n.(*ast.ValueSpec)

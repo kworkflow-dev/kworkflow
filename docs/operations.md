@@ -1729,7 +1729,7 @@ The bridge's spans are:
 - `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
   `unmapped` (the person isn't in `slack.people`), `unconfirmed` (the inbox failed before it
   confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
-  `not_mentioned`, `no_text`, `already_decided`, `inbox_403`, or `asked_to_confirm` on an accepted
+  `not_mentioned`, `no_text`, `already_decided`, `already_stopping`, `inbox_403`, or `asked_to_confirm` on an accepted
   `stop` that the person hasn't confirmed yet. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its

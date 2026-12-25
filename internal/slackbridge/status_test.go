@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
@@ -297,10 +298,9 @@ func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 func TestTheStatusText(t *testing.T) {
 	require.Equal(t, implementing, workingOn("implement"))
 	require.Equal(t, "is working: Wait for the coder's new commit", workingOn("Wait for the coder's new commit"))
-	long := workingOn("Write the fix, run the tests and open the pull request")
-	require.Equal(t, "is working: Write the fix, run the tests and open…", long)
-	require.LessOrEqual(t, len([]rune(long)), maxStatus)
-	require.Equal(t, "is working: &lt;!here&gt;", workingOn("<!here>"))
+	require.Equal(t, "is working: Write the fix, run the tests and open…", workingOn("Write the fix, run the tests and open the pull request"))
+	require.Equal(t, "is working: R&D for ‹!here›", workingOn("R&D for <!here>"))
+	require.Equal(t, maxStatus, utf8.RuneCountInString(workingOn(strings.Repeat("<&>", 20))))
 }
 
 // TestALostAnswerToAStatus loses Slack's answer to the status call. The status may show,

@@ -23,7 +23,7 @@ const MaySendQuery = "maySend"
 
 // Limits on a run's messages, in bytes of the JSON a QueuedMessage encodes to. Each message
 // is in the run's history twice: in its update, and in the input of the agent step that
-// receives it. It is there once more when a turn for messages had it and failed.
+// receives it. It is there once more for each turn for messages or agent step that had it and failed.
 const (
 	MaxMessageSize = 4 << 10
 	maxQueued      = 50
@@ -191,7 +191,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			if err := checkMessage(vctx, m); err != nil {
 				return err
 			}
-			if ctx.Err() != nil {
+			if r.stopping() {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
 			}
 			open := r.now.Discussed()
@@ -270,4 +270,13 @@ func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[str
 	out[ir.MessagesKey] = slices.Concat(earlier, r.messages.queued)
 	r.messages.queued = nil
 	return out
+}
+
+// returnMessages puts the messages in a failed agent's data back in the queue for the next agent, in
+// the order they came. Agents of a fan-out can fail in another order
+// (TestAMessageOutlivesTheItemThatHadIt).
+func (r *runner) returnMessages(data map[string]any) {
+	had, _ := data[ir.MessagesKey].([]QueuedMessage)
+	r.messages.queued = slices.Concat(had, r.messages.queued)
+	slices.SortStableFunc(r.messages.queued, func(a, b QueuedMessage) int { return a.At.Compare(b.At) })
 }

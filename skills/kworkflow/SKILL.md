@@ -348,7 +348,8 @@ Each rule prevents a failure that the schema alone does not catch.
    `steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'`, and ask the agent again
    when it isn't there. Read `changes` from `output.data`, so a later "OK" doesn't drop it. Set a
    `timeout` with room for a second turn, and make side effects safe to repeat. In a
-   `parallel` or `forEach`, a message waits for the next agent step to start. `spec.conversation.allowedSenders` says who may send them, and
+   `parallel` or `forEach`, a message waits for the next agent step to start. When the agent that
+   took a message fails and the run goes on, the next agent step to start gets it. `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step
    uses. The initiator counts only when GitHub, Kubernetes, the inbox or the
    authoring server's `startRun` verified them. When the

@@ -1230,6 +1230,11 @@ the run's queue empties:
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
 - When an agent fails its task and the step retries, the new session gets the task, every message
   that the step took before, and those that wait. Test: `TestARetryGetsEveryMessage`.
+- When the agent fails for good, or its `parallel` or `forEach` runs out of time, the messages it had
+  wait again, in the order they were sent. With `onFailure: continue`, the next agent step to start
+  gets them, which can be the next item's. When the run fails, they count as `unread`. After a stop,
+  the messages that an agent already had don't. Tests: `TestAMessageOutlivesTheItemThatHadIt`,
+  `TestAMessageToAnAgentThatDidNotFinish`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
   message waits for its own next agent step. The called run's agent doesn't get it, and an
   approval in the called run stays open. To reach the called run, send the message to its ID.
@@ -1247,10 +1252,10 @@ the run's queue empties:
 - A step can't set the data key `messages`. The compiler refuses it.
 
 Each message lands in the run's history twice: in its update, and in the input of the agent
-step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
+step that receives it. It is there once more for each agent that failed with it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
-32 KiB of messages, or 64 KiB after a turn for messages failed, and a retry's input also repeats those
-that the step took before. A run's 200
+32 KiB of messages, plus those that a failed turn or agent step gave back, and a retry's input also
+repeats those that the step took before. A run's 200
 messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about ten
 events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
 out of the run's result, which only counts them.
@@ -1325,7 +1330,8 @@ is an object with the changed keys.
   with `continueFrom`, a later visit continues the same session, with these turns in it.
 - **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,
   which can be one inside it. No agent in it gets another turn, because nothing says which of them
-  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
+  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`. When the agent that took
+  the message fails, the next one to start gets it.
 - **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
   after the answer, and it doesn't answer the question. Test:
   `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.

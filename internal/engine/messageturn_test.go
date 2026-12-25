@@ -413,6 +413,88 @@ func TestAMessageDuringAFanOutWaitsForTheNextAgentStep(t *testing.T) {
 	}
 }
 
+// The next agent gets what a failed one had, also when the run goes on without its item or branch.
+func TestAMessageOutlivesTheItemThatHadIt(t *testing.T) {
+	fails := fakea2a.Stage{State: failed}
+	each := func(concurrency int) ir.Step { return forEachStep(concurrency, true, agentStep("x", "go")) }
+	short := each(1)
+	short.Timeout = 30 * time.Minute
+	gate := named("gate", approvalStep(false))
+	for name, tt := range map[string]struct {
+		fan   ir.Step
+		prs   int
+		plan  [][]fakea2a.Stage
+		opens []string
+	}{
+		"the next item gets it": {each(1), 3, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}, {reply("ok")}},
+			[]string{"", "first", "first,second", ""}},
+		"the step after a forEach gets it": {each(1), 2, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+		"items that fail in the order they took theirs": {each(2), 4,
+			[][]fakea2a.Stage{busy(reply("ok")), {{State: working, Polls: 6}, reply("ok")}, {{State: working, Polls: 5}, fails}, {{State: working, Polls: 8}, fails}, {reply("ok")}},
+			[]string{"", "", "first", "second", "first,second"}},
+		"the forEach runs out of time": {short, 2, [][]fakea2a.Stage{busy(reply("ok")), {{State: working}}, {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+		"a branch": {parallelStep(true, []ir.Step{agentStep("x", "go"), agentStep("y", "go")}, []ir.Step{gate}), 0, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(&engine.Decision{Approved: true}, nil)
+			tell(env, 3*time.Second, "first")
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if slices.Index(tt.opens, "first") == i {
+					tell(env, time.Millisecond, "second")
+				}
+				return tt.plan[i]
+			}
+			input := prs(tt.prs)
+			input["v"] = "Go?"
+			if _, err := run(t, env, definition(tt.fan, agentStep("b", "go")), input); err != nil {
+				t.Fatal(err)
+			}
+			wantOpenings(t, fake, tt.opens...)
+			if got := queryStatus(t, env).Unread; got != 0 {
+				t.Errorf("%d messages are unread, want none", got)
+			}
+		})
+	}
+}
+
+// A run that fails with the agent that had the message says that the message still waits. A stopped run
+// doesn't.
+func TestAMessageToAnAgentThatDidNotFinish(t *testing.T) {
+	for name, tt := range map[string]struct {
+		last   fakea2a.Stage
+		stop   bool
+		unread int
+	}{
+		"failed":  {fakea2a.Stage{State: failed}, false, 1},
+		"stopped": {fakea2a.Stage{State: working}, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			gate := approveAfter(env, time.Minute)
+			tell(env, 3*time.Second, "use the helper")
+			fake.Plan = func(int) []fakea2a.Stage {
+				if tt.stop {
+					env.RegisterDelayedCallback(env.CancelWorkflow, time.Second)
+				}
+				return []fakea2a.Stage{tt.last}
+			}
+			if _, err := run(t, env, definition(gate, agentStep("a", "go")), map[string]any{"v": "Go?"}); err == nil {
+				t.Fatal("the run completed")
+			}
+			wantOpenings(t, fake, "use the helper")
+			if got := queryStatus(t, env).Unread; got != tt.unread {
+				t.Errorf("%d messages are unread, want %d", got, tt.unread)
+			}
+		})
+	}
+}
+
 // A question doesn't end a turn, so a message sent while a person answers it comes after.
 func TestAMessageDuringAQuestionWaitsForTheTurnsEnd(t *testing.T) {
 	fake := fakea2a.New(func(i int) []fakea2a.Stage {

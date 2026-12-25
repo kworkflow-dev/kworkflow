@@ -184,7 +184,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 When the run ends while messages wait, its last line counts them, such as "2 messages still waited
 for an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
 was cancelled. It includes a message whose turn [failed](runtime.md#a-message-while-an-agent-works),
-because the next agent would have got it.
+and one whose agent failed, because the next agent would have got it.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
 restart, the bridge takes and answers the replies written while it was down

@@ -430,6 +430,8 @@ type runner struct {
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
+	// stopping says that the run was canceled, and not only a fan-out in it.
+	stopping func() bool
 	// replies counts the messages that closed an approval. visited holds the stages visited
 	// since the last, and free how many of a stage's visits don't count toward its maxVisits.
 	replies int
@@ -470,6 +472,7 @@ func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner 
 		r.run["scheduledTime"] = at
 	}
 	r.top = &scope{steps: map[string]StepResult{}}
+	r.stopping = func() bool { return ctx.Err() != nil }
 	return r
 }
 
@@ -899,6 +902,9 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
+			if !r.stopping() {
+				r.returnMessages(input.Data)
+			}
 			return StepResult{}, err
 		}
 		r.countStep(ctx, step, "retried", failureType(err))
@@ -943,7 +949,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			err = r.keeps(step.Name, text)
 		}
 		if err != nil {
-			r.messages.queued = slices.Concat(taken, r.messages.queued)
+			r.returnMessages(in.Data)
 			r.traceFailure(ctx, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)

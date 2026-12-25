@@ -134,6 +134,11 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	r.at("ok", 2)
 	require.Equal(t, 1, r.events(), "a held message leaves no trace in the run's history")
 
+	// The bridge asks whether the run has m2. That sends nothing, and asks no agent.
+	const has = `{"id": %q, "text": " ", "answer": true, "approval": "ok/2"}`
+	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
+	require.Equal(t, []any{0, "ok/2", 0}, []any{m.Number, m.Held, m.Turn}, "the approval is still open")
+
 	const sendOn = `{"id": %q, "text": "is it safe? Add a test.", "approval": %q}`
 	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/1"), "alice").Code, "that approval is over")
 	r.at("ok", 2)
@@ -143,6 +148,12 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	}
 	r.at("ok", 3)
 	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m3", "ok/2"), "alice").Code)
+	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
+	require.Equal(t, []any{2, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run has it, though the next approval is open")
+	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m3"), "alice"))
+	require.Equal(t, []any{0, "ok/3"}, []any{m.Number, m.Held}, "the run never got it")
+	r.at("ok", 3)
+	require.Equal(t, 2, r.events())
 	require.Contains(t, fmt.Sprint(r.kagent.Opens()), "is it safe? Add a test.")
 
 	require.Equal(t, http.StatusAccepted, callAs(r.mux, http.MethodPost, r.path()+"/cancel", "alice", "").Code)

@@ -14,7 +14,7 @@ import (
 )
 
 var checklistUpdates, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_checklist_updates_total",
-	metric.WithDescription("Changes to the first message of a run's Slack thread, and to answers that lose their button, by outcome."))
+	metric.WithDescription("Changes to the first message of a run's Slack thread, and to an agent's answers, by outcome."))
 
 const (
 	// updateSpacing keeps the bridge under the 50 changes a minute that Slack allows an app, with
@@ -25,9 +25,9 @@ const (
 	maxUpdateRetries = 6
 )
 
-// updates changes messages in runs' threads: the first message as the run goes on, and an answer whose
-// button has to go. The bridge says what each should show, and settle changes it, so no post or poll
-// waits for a change (TestAStuckUpdateHoldsUpNothing).
+// updates changes messages in runs' threads: the first message as the run goes on, and the answers
+// that revise changes. The bridge says what each should show, and settle changes it, so no post or
+// poll waits for a change (TestAStuckUpdateHoldsUpNothing).
 type updates struct {
 	update func(ctx context.Context, t *thread, ts string, p threadPost) error
 	now    func() time.Time

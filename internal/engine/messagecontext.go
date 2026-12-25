@@ -66,6 +66,8 @@ type MessageContext struct {
 	// Files names the message's own files.
 	Files    []string         `json:"files,omitempty"`
 	Messages []ContextMessage `json:"messages,omitempty"`
+	// HowToStop says how a person stops the run that the conversation is about, in the bridge's words.
+	HowToStop string `json:"howToStop,omitempty"`
 }
 
 // ContextMessage is one message in a context.
@@ -158,7 +160,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 
 // dropped is c without its content, which it says is missing.
 func (c *MessageContext) dropped() *MessageContext {
-	out := &MessageContext{At: c.At, Missing: []string{MissingThread}}
+	out := &MessageContext{At: c.At, HowToStop: c.HowToStop, Missing: []string{MissingThread}}
 	if slices.Contains(c.Missing, MissingLink) || slices.ContainsFunc(c.Messages, func(m ContextMessage) bool { return m.Linked != "" }) {
 		out.Missing = append(out.Missing, MissingLink)
 	}

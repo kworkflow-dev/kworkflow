@@ -384,7 +384,10 @@ const contextPreamble = ` "context" is what else was said in the chat that you h
 // run it is about. The JSON is one line and escapes the text, so nothing a person types stands
 // outside it (TestASenderCantForgeAnother).
 func turnMessage(t Turn, around *turnContext, run *RunWords) string {
-	delivery := ""
+	delivery, stop := "", ""
+	if run != nil && t.Context != nil {
+		stop = t.Context.HowToStop
+	}
 	switch {
 	case run != nil && t.Held:
 		delivery = deliveryHeld
@@ -396,9 +399,10 @@ func turnMessage(t Turn, around *turnContext, run *RunWords) string {
 		Via      string       `json:"via,omitempty"`
 		Text     string       `json:"text"`
 		Delivery string       `json:"delivery,omitempty"`
+		Stop     string       `json:"howToStop,omitempty"`
 		Run      *RunWords    `json:"run,omitempty"`
 		Context  *turnContext `json:"context,omitempty"`
-	}{t.From, t.Via, t.Text, delivery, run, around})
+	}{t.From, t.Via, t.Text, delivery, stop, run, around})
 	var line strings.Builder
 	for _, r := range string(b) {
 		// encoding/json leaves U+0085, which is a line break, and the marks that reorder text.

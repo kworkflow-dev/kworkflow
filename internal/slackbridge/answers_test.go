@@ -1,14 +1,17 @@
 package slackbridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/slack-go/slack"
+	"github.com/slack-go/slack/slackevents"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -25,6 +28,8 @@ import (
 const (
 	passedOn = "I'll pass your message to the next agent that starts."
 	keptBack = "I kept your message back, to leave the decision open."
+	isOver   = " That decision is over now."
+	tooLate  = keptBack + isOver + " Reply again if you still want to say it."
 )
 
 // talking is replied for a run that has an agent for its thread.
@@ -77,6 +82,11 @@ func contextOf(p post) string {
 	return ""
 }
 
+// quoteOf is the text of p's first context block, which says whose message p answers.
+func quoteOf(p post) string {
+	return contextOf(post{blocks: slack.Blocks{BlockSet: p.blocks.BlockSet[:1]}})
+}
+
 func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	s, b, fs, root := talking(t)
 	ts := write(t, b, fs, "C1", root, "UALICE", "What's the status?")
@@ -85,6 +95,7 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	require.Empty(t, said(fs), "the reply waits for the agent")
 	require.Equal(t, []string{answering}, fs.shownStatuses())
 	require.Equal(t, map[string]string{"C1/" + ts: "What's the status?"}, s.texts[stubRun], "the run has it all the same")
+	require.Equal(t, howToStop, s.asked[0].Context.HowToStop)
 
 	s.answer(1, "**Writing** the fix. It started 4 minutes ago.")
 	for range 3 {
@@ -156,8 +167,9 @@ func TestQuickRepliesToAnAgentGetTheirOwnAnswers(t *testing.T) {
 	s.answer(2, "Second.")
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	forOne := func(text string) string { return "<@UALICE>: \"" + text + "\" " + passedOn }
-	require.Equal(t, []string{"First.\n\n" + forOne("one"), "Second.\n\n" + forOne("two"), "Third.\n\n" + forOne("three")}, said(fs))
+	const toAlice = "\n\n<@UALICE>: " + passedOn
+	require.Equal(t, []string{"First." + toAlice, "Second." + toAlice, "Third." + toAlice}, said(fs))
+	require.Equal(t, `<@UALICE>: "three"`, quoteOf(lastPost(fs)))
 	require.Equal(t, sent, answered(fs))
 }
 
@@ -172,11 +184,11 @@ func TestWhichReplyAnAnswerIsFor(t *testing.T) {
 		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "status", "ts": fs.posts[len(fs.posts)-1].ts, "thread_ts": root}))
 		s.answer(len(s.asked), "No.")
 		b.pollOnce(t.Context())
-		blocks := lastPost(fs).blocks.BlockSet
-		require.Equal(t, want, contextOf(post{blocks: slack.Blocks{BlockSet: blocks[:1]}}))
+		require.Equal(t, want, quoteOf(lastPost(fs)))
 		require.Equal(t, passedOn, contextOf(lastPost(fs)))
 	}
 	quoted("UCAROL", "<@"+fakeBotUser+"> is <https://ci.example/1|the build> green?\nI need to know", "<@UCAROL>: \"is https://ci.example/1 green?…\"")
+	quoted("UALICE", "#42 still fails", "<@UALICE>: \"#42 still fails\"")
 	quoted("UALICE", "did <@UBOB> say &lt;!channel&gt;?", "<@UALICE>: \"did bob say &lt;!channel&gt;?\"")
 
 	write(t, b, fs, "C1", root, "UALICE", "and now?")
@@ -196,7 +208,7 @@ func TestARunEndsWhileItsAgentThinks(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, said(fs), 1)
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent. I didn't get to answer 1 message.", said(fs)[0])
+	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent, and I didn't get to answer it.", said(fs)[0])
 	require.Equal(t, []string{ts}, answered(fs))
 }
 
@@ -225,7 +237,8 @@ func TestALongAnswerIsOnePost(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, said(fs), 1)
-	require.Equal(t, wordsCut+" "+passedOn, contextOf(lastPost(fs)))
+	blocks := lastPost(fs).blocks.BlockSet
+	require.Equal(t, []string{wordsCut, passedOn}, []string{contextOf(post{blocks: slack.Blocks{BlockSet: blocks[:len(blocks)-1]}}), contextOf(lastPost(fs))})
 }
 
 // held is a reply at an approval that the run's agent answered, and the post with its button.
@@ -263,9 +276,9 @@ func TestAskingForChanges(t *testing.T) {
 		d.Agent, d.Messages, d.Steps[0].Back = "lead", 1, &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
 	})
 	b.pollOnce(t.Context())
-	b.pollOnce(t.Context())
-	require.Equal(t, []string{"I can't see the plan itself.\n\n" + keptBack,
-		"I'm on *plan* (2nd time).\n\n<@UALICE>: \"is it safe? Add a test.\" The agent has your message. After that, I'll ask for the decision again."}, said(fs))
+	b.settleUpdates(t)
+	require.Equal(t, []string{"I can't see the plan itself.\n\nThe agent has your message. After that, I'll ask for the decision again."}, said(fs))
+	require.Nil(t, stopOn(lastPost(fs)))
 }
 
 func TestTheButtonSaysWhatItDoes(t *testing.T) {
@@ -277,9 +290,7 @@ func TestTheButtonSaysWhatItDoes(t *testing.T) {
 	b.pollOnce(t.Context())
 	confirm := stopOn(lastPost(fs)).Confirm
 	require.Equal(t, "Ask for changes?", confirm.Title.Text)
-	require.Contains(t, confirm.Text.Text, "\"approve it xxx")
-	require.Contains(t, confirm.Text.Text, "This doesn't approve anything.")
-	require.LessOrEqual(t, len([]rune(confirm.Text.Text)), maxConfirm)
+	require.Equal(t, "The agent for "+strings.Repeat("d", 80)+" gets your message as it reads now. After that, I'll ask for the decision again. This doesn't approve anything.", confirm.Text.Text)
 }
 
 // The button goes when the decision it was for is over, whoever ended it, and a press before then
@@ -292,7 +303,14 @@ func TestAButtonIsForOneDecision(t *testing.T) {
 		"the run is over":  func(d *inbox.RunDetail) { *d = closedAt(time.Now()) },
 		"a stop":           func(d *inbox.RunDetail) { d.Stopping = true },
 	} {
+		line := map[string]string{"the run is over": "I kept your message back, and this is over now.", "a stop": keptBack + isOver}[name]
+		if line == "" {
+			line = tooLate
+		}
 		for _, restarts := range []bool{false, true} {
+			if restarts && name == "the run is over" {
+				line = unsure
+			}
 			t.Run(fmt.Sprintf("%s, restarts=%t", name, restarts), func(t *testing.T) {
 				s, b, fs, _, p := held(t)
 				s.change(func(d *inbox.RunDetail) { after(d); d.Agent = "lead" })
@@ -311,8 +329,8 @@ func TestAButtonIsForOneDecision(t *testing.T) {
 				b.settleUpdates(t)
 				now := fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.ts == p.ts })[0]
 				require.Nil(t, stopOn(now), "it goes, though Slack refused the first change")
-				require.Equal(t, p.text, now.text)
-				require.Equal(t, keptBack, contextOf(now))
+				require.Equal(t, "I can't see the plan itself.\n\n"+line, now.text)
+				require.Equal(t, line, contextOf(now))
 				restart(b).pollOnce(t.Context())
 				require.Len(t, answered(fs), 1, "the changed post still answers the reply")
 			})
@@ -328,7 +346,219 @@ func TestTheButtonRightAfterARestart(t *testing.T) {
 	require.Equal(t, map[string]string{"C1/" + ts: "is it safe?"}, s.texts[stubRun])
 	s.change(func(d *inbox.RunDetail) { *d = atWork("plan", 2); d.Agent, d.Messages = "lead", 1 })
 	b.pollOnce(t.Context())
-	require.Equal(t, "I'm on *plan* (2nd time).\n\n<@UALICE>: \"is it safe?\" The agent has your message.", last(said(fs)))
+	b.settleUpdates(t)
+	require.Equal(t, "I can't see the plan itself.\n\nThe agent has your message.", last(said(fs)))
+}
+
+// Alice presses the button, and the bridge that took the press never gets to say so: it restarts, or
+// the inbox's answer is lost. A second reply waits under the same decision.
+func TestAPressIsSaid(t *testing.T) {
+	for name, restarts := range map[string]bool{"a restart": true, "a lost answer": false} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, ts, p := held(t)
+			write(t, b, fs, "C1", p.thread, "UALICE", "also rename the flag")
+			s.answer(2, "I can't.")
+			b.pollOnce(t.Context())
+			if restarts {
+				clickStop(t, b, p, "UALICE")
+				b = restart(b)
+			} else {
+				s.change(func(d *inbox.RunDetail) { d.Messages = 1 })
+				s.update(func() { s.texts[stubRun] = map[string]string{"C1/" + ts: "is it safe?"} })
+			}
+			s.change(func(d *inbox.RunDetail) { *d = atWork("plan", 2); d.Agent, d.Messages = "lead", 1 })
+			for range 3 {
+				b.pollOnce(t.Context())
+				b.settleUpdates(t)
+			}
+			require.Equal(t, []string{"I can't see the plan itself.\n\nThe agent has your message.", "I can't.\n\n" + tooLate}, said(fs))
+			require.Len(t, s.asked, 2, "the bridge asks no agent again")
+			require.Equal(t, map[string]string{"C1/" + ts: "is it safe?"}, s.texts[stubRun])
+
+			s.close(completed)
+			b.pollOnce(t.Context())
+			require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent.", last(said(fs)))
+			restart(b).pollOnce(t.Context())
+			require.Len(t, said(fs), 3)
+		})
+	}
+}
+
+// change is the event of Alice's change to her message at ts, or its deletion when text is "".
+func (f *fakeSlack) change(t *testing.T, b *Bridge, ts, text string) slackevents.EventsAPIEvent {
+	t.Helper()
+	f.mu.Lock()
+	i := slices.IndexFunc(f.posts, func(p post) bool { return p.ts == ts })
+	was := f.posts[i]
+	message := func(text string) map[string]any {
+		return map[string]any{"type": "message", "user": was.user, "text": text, "ts": ts, "thread_ts": was.thread}
+	}
+	fields := map[string]any{"type": "message", "subtype": "message_deleted", "channel": was.channel, "ts": "1800000000.000009", "deleted_ts": ts, "previous_message": message(was.text)}
+	if text != "" {
+		f.posts[i].text, f.posts[i].more = text, map[string]any{"edited": map[string]any{"user": was.user, "ts": fmt.Sprint(time.Now().Unix()) + ".000000"}}
+		fields["subtype"], fields["message"] = "message_changed", message(text)
+	}
+	f.mu.Unlock()
+	if text == "" {
+		f.remove(ts)
+	}
+	e := event(t, fields)
+	if b != nil {
+		b.HandleEvent(t.Context(), e)
+	}
+	return e
+}
+
+// has says whether anything the bridge posted has text.
+func (f *fakeSlack) has(t *testing.T, text string) bool {
+	t.Helper()
+	return slices.ContainsFunc(f.sent(func(p post) bool { return p.bot == "" }), func(p post) bool {
+		blocks, err := json.Marshal(p.blocks)
+		require.NoError(t, err)
+		return strings.Contains(p.text+string(blocks)+fmt.Sprint(p.metadata), text)
+	})
+}
+
+// Alice deletes or edits her message before its answer posts, or after. Then the bridge is up, or
+// down and starts again.
+func TestWhatAPersonDeletesGoes(t *testing.T) {
+	const secret = "xoxb-SECRET"
+	for _, text := range []string{"", "why does login fail?"} {
+		for _, posted := range []bool{false, true} {
+			for _, down := range []bool{false, true} {
+				t.Run(fmt.Sprintf("edited=%t, posted=%t, down=%t", text != "", posted, down), func(t *testing.T) {
+					s, b, fs, root := talking(t)
+					s.decide()
+					b.pollOnce(t.Context())
+					ts := write(t, b, fs, "C1", root, "UALICE", "why does login fail? The token is "+secret)
+					write(t, b, fs, "C1", root, "UALICE", "how far are you?")
+					answer := func() {
+						s.update(func() { s.turns[0].State = engine.TurnFailed })
+						s.answer(2, "Not far.")
+						b.pollOnce(t.Context())
+						b.pollOnce(t.Context())
+						b.settleUpdates(t)
+					}
+					if posted {
+						answer()
+						require.True(t, fs.has(t, secret))
+					}
+					if down {
+						fs.change(t, nil, ts, text)
+						b = restart(b)
+						b.pollOnce(t.Context())
+					} else {
+						fs.change(t, b, ts, text)
+					}
+					answer()
+					require.False(t, fs.has(t, secret))
+					posts := fs.sent(func(p post) bool { return p.thread == root && p.bot == "" })
+					if text == "" && !posted {
+						require.Len(t, posts, 1, "a message that is gone needs no answer")
+						return
+					}
+					require.Len(t, posts, 2)
+					if text == "" {
+						require.Equal(t, "<@UALICE>, this is about a message that's gone.", quoteOf(posts[0]))
+						require.Equal(t, "That message is gone.", contextOf(posts[0]))
+						require.Nil(t, stopOn(posts[0]))
+						return
+					}
+					require.Equal(t, "<@UALICE>, this is about your message from before you changed it.", quoteOf(posts[0]))
+					clickStop(t, b, posts[0], "UALICE")
+					require.Equal(t, map[string]string{"C1/" + ts: text}, s.texts[stubRun])
+				})
+			}
+		}
+	}
+}
+
+// Alice deletes her message while the bridge sends it to the run, and while Slack takes the answer.
+func TestADeletionInTheMiddle(t *testing.T) {
+	const secret = "xoxb-SECRET"
+	s, b, fs, root := talking(t)
+	ts := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "the token is " + secret, bot: human})
+	handle := b.takeEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": "the token is " + secret, "ts": ts, "thread_ts": root}))
+	deletion := b.takeEvent(t.Context(), fs.change(t, nil, ts, ""))
+	var both sync.WaitGroup
+	both.Go(deletion)
+	both.Go(handle)
+	both.Wait()
+	b.late()
+	b.pollOnce(t.Context())
+	require.Empty(t, said(fs))
+
+	ts = write(t, b, fs, "C1", root, "UALICE", "the other token is "+secret)
+	write(t, b, fs, "C1", root, "UBOB", "hm")
+	s.answer(2, "I can't see why.")
+	once := false
+	fs.mu.Lock()
+	fs.stuckPost = func(p post) {
+		if p.method == "chat.postMessage" && strings.HasPrefix(p.text, "I can't see why.") && !once {
+			once = true
+			fs.change(t, b, ts, "")
+		}
+	}
+	fs.mu.Unlock()
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.True(t, once)
+	require.False(t, fs.has(t, secret))
+}
+
+// Each message counts once, though it reached no agent and also got no answer.
+func TestTheLastLineCountsAMessageOnce(t *testing.T) {
+	const done = "That was my last step, so I'm done."
+	for want, happens := range map[string]func(s *stubInbox, write func(string)){
+		" 2 messages never reached an agent, and I didn't get to answer them.": func(_ *stubInbox, write func(string)) { write("one"); write("two") },
+		" I didn't get to answer 1 message.": func(s *stubInbox, write func(string)) {
+			write("one")
+			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+		},
+		" 1 message never reached an agent, and I didn't get to answer it. I didn't get to answer 1 other message.": func(s *stubInbox, write func(string)) {
+			write("one")
+			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+			write("two")
+		},
+		" 1 message never reached an agent, and I didn't get to answer it.": func(s *stubInbox, write func(string)) {
+			s.decide()
+			write("held")
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			s, b, fs, root := talking(t)
+			happens(s, func(text string) { write(t, b, fs, "C1", root, "UALICE", text) })
+			s.close(completed)
+			b.pollOnce(t.Context())
+			b.pollOnce(t.Context())
+			require.Equal(t, []string{done + want}, said(fs))
+		})
+	}
+	t.Run("one answered and kept back, one waiting", func(t *testing.T) {
+		s, b, fs, _, p := held(t)
+		write(t, b, fs, "C1", p.thread, "UALICE", "and rename it")
+		s.close(completed)
+		b.pollOnce(t.Context())
+		require.Equal(t, done+" 2 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
+	})
+	t.Run("pressed just before a restart and the end", func(t *testing.T) {
+		s, b, fs, _, p := held(t)
+		clickStop(t, b, p, "UALICE")
+		b = restart(b)
+		s.close(completed)
+		b.pollOnce(t.Context())
+		b.settleUpdates(t)
+		require.Equal(t, []string{"I can't see the plan itself.\n\n" + unsure, done + " 1 message never reached an agent. " + unsure}, said(fs))
+	})
+	t.Run("pressed just before the end", func(t *testing.T) {
+		s, b, fs, _, p := held(t)
+		clickStop(t, b, p, "UALICE")
+		s.close(completed)
+		b.pollOnce(t.Context())
+		b.settleUpdates(t)
+		require.Equal(t, []string{"I can't see the plan itself.\n\nI may have ended before an agent read your message.", done + " 1 message never reached an agent."}, said(fs))
+	})
 }
 
 // Slack refuses the blocks with the agent's words.
@@ -374,13 +604,13 @@ func TestAHeldReplyWithoutAnAnswer(t *testing.T) {
 	s.answer(2, "I'm here.")
 	s.change(func(d *inbox.RunDetail) { *d = atWork("implement", 1); d.Agent = "lead" })
 	b.pollOnce(t.Context())
-	require.Equal(t, "I'm here.\n\n"+keptBack+" That decision is over now.", last(said(fs)))
+	require.Equal(t, "I'm here.\n\n"+tooLate, last(said(fs)))
 	require.Nil(t, stopOn(lastPost(fs)))
 
 	write(t, b, fs, "C1", root, "UALICE", "bye")
 	s.close(completed)
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent. I didn't get to answer 1 message.", last(said(fs)))
+	require.Equal(t, "That was my last step, so I'm done. 3 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
 }
 
 func TestRunAnswersAreCounted(t *testing.T) {

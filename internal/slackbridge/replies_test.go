@@ -56,7 +56,7 @@ func (s *stubInbox) change(f func(d *inbox.RunDetail)) {
 func (s *stubInbox) close(status engine.ExecutionStatus) {
 	s.change(func(d *inbox.RunDetail) {
 		end := closedAt(time.Now())
-		end.Status, end.Unread, end.Agent = string(status), d.Unread, d.Agent
+		end.Status, end.Messages, end.Unread, end.Agent = string(status), d.Messages, d.Unread, d.Agent
 		*d = end
 	})
 }

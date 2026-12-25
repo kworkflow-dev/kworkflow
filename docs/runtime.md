@@ -1094,6 +1094,11 @@ body of the 202 then also has `turn`, the number of the agent's turn, or `held`,
 - To send a held message on, send it again without `answer` and with `"approval": "approvePlan/2"`. The
   run takes a message with `approval` only while that approval is open, and otherwise the answer is
   412. Test: `TestAMessageForOneApproval`.
+- To learn whether the run has a held message, such as after a request that got no answer, send its `id`
+  with a blank text, `"answer": true` and `"approval"`. That sends nothing and asks no agent. The answer
+  has the message's `number` when the run has it. Otherwise it is 412, or a `held` that names the
+  approval open now. Test:
+  `TestARunsAgentAnswersAMessage`.
 - Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
   the message all the same, unless it is `held`.
 - A bridge can add the `context` that a conversation's message takes.
@@ -1202,6 +1207,7 @@ else may send it, because it says what other people wrote:
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
+| `howToStop` | How a person stops the run in this chat, in the bridge's words. Only the [agent that answers in a run's thread](#messages-to-a-run) gets it. |
 | `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose

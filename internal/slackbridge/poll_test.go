@@ -133,30 +133,37 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		}
 		sent := inbox.AskedMessage{ID: m.ID}
 		open := d.Current().Discussed()
-		if m.Approval != "" && m.Approval != open && s.texts[run][m.ID] == "" {
+		// An ID that the run has gets the first answer, whatever is open (TestARunsAgentAnswersAMessage).
+		has := s.texts[run][m.ID] != ""
+		if keeps := m.Answer && d.Agent != "" && open != ""; m.Approval != "" && m.Approval != open && !keeps && !has {
 			w.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
+		if m.Approval != "" && d.Stopping && !has {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
-		if m.Answer && d.Agent != "" {
+		if m.Answer && d.Agent != "" && strings.TrimSpace(m.Text) != "" {
 			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
 				s.asked = append(s.asked, m)
 				sent.Turn = len(s.asked)
-				s.turns = append(s.turns, engine.Turn{N: sent.Turn, State: engine.TurnWaiting})
+				s.turns = append(s.turns, engine.Turn{N: sent.Turn, Text: m.Text, State: engine.TurnWaiting})
 			}
-			if sent.Held = open; open != "" {
-				writeJSON(w, sent)
-				return
-			}
+		}
+		if m.Answer && d.Agent != "" && open != "" && !has {
+			sent.Held = open
+			writeJSON(w, sent)
+			return
 		}
 		if s.texts[run] == nil {
 			s.texts[run] = map[string]string{}
 		}
-		if s.texts[run][m.ID] == "" {
+		if !has {
 			d.Messages++
 			d.Unread++
+			s.texts[run][m.ID], s.details[run] = m.Text, d
 		}
-		s.texts[run][m.ID], s.details[run] = m.Text, d
 		if sent.Number = d.Messages; s.oldReceipts {
 			sent.Number = 0
 		}

@@ -114,12 +114,21 @@ for the one before it. When an answer won't be right under its message, a small 
 the person and quotes the first line of the message, such as `@alice: "is CI green?"`. Tests:
 `TestQuickRepliesToAnAgentGetTheirOwnAnswers`, `TestWhichReplyAnAnswerIsFor`.
 
+**A reply that its writer deletes or edits.** The bridge shows none of the words that are gone. A
+reply deleted before its answer posts gets no answer. After an edit, the line above the answer says
+"this is about your message from before you changed it", because the agent had the older text. When the
+quote is already in the thread, the bridge changes that post. It then has the same line, or "this is
+about a message that's gone". The bridge doesn't change the agent's own words, which can repeat what
+someone wrote. A run that already has the message keeps it as it was, and so do the
+[copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread). Tests:
+`TestWhatAPersonDeletesGoes`, `TestADeletionInTheMiddle`.
+
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
 agent works on it, started 4 minutes ago". It also gets
 [what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text of each
 decision with how it ended, and the lines on a step back or a failure. So it can answer from a plan
-whose summary is in the approval's title. It gets nothing else that a step produced, and not why one
+whose summary is in the approval's title. The bridge also tells it how a person stops the run. It gets nothing else that a step produced, and not why one
 failed or who may approve. After a CI step it knows that the step ended, and not whether CI passed. Tests: `TestDescribeARun`,
 `TestTheStateHoldsNoStepOutput` and `TestTheRunsAgentGetsWhatTheThreadShows`. Each reply starts a new session, so the agent
 never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
@@ -128,7 +137,9 @@ never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
 answer that." and then where the run is. It gets one answer, never both
 (`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails when the agent asks a person something,
 because nobody would see the question. When the run ends or someone stops it first, the thread's line
-about that says how many messages got no answer. The bridge drops an answer that comes later, because it
+about that says how many messages got no answer. The line on the end counts a message once, as in
+"2 messages never reached an agent, and I didn't get to answer 1 of them."
+(`TestTheLastLineCountsAMessageOnce`). The bridge drops an answer that comes later, because it
 could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
 that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
 
@@ -146,14 +157,18 @@ kworkflow  No. The plan changes only web/login.ts and its test.
 
 The button sends the reply to the agent that made the work, as a request for changes. That closes the
 approval, and the bridge asks for the decision again once the agent is done. Slack first asks "Ask for
-changes?", quotes the message, and says that this doesn't approve anything
-(`TestTheButtonSaysWhatItDoes`). Then the thread says that the agent has the message.
+changes?", and says that the agent gets the message as it reads now and that this doesn't approve
+anything (`TestTheButtonSaysWhatItDoes`). Then the small line changes to "The agent has your message.",
+even when the bridge restarts right after the press (`TestAPressIsSaid`). If the run ends before the
+restarted bridge can ask it, the line says that the bridge can't tell.
 
 - Only the person who wrote the reply can press it. It sends the message as it reads then, so an edit
   counts, and a deleted message isn't sent. Tests: `TestAskingForChanges`,
   `TestTheButtonOfADeletedMessage`.
 - It is for the decision that was open when the person wrote. When that one ends, the button goes, and
-  a press before then sends nothing, not even when a new decision is open. The run checks that itself.
+  a press after that sends nothing, not even when a new decision is open. The run checks that itself.
+  The small line of a reply that nobody sent on then says "That decision is over now. Reply again if
+  you still want to say it." When the run ends, its last line counts those replies too.
   Tests: `TestAButtonIsForOneDecision`, `TestAMessageForOneApproval`.
 - A reply that waited since before the approval opened still closes it.
 

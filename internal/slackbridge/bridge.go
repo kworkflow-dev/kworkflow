@@ -38,7 +38,7 @@ type Bridge struct {
 	logger   *slog.Logger
 	started  time.Time
 	statuses *statuses
-	// updates changes first messages, and answers whose button has to go.
+	// updates changes first messages and answers.
 	updates *updates
 
 	mu sync.Mutex
@@ -100,8 +100,12 @@ type thread struct {
 	rejecters map[string]string
 	// answers says that the run has an agent that answers in the thread.
 	answers bool
-	// offers are the posts with a pass-on button, by timestamp.
-	offers map[string]offer
+	// answerPosts are the posts that each answer one reply, by timestamp, and changed what people did to
+	// their messages, by the message's timestamp.
+	answerPosts map[string]*answerPosted
+	changed     map[string]change
+	// kept holds the replies that an approval kept from the run, and that nobody passed on.
+	kept map[string]bool
 	// latest is the timestamp of the newest message in the thread that the bridge knows.
 	latest string
 	// stopper is the Slack ID of who stopped the run from the thread.
@@ -148,7 +152,8 @@ func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, lo
 }
 
 func newThread(run, channel, ts string) *thread {
-	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]*taskPosts{}, notes: map[string]string{}, rejecters: map[string]string{}, offers: map[string]offer{}}
+	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]*taskPosts{}, notes: map[string]string{}, rejecters: map[string]string{},
+		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}, kept: map[string]bool{}}
 }
 
 // every calls f every interval until ctx ends.
@@ -463,11 +468,11 @@ func meta(run string, p threadPost) slack.MsgOption {
 		payload["shown"], payload["since"] = p.shown, p.since.Unix()
 	}
 	if len(p.replies) > 0 {
-		var ts []string
+		var ts, held []string
 		for _, r := range p.replies {
-			ts = append(ts, r.ts)
+			ts, held = append(ts, r.ts), append(held, r.held)
 		}
-		payload["replies"] = ts
+		payload["replies"], payload["held"] = ts, held
 	}
 	return slack.MsgOptionMetadata(slack.SlackMetadata{EventType: metaType, EventPayload: payload})
 }
@@ -545,6 +550,10 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		t.latest = read.all[len(read.all)-1].Timestamp
 	}
 	t.called = read.root != nil && calls(*read.root, b.me.Load().UserID)
+	byTime := map[string]slack.Message{}
+	for _, msg := range read.all {
+		byTime[msg.Timestamp] = msg
+	}
 	posts := 0
 	for _, msg := range read.ours {
 		r, key, title := b.ours(msg)
@@ -553,14 +562,31 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		}
 		posts++
 		t.posted[key] = true
-		p := threadPost{key: key, title: title}
+		p := threadPost{key: key, title: title, text: msg.Text}
 		answers, _ := msg.Metadata.EventPayload["replies"].([]any)
-		for _, ts := range answers {
+		held, _ := msg.Metadata.EventPayload["held"].([]any)
+		for i, ts := range answers {
 			r := reply{ts: fmt.Sprint(ts)}
-			t.posted[r.key()], p.replies = true, append(p.replies, r)
+			if i < len(held) {
+				r.held = fmt.Sprint(held[i])
+			}
+			if from, ok := byTime[r.ts]; !ok {
+				t.changed[r.ts] = deleted
+			} else {
+				r.person, _ = b.config.person(cmp.Or(from.Team, b.me.Load().TeamID), from.User)
+				// Slack gives an edit's time in whole seconds.
+				if from.Edited != nil && !when(from.Edited.Timestamp).Before(when(msg.Timestamp).Truncate(time.Second)) {
+					t.changed[r.ts] = edited
+				}
+			}
+			p.replies = append(p.replies, r)
 		}
-		if o, ok := offerIn(p, msg.Text, msg.Blocks.BlockSet); ok {
-			t.offers[msg.Timestamp] = o
+		b.mu.Lock()
+		b.heard(t, p.replies)
+		b.mu.Unlock()
+		if len(p.replies) == 1 && len(msg.Blocks.BlockSet) > 0 {
+			p.replies[0].missed = slices.ContainsFunc(msg.Blocks.BlockSet, func(block slack.Block) bool { return block.ID() == passOnKey })
+			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
 		}
 		switch key {
 		case stopKey:
@@ -642,6 +668,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	if fresh && !over {
 		b.catchUp(ctx, t, earlier)
 	}
+	b.revise(ctx, t, detail)
 	turns := b.turnsOf(ctx, t, detail)
 	var posts []threadPost
 	if !over {
@@ -692,7 +719,6 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, r := range own {
 		b.answerReply(ctx, t, detail, r)
 	}
-	b.withdraw(ctx, t, detail)
 	b.updates.want(ctx, t, t.ts, firstMessage(detail, t.since, b.askedAt(t, detail)))
 }
 
@@ -822,9 +848,9 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, err
 		styled := p
 		styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(blocks...))
 		ts, err := b.sendAs(ctx, t, styled)
-		if o, ok := offerIn(p, p.text, blocks); ok && err == nil {
+		if len(p.replies) == 1 && err == nil {
 			b.mu.Lock()
-			t.offers[ts] = o
+			t.answerPosts[ts] = &answerPosted{threadPost: p, blocks: blocks}
 			b.mu.Unlock()
 		}
 		var refused bool
@@ -991,9 +1017,12 @@ func splitNote(text string) (title, note string) {
 	return "", text
 }
 
-// oneLine is title's first line, without a heading's marks and cut to 80 characters.
-func oneLine(title string) string {
-	line, _, more := strings.Cut(strings.TrimLeft(title, "# \n"), "\n")
+// oneLine is title's firstLine without a heading's marks.
+func oneLine(title string) string { return firstLine(strings.TrimLeft(title, "# \n")) }
+
+// firstLine is text's first line, cut to 80 characters.
+func firstLine(text string) string {
+	line, _, more := strings.Cut(text, "\n")
 	if r := []rune(line); len(r) > 80 {
 		line, more = string(r[:80]), true
 	}
@@ -1209,12 +1238,15 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 }
 
 // threadOf is the timestamp of the first message in msg's thread. An edit is in the thread of
-// the message it changes, and so is the deletion of a first message.
+// the message it changes, and so is a deletion.
 func threadOf(msg *slackevents.MessageEvent) string {
 	switch msg.SubType {
 	case slack.MsgSubTypeMessageChanged:
 		return cmp.Or(msg.Message.ThreadTimestamp, msg.Message.Timestamp)
 	case slack.MsgSubTypeMessageDeleted:
+		if msg.PreviousMessage != nil {
+			return cmp.Or(msg.PreviousMessage.ThreadTimestamp, msg.DeletedTimeStamp)
+		}
 		return msg.DeletedTimeStamp
 	}
 	return cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)

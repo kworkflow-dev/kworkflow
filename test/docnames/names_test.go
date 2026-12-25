@@ -51,7 +51,7 @@ var external = map[string][]string{
 	"hack/check.sh":                        {"--allow-missing"},
 	"test/e2e/send-github-*.sh":            {"GITHUB_WEBHOOK_SECRET"},
 	"GitHub Actions and release.yaml":      {"GITHUB_TOKEN", "RELEASE_APP_CLIENT_ID"},
-	"Helm":                                 {"--set-file"},
+	"Helm":                                 {"--set-file", "--devel"},
 	"gRPC status codes":                    {"ResourceExhausted", "PermissionDenied"},
 	"NATS JetStream stream config":         {"MaxMsgs", "MaxBytes", "MaxMsgsPerSubject"},
 	"kubectl":                              {"--force-conflicts"},

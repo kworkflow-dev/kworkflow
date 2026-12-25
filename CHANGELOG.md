@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.38.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.37.0...v0.38.0) (2026-12-25)
+
+
+### Features
+
+* **engine:** give each of output.replies its text and its parsed data ([44231f4](https://github.com/kworkflow-dev/kworkflow/commit/44231f45c5fc0093df28e3ec1dbacef1badb3d78))
+* show in the thread what a working agent answers to a message ([6814b04](https://github.com/kworkflow-dev/kworkflow/commit/6814b040c08081462ed9e2de6401d57db65bad6e))
+* **slack:** start a run by asking for it ([87a7334](https://github.com/kworkflow-dev/kworkflow/commit/87a73341825e1dc7f84008341a1ebdd8966f5d5f))
+
+
+### Bug Fixes
+
+* **engine:** decode messages from 0.37.0, whose held was a bool ([505b006](https://github.com/kworkflow-dev/kworkflow/commit/505b006b4100e6a90795501807d5a0175e0f492a))
+* **engine:** post only an answer that is about what the agent said ([81340bb](https://github.com/kworkflow-dev/kworkflow/commit/81340bb7408cfc462598f6ec3abf62fc3ec612cc))
+* **examples:** count the reviewer's last verdict and show no JSON ([2106729](https://github.com/kworkflow-dev/kworkflow/commit/210672997fcc29b5d341e37f395ffb0d5d7cb475))
+* **slackbridge:** name the step that answers a message in one line ([36a1fcd](https://github.com/kworkflow-dev/kworkflow/commit/36a1fcd5ecd4556334f7bad6aa5dd9f9505e4903))
+
 ## [0.37.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.36.0...v0.37.0) (2026-12-25)
 
 

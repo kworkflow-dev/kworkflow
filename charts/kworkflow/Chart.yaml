@@ -13,5 +13,5 @@ maintainers:
     url: https://github.com/jayaras
 # release-please sets both to the release version in each release PR. The per-commit
 # build overrides them as 0.1.0-sha-<commit> and sha-<commit>.
-version: 0.37.0  # x-release-please-version
-appVersion: "0.37.0"  # x-release-please-version
+version: 0.38.0  # x-release-please-version
+appVersion: "0.38.0"  # x-release-please-version

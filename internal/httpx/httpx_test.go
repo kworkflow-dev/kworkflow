@@ -14,9 +14,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
-
-	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func TestHandler(t *testing.T) {
@@ -119,116 +118,183 @@ func TestServe(t *testing.T) {
 	}
 }
 
-// serveWith serves h with Serve under shortened timeouts and returns its address.
-func serveWith(t *testing.T, read, idle time.Duration, h http.Handler) string {
-	oldRead, oldIdle := readTimeout, idleTimeout
-	readTimeout, idleTimeout = read, idle
-	logs, logWriter := io.Pipe()
+// pipes is a listener whose connections are in memory, so a synctest bubble's clock runs their
+// deadlines.
+type pipes chan net.Conn
+
+func (p pipes) Accept() (net.Conn, error) {
+	conn, ok := <-p
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return conn, nil
+}
+
+func (p pipes) Close() error { close(p); return nil }
+
+func (pipes) Addr() net.Addr { return &net.TCPAddr{} }
+
+// serveOnPipes serves h as Serve does, until the test ends. It returns a func that opens a
+// connection.
+func serveOnPipes(t *testing.T, h http.Handler) (dial func() net.Conn) {
+	l := make(pipes)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, slog.New(slog.NewJSONHandler(logWriter, nil)), "127.0.0.1:0", h) }()
+	go func() { done <- serve(ctx, l, h) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-		readTimeout, idleTimeout = oldRead, oldIdle
+		time.Sleep(time.Minute) // serve returns before its shutdown ends
 	})
-	var listening struct{ Address string }
-	if err := json.NewDecoder(logs).Decode(&listening); err != nil {
-		t.Fatal(err)
+	return func() net.Conn {
+		client, server := net.Pipe()
+		l <- server
+		t.Cleanup(func() { client.Close() })
+		return client
 	}
-	return listening.Address
 }
 
-// dial opens a connection that fails the test's reads long after any timeout under test.
-func dial(t *testing.T, addr string) net.Conn {
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	_ = conn.SetReadDeadline(time.Now().Add(testutil.Scale(20 * time.Second)))
-	return conn
+// readers read a request's body as the handlers do: most call ReadBody, and the MCP SDK behind
+// /mcp reads it itself.
+var readers = map[string]func(w http.ResponseWriter, r *http.Request) error{
+	"ReadBody": func(w http.ResponseWriter, r *http.Request) error {
+		_, err := ReadBody(w, r, 64<<10, nil)
+		return err
+	},
+	"r.Body": func(_ http.ResponseWriter, r *http.Request) error {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			return Error(http.StatusBadRequest, "failed to read body")
+		}
+		return nil
+	},
 }
 
 func TestASlowBodyIsCutOff(t *testing.T) {
-	addr := serveWith(t, 200*time.Millisecond, time.Minute, Handler(slog.New(slog.DiscardHandler), func(w http.ResponseWriter, r *http.Request) error {
-		if r.URL.Path == "/refused" {
-			return Error(http.StatusUnauthorized, "bad token")
-		}
-		_, err := ReadBody(w, r, 1000, nil)
-		return err
-	}))
-	for path, want := range map[string]string{"/read": "408 Request Timeout", "/refused": "401 Unauthorized"} {
+	refuse := func(http.ResponseWriter, *http.Request) error { return Error(http.StatusUnauthorized, "bad token") }
+	for _, tt := range []struct {
+		name string
+		// busy is how long the handler works before it reads the body or refuses.
+		busy   time.Duration
+		handle func(http.ResponseWriter, *http.Request) error
+		want   string
+		after  time.Duration
+	}{
+		{"read by ReadBody", 0, readers["ReadBody"], "408 Request Timeout", 10 * time.Second},
+		{"read by ReadBody after a slow check", 15 * time.Second, readers["ReadBody"], "408 Request Timeout", 25 * time.Second},
+		{"read by the handler", 0, readers["r.Body"], "400 Bad Request", 10 * time.Second},
+		{"read by the handler after a slow check", 15 * time.Second, readers["r.Body"], "400 Bad Request", 25 * time.Second},
+		{"never read", 0, refuse, "401 Unauthorized", 10 * time.Second},
+		{"never read after a slow check", 15 * time.Second, refuse, "401 Unauthorized", 15 * time.Second},
+	} {
 		for _, drip := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s drip=%v", path, drip), func(t *testing.T) {
-				conn := dial(t, addr)
-				fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n", path)
-				if drip {
-					go func() {
-						for {
-							if _, err := conn.Write([]byte("x")); err != nil {
-								return
+			t.Run(fmt.Sprintf("%s, drip=%v", tt.name, drip), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					conn := serveOnPipes(t, Handler(slog.New(slog.DiscardHandler), func(w http.ResponseWriter, r *http.Request) error {
+						time.Sleep(tt.busy)
+						return tt.handle(w, r)
+					}))()
+					start := time.Now()
+					fmt.Fprint(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n")
+					if drip {
+						go func() {
+							for {
+								if _, err := conn.Write([]byte("x")); err != nil {
+									return
+								}
+								time.Sleep(time.Second)
 							}
-							time.Sleep(20 * time.Millisecond)
-						}
-					}()
-				}
-				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-				if err != nil {
-					t.Fatalf("no answer: %v", err)
-				}
-				if resp.Status != want || !resp.Close {
-					t.Errorf("status = %s, close = %v, want %s and a closed connection", resp.Status, resp.Close, want)
-				}
+						}()
+					}
+					resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+					if err != nil {
+						t.Fatalf("no answer: %v", err)
+					}
+					if resp.Status != tt.want || !resp.Close {
+						t.Errorf("status = %s, close = %v, want %s and a closed connection", resp.Status, resp.Close, tt.want)
+					}
+					if took := time.Since(start); took != tt.after {
+						t.Errorf("answered after %v, want %v", took, tt.after)
+					}
+				})
 			})
 		}
 	}
 }
 
+// The inbox and /mcp ask Kubernetes or kagent who the sender is before they read the body.
+func TestABodySentAtOnceOutlivesASlowCheck(t *testing.T) {
+	for name, read := range readers {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				conn := serveOnPipes(t, Handler(slog.New(slog.DiscardHandler), func(w http.ResponseWriter, r *http.Request) error {
+					time.Sleep(15 * time.Second)
+					return read(w, r)
+				}))()
+				const size = 32 << 10 // over net/http's 4 KiB read buffer
+				go fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", size, strings.Repeat("x", size))
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil || resp.StatusCode != http.StatusOK || resp.Close {
+					t.Errorf("answer = %+v, %v, want 200 and an open connection", resp, err)
+				}
+			})
+		})
+	}
+}
+
 func TestALongResponseOutlivesTheReadTimeout(t *testing.T) {
-	const timeout = 50 * time.Millisecond
-	addr := serveWith(t, timeout, time.Minute, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			t.Error(err)
-		}
-		for range 5 {
-			fmt.Fprint(w, "part ")
-			_ = http.NewResponseController(w).Flush()
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(timeout):
-			}
-		}
-	}))
 	for name, body := range map[string]io.Reader{
 		"no body":        nil,
 		"a sized body":   strings.NewReader("{}"),
 		"a chunked body": io.MultiReader(strings.NewReader("{}")),
 	} {
 		t.Run(name, func(t *testing.T) {
-			resp, err := http.Post("http://"+addr, "application/json", body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			got, err := io.ReadAll(resp.Body)
-			if err != nil || string(got) != strings.Repeat("part ", 5) {
-				t.Errorf("response = %q, %v", got, err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				dial := serveOnPipes(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if _, err := io.ReadAll(r.Body); err != nil {
+						t.Error(err)
+					}
+					for range 5 {
+						fmt.Fprint(w, "part ")
+						_ = http.NewResponseController(w).Flush()
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(readTimeout):
+						}
+					}
+				}))
+				client := &http.Client{Transport: &http.Transport{
+					DisableKeepAlives: true,
+					DialContext:       func(context.Context, string, string) (net.Conn, error) { return dial(), nil },
+				}}
+				resp, err := client.Post("http://x", "application/json", body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				got, err := io.ReadAll(resp.Body)
+				if err != nil || string(got) != strings.Repeat("part ", 5) {
+					t.Errorf("response = %q, %v", got, err)
+				}
+			})
 		})
 	}
 }
 
 func TestAnIdleConnectionIsClosed(t *testing.T) {
-	addr := serveWith(t, time.Minute, 50*time.Millisecond, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	conn := dial(t, addr)
-	fmt.Fprint(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-	if _, err := io.ReadAll(conn); err != nil {
-		t.Errorf("the connection stayed open: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		conn := serveOnPipes(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))()
+		start := time.Now()
+		fmt.Fprint(conn, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		if _, err := io.ReadAll(conn); err != nil {
+			t.Error(err)
+		}
+		if took := time.Since(start); took != 2*time.Minute {
+			t.Errorf("closed after %v, want 2 minutes", took)
+		}
+	})
 }
 
 func TestReadBody(t *testing.T) {

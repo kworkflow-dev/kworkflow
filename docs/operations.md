@@ -1376,13 +1376,18 @@ series' first count. For an `abandoned` series, the alert catches that count.
 
 ### Many triggers on one source
 
-The gateway answers each delivery within 8 seconds of reading its body. On every HTTP port of
-kworkflow, a request with its body has 10 seconds to arrive. After that the server answers,
-with a 408 if it was waiting for the body, and closes the connection. A 25 MiB body needs
-about 2.6 MB a second. The server also closes a connection that sends no new request for 2
-minutes. A client or proxy that keeps its connections open must not reuse one that has been
-idle that long, or the request fails with a connection reset. Set its idle timeout below 2
-minutes.
+The gateway answers each delivery within 8 seconds of reading its body.
+
+On every HTTP port of kworkflow, a request's headers have 10 seconds to arrive, and its body has 10
+seconds from when the server starts to read it. A 25 MiB body needs about 2.6 MB a second. A slow
+check of the sender before that, such as a Kubernetes token review, takes no time from the body.
+When the server never reads the body, for example because it refuses the sender, the whole request
+has 10 seconds. A late body gets a 408, or a 400 from the authoring server's `/mcp`, and the server
+closes the connection. When the headers are late, it closes the connection with a 400 or no answer.
+
+The server also closes a connection that sends no new request for 2 minutes. A client or proxy that
+keeps its connections open must not reuse one that has been idle that long, or the request fails
+with a connection reset. Set its idle timeout below 2 minutes.
 
 The gateway runs the filter of every trigger that listens on the source. For each trigger
 whose filter keeps the event, it reads the trigger's Workflow, then runs the trigger's

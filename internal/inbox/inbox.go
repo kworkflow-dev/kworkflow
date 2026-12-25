@@ -400,22 +400,6 @@ func (b *Inbox) Authorize(r *http.Request, allow ir.Policy) (string, error) {
 	return "", httpx.Error(http.StatusForbidden, "forbidden")
 }
 
-// executions lists every execution query matches, a page at a time.
-func (b *Inbox) executions(ctx context.Context, query string) ([]*workflowpb.WorkflowExecutionInfo, error) {
-	req := &workflowservice.ListWorkflowExecutionsRequest{PageSize: 100, Query: query}
-	var all []*workflowpb.WorkflowExecutionInfo
-	for {
-		resp, err := b.Temporal.ListWorkflow(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, resp.Executions...)
-		if req.NextPageToken = resp.NextPageToken; len(req.NextPageToken) == 0 {
-			return all, nil
-		}
-	}
-}
-
 // TaskItem is one row in the inbox.
 type TaskItem struct {
 	ID string `json:"id"`
@@ -458,7 +442,7 @@ func (b *Inbox) getTask(w http.ResponseWriter, r *http.Request, id Identity, _ s
 
 // tasks lists the open tasks query matches, less any that excludes id as the initiator.
 func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskItem, error) {
-	running, err := b.executions(ctx, query)
+	running, err := engine.Executions(ctx, b.Temporal, query)
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "list tasks", "error", err)
 		return nil, errUnavailable
@@ -702,9 +686,6 @@ var errNoRun = httpx.Error(http.StatusNotFound, "no such run")
 // maxRunTasks is how many of a run's open tasks getRun lists.
 const maxRunTasks = 20
 
-// toolCallsTimeout is how long getRun waits for the agents' tool calls, which it can leave out.
-const toolCallsTimeout = 2 * time.Second
-
 // RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
 // tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
 // The current step's Agents leaves out an agent that waits for a person's answer, whoever the
@@ -745,12 +726,8 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 		if err := b.readTasks(ctx, id, &run); err != nil {
 			return err
 		}
-		if now := run.Current(); now != nil && now.Agents > 0 {
-			ctx, cancel := context.WithTimeout(ctx, toolCallsTimeout)
-			defer cancel()
-			if now.ToolCalls, err = engine.ReadToolCalls(ctx, b.Temporal, v); err != nil {
-				b.Logger.WarnContext(ctx, "read the tool calls of a run's agents", "run", run.ID, "error", err)
-			}
+		if err := engine.ReadToolCalls(ctx, b.Temporal, &run.RunView); err != nil {
+			b.Logger.WarnContext(ctx, "read the tool calls of a run's agents", "run", run.ID, "error", err)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)
@@ -761,20 +738,10 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 // more, and which of its agents wait for a person. One query answers all of it, because each
 // poll of a Slack thread reads its run (TestGetRun).
 func (b *Inbox) readTasks(ctx context.Context, id Identity, run *RunDetail) error {
-	open, err := b.executions(ctx, openTasks+" AND WorkflowId STARTS_WITH "+engine.Quote(run.ID+"/"))
+	open, current, err := engine.ReadAsked(ctx, b.Temporal, &run.RunView)
 	if err != nil {
 		b.Logger.ErrorContext(ctx, "list the tasks of a run", "run", run.ID, "error", err)
 		return errUnavailable
-	}
-	// Visibility can still list a task of the last step for a moment.
-	var current []string
-	if now := run.Current(); now != nil {
-		for _, e := range open {
-			if !e.GetStartTime().AsTime().Before(*now.Since) {
-				current = append(current, e.GetExecution().GetWorkflowId())
-				run.Asked(e.GetExecution().GetWorkflowId())
-			}
-		}
 	}
 	terms := engine.Assignees([]string{id.User}, id.Groups)
 	assigned := slices.DeleteFunc(open, func(e *workflowpb.WorkflowExecutionInfo) bool {

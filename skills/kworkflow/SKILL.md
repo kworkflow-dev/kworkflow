@@ -376,7 +376,8 @@ Each rule prevents a failure that the schema alone does not catch.
    runs never need. To have replies in the thread answered in an agent's words, set
    `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
    step's description, state and `report`, the run's `result`, and what the thread shows, which
-   includes each approval's `title`. It gets nothing else of a step's output. So put what people will
+   includes each approval's `title`. While an agent works, the state has the number of its tool calls
+   and how long ago the latest was. It gets nothing else of a step's output. So put what people will
    ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
    CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
    without tool approvals, because everyone who may send can direct it. At an approval with

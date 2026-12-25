@@ -224,17 +224,7 @@ func TestASenderCantForgeAnother(t *testing.T) {
 // TestAConversationKeepsItsMemo reads the memo of a conversation's second run, with
 // payload encryption on.
 func TestAConversationKeepsItsMemo(t *testing.T) {
-	keys := t.TempDir()
-	for name, content := range map[string]string{"current": "k1", "k1": base64.StdEncoding.EncodeToString(make([]byte, 32))} {
-		if err := os.WriteFile(filepath.Join(keys, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	codec, err := encryption.Load(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, _ := conversationWorkerWith(t, engine.DataConverter(codec), worker.Options{}, replies)
+	c, _ := conversationWorkerWith(t, engine.DataConverter(encrypted(t)), worker.Options{}, replies)
 	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Hour, TurnsPerRun: 1}
 	c.send(in, from("deploy x"), "m1")
 	run, _ := c.conversationRun()
@@ -504,6 +494,22 @@ func TestALargeConversationCarriesAndReturnsWhatFits(t *testing.T) {
 	if last := carried[len(carried)-1]; last.N != perRun+1 || last.State != engine.TurnWaiting || carried[len(carried)-2].N != perRun {
 		t.Errorf("carried turns end with %+v, want the newest finished turn and the waiting one", last)
 	}
+}
+
+// encrypted is a codec with a key of its own.
+func encrypted(t *testing.T) converter.PayloadCodec {
+	t.Helper()
+	keys := t.TempDir()
+	for name, content := range map[string]string{"current": "k1", "k1": base64.StdEncoding.EncodeToString(make([]byte, 32))} {
+		if err := os.WriteFile(filepath.Join(keys, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codec, err := encryption.Load(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return codec
 }
 
 // conversationWorkerWith runs the engine against a fake agent in a Temporal namespace of its own.

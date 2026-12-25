@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
@@ -85,15 +86,12 @@ func (a *Activities) ReadRunWords(ctx context.Context, run string, number int, h
 	if err != nil {
 		return AboutRun{}, err
 	}
-	if now := v.Current(); now != nil {
-		tasks, err := OpenTasks(ctx, a.Temporal, run)
-		if err != nil {
+	if v.Current() != nil {
+		if _, _, err := ReadAsked(ctx, a.Temporal, &v); err != nil {
 			return AboutRun{}, err
 		}
-		for _, t := range tasks {
-			if strings.HasPrefix(t.ID, run+"/s/"+now.Name+"/") {
-				v.Asked(t.ID)
-			}
+		if err := ReadToolCalls(ctx, a.Temporal, &v); err != nil {
+			activity.GetLogger(ctx).Warn("read the tool calls of a run's agents", "run", run, "error", err)
 		}
 	}
 	return AboutRun{Delivery: deliveries[v.Fate(number, held)], Run: describe(v, time.Now())}, nil
@@ -155,8 +153,8 @@ func (v RunView) words(at time.Time) RunWords {
 		}
 	}
 	for _, s := range steps[from:min(len(steps), from+maxStateSteps)] {
-		if s.Status == StatusRunning && out.Now.Step != "" {
-			out.Steps = append(out.Steps, StepWords{Step: out.Now.Step, State: "now"})
+		if s.Status == StatusRunning {
+			out.Steps = append(out.Steps, StepWords{Step: inWords(s, "").Step, State: "now"})
 			continue
 		}
 		if s.Ended != nil && !s.Ended.Equal(last) {
@@ -204,6 +202,20 @@ func (s StepState) words(at time.Time) string {
 		add("started %s ago", span(at.Sub(*s.Since)))
 		if s.Until != nil {
 			add("%s left", span(s.Until.Sub(at)))
+		}
+		again := s.turnSince.Sub(*s.Since) >= time.Minute
+		if again {
+			add("began again %s ago", span(at.Sub(s.turnSince)))
+		}
+		if c := s.ToolCalls; c != nil && c.Count > 0 {
+			calls := plural(c.Count, "tool call")
+			if again {
+				calls += " since then"
+			}
+			if s.Kind != ir.KindAgent {
+				calls = plural(s.Agents, "agent") + " at work, with " + calls
+			}
+			add("%s, the latest %s ago", calls, span(at.Sub(c.Latest)))
 		}
 	case StatusSucceeded:
 		switch s.Kind {
@@ -255,19 +267,20 @@ func (s StepState) words(at time.Time) string {
 
 // span is d in its largest whole unit.
 func span(d time.Duration) string {
-	unit := func(n int, one string) string {
-		if n == 1 {
-			return "1 " + one
-		}
-		return fmt.Sprintf("%d %ss", n, one)
-	}
 	switch {
 	case d < time.Minute:
 		return "less than a minute"
 	case d < time.Hour:
-		return unit(int(d/time.Minute), "minute")
+		return plural(int(d/time.Minute), "minute")
 	case d < 48*time.Hour:
-		return unit(int(d/time.Hour), "hour")
+		return plural(int(d/time.Hour), "hour")
 	}
-	return unit(int(d/(24*time.Hour)), "day")
+	return plural(int(d/(24*time.Hour)), "day")
+}
+
+func plural(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %ss", n, one)
 }

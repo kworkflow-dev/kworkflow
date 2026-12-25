@@ -38,12 +38,16 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 
 // digits keeps the server's text of a number that JavaScript would print differently, such as
-// an ID past 2^53. A browser without JSON.rawJSON rounds it.
+// an ID past 2^53. parse rounds it in a browser without JSON.rawJSON, and when arguments nest too
+// deep for the recursion of a reviver.
 const digits = (_, v, c) => typeof v === 'number' && c?.source && c.source !== String(v) ? JSON.rawJSON(c.source) : v;
+function parse(text) {
+  try { return JSON.parse(text, digits); } catch { return JSON.parse(text); }
+}
 
 async function api(path, options = {}) {
   const res = await fetch(path, { ...options, headers: { Authorization: 'Bearer ' + token } });
-  const body = JSON.parse(await res.text(), digits);
+  const body = parse(await res.text());
   if (!res.ok) throw new Error(body.error || res.statusText);
   return body;
 }

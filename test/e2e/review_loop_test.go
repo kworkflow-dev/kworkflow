@@ -475,9 +475,9 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	})
 
 	t.Run("the run's agent answers a question at the merge approval, which stays open until the message is sent on", func(t *testing.T) {
-		run := labelled(t, 9)
+		run := labelled(t, 10)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
-		ci(t, "YOUR-CI-WORKFLOW", sha(9, 1), "completed", "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(10, 1), "completed", "success")
 		var asked string
 		waitFor(t, time.Minute, "the merge approval", func() bool {
 			v, status := alice.Run(run.GetID())

@@ -228,6 +228,43 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 	}
 }
 
+// The button sends a held message and ends the approval. While the planner answers it, one more message
+// goes to the planner too, also from a bridge that keeps approvals open.
+func TestAMessageAfterAHeldOne(t *testing.T) {
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	var during, open engine.RunStatus
+	var second *outcome
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i == 1 {
+			second = send(env, 2*time.Second, engine.Message{From: "alice", Text: "and the docs", KeepApproval: true})
+			env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 3*time.Second)
+		}
+		return busy(reply(fmt.Sprintf("plan %d", i+1)))
+	}
+	g := watchGates(env)
+	held := send(env, time.Hour, engine.Message{From: "alice", Text: "add a test", KeepApproval: true})
+	send(env, time.Hour+time.Minute, engine.Message{From: "alice", Text: "add a test", Approval: "ok/1"})
+	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, 2*time.Hour)
+	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice"})
+	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if engine.OpenApproval(held.rejected) != "ok/1" || second.rejected != nil {
+		t.Errorf("the messages got %v and %v, want the first held and the second taken", held.rejected, second.rejected)
+	}
+	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
+	fate := func(s engine.RunStatus, number int, held string) engine.Fate {
+		return engine.RunView{RunStatus: s}.Fate(number, held)
+	}
+	if got, want := []engine.Fate{fate(during, 1, ""), fate(during, 2, ""), fate(during, 0, "ok/1"), fate(open, 2, "")}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateHeldPast, engine.FateTaken}; !slices.Equal(got, want) {
+		t.Errorf("fates = %v, want %v", got, want)
+	}
+	if now := open.Current(); now.Discussed() != "ok/2" || g.opened[gateID(2)].Title != "plan 2\n\nplan 3" {
+		t.Errorf("the run is at %+v with the title %q, want the second approval with both answers", now, g.opened[gateID(2)].Title)
+	}
+}
+
 // receipt is what the run says of a message it accepts.
 type receipt struct {
 	capture

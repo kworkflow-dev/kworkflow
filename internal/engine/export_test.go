@@ -12,7 +12,7 @@ const MaxValueBytes = maxValueBytes
 
 var Checklist = checklist
 
-var Describe, MaxStateSteps = describe, maxStateSteps
+var Describe, MaxStateSteps, Deliveries = describe, maxStateSteps, deliveries
 
 var Address = address
 

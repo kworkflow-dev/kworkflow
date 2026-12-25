@@ -108,8 +108,10 @@ kworkflow  I skipped it, because its condition was false. I can't see why.
 ```
 
 The agent's words come first. The small line under them is kworkflow's, and says what became of the
-reply. No agent decides that: the reply goes to the run whatever the agent says. Test:
-`TestTheRunsAgentAnswersAReply`.
+reply, in the words of the [table above](#what-a-reply-gets-back). No agent decides that: the reply goes
+to the run whatever the agent says. kworkflow tells the agent the same, so it knows whether the agent
+that works will get the reply. Tests: `TestTheRunsAgentAnswersAReply`,
+`TestAMessageToAnAgentThatWorks`, `TestWhatBecomesOfAMessage`.
 
 **Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
 for the one before it. When an answer won't be right under its message, a small line above it names

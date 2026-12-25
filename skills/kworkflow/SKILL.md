@@ -534,7 +534,7 @@ Each rule prevents a failure that the schema alone does not catch.
       60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
       first, and ask the agent for a short field to report. Write it for a poor reply too, such as
       changes asked for and none listed, or no summary. A report that reads a missing field is left
-      out. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
+      out. One that reads `output.text` also has the replies to messages sent while the agent worked. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
     - Never report an approval's `output.reason`. The inbox keeps it private.
     - `conversation.result` ends the thread. `text` says what there is now and what the person can do
       next. `links` are up to five buttons, and one whose `url` comes out empty is left out, as in
@@ -1249,7 +1249,9 @@ spec:
   it work:
   - Put the agent's answer in the approval's `title`, such as
     `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
-    under 3,000 characters, or Slack shows no buttons.
+    under 3,000 characters, or Slack shows no buttons. When the title shows a `data` key, also show
+    what follows the last `}` in `output.text`, and give that to the agent that does the approved
+    work. An answer only in prose leaves the key as it was.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first

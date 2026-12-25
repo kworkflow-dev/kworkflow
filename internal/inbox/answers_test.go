@@ -121,38 +121,38 @@ func TestARunsAgentAnswersAMessage(t *testing.T) {
 	m := r.taken(first)
 	require.Equal(t, []any{1, "", 1}, []any{m.Number, m.Held, m.Turn})
 	sent := r.answer(1)
-	for _, want := range []string{`"text":"status?","delivery":"The next agent that starts gets this message.`, `"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
+	for _, want := range []string{`"text":"status?","delivery":"The agent that works now gets this message when it finishes`, `"now":{"step":"implement","state":"an agent works on it, started `, `"text":"hunter2"`} {
 		require.Contains(t, sent, want)
 	}
 
-	// The first message waits for an agent, so it takes the approval's first visit.
+	// The agent takes the first message when its turn ends, so the approval waits for a decision.
 	r.done.Store(true)
-	r.at("ok", 2)
+	r.at("ok", 1)
 	m = r.taken(r.send("bridge", `{"id": "m2", "text": "is it safe?", "answer": true}`, "alice"))
-	require.Equal(t, []any{0, "ok/2", 2}, []any{m.Number, m.Held, m.Turn}, "the approval stays open")
+	require.Equal(t, []any{0, "ok/1", 2}, []any{m.Number, m.Held, m.Turn}, "the approval stays open")
 	require.Contains(t, r.answer(2), `"delivery":"No agent of a step got this message`)
-	r.at("ok", 2)
+	r.at("ok", 1)
 	require.Equal(t, 1, r.events(), "a held message leaves no trace in the run's history")
 
 	// The bridge asks whether the run has m2. That sends nothing, and asks no agent.
-	const has = `{"id": %q, "text": " ", "answer": true, "approval": "ok/2"}`
+	const has = `{"id": %q, "text": " ", "answer": true, "approval": "ok/1"}`
 	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
-	require.Equal(t, []any{0, "ok/2", 0}, []any{m.Number, m.Held, m.Turn}, "the approval is still open")
+	require.Equal(t, []any{0, "ok/1", 0}, []any{m.Number, m.Held, m.Turn}, "the approval is still open")
 
 	const sendOn = `{"id": %q, "text": "is it safe? Add a test.", "approval": %q}`
-	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/1"), "alice").Code, "that approval is over")
-	r.at("ok", 2)
+	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/9"), "alice").Code, "that approval isn't open")
+	r.at("ok", 1)
 	for range 2 {
-		m = r.taken(r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/2"), "alice"))
+		m = r.taken(r.send("bridge", fmt.Sprintf(sendOn, "m2", "ok/1"), "alice"))
 		require.Equal(t, []any{2, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run gets the message once")
 	}
-	r.at("ok", 3)
-	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m3", "ok/2"), "alice").Code)
+	r.at("ok", 2)
+	require.Equal(t, http.StatusPreconditionFailed, r.send("bridge", fmt.Sprintf(sendOn, "m3", "ok/1"), "alice").Code)
 	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m2"), "alice"))
 	require.Equal(t, []any{2, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run has it, though the next approval is open")
 	m = r.taken(r.send("bridge", fmt.Sprintf(has, "m3"), "alice"))
-	require.Equal(t, []any{0, "ok/3"}, []any{m.Number, m.Held}, "the run never got it")
-	r.at("ok", 3)
+	require.Equal(t, []any{0, "ok/2"}, []any{m.Number, m.Held}, "the run never got it")
+	r.at("ok", 2)
 	require.Equal(t, 2, r.events())
 	require.Contains(t, fmt.Sprint(r.kagent.Opens()), "is it safe? Add a test.")
 
@@ -210,13 +210,13 @@ func TestARunsConversationIsReachedOnlyThroughTheRun(t *testing.T) {
 }
 
 func TestARunWithoutAnAnsweringAgent(t *testing.T) {
-	for lead, held := range map[string]string{"": "", "gone": "ok/2"} {
+	for lead, held := range map[string]string{"": "", "gone": "ok/1"} {
 		t.Run("agent "+lead, func(t *testing.T) {
 			r := openAnsweredRun(t, lead)
 			m := r.taken(r.send("alice", `{"id": "m1", "text": "status?", "answer": true}`))
 			require.Equal(t, []any{1, "", 0}, []any{m.Number, m.Held, m.Turn}, "the run has the message all the same")
 			r.done.Store(true)
-			r.at("ok", 2)
+			r.at("ok", 1)
 			m = r.taken(r.send("alice", `{"id": "m2", "text": "is it safe?", "answer": true}`))
 			require.Equal(t, []any{held, 0}, []any{m.Held, m.Turn})
 		})

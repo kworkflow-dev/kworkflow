@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -42,6 +44,35 @@ func TestAStepsReport(t *testing.T) {
 			require.Equal(t, tt.want, queryStatus(t, env).Steps[0].Report)
 		})
 	}
+}
+
+func TestTheReportAfterAMessage(t *testing.T) {
+	for first, want := range map[string]string{
+		"Fixed it.":              "Fixed it. ok, done",
+		strings.Repeat("é", 500): strings.Repeat("é", 499) + "…",
+	} {
+		fake := fakea2a.New(func(i int) []fakea2a.Stage { return busy(reply([]string{first, "ok, done"}[i])) })
+		env := newEnv(t, fake)
+		tell(env, 2*time.Second, "thanks")
+		_, err := run(t, env, definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.text }}")), nil)
+		require.NoError(t, err)
+		require.Equal(t, want, queryStatus(t, env).Steps[0].Report)
+	}
+}
+
+// The agent has had its last turn when the step's report is evaluated.
+func TestAReportWaitsForNoMessage(t *testing.T) {
+	env := newEnv(t, okAgent())
+	var takes []bool
+	env.SetOnLocalActivityCompletedListener(func(*activity.Info, converter.EncodedValue, error) {
+		status := queryStatus(t, env)
+		if now := status.Current(); now != nil {
+			takes = append(takes, now.TakesMessages)
+		}
+	})
+	_, err := run(t, env, definition(reporting(agentStep("a", "Go."), "done")), nil)
+	require.NoError(t, err)
+	require.Equal(t, []bool{false}, takes)
 }
 
 func TestABadReportDoesNotFailTheRun(t *testing.T) {

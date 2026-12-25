@@ -70,8 +70,10 @@ type Message struct {
 	// Approval is the Visit of the approval that the message is to end. The run refuses the message
 	// when that one isn't open (TestAMessageForOneApproval).
 	Approval string `json:"approval,omitempty"`
-	// Held tells a run's conversation that the run refused the message for KeepApproval.
-	Held bool `json:"held,omitempty"`
+	// Number and Held tell a run's conversation what the run did with the message: the Number of its
+	// MessageReceipt, or the Visit of the approval for which it refused the message.
+	Number int    `json:"number,omitempty"`
+	Held   string `json:"held,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.
@@ -107,6 +109,50 @@ func OpenApproval(err error) (visit string) {
 	}
 	return visit
 }
+
+// Fate is what becomes of a message to a run.
+type Fate int
+
+const (
+	// FateTaken says that an agent of a step has the message.
+	FateTaken Fate = iota
+	// FateTurnEnd says that the agent that works gets it, when its turn ends in time.
+	FateTurnEnd
+	// FateDiscussed says that it ends the open approval and goes to the agent of its DiscussWith.
+	FateDiscussed
+	// FateNextAgent says that the next agent to start gets it.
+	FateNextAgent
+	// FateNoAgent says that it waits in a run that starts no more agents.
+	FateNoAgent
+	// FateHeld says that the run refused it for the approval that is still open, and FateHeldPast
+	// for one that is over.
+	FateHeld
+	FateHeldPast
+)
+
+// Fate is what becomes of the message that has number in the run, or that the run refused for the
+// approval held.
+func (v RunView) Fate(number int, held string) Fate {
+	now, ends := v.Current(), v.Close != nil || v.Stopping
+	switch {
+	case held != "" && held == now.Discussed() && !ends:
+		return FateHeld
+	case held != "":
+		return FateHeldPast
+	case !v.Waits(number):
+		return FateTaken
+	case ends:
+		return FateNoAgent
+	case now.Discussed() != "":
+		return FateDiscussed
+	case now != nil && now.TakesMessages:
+		return FateTurnEnd
+	}
+	return FateNextAgent
+}
+
+// Waits says that the message with number waits for an agent, or did when the run closed.
+func (s RunStatus) Waits(number int) bool { return number > s.Messages-s.Unread }
 
 // queue holds a run's messages until an agent takes them.
 type queue struct {

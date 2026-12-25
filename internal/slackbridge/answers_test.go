@@ -116,6 +116,42 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	require.Contains(t, brief(s.asked[1].Context), "alice person: What's the status?")
 }
 
+// The agent that works can take the message when its turn ends. The answer, the fixed answer, a
+// deletion and the run's end agree on that.
+func TestAMessageToAnAgentThatWorks(t *testing.T) {
+	const gets = "The agent gets your message when it finishes what it's doing, if there's time."
+	s, b, fs, root := talking(t)
+	s.change(func(d *inbox.RunDetail) { d.Steps[0].TakesMessages = true })
+	write(t, b, fs, "C1", root, "UALICE", "use the helper instead")
+	s.answer(1, "I'm writing the fix. It started 4 minutes ago.")
+	b.pollOnce(t.Context())
+	require.Equal(t, gets, contextOf(lastPost(fs)))
+
+	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	write(t, b, fs, "C1", root, "UALICE", "did the agent hear me?")
+	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	s.answer(2, "Yes, it has your message.")
+	b.pollOnce(t.Context())
+	require.Equal(t, "The agent has your message.", contextOf(lastPost(fs)))
+
+	gone := write(t, b, fs, "C1", root, "UALICE", "the token is hunter2")
+	s.answer(3, "I can't use hunter2.")
+	b.pollOnce(t.Context())
+	fs.change(t, b, gone, "")
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.Equal(t, replyRemoved+"\n\n"+gets, last(said(fs)), "the run has the message all the same")
+
+	write(t, b, fs, "C1", root, "UALICE", "and skip the docs")
+	b.late()
+	b.pollOnce(t.Context())
+	require.Equal(t, "I couldn't answer that. I'm on implement.\n\n"+gets, last(said(fs)))
+
+	s.close(completed)
+	b.pollOnce(t.Context())
+	require.Equal(t, "I'm done. 2 messages still waited for an agent.", last(said(fs)))
+}
+
 func TestAReplyWithoutAnAnswerFromTheAgent(t *testing.T) {
 	const fixed = "I couldn't answer that. I'm on implement.\n\n" + passedOn
 	for name, silent := range map[string]func(*stubInbox, *Bridge){

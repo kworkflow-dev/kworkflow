@@ -134,13 +134,17 @@ func (r *runner) conclude(ctx workflow.Context) {
 func (s RunStatus) WithoutQuotes() RunStatus {
 	s.Title, s.Result, s.Steps = "", nil, slices.Clone(s.Steps)
 	for i := range s.Steps {
-		row := &s.Steps[i]
-		row.Report = ""
-		if row.Back != nil {
-			back := *row.Back
-			back.Report = ""
-			row.Back = &back
-		}
+		s.Steps[i] = s.Steps[i].withoutReports()
+	}
+	return s
+}
+
+func (s StepState) withoutReports() StepState {
+	s.Report = ""
+	if s.Back != nil {
+		back := *s.Back
+		back.Report = ""
+		s.Back = &back
 	}
 	return s
 }

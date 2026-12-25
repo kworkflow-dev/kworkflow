@@ -1107,7 +1107,8 @@ on a top-level step or a stage [says what came out of it](stages.md#report-what-
 Everyone who may read the run sees a report and the result, and so does everyone in the run's Slack
 channel. Temporal stores them with the run. So don't put a secret in one, or an agent's text that can
 hold one. With [payload encryption](operations.md#payload-encryption) on, Temporal's copy is encrypted,
-and the API and Slack still show the text. An agent that calls `runStatus` sees neither.
+and the API and Slack still show the text. An agent that calls `runStatus` sees neither. The
+[agent that answers in the run's thread](slack.md#an-agent-that-answers) gets both.
 
 ## Messages to a run
 
@@ -1125,6 +1126,32 @@ among all that the run has taken. With the run's [`messages` and `unread`](#wher
 whether an agent step has the message.
 [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
+
+With `"answer": true`, the agent in the Workflow's `conversation.agent` answers the message too. The
+body of the 202 then also has `turn`, the number of the agent's turn, or `held`, or both:
+
+- `GET /v1/runs/{namespace}/{id}/messages?after=<turn - 1>` returns the turns, as a
+  [conversation](#conversations-with-an-agent) does. Whoever may send the run a message may read them
+  while the run is open. A turn has a minute from when the message arrived.
+- `held` says that the run didn't take the message, because an approval with `discussWith` is open and
+  the message would have closed it. It names that approval, such as `"approvePlan/2"` for the second
+  time the run asks. A held message adds nothing to the run's history.
+- To send a held message on, send it again without `answer` and with `"approval": "approvePlan/2"`. The
+  run takes a message with `approval` only while that approval is open, and otherwise the answer is
+  412. Test: `TestAMessageForOneApproval`.
+- To learn whether the run has a held message, such as after a request that got no answer, send its `id`
+  with a blank text, `"answer": true` and `"approval"`. That sends nothing and asks no agent. The answer
+  has the message's `number` when the run has it. Otherwise it is 412, or a `held` that names the
+  approval open now. Test:
+  `TestARunsAgentAnswersAMessage`.
+- Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
+  the message all the same, unless it is `held`.
+- A bridge can add the `context` that a conversation's message takes.
+
+A run has one conversation, and its turns run one at a time. An agent that works on a step
+doesn't hold them up, even when the worker runs one activity at a time
+(`TestARunsAgentOnTheDevServer`). Tests: `TestARunsAgentAnswersAMessage`,
+`TestARunWithoutAnAnsweringAgent`.
 
 The run holds the messages until an agent step starts, in a stage or in a list of steps.
 That step receives them in its `data`, and the run's queue empties:
@@ -1221,11 +1248,12 @@ else may send it, because it says what other people wrote:
 |---|---|
 | `at` | When the chat service took the message itself. Required. |
 | `omitted`, `lastOmitted` | How many messages of the thread from people and bots the bridge left out for length, and when the last of them was sent or edited. |
-| `omittedReplies` | How many of the agent's own posts in the thread it left out. |
+| `omittedReplies` | How many of its own posts in the thread the bridge left out: `agent`, `decision` and `notice`. |
 | `missing` | What the bridge couldn't read: `thread`, `link` or `file`. |
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent` or `forwarded`), `at` and `text`. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `howToStop` | How a person stops the run in this chat, in the bridge's words. Only the [agent that answers in a run's thread](#messages-to-a-run) gets it. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did, and `quote` is what its post shows under that line, such as a step's report. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose
 turn finished and whose context doesn't lack the `thread`. It gives the agent only what came

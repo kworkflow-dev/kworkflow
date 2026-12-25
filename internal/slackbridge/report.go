@@ -65,7 +65,7 @@ func reportPost(key, line string, run inbox.RunDetail, step, report string) thre
 		return linePost(key, line)
 	}
 	text, elements := quoted(run, step, report)
-	return styledPost(key, []string{unbold(line), text}, slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...))
+	return styledPost(key, unbold(line)+"\n"+text, slack.NewSectionBlock(mrkdwn(line), nil, nil), slack.NewRichTextBlock("", elements...))
 }
 
 // unbold is a line of the bridge without the marks that bold makes.
@@ -73,8 +73,8 @@ func unbold(line string) string { return strings.ReplaceAll(line, "*", "") }
 
 // styledPost is a post whose blocks say what text says. Slack shows text as typed where it shows
 // it at all, which is in notifications and when it refuses the blocks (TestAResultSlackWontRender).
-func styledPost(key string, text []string, blocks ...slack.Block) threadPost {
-	p := linePost(key, strings.Join(text, "\n"))
+func styledPost(key, text string, blocks ...slack.Block) threadPost {
+	p := linePost(key, text)
 	p.opts = append(p.opts, slack.MsgOptionDisableMarkdown())
 	p.styled = blocks
 	return p
@@ -106,7 +106,7 @@ func resultPost(key, line string, run inbox.RunDetail) threadPost {
 	if len(buttons) > 0 {
 		blocks = append(blocks, slack.NewActionBlock("", buttons...))
 	}
-	return styledPost(key, text, blocks...)
+	return styledPost(key, strings.Join(text, "\n"), blocks...)
 }
 
 // opens is what the button of l says: the author's words and the host that l goes to. A host too

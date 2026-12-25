@@ -5,12 +5,14 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -85,6 +87,33 @@ func (c inboxClient) Message(id, text string) (int, string) {
 	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/messages", bytes.NewReader(data))
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	return do(c.t, req)
+}
+
+// Ask sends text to the run with workflow ID id, for the run's agent to answer.
+func (c inboxClient) Ask(id, text string) inbox.AskedMessage {
+	c.t.Helper()
+	data, _ := json.Marshal(map[string]any{"text": text, "answer": true})
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/messages", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	status, body := do(c.t, req)
+	var out inbox.AskedMessage
+	if status != http.StatusAccepted || json.Unmarshal([]byte(body), &out) != nil {
+		c.t.Fatalf("ask the run's agent: %d %s, want 202", status, body)
+	}
+	return out
+}
+
+// Answers reads the turns of the run's agent after the one numbered after.
+func (c inboxClient) Answers(id string, after int) []engine.Turn {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/v1/runs/%s/messages?after=%d", c.base, strings.TrimPrefix(id, "run/"), after), nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	status, body := do(c.t, req)
+	var out inbox.ConversationDetail
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &out) != nil {
+		c.t.Fatalf("read the agent's answers: %d %s, want 200", status, body)
+	}
+	return out.Turns
 }
 
 // Cancel asks the run whose workflow ID is id to stop.

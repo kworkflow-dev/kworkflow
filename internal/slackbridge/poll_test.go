@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,10 +41,21 @@ type stubInbox struct {
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
 	texts    map[string]map[string]string
 	canceled []string
+	// asked are the messages that wanted an answer. Their turns are numbered from 1, and turns are
+	// the agent's. A run without an agent answers none.
+	asked []stubAsked
+	turns []engine.Turn
 	// oldReceipts leaves the number out of the answer to a message, as 0.35.0 did.
 	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
+}
+
+type stubAsked struct {
+	ID, Text string
+	Answer   bool
+	Approval string
+	Context  *engine.MessageContext
 }
 
 func (s *stubInbox) update(f func()) {
@@ -80,7 +92,13 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	mux.HandleFunc("GET /v1/runs/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		d, ok := s.details["run/"+r.PathValue("rest")]
+		run, answers := strings.CutSuffix("run/"+r.PathValue("rest"), "/messages")
+		d, ok := s.details[run]
+		if ok && answers {
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			writeJSON(w, inbox.ConversationDetail{Turns: s.turns[min(after, len(s.turns)):]})
+			return
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			writeJSON(w, map[string]string{"error": "no such run"})
@@ -103,26 +121,50 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
 		if action == "cancel" {
+			w.WriteHeader(http.StatusAccepted)
 			s.canceled = append(s.canceled, run+" as "+r.Header.Get("Impersonate-User"))
 			writeJSON(w, map[string]string{"id": run})
 			return
 		}
-		var m struct{ ID, Text string }
+		var m stubAsked
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			t.Errorf("decode a message: %v", err)
+		}
+		sent := inbox.AskedMessage{ID: m.ID}
+		open := d.Current().Discussed()
+		// An ID that the run has gets the first answer, whatever is open (TestARunsAgentAnswersAMessage).
+		has := s.texts[run][m.ID] != ""
+		if keeps := m.Answer && d.Agent != "" && open != ""; m.Approval != "" && m.Approval != open && !keeps && !has {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if m.Approval != "" && d.Stopping && !has {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		if m.Answer && d.Agent != "" && strings.TrimSpace(m.Text) != "" {
+			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
+				s.asked = append(s.asked, m)
+				sent.Turn = len(s.asked)
+				s.turns = append(s.turns, engine.Turn{N: sent.Turn, Text: m.Text, State: engine.TurnWaiting})
+			}
+		}
+		if m.Answer && d.Agent != "" && open != "" && !has {
+			sent.Held = open
+			writeJSON(w, sent)
+			return
 		}
 		if s.texts[run] == nil {
 			s.texts[run] = map[string]string{}
 		}
-		if s.texts[run][m.ID] == "" {
+		if !has {
 			d.Messages++
 			d.Unread++
+			s.texts[run][m.ID], s.details[run] = m.Text, d
 		}
-		s.texts[run][m.ID], s.details[run] = m.Text, d
-		sent := inbox.SentMessage{ID: m.ID, Number: d.Messages}
-		if s.oldReceipts {
+		if sent.Number = d.Messages; s.oldReceipts {
 			sent.Number = 0
 		}
 		writeJSON(w, sent)
@@ -167,22 +209,22 @@ func running(stage string, tasks ...inbox.TaskItem) inbox.RunDetail {
 	return d
 }
 
-// settleChecklists makes the changes to first messages that are due, and those that wait for a
+// settleUpdates makes the changes to messages that are due, and those that wait for a
 // rate limit or a retry.
-func (b *Bridge) settleChecklists(t *testing.T) {
-	c := b.checklists
+func (b *Bridge) settleUpdates(t *testing.T) {
+	c := b.updates
 	c.mu.Lock()
-	n := len(c.threads)
+	n := len(c.posts)
 	c.mu.Unlock()
 	for range n {
 		c.mu.Lock()
 		c.wait = time.Time{}
-		for _, st := range c.threads {
+		for _, st := range c.posts {
 			st.next = time.Time{}
 		}
 		c.mu.Unlock()
-		if th, _ := c.first(); th != nil {
-			c.change(t.Context(), th)
+		if m, _ := c.first(); m.t != nil {
+			c.change(t.Context(), m)
 		}
 	}
 }
@@ -267,7 +309,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	for range maxMisses - 1 {
 		b.pollOnce(t.Context())
 	}
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
@@ -582,7 +624,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 		s.details[stubRun] = running("test")
 	})
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.")
 }
 

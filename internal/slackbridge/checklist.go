@@ -135,7 +135,7 @@ func again(step engine.StepState) string {
 	if step.Times < 2 {
 		return ""
 	}
-	return " (" + ordinal(step.Times) + " time)"
+	return " (" + engine.Ordinal(step.Times) + " time)"
 }
 
 // asks says whether step waits for a person: an approval, or an agent whose question is open.
@@ -277,7 +277,7 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 	switch step.Status {
 	case engine.StatusRunning:
 		if step.Times > 1 {
-			note = ordinal(step.Times) + " time"
+			note = engine.Ordinal(step.Times) + " time"
 		}
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
@@ -418,11 +418,14 @@ func askedElsewhere(run inbox.RunDetail) []threadPost {
 	}
 	text := fmt.Sprintf("I'm waiting for %s: %s%s. Nobody can give it in this channel, so give it in the inbox.", what, bold(named(run.Descriptions, step.Name)), again(*step))
 	if step.DiscussWith != "" {
-		text += " " + discussHint(run, step.DiscussWith)
+		text += "\n\n" + discussHint(run, step.DiscussWith)
 	}
 	return []threadPost{linePost(fmt.Sprintf("elsewhere/%s/%d", step.Name, step.Times), text)}
 }
 
 func discussHint(run inbox.RunDetail, with string) string {
+	if run.Agent != "" {
+		return fmt.Sprintf("Not ready to decide? Ask me about it here. To change it, reply with what you want, and press the button under my answer. Then I'll go back to %s.", bold(named(run.Descriptions, with)))
+	}
 	return fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(run.Descriptions, with)))
 }

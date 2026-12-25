@@ -44,6 +44,8 @@ type Definition struct {
 	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
 	// them.
 	Checklist []string `json:",omitempty"`
+	// Agent is the agent that answers people in a run's thread, or "".
+	Agent string `json:",omitempty"`
 	// Result is what the last message of a run's thread adds, or nil.
 	Result *Result `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every

@@ -310,6 +310,33 @@ func TestDirectMode(t *testing.T) {
 		_, msg = call(t, assistant, "compileWorkflow", map[string]any{"yaml": notifier("assistant")})
 		require.Empty(t, msg)
 	})
+	t.Run("the policy and the token check cover the agent that answers in the thread", func(t *testing.T) {
+		answers := func(agent string) string {
+			return strings.Replace(watch, "spec:\n  steps:", "spec:\n  conversation: {agent: {name: "+agent+"}}\n  steps:", 1)
+		}
+		_, msg := call(t, assistant, "compileWorkflow", map[string]any{"yaml": answers("root-agent")})
+		require.Contains(t, msg, "may use only these agents")
+		_, msg = call(t, assistant, "compileWorkflow", map[string]any{"yaml": answers("assistant")})
+		require.Empty(t, msg)
+		gated := kagentObject(t, `
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata: {name: assistant, namespace: `+testNS+`}
+spec:
+  harnessRef: {name: assistant}
+  template:
+    inline:
+      tools:
+        - mcp:
+            server: {kind: RemoteMCPServer, name: kagent-tool-server}
+            tools: [k8s_get_events]
+            requireApproval: true
+`)
+		require.NoError(t, admin.Create(t.Context(), gated))
+		_, msg = call(t, assistant, "compileWorkflow", map[string]any{"yaml": answers("assistant")})
+		require.Contains(t, msg, "conversation.agent: agent assistant asks a person before calling k8s_get_events")
+		require.NoError(t, admin.Delete(t.Context(), gated))
+	})
 	t.Run("the policy holds senders and starters to the assignees", func(t *testing.T) {
 		with := func(field string) string {
 			return strings.Replace(watch, "spec:\n  steps:", "spec:\n  "+field+"\n  steps:", 1)

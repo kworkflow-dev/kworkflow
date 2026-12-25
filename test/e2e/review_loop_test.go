@@ -112,6 +112,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
+		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":{"step":"Approve the merge","state":"waits for a person`) {
+			reply = "I wait for a yes or no on the merge."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
 		}
@@ -441,6 +443,48 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if len(review) != 2 || review[0]["contextId"] != "" || review[1]["contextId"] == "" {
 			t.Errorf("the reviewer got %v, want two turns of one session", review)
 		}
+	})
+
+	t.Run("the run's agent answers a question at the merge approval, which stays open until the message is sent on", func(t *testing.T) {
+		run := labelled(t, 9)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		ci(t, "YOUR-CI-WORKFLOW", sha(9, 1), "completed", "success")
+		var asked string
+		waitFor(t, time.Minute, "the merge approval", func() bool {
+			v, status := alice.Run(run.GetID())
+			if status != http.StatusOK || len(v.Tasks) != 1 {
+				return false
+			}
+			asked = v.Tasks[0].ID
+			return true
+		})
+		const question = "what is this waiting for?"
+		sent := alice.Ask(run.GetID(), question)
+		if sent.Held == "" || sent.Turn != 1 {
+			t.Fatalf("the question got %+v, want it held, with a first turn", sent)
+		}
+		var turn engine.Turn
+		waitFor(t, time.Minute, "the agent's answer", func() bool {
+			turns := alice.Answers(run.GetID(), sent.Turn-1)
+			if len(turns) != 1 || turns[0].State != engine.TurnDone && turns[0].State != engine.TurnFailed {
+				return false
+			}
+			turn = turns[0]
+			return true
+		})
+		if turn.Reply != "I wait for a yes or no on the merge." {
+			t.Errorf("the agent's turn is %+v, want its reply", turn)
+		}
+		if v, _ := alice.Run(run.GetID()); len(v.Tasks) != 1 || v.Tasks[0].ID != asked || v.Messages != 0 {
+			t.Errorf("after the question the run is %+v, want the same approval and no message", v)
+		}
+		if status, body := alice.Message(run.GetID(), question); status != http.StatusAccepted {
+			t.Fatalf("send the message on: %d %s, want 202", status, body)
+		}
+		waitFor(t, time.Minute, "the approval to close and open again", func() bool {
+			v, _ := alice.Run(run.GetID())
+			return len(v.Tasks) == 1 && v.Tasks[0].ID != asked && len(v.Decisions) == 1 && v.Decisions[0].Outcome == engine.OutcomeReplied
+		})
 	})
 
 	t.Run("a maintainer, and a bridge for one, start the workflow by API with the trigger in place", func(t *testing.T) {

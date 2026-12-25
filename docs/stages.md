@@ -471,7 +471,9 @@ opens again as a new task with the new plan.
   the inbox refuses the decision. So a decision on an old plan never counts for a new one.
   Test: `TestAMessageRacesADecision`.
 - **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
-  can close the approval this way.
+  can close the approval this way. When the Workflow names
+  [an agent that answers](slack.md#an-agent-that-answers) in the run's Slack thread, a reply there
+  leaves the approval open, and a button under the answer sends it on.
 - **Several messages.** The planner gets every message that arrived before its step starts,
   in order. A message sent while it works closes the next approval before it opens, and
   goes to the planner, so no one is asked about a plan that is about to change. Test:

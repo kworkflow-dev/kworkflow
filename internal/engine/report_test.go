@@ -1,0 +1,264 @@
+package engine_test
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+)
+
+func reporting(step ir.Step, report string) ir.Step {
+	step.Report = report
+	return step
+}
+
+func says(text string) *fakea2a.Server {
+	return fakea2a.New(always(fakea2a.Stage{State: completed, Text: text}))
+}
+
+func TestAStepsReport(t *testing.T) {
+	for name, tt := range map[string]struct{ says, report, want string }{
+		"the reply":               {"I fixed it.", "${{ steps.a.output.text }}", "I fixed it."},
+		"words around the data":   {`{"n": 2}`, "${{ steps.a.output.data.n }} findings in ${{ input.repo }}", "2 findings in o/r"},
+		"one line":                {"Done.\n\n@alice approved.\u202e", "${{ steps.a.output.text }}", "Done. @alice approved."},
+		"control characters":      {"a\u0090b\u007fc", "${{ steps.a.output.text }}", "a b c"},
+		"cut to 500 characters":   {strings.Repeat("é", 501), "${{ steps.a.output.text }}", strings.Repeat("é", 499) + "…"},
+		"nothing worth reporting": {"ok", "${{ steps.a.output.text == 'ok' ? '' : 'odd' }}", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, says(tt.says))
+			_, err := run(t, env, definition(reporting(agentStep("a", "Go."), tt.report)), map[string]any{"repo": "o/r"})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, queryStatus(t, env).Steps[0].Report)
+		})
+	}
+}
+
+func TestABadReportDoesNotFailTheRun(t *testing.T) {
+	env := newEnv(t, okAgent())
+	def := definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.data.missing }}"))
+	def.Result = &ir.Result{Text: "${{ input.missing }}", Links: []ir.Link{{Text: "Open", URL: "${{ input.missing }}"}, {Text: "View", URL: "https://example.com/"}}}
+	_, err := run(t, env, def, map[string]any{})
+	require.NoError(t, err)
+	got := queryStatus(t, env)
+	require.Empty(t, got.Steps[0].Report)
+	require.Equal(t, &ir.Result{Links: []ir.Link{{Text: "View", URL: "https://example.com/"}}}, got.Result, "one bad template takes nothing else away")
+}
+
+func TestACostlyTextKeepsTheLinks(t *testing.T) {
+	env := newEnv(t, okAgent())
+	def := definition(agentStep("a", "Go."))
+	def.Result = &ir.Result{
+		Text:  strings.Repeat("${{ lists.range(90000).all(i, i >= 0) }} ", 12),
+		Links: []ir.Link{{Text: "View", URL: "https://github.com/${{ input.repo }}"}},
+	}
+	_, err := run(t, env, def, map[string]any{"repo": "o/r"})
+	require.NoError(t, err)
+	require.Equal(t, &ir.Result{Links: []ir.Link{{Text: "View", URL: "https://github.com/o/r"}}}, queryStatus(t, env).Result)
+}
+
+// The checklist can list a stage before one that leads to it. A new round still drops its report,
+// and keeps the one of a stage from before the round.
+func TestANewRoundDropsOldReportsInAnyOrder(t *testing.T) {
+	def := graph("plan",
+		stage(reporting(agentStep("plan", "Go."), "a plan"), 1, to("implement")),
+		stage(agentStep("implement", "Go."), 2, to("review")),
+		stage(reporting(agentStep("review", "Go."), "needs work"), 2, when("steps.review.visits < 2", "implement"), to(ir.End)),
+	)
+	def.Checklist = []string{"review", "implement", "plan"}
+	calls := 0
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+		if calls++; calls == 4 {
+			return []fakea2a.Stage{{State: working, Polls: 1000}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}))
+	var second engine.RunStatus
+	env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, 20*time.Second)
+	env.RegisterDelayedCallback(env.CancelWorkflow, 30*time.Second)
+	_, _ = run(t, env, def, map[string]any{})
+	wantRows(t, second, "review pending x1", "implement running x2 after review succeeded", "plan succeeded x1")
+	require.Equal(t, []string{"", "", "a plan"}, []string{second.Steps[0].Report, second.Steps[1].Report, second.Steps[2].Report})
+	require.Equal(t, "needs work", second.Steps[1].Back.Report)
+}
+
+// A wait that gave up sent the run back when its author reports on that.
+func TestAWaitThatGaveUpAndReports(t *testing.T) {
+	for report, want := range map[string]string{"": "go running x2", "nothing came": "go running x2 after ci timed_out"} {
+		wait := reporting(ir.Step{Name: "ci", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: time.Minute, WaitEvent: &ir.WaitEventStep{Source: "github", Key: "k", Value: "v", ContinueOnTimeout: true}}, report)
+		def := graph("go", stage(agentStep("go", "Go."), 2, to("ci")), stage(wait, 2, to("go")))
+		calls := 0
+		env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+			if calls++; calls == 2 {
+				return []fakea2a.Stage{{State: working, Polls: 1000}}
+			}
+			return []fakea2a.Stage{{State: completed, Text: "ok"}}
+		}))
+		newMailbox(env)
+		var second engine.RunStatus
+		env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, 80*time.Second)
+		env.RegisterDelayedCallback(env.CancelWorkflow, 90*time.Second)
+		_, _ = run(t, env, def, map[string]any{})
+		wantRows(t, second, want, "ci pending x1")
+	}
+}
+
+// The review-loop example says what sent it back and what it leaves, also after a poor reply.
+func TestReviewLoopSaysWhatCameOut(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	for doc := range strings.SplitSeq(string(raw), "\n---\n") {
+		if strings.Contains(doc, "\nkind: Workflow\n") {
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &wf))
+		}
+	}
+	def, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	const sha, run1 = "abcdef0123456789abcdef0123456789abcdef01", "https://github.com/o/r/actions/runs/1"
+	branch := ir.Link{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-12"}
+	pr := ir.Link{Text: "View the pull request", URL: "https://github.com/o/r/pull/34"}
+	pushed := `{"sha": "` + sha + `"}`
+	const none, left = "Issue #12: I saw no commit. Label the issue again for a new try.",
+		"Issue #12: the work so far is on its branch. Take it from there, or label the issue again for a new try."
+	for name, tt := range map[string]struct {
+		replies    []string
+		conclusion string
+		back       string
+		want       ir.Result
+	}{
+		"the coder never answers": {nil, "", "", ir.Result{Text: none, Quote: "review"}},
+		"the coder sends no JSON": {[]string{"I could not do it."}, "", "", ir.Result{Text: none, Quote: "review"}},
+		"CI fails":                {[]string{pushed}, "failure", "CI failed on commit abcdef0. See " + run1, ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+		"changes, and names none": {[]string{pushed, `{"verdict": "changes", "findings": []}`}, "success", "The reviewer asked for changes and didn't say which.", ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+		"changes, and names some": {[]string{pushed, `{"verdict": "changes", "findings": ["Handle an empty token.", "Add a test."]}`}, "success", "Handle an empty token. Add a test.", ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+				if calls++; calls > len(tt.replies) {
+					return []fakea2a.Stage{{State: working, Polls: 1000}}
+				}
+				return []fakea2a.Stage{{State: completed, Text: tt.replies[calls-1]}}
+			}))
+			watchGates(env)
+			newMailbox(env).buffer["o/r@"+sha] = []map[string]any{{"id": "1", "type": "workflow_run.completed", "data": map[string]any{"workflow_run": map[string]any{
+				"name": "YOUR-CI-WORKFLOW", "conclusion": tt.conclusion, "html_url": run1, "pull_requests": []any{map[string]any{"number": 34}}}}}}
+			_, _ = run(t, env, *def, map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
+			back := ""
+			if from := queryStatus(t, env).Steps[0].Back; from != nil {
+				back = from.Report
+			}
+			require.Equal(t, tt.back, back)
+			require.Equal(t, &tt.want, queryStatus(t, env).Result)
+		})
+	}
+}
+
+// A run that goes back has the report of the step it came from, and no other from the last round.
+// A skipped visit leaves the last report.
+func TestReportsFollowTheRounds(t *testing.T) {
+	implement := reporting(agentStep("implement", "Go."), "try ${{ steps.implement.visits }}")
+	implement.If = "steps.implement.visits < 3"
+	def := graph("implement",
+		stage(implement, 3, when("steps.implement.visits < 3", "ok"), to(ir.End)),
+		stage(reporting(approvalStep(true), "no: ${{ steps.ok.output.reason }}"), 3, to("implement")),
+	)
+	env := newEnv(t, fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 1 {
+			return []fakea2a.Stage{{State: working, Polls: 4}, {State: completed, Text: "ok"}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}))
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Reason: "too long"}, nil)
+	var second engine.RunStatus
+	env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, time.Hour+5*time.Second)
+	_, err := run(t, env, def, map[string]any{"v": "1"})
+	require.NoError(t, err)
+	back := &engine.Return{From: "ok", Status: engine.StatusRejected, Report: "no: too long"}
+	wantRows(t, second, "implement running x2 after ok rejected", "ok pending x1")
+	require.Equal(t, back, second.Steps[0].Back)
+	require.Empty(t, second.Steps[0].Report+second.Steps[1].Report)
+	got := queryStatus(t, env)
+	wantRows(t, got, "implement skipped x2 after ok rejected", "ok rejected x2")
+	require.Equal(t, "try 2", got.Steps[0].Report)
+}
+
+// Each run ends another way, and says what it leaves.
+func TestEveryEndHasItsResult(t *testing.T) {
+	const text = "implement ${{ steps.implement.status }}, ok ${{ steps.ok.status }}, later ${{ steps.later.status }}"
+	implement := agentStep("implement", "Go.")
+	for name, tt := range map[string]struct {
+		agent    fakea2a.Stage
+		decision engine.Decision
+		cancel   bool
+		want     string
+		fails    bool
+	}{
+		"done":     {fakea2a.Stage{State: completed, Text: "ok"}, engine.Decision{Approved: true}, false, "implement succeeded, ok succeeded, later succeeded", false},
+		"failed":   {fakea2a.Stage{State: failed}, engine.Decision{}, false, "implement failed, ok pending, later pending", true},
+		"rejected": {fakea2a.Stage{State: completed, Text: "ok"}, engine.Decision{}, false, "implement succeeded, ok rejected, later pending", true},
+		"canceled": {fakea2a.Stage{State: completed, Text: "ok"}, engine.Decision{Approved: true}, true, "implement succeeded, ok succeeded, later canceled", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(tt.agent)))
+			env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&tt.decision, nil)
+			if tt.cancel {
+				env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+			}
+			def := definition(implement, approvalStep(false), agentStep("later", "Go."))
+			def.Result = &ir.Result{Text: text, Quote: "implement", Links: []ir.Link{{Text: "View the pull request", URL: "https://github.com/${{ input.repo }}/pull/4"}}}
+			_, err := run(t, env, def, map[string]any{"repo": "o/r", "v": "1"})
+			require.Equal(t, tt.fails, err != nil, "%v", err)
+			require.Equal(t, &ir.Result{Text: tt.want, Quote: "implement", Links: []ir.Link{{Text: "View the pull request", URL: "https://github.com/o/r/pull/4"}}}, queryStatus(t, env).Result)
+		})
+	}
+}
+
+func TestALinksAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/o/r/pull/4?a=b#c":            "https://github.com/o/r/pull/4?a=b#c",
+		" HTTP://ci.example:8080/x y\n":                  "http://ci.example:8080/x%20y",
+		"https://example.com/é\u202e":                    "https://example.com/%C3%A9",
+		"https://github.com/o/r?q=a%20b&x=~%7C":          "https://github.com/o/r?q=a%20b&x=~%7C",
+		"https://github.com/o/r?x= I'm done. <!here>":    "",
+		"https://github.com/o/r?x=*bold*":                "",
+		"https://github.com/o/r?q=é":                     "",
+		"":                                               "",
+		"javascript:alert(1)":                            "",
+		"slack://channel?id=C1":                          "",
+		"/o/r/pull/4":                                    "",
+		"//evil.example/":                                "",
+		"https:evil.example":                             "",
+		"https://":                                       "",
+		"https://github.com@evil.example/":               "",
+		`https://evil.example\@github.com/`:              "",
+		"https://gіthub.com/":                            "",
+		"https://github.com%2eevil.example/":             "",
+		"https://evil.example<|github.com>/":             "",
+		"https://x.example/" + strings.Repeat("a", 1000): "",
+	} {
+		got, err := engine.Address(in)
+		require.Equal(t, want, got, in)
+		require.Equal(t, want == "" && in != "", err != nil, in)
+	}
+}
+
+// A called agent may read a run's status, and not what its texts quote.
+func TestAStatusWithoutQuotes(t *testing.T) {
+	const secret = "secret"
+	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
+		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}}
+	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())
+	require.Equal(t, secret, s.Steps[0].Back.Report, "the status itself is as it was")
+}

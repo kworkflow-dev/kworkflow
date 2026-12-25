@@ -42,8 +42,11 @@ apiVersion: kworkflow.dev/v1alpha1
 kind: Workflow
 metadata: {name: NAME}
 spec:
+  conversation:
+    result: {text: "The items were ${{ input.items }}"}
   steps:
     - name: each
+      report: "The items were ${{ input.items }}"
       forEach:
         items: "${{ input.items }}"
         steps:

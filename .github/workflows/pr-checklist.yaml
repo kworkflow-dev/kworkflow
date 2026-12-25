@@ -1,5 +1,5 @@
-# Fails a pull request whose body doesn't carry the ticked deslop and unslop checklist from
-# .github/pull_request_template.md, as AGENTS.md asks. Bots, such as Renovate and
+# Fails a pull request whose body doesn't carry the ticked deslop, unslop and review checklist
+# from .github/pull_request_template.md, as AGENTS.md asks. Bots, such as Renovate and
 # release-please, are exempt. The job reads the body from the event through an environment
 # variable and has no checkout step.
 name: PR checklist
@@ -19,12 +19,12 @@ jobs:
       github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     steps:
-      - name: Check the deslop and unslop lines are ticked
+      - name: Check the deslop, unslop and review lines are ticked
         env:
           BODY: ${{ github.event.pull_request.body }}
         run: |
           missing=0
-          for skill in deslop unslop; do
+          for skill in deslop unslop interrogate; do
             if ! grep -Eq "^- \[[xX]\] .*/pstack:${skill}" <<<"$BODY"; then
               echo "::error::The body has no ticked /pstack:${skill} line. Copy the checklist from .github/pull_request_template.md and fill it in. See Agent expectations in AGENTS.md."
               missing=1

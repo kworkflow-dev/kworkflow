@@ -302,18 +302,24 @@ func TestConversationFailuresHaveStatuses(t *testing.T) {
 // The key it returns is unique to the test, because Temporal keeps conversations.
 func conversationInbox(t *testing.T, plan func(int) []fakea2a.Stage) (h http.Handler, a2a *fakea2a.Server, key string) {
 	t.Helper()
+	b, a2a, key := inboxOnTemporal(t, plan)
+	return routes(b), a2a, key
+}
+
+func inboxOnTemporal(t *testing.T, plan func(int) []fakea2a.Stage) (*Inbox, *fakea2a.Server, string) {
+	t.Helper()
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
 	queue := testutil.Queue(t)
-	a2a = fakea2a.New(plan)
+	a2a := fakea2a.New(plan)
 	t.Cleanup(a2a.Close)
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: a2a.URL}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: tc, Kagent: &kagent.Client{BaseURL: a2a.URL}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 
 	both := []string{"create team-a/coder", "get team-a/coder"}
-	return routes(&Inbox{
+	return &Inbox{
 		Temporal: tc,
 		Tokens: Tokens{
 			"alice": {User: "alice"}, "bob": {User: "bob"},
@@ -328,7 +334,7 @@ func conversationInbox(t *testing.T, plan func(int) []fakea2a.Stage) (h http.Han
 		},
 		SigningKey: inboxkey.Key,
 		Logger:     slog.New(slog.DiscardHandler),
-	}), a2a, queue
+	}, a2a, queue
 }
 
 func said(t *testing.T, w *httptest.ResponseRecorder) int {

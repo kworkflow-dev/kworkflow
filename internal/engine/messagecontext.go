@@ -28,6 +28,11 @@ const (
 	KindAgent = "agent"
 	// KindForwarded is a message that the author passed on and somebody else wrote.
 	KindForwarded = "forwarded"
+	// KindDecision is what kworkflow asked people in the chat, such as an approval. Its Text can
+	// come from an agent or an event.
+	KindDecision = "decision"
+	// KindNotice is a line in which kworkflow says what a run did. Its Quote isn't kworkflow's words.
+	KindNotice = "notice"
 )
 
 // What a context can lack, for MessageContext.Missing.
@@ -51,7 +56,8 @@ type MessageContext struct {
 	// size. LastOmitted is when the last of them was sent or edited.
 	Omitted     int       `json:"omitted,omitempty"`
 	LastOmitted time.Time `json:"lastOmitted,omitzero"`
-	// OmittedReplies is how many of the agent's posts in the thread the bridge left out.
+	// OmittedReplies is how many of the bridge's own posts in the thread it left out: the agent's
+	// replies, decisions and notices.
 	OmittedReplies int `json:"omittedReplies,omitempty"`
 	// LinkedOmitted is how many messages of linked threads the bridge left out.
 	LinkedOmitted int `json:"linkedOmitted,omitempty"`
@@ -62,6 +68,8 @@ type MessageContext struct {
 	// Requests are the phrases by which the person can start a run in the chat.
 	Requests []string         `json:"requests,omitempty"`
 	Messages []ContextMessage `json:"messages,omitempty"`
+	// HowToStop says how a person stops the run that the conversation is about, in the bridge's words.
+	HowToStop string `json:"howToStop,omitempty"`
 }
 
 // ContextMessage is one message in a context.
@@ -75,9 +83,19 @@ type ContextMessage struct {
 	// others in its thread. It is empty for a message in the sender's own thread.
 	Linked string `json:"linked,omitempty"`
 	Text   string `json:"text"`
-	// Cut says the message has more than the text shows.
+	// Outcome is how a decision ended, or that it is open, in kworkflow's words.
+	Outcome string `json:"outcome,omitempty"`
+	// Quote is what a notice shows under its line: a step's report, or what a run leaves.
+	Quote string `json:"quote,omitempty"`
+	// Cut says the message has more than Text and Quote show.
 	Cut   bool     `json:"cut,omitempty"`
 	Files []string `json:"files,omitempty"`
+}
+
+// FromBridge says that m is one of the bridge's own posts. A session of the agent that answers in
+// the thread already has them.
+func (m ContextMessage) FromBridge() bool {
+	return slices.Contains([]string{KindAgent, KindDecision, KindNotice}, m.Kind)
 }
 
 // Check says what is wrong with c.
@@ -91,7 +109,7 @@ func (c *MessageContext) Check() error {
 		}
 	}
 	for _, m := range c.Messages {
-		if !slices.Contains([]string{KindPerson, KindUnmapped, KindBot, KindAgent, KindForwarded}, m.Kind) {
+		if !slices.Contains([]string{KindPerson, KindUnmapped, KindBot, KindAgent, KindForwarded, KindDecision, KindNotice}, m.Kind) {
 			return fmt.Errorf("the context has a message of unknown kind %q", m.Kind)
 		}
 		if !slices.Contains([]string{"", LinkedMessage, LinkedThread}, m.Linked) {
@@ -131,7 +149,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 	}
 	for _, m := range c.Messages {
 		old := !fresh && m.Linked == "" && !m.At.After(heard)
-		if !fresh && m.Linked == "" && m.Kind == KindAgent || old && m.Edited.Before(since) {
+		if !fresh && m.Linked == "" && m.FromBridge() || old && m.Edited.Before(since) {
 			continue
 		}
 		if !old {
@@ -147,7 +165,7 @@ func (c *MessageContext) unheard(heard time.Time) *turnContext {
 
 // dropped is c without its content, which it says is missing.
 func (c *MessageContext) dropped() *MessageContext {
-	out := &MessageContext{At: c.At, Missing: []string{MissingThread}, Requests: c.Requests}
+	out := &MessageContext{At: c.At, Missing: []string{MissingThread}, Requests: c.Requests, HowToStop: c.HowToStop}
 	if slices.Contains(c.Missing, MissingLink) || slices.ContainsFunc(c.Messages, func(m ContextMessage) bool { return m.Linked != "" }) {
 		out.Missing = append(out.Missing, MissingLink)
 	}

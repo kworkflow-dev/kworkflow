@@ -53,6 +53,8 @@ type fakeSlack struct {
 	statuses    map[string]string
 	statusCalls int
 	stuckStatus func()
+	// stuckPost, when set, runs before Slack answers any other call.
+	stuckPost func(post)
 	// updates counts the changes to messages that Slack took.
 	updates int
 	// before holds each changed message as it was, for a click from a screen that still shows it.
@@ -233,6 +235,9 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.method == setStatus && f.stuckStatus != nil {
 		f.stuckStatus()
+	}
+	if f.stuckPost != nil {
+		f.stuckPost(p)
 	}
 	f.mu.Lock()
 	f.next++

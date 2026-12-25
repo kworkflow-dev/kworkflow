@@ -136,7 +136,7 @@ func TestAClearRequestStartsARun(t *testing.T) {
 		}
 	})
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	first = firstMessages(fs)
 	require.Len(t, first, 1)
 	require.Contains(t, first[0].text, "issue #78", "the bridge changes the checklist and not alice's message")
@@ -300,10 +300,11 @@ func TestABridgeStopsAfterTheStart(t *testing.T) {
 }
 
 // TestARunStartsInAConversation asks for a run while the agent works on a reply. The reply still
-// comes, and later messages go to the run.
+// comes, without a hint that would deny the run or say that the agent still listens. Later messages go
+// to the run.
 func TestARunStartsInAConversation(t *testing.T) {
 	talks, runs, b, fs := newAskStub(t)
-	root := write(t, b, fs, "C1", "", "UALICE", bot+"what broke?")
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issus 78")
 	write(t, b, fs, "C1", root, "UALICE", "fix issue 78")
 	require.Len(t, runs.began(), 1)
 	b.pollOnce(t.Context())
@@ -313,10 +314,87 @@ func TestARunStartsInAConversation(t *testing.T) {
 	require.Len(t, runs.began(), 1, "a thread has one run")
 	require.Len(t, talks.got(), 1)
 	require.Empty(t, runs.texts, "nor does the run take a request for another")
-	require.Equal(t, askNotSent, lastTold(t, fs, "UALICE"))
+	require.Equal(t, askOther, lastTold(t, fs, "UALICE"))
 	texts := textsIn(fs, root)
 	require.Contains(t, texts, joined)
-	require.True(t, slices.ContainsFunc(texts, func(s string) bool { return strings.HasPrefix(s, "Issue 78.") }), "%q", texts)
+	require.Contains(t, texts, "Issue 78.")
+}
+
+// TestAskingWhereARunStarted asks a run's agent about the run in the thread of the message that asked
+// for it: before the bridge has read the thread, after a request for other work, and after a restart
+// and the deletion of that first message.
+func TestAskingWhereARunStarted(t *testing.T) {
+	talks, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	run := runs.list[0].ID
+	runs.update(func() {
+		d := atWork("implement", 1)
+		d.Title, d.Agent = "issue #78", "lead"
+		runs.details[run] = d
+	})
+	asked := "alice person: " + bot + "fix issue 78"
+
+	early := write(t, b, fs, "C1", root, "UALICE", "how long will it take?")
+	require.Equal(t, []string{asked}, brief(heardBy(runs)))
+	require.Equal(t, howToStop, heardBy(runs).HowToStop)
+	require.Empty(t, heardBy(runs).Requests, "the bridge answers a request for other work itself")
+	b.pollOnce(t.Context())
+	runs.answer(1, "I can't tell yet.")
+	b.pollOnce(t.Context())
+	const under = "\n\n<@UALICE>: " + passedOn
+	require.Equal(t, "I can't tell yet."+under, last(textsIn(fs, root)), "the checklist came between the question and the answer")
+	require.Equal(t, `<@UALICE>: "how long will it take?"`, quoteOf(replies(fs, root)[1]))
+
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 79 too")
+	require.Equal(t, askOther, lastTold(t, fs, "UALICE"))
+	require.Len(t, runs.asked, 1, "the note is the only answer")
+	require.Len(t, runs.texts[run], 1)
+
+	b = restart(b)
+	b.pollOnce(t.Context())
+	fs.change(t, b, root, "")
+	write(t, b, fs, "C1", root, "UALICE", "and now?")
+	require.NotContains(t, brief(heardBy(runs)), asked)
+	runs.answer(2, "I'm on the fix.")
+	b.pollOnce(t.Context())
+	require.Equal(t, "I'm on the fix.\n\n"+passedOn, last(textsIn(fs, root)))
+	fs.change(t, b, early, "")
+	runs.update(func() {
+		d := runs.details[run]
+		d.Close, d.Status = new(time.Now()), string(completed)
+		runs.details[run] = d
+	})
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.Contains(t, firstMessages(fs)[0].text, "Done")
+	require.Contains(t, textsIn(fs, root), replyRemoved+under)
+	require.Len(t, firstMessages(fs), 1)
+	require.Len(t, toldTo(fs, "UALICE"), 2, "the restart repeated the note, because no post came after it")
+	require.Empty(t, talks.got(), "the channel's agent has no part in the run's thread")
+}
+
+// TestACardGoesWithItsMessage deletes or edits a message with an open card, which quotes it.
+func TestACardGoesWithItsMessage(t *testing.T) {
+	for _, now := range []string{"", bot + "fix issue 79"} {
+		for _, inThread := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%q in a thread %t", now, inThread), func(t *testing.T) {
+				_, runs, b, fs := newAskStub(t)
+				root := ""
+				if inThread {
+					root = write(t, b, fs, "C1", "", "UBOB", "the build is red")
+				}
+				ask := write(t, b, fs, "C1", root, "UALICE", bot+"fix issue 78, the key is hunter2")
+				card := cards(fs)[0]
+				require.True(t, fs.has(t, "hunter2"))
+				fs.change(t, b, ask, now)
+				require.Empty(t, cards(fs))
+				require.False(t, fs.has(t, "hunter2"))
+				press(t, b, fs, card, "UALICE", startAction)
+				require.Equal(t, askOver, lastTold(t, fs, "UALICE"))
+				require.Empty(t, runs.began())
+			})
+		}
+	}
 }
 
 func TestAClickOnASettledCard(t *testing.T) {
@@ -521,9 +599,12 @@ func TestOneMessageGetsOneNote(t *testing.T) {
 		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": text, "ts": ts, "thread_ts": root}))
 		require.Len(t, toldTo(fs, "UALICE"), i+1, text)
 	}
+	const text = "fix issue 78 with fewer changes"
+	ts := write(t, b, fs, "C1", root, "UALICE", text)
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": text, "ts": ts, "thread_ts": root}))
 	b.pollOnce(t.Context())
 	require.Len(t, toldTo(fs, "UALICE"), 4)
-	require.Contains(t, last(textsIn(fs, root)), "I'll pass your message to the next agent that starts.")
+	require.Contains(t, last(textsIn(fs, root)), passedOn)
 	for _, texts := range runs.texts {
 		require.Len(t, texts, 1)
 	}
@@ -597,8 +678,8 @@ func TestARedeliveredReplyIsNoOtherWork(t *testing.T) {
 	require.Empty(t, toldTo(fs, "UALICE"))
 }
 
-// TestARequestInARunsThread asks for other work where a run already is. The run gets only what may
-// be about its own work.
+// TestARequestInARunsThread asks for other work where a run already is. Each message gets one answer:
+// a note that the run didn't get it, or whatever the run answers.
 func TestARequestInARunsThread(t *testing.T) {
 	_, runs, b, fs := newAskStub(t)
 	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
@@ -608,10 +689,10 @@ func TestARequestInARunsThread(t *testing.T) {
 		note string
 		pass bool
 	}{
-		"research the second option":                  {askOther, true},
-		"fix issue 79":                                {askNotSent, false},
-		bot + "can you fix issue 79?":                 {askNotSent, false},
-		"fix issue 79 has the same cause":             {askOther, true},
+		"research the second option":                  {"", true},
+		"fix issue 79":                                {askOther, false},
+		bot + "can you fix issue 79?":                 {askOther, false},
+		"fix issue 79 has the same cause":             {askOther, false},
 		"fix issue 78 again?":                         {"", true},
 		"fix issue 78 properly, the tests were flaky": {"", true},
 		"fix issues like this one too":                {"", true},

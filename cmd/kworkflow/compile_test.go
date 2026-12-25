@@ -290,6 +290,14 @@ metadata:
 			want:    []string{`fail workflow/team-a/hello: .*unknown field.*mesage`},
 			wantErr: true,
 		},
+		{
+			name: "report inside a parallel",
+			args: []string{"-f", "-"},
+			stdin: "apiVersion: kworkflow.dev/v1alpha1\nkind: Workflow\nmetadata: {name: hello, namespace: team-a}\nspec:\n  steps:\n    - name: both\n      parallel:\n        branches:\n" +
+				strings.Repeat("          - steps: [{name: a, report: hi, agent: {agentRef: {name: a}, message: hi}}]\n", 2),
+			want:    []string{`fail workflow/team-a/hello: .*unknown field "spec.steps.0..parallel.branches.0..steps.0..report": a report goes on a stage or a top-level step`},
+			wantErr: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := runCompile(t, tc.stdin, tc.args...)

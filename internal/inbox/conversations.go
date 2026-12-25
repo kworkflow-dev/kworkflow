@@ -145,13 +145,8 @@ func (b *Inbox) converse(w http.ResponseWriter, r *http.Request, person Identity
 	if messageTooBig(msg) {
 		return errMessageTooBig
 	}
-	if msg.Context != nil {
-		if via == "" {
-			return httpx.Error(http.StatusForbidden, "only a bridge may send a message's context")
-		}
-		if err := msg.Context.Check(); err != nil {
-			return httpx.Error(http.StatusUnprocessableEntity, err.Error())
-		}
+	if err := checkContext(msg.Context, via); err != nil {
+		return err
 	}
 	k, err := b.conversation(r, person, via, verbSend)
 	if err != nil {
@@ -202,26 +197,18 @@ type ConversationDetail struct {
 
 // getConversation shows the turns after the one the after parameter names.
 func (b *Inbox) getConversation(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
-	after := 0
-	if s := r.URL.Query().Get("after"); s != "" {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return httpx.Error(http.StatusBadRequest, "after must be a turn number")
-		}
-		after = n
+	after, err := turnAfter(r)
+	if err != nil {
+		return err
 	}
 	k, err := b.conversation(r, person, via, verbRead)
 	if err != nil {
 		return err
 	}
 	ctx := r.Context()
-	turns, err := engine.ReadConversation(ctx, b.Temporal, k, after)
-	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
-		return httpx.Error(http.StatusNotFound, "no such conversation")
-	}
+	turns, err := b.readTurns(ctx, k, after)
 	if err != nil {
-		b.Logger.ErrorContext(ctx, "read conversation", "conversation", k.ID(), "error", err)
-		return errUnavailable
+		return err
 	}
 	out := ConversationDetail{Turns: turns}
 	if out.Tasks, out.Truncated, err = b.tasksUnder(ctx, person, k.ID()); err != nil {
@@ -229,6 +216,31 @@ func (b *Inbox) getConversation(w http.ResponseWriter, r *http.Request, person I
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// turnAfter is the turn number in r's after parameter, or 0.
+func turnAfter(r *http.Request) (int, error) {
+	s := r.URL.Query().Get("after")
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, httpx.Error(http.StatusBadRequest, "after must be a turn number")
+	}
+	return n, nil
+}
+
+func (b *Inbox) readTurns(ctx context.Context, k engine.ConversationKey, after int) ([]engine.Turn, error) {
+	turns, err := engine.ReadConversation(ctx, b.Temporal, k, after)
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		return nil, httpx.Error(http.StatusNotFound, "no such conversation")
+	}
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "read conversation", "conversation", k.ID(), "error", err)
+		return nil, errUnavailable
+	}
+	return turns, nil
 }
 
 // ConversationsListed is how long after its last turn finished an open conversation stays in

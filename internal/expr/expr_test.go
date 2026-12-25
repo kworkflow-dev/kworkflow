@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 var vars = map[string]any{
@@ -210,16 +209,16 @@ func TestRewrittenCallsKeepTheirMeaning(t *testing.T) {
 }
 
 func TestDeadlineIsNotAbsorbed(t *testing.T) {
-	timeout := EvalTimeout
-	EvalTimeout = time.Millisecond
-	t.Cleanup(func() { EvalTimeout = timeout })
+	ctx, cancel := context.WithCancel(t.Context())
+	Overrun = func(string) { cancel() }
+	t.Cleanup(func() { Overrun = nil })
 	for _, src := range []string{
 		"lists.range(20000).all(i, input.huge.startsWith('a')) || true",
 		"(lists.range(20000).all(i, input.huge.startsWith('a')) ? 1 : 2) > 0 || true",
 	} {
-		_, err := Bool(src, costVars)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s: error = %v, want the deadline", src, err)
+		_, err := NewBudget(ctx).Bool(src, costVars)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: error = %v, want the cancellation", src, err)
 		}
 	}
 }

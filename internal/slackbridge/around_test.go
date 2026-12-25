@@ -12,6 +12,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // adds stores a message in C1 that the bridge isn't told of.
@@ -26,11 +27,19 @@ func (s *stubTalks) last() *engine.MessageContext {
 	return s.around[len(s.around)-1]
 }
 
-// brief is each message of c as its author, its kind, how it is linked, and its text.
+// brief is each message of c as its author, its kind, how it is linked, its text, its outcome and
+// its quote.
 func brief(c *engine.MessageContext) []string {
 	out := []string{}
 	for _, m := range c.Messages {
-		out = append(out, strings.TrimSpace(m.Author+" "+m.Kind+" "+m.Linked)+": "+m.Text)
+		text := m.Text
+		if m.Outcome != "" {
+			text += " => " + m.Outcome
+		}
+		if m.Quote != "" {
+			text += " | " + m.Quote
+		}
+		out = append(out, strings.TrimSpace(m.Author+" "+m.Kind+" "+m.Linked)+": "+text)
 	}
 	return out
 }
@@ -104,7 +113,8 @@ func TestWhoSaysWhat(t *testing.T) {
 	require.Empty(t, c.Missing)
 	require.Equal(t, "why?", s.got()[0].text)
 
-	// The agent's reply counts as its own, and the bridge's notes as nobody's.
+	// The agent's reply counts as its own and its question as kworkflow's. That a turn failed is
+	// nobody's message.
 	s.update(func() {
 		s.tasks["alice"] = []inbox.TaskItem{{ID: "conv/team-a/coder/abc/r1/t1/h", Kind: engine.KindToolApproval, Title: "Run rm?"}}
 	})
@@ -121,6 +131,7 @@ func TestWhoSaysWhat(t *testing.T) {
 	write(t, b, fs, "C1", alert, "UALICE", mention+"and now?")
 	require.Equal(t, []string{
 		"alice person: " + mention + "why?",
+		"kworkflow decision: *Run rm?* => " + noLongerOpen,
 		fakeBotUser + " agent: It's <full>.",
 		"alice person: " + mention + "again",
 		"alice person: " + mention + "once more",
@@ -250,15 +261,24 @@ func TestWhoseLinksTheBridgeOpens(t *testing.T) {
 	require.Equal(t, []string{"bob person message: secret"}, brief(s.last()))
 }
 
-// A linked run's thread has the bridge's posts, which aren't anyone's message, and people's.
+// An agent that isn't the run's gets the same from the run's thread. The link is to the first
+// message, which no agent gets.
 func TestALinkToARun(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.open(running("review"))
+	runs.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
+	b.pollOnce(t.Context())
+	end := closedAt(time.Now())
+	end.Decisions = []engine.TaskDecision{{Task: gateTask(1), Outcome: engine.OutcomeApproved}}
+	runs.open(end)
 	b.pollOnce(t.Context())
 	run := bridgeThreads(fs)[0].ts
 	adds(fs, run, "UBOB", "skip the docs")
 	write(t, b, fs, "C1", "", "UALICE", mention+permalink("C1", "", run))
-	require.Equal(t, []string{"bob person thread: skip the docs"}, brief(s.last()))
+	require.Equal(t, []string{
+		"kworkflow decision thread: *Plan A* => Approved in the inbox.",
+		"kworkflow notice thread: I'm done.",
+		"bob person thread: skip the docs",
+	}, brief(s.last()))
 	require.Equal(t, []string{engine.MissingLink}, s.last().Missing)
 }
 
@@ -288,6 +308,15 @@ func TestALongMessageIsCut(t *testing.T) {
 			require.Equal(t, text, m.Text)
 		}
 	}
+}
+
+func TestALongQuoteIsCutBeforeItsLine(t *testing.T) {
+	m := engine.ContextMessage{Kind: engine.KindNotice, Text: "I'm done.", Quote: strings.Repeat("<é", maxAround)}
+	cut(&m)
+	require.Equal(t, "I'm done.", m.Text)
+	require.True(t, m.Cut)
+	require.LessOrEqual(t, jsonSize(t, m), maxAround)
+	require.Greater(t, jsonSize(t, m), maxAround-200)
 }
 
 // Four linked threads and the thread itself are each too long.

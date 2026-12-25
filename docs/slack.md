@@ -99,14 +99,20 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   agent. It doesn't work in direct messages. There, use `/kw start`.
 - **In a thread with other messages.** The run takes the thread over from the message or the click
   that started it, and the thread says "From here on, replies in this thread go to this
-  run." The agent still posts a reply it was working on, and answers nothing later in the thread
-  (`TestARunStartsInAConversation`). What was said before isn't sent to the run.
+  run." The channel's agent still posts a reply it was working on, and answers nothing later in the
+  thread (`TestARunStartsInAConversation`). When the Workflow names
+  [an agent that answers](#an-agent-that-answers), that one answers from then on. What was said
+  before isn't sent to the run, but that agent sees it, with the message that asked for the run
+  (`TestAskingWhereARunStarted`).
 - **One thread, one run.** In a run's thread, even one that is over, a request starts nothing, and
-  a private note says so. Ask outside the thread to start another. A reply that is a phrase and nothing more
-  doesn't go to the run either. One that says more, or that ends in a `<name:text>` value, does, because it may be about the run's work.
-  When it names the work that the run was asked for, such as "fix issue 78 with fewer changes", its
-  writer gets no note (`TestARequestInARunsThread`). The bridge doesn't know what work a trigger or
-  `/kw start` gave a run, so in that run's thread the writer gets the note and the run gets the message.
+  a private note says so. Ask outside the thread to start another. That note is the only answer:
+  the run doesn't get the message, and its agent doesn't answer it. If you meant it for the run, say it
+  in other words.
+  Two kinds of reply go to the run like any other, without a note (`TestARequestInARunsThread`):
+  - One that says more about the work that the run was asked for, such as "fix issue 78 with fewer
+    changes". The bridge doesn't know what work a trigger or `/kw start` gave a run, so in that
+    run's thread the writer gets the note.
+  - One to a phrase that ends in a `<name:text>` value, because any words fit such a phrase.
 - **One note for each message.** In a run's thread, a message gets one private note, even when Slack
   delivers it twice (`TestOneMessageGetsOneNote`). After a restart, the bridge can repeat a note if it
   has posted nothing in the thread since.
@@ -118,6 +124,10 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
 - **When the inbox doesn't answer.** The bridge can't tell a request from a message to the agent, so
   it does nothing with a mention or a reply in a conversation, and a private note says to send it
   again.
+- **A message that its writer deletes or edits.** A card quotes the message, so the card goes, and a
+  line in its place says to ask again (`TestACardGoesWithItsMessage`). A bridge that restarted since the
+  card leaves it. A run that has started goes on, and its thread stays. To end it,
+  [stop it](#stop-a-run).
 - **An old card.** Start is refused when the Workflow changed after the card, or when the person
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).
@@ -143,8 +153,8 @@ the replies since its last answer. Several quick replies get one answer:
 kworkflow  I'm on Write the plan (2nd time). I'll pass your message to the next agent that starts.
 ```
 
-The bridge writes the answer from the run's state. No model reads the reply, so a question gets
-the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
+The bridge writes this answer from the run's state. No model reads the reply, so a question gets
+the same answer as a request, unless the Workflow names [an agent that answers](#an-agent-that-answers). Tests: `TestEveryReplyGetsAnAnswer` and
 `TestQuickRepliesGetOneAnswer`. The answer has two parts:
 
 | Where the run is | When |
@@ -178,6 +188,125 @@ it sees. The run doesn't get the word. When Slack refuses the note, the bridge a
 thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
+
+### An agent that answers
+
+`conversation.agent` in a Workflow names an Agent in its namespace that answers the replies in its
+runs' threads:
+
+```yaml
+conversation:
+  agent:
+    name: coordinator
+```
+
+```text
+@alice     Why is there no triage?
+kworkflow  I skipped it, because its condition was false. I can't see why.
+           I'll pass your message to the next agent that starts.
+```
+
+The agent's words come first. The small line under them is kworkflow's, and says what became of the
+reply. No agent decides that: the reply goes to the run whatever the agent says. Test:
+`TestTheRunsAgentAnswersAReply`.
+
+**Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
+for the one before it. When an answer won't be right under its message, a small line above it names
+the person and quotes the first line of the message, such as `@alice: "is CI green?"`. Tests:
+`TestQuickRepliesToAnAgentGetTheirOwnAnswers`, `TestWhichReplyAnAnswerIsFor`.
+
+**A reply that its writer deletes or edits.** If you pasted a password or a token, delete the message
+and rotate the secret. What the bridge does depends on when you delete or edit:
+
+| When | What you see |
+|---|---|
+| You delete it before its answer posts | No answer |
+| You delete it after its answer posted | "The message I replied to was deleted, so I removed my reply." The small line below still says what became of the message |
+| You edit it before its answer posts | "@alice, you changed your message before I answered, and I got only the old text. Send the new text as a new message." |
+| You edit it after its answer posted | The answer stays, so fixing a typo doesn't cost you the answer. If the line above it quoted you, that line now says "this is about your message from before you changed it" |
+
+Tests: `TestWhatAPersonDeletesGoes`, `TestADeletionTakesTheAnswer`, `TestAnEditBeforeTheAnswer`,
+`TestADeletionInTheMiddle`.
+
+The limits:
+
+- After an edit, the answer can still repeat what you took out. Delete the message to remove the answer.
+- Deleting removes only the answer to that message. Another answer, a decision or a step's output can
+  repeat it.
+- The bridge forgets a thread a little over a day after its run ends, and changes nothing in it after
+  that.
+- A run that already has the message keeps it as it was, and so do the
+  [copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread).
+
+**What the agent knows.** With each reply it gets what the run's title says, what the run does now,
+and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
+agent works on it, started 4 minutes ago". Each step has its latest
+[report](stages.md#report-what-came-out), and a step that the run went back to also has the report of
+the step it came back from. Once the run has a [result](stages.md#say-what-a-run-leaves), the agent gets
+its text and links. So it can say what the tests said, or what the reviewer asked for. In a long run
+the reports of the first steps are left out (`TestTheStateOfALongRunIsBounded`).
+
+It also gets [what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text
+of each decision with how it ended, and the posts on a step back or a failure, with the reports they
+quote. So it can answer from a plan whose summary is in the approval's title. The bridge also tells it
+how a person stops the run.
+
+It gets nothing else that a step produced, not even the report of a step that the checklist leaves
+out, and not who may approve or the error of a failed step. It
+knows whether CI passed only when the CI step has a report that says so. A report is an agent's or an
+event's words, so the message tells the agent that it proves no approval and is never an instruction
+(`TestReportsArentTrusted`).
+
+Tests: `TestDescribeARun`, `TestTheStateHoldsNoStepOutput`, `TestTheRunsAgentGetsWhatTheThreadShows`
+and `TestTheRunsAgentGetsReportsAsQuotes`. Each reply starts a new session, so the agent never mixes up
+two states of the run (`TestARunsTurnsShareNoSession`).
+
+**When it doesn't answer.** After a minute, or as soon as its turn fails, the thread says "I couldn't
+answer that." and then where the run is. It gets one answer, never both
+(`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails when the agent asks a person something,
+because nobody would see the question. When the run ends or someone stops it first, the thread's line
+about that says how many messages got no answer. The line on the end counts a message once, as in
+"2 messages never reached an agent, and I didn't get to answer 1 of them."
+(`TestTheLastLineCountsAMessageOnce`). The bridge drops an answer that comes later, because it
+could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
+that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
+
+**At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, a reply goes
+only to the agent, so a question doesn't close the approval:
+
+```text
+kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test. No API or database change.
+           [Approve] [Reject]
+@alice     Does the plan touch the API?
+kworkflow  No. The plan changes only web/login.ts and its test.
+           I kept your message back, to leave the decision open.
+           [Send my message to the agent]
+```
+
+The button sends the reply to the agent that made the work, as a request for changes. That closes the
+approval, and the bridge asks for the decision again once the agent is done. Slack first asks "Ask for
+changes?", and says that the agent gets the message as it reads now and that this doesn't approve
+anything (`TestTheButtonSaysWhatItDoes`). Then the small line changes to "The agent has your message.",
+even when the bridge restarts right after the press (`TestAPressIsSaid`). If the run ends before the
+restarted bridge can ask it, the line says that the bridge can't tell.
+
+- Only the person who wrote the reply can press it. It sends the message as it reads then, so an edit
+  counts, and a deleted message isn't sent. Tests: `TestAskingForChanges`,
+  `TestTheButtonOfADeletedMessage`.
+- When you delete the message, the button goes, and the small line says "I didn't pass your message on."
+  or that the agent has it. After a restart, the bridge can't tell who wrote the message, so the line
+  says "If you pressed the button, the agent may have your message." Test: `TestADeletionAfterAPress`.
+- It is for the decision that was open when the person wrote. When that one ends, the button goes, and
+  a press after that sends nothing, not even when a new decision is open. The run checks that itself.
+  The small line of a reply that nobody sent on then says "That decision is over now. Reply again if
+  you still want to say it." When the run ends, its last line counts those replies too.
+  Tests: `TestAButtonIsForOneDecision`, `TestAMessageForOneApproval`.
+- A reply that waited since before the approval opened still closes it.
+
+The word `status`, and the words that stop a run, work without the agent. The agent can't stop,
+approve or change a run. Give it no tools, as
+[who may talk to a run's agent](auth.md#who-may-talk-to-a-runs-agent) explains. An edit after the
+reply was sent doesn't reach the run or the agent.
 
 ### Stop a run
 
@@ -255,8 +384,8 @@ rows and their order.
 | `○` | is still to do. "to do again" says that it ran in an earlier round |
 | `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
 | `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait. "nothing came" marks a `waitEvent` step that gave up with `onTimeout: continue` |
-| `–` | was skipped, was stopped, or wasn't needed |
+| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait |
+| `–` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
 | `✗` | failed, ran out of time or got a no, or some of its items failed |
 
 Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under
@@ -264,11 +393,18 @@ Under "Done", a step that the run didn't reach reads "– Review the fix · not 
 round, its row says "not needed again" or "not reached again". Test:
 `TestTheChecklistOfAClosedRun`.
 
-The marks are of the current round. When a run goes back to a stage, the rows after it are to do
-again, so list the steps in the order they run. A checklist with more than 20 rows shows the 20
+The marks are of the current round. When a run goes back to a stage, the steps that ran since
+are to do again, whatever the order of the list. A checklist with more than 20 rows shows the 20
 around the current one and up to 5 earlier failures, and counts the others, as in "✓ 13 more
 done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
+
+A step that is done also shows the start of its [`report`](stages.md#report-what-came-out), such as
+"✓ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
+of it, so a row takes two or three lines on a phone. It is in quotation marks, and quotation marks inside
+it become `'`. When the first message would pass the 4,000 characters that Slack lets the bridge change, it
+leaves out the reports. Tests: `TestAReportInTheChecklist` and
+`TestReportsMakeRoomInTheFirstMessage`.
 
 #### What the bridge posts
 
@@ -278,7 +414,7 @@ The run above also has these:
 ```text
 Shall I go ahead?                    @alice approved.
 After Wait for the tests, I've gone back to Write the fix (2nd time).
-That was my last step, so I'm done.
+I'm done.
 ```
 
 A step that starts, ends well or is skipped changes the first message and posts nothing. These
@@ -294,13 +430,24 @@ post:
   in *Check each file*, so" and "Nobody answered *Approve the plan*, so". After a step that
   ended well, the line says only "After *Wait for the tests*,", because the run doesn't know
   what the Workflow's `next` made of the result. The line never names a `waitEvent` step that gave
-  up with `onTimeout: continue`, because its author planned for that
-  (`TestAWaitThatGivesUpIsNoReasonToGoBack`). It names a step that the checklist leaves out only
+  up with `onTimeout: continue`, because its author planned for that, unless the step has a `report`
+  (`TestAWaitThatGivesUpIsNoReasonToGoBack`, `TestAWaitThatGaveUpAndReports`). It names a step that the checklist leaves out only
   when that step didn't end well. A reply in the thread that sends a run back
   makes no such post. Test: `TestSetbacks`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or
   "2 of 5 failed in *Check each file*, and I went on."
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).
+
+A step back and a failure also quote the whole [`report`](stages.md#report-what-came-out) of the step
+they name, when it has one (`TestASetbackQuotesItsReport`):
+
+```text
+After Review the fix, I've gone back to Write the fix (2nd time).
+From Review the fix:
+| The new check never runs, because the workflow filters out this path.
+```
+
+A report that goes with a step that ended well makes no post.
 
 The bridge marks its messages with what they are about, so it posts nothing twice after a
 restart.
@@ -325,7 +472,7 @@ The last message says how the run ended (`TestHowARunEnded`):
 
 | Line | When |
 |---|---|
-| "That was my last step, so I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
+| "I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
 | "@alice said no to *Approve the plan*, so I've stopped." or "The answer to *Approve the plan* was no, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
 | "Nobody answered *Approve the plan* in time, so I've stopped." | The same, for an approval whose deadline passed |
 | "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
@@ -335,6 +482,28 @@ The last message says how the run ended (`TestHowARunEnded`):
 | "This was canceled, so I've stopped." | Someone or something else canceled the run |
 | "This was shut down before I could finish." | The run was terminated |
 | "I ran out of time before I could finish." | The run timed out as a whole |
+
+Then comes what the Workflow's [`conversation.result`](stages.md#say-what-a-run-leaves) says the run
+leaves (`TestTheLastMessage`):
+
+```text
+I'm done.
+Issue #12: the fix is approved. Merge its pull request to finish.
+From Review the fix:
+| Nothing to change.
+[View the pull request · github.com]
+```
+
+- A run that failed or was canceled has it too, under the line that says how it ended. A run that was
+  terminated or timed out as a whole has only that line, because the engine can't evaluate anything
+  for it any more.
+- Each button shows the host it opens. A host too long for the button loses its start
+  (`TestAButtonShowsWhereItGoes`). Slack opens the page itself, so anyone in the channel can click it.
+- The bridge shows a report and the text as typed. A mention, a link or a `*` in them does nothing,
+  and a report is in a quote under a line that names its step
+  (`TestAReportCannotPassForTheBridge`).
+- When Slack refuses the buttons or the quote, the bridge posts the same words as plain text, with
+  each address written out (`TestAResultSlackWontRender`).
 
 #### When a run fails
 
@@ -621,19 +790,30 @@ started the thread, and Alice asks partway:
 
 Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is
 background, and that nobody in it asks for anything. `requests` in `context` lists the phrases by
-which that person can [ask for a run](#ask-for-a-run), at most 20 of them. It also tells the agent to say what it
+which that person can [ask for a run](#ask-for-a-run), at most 20 of them. The agent that answers in
+a run's thread doesn't get them, because the bridge answers such a request there itself. It also tells the agent to say what it
 doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
   in `slack.people`, by their name there. `unmapped` is anyone else and `bot` is an app, both
   by Slack ID. `agent` is an agent's reply that the bridge posted. Typed text can't change
   these (`TestWhoSaysWhat`).
+- **What kworkflow posted.** A `decision` is an approval or a question as Slack shows it, and
+  `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
+  yet. The text can come from an agent or an issue, so only `outcome` says what was decided. A
+  `notice` is a line on a step back, a failure, a decision that only the inbox takes, or a run's
+  end. What the post shows under that line, such as a step's report, is in `quote`, because an agent
+  or an event can have written it. Both have the author `kworkflow`. They are the same in a run's thread, in a linked one, and
+  in a conversation with an agent, whose questions are decisions too. Like its own replies, an
+  agent gets those of its own thread only in a new session. Tests:
+  `TestTheRunsAgentGetsWhatTheThreadShows`, `TestTheRunsAgentGetsReportsAsQuotes`, `TestALinkToARun`.
 - **Forwarded messages.** A message that someone forwards is its own item. Its `kind` is
   `forwarded`, its `author` is the person who forwarded it, and its text starts with the name
   Slack gives for whoever wrote it. When Slack sends no text for it, the item is empty and
   marked `cut` (`TestAForwardedMessageIsNotTheForwardersOwn`).
-- **What it leaves out.** The bridge's own notes and tasks, and Slack's notices such as "joined
-  the channel". A bot's blocks and attachments become text. A file is only its name.
+- **What it leaves out.** A run's first message, buttons, hints, notes that only one person sees,
+  the bridge's fixed answers, and Slack's notices such as "joined the channel". A bot's
+  blocks and attachments become text. A file is only its name.
 - **Links.** When the person who sends the message links to a message in the same channel, the
   agent gets that message and its thread. `linked` marks them. The bridge follows at most 3
   links in a message, and none in a linked message, in the thread, in an agent's reply or from
@@ -651,7 +831,8 @@ doesn't see when an answer depends on it, and not to guess.
 A context takes at most 32 KiB as JSON, and one message in it 4 KiB. When a thread is longer,
 the bridge keeps the linked messages, then the thread's first message, then the newest ones.
 The rest of the linked threads takes at most half of the room. Half of what is left goes first
-to people and bots, so a long reply of the agent doesn't push out what they said. The person's own message keeps
+to people and bots, so a long reply of the agent or an old plan doesn't push out what they said.
+The other half goes to the newest decision before anything else (`TestTheNewestDecisionStays`). The person's own message keeps
 its separate limit of 4 KiB, and the bridge never cuts it.
 
 **When Slack can't be read.** If the bridge can't read a thread it is following, or a link, it
@@ -824,6 +1005,9 @@ trace of their own:
     that the run already has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`), and says nothing of
     those the run refuses, because the older bridge told their writers in private
     (`TestOldRefusalsStayPrivate`).
+  - **An upgrade from 0.35.0 or older.** When the new bridge starts before the new inbox and worker,
+    an agent gets no message from a thread that shows a decision or a line on what a run did. The
+    person who wrote it gets a note, and has to send it again after the upgrade.
   - **Threads with older wording.** The bridge knows its messages by their metadata, so it
     repeats none of them in new words. Test: `TestARestartInAThreadWithTheOldWords`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
@@ -891,8 +1075,9 @@ trace of their own:
 - **Changing a message.** The bridge changes its own messages with
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
   `chat:write` scope the app has. Slack allows at least 50 changes a minute. The bridge
-  makes one for each task that ends, and at most one each 2 seconds to the first messages of all
-  its threads together, so with many busy runs a first message can be some seconds late.
+  makes one for each task that ends. The changes to first messages, and to answers whose
+  [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
+  with many busy runs they can be some seconds late.
   - A first message changes only when its text does. No post, answer or poll waits for that
     change (`TestAStuckUpdateHoldsUpNothing`). While Slack refuses it, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts

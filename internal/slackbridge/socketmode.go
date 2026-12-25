@@ -25,7 +25,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	g.Go(func() error { return b.every(ctx, b.polls, b.pollOnce) })
 	g.Go(func() error { return b.every(ctx, nil, b.followOnce) })
 	g.Go(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
-	g.Go(func() error { return keepSettling(ctx, b.checklists.wake, b.checklists.settle) })
+	g.Go(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
 	g.Go(func() error {
 		// A refused token ends the client, which sends no event for most of the reasons.
 		err := sm.RunContext(ctx)

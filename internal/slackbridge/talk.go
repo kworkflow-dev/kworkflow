@@ -162,16 +162,26 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 	return reason, nil
 }
 
-// reconsider forgets what aside kept about a thread when msg deletes the thread's first
-// message or changes its text. Slack also sends a change when it adds a link preview.
-func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
-	ts := threadOf(msg)
-	changed := msg.SubType == slack.MsgSubTypeMessageChanged && msg.Message.Timestamp == ts &&
-		(msg.PreviousMessage == nil || msg.PreviousMessage.Text != msg.Message.Text)
-	if changed || msg.SubType == slack.MsgSubTypeMessageDeleted {
-		b.mu.Lock()
-		delete(b.asides, talkKey(msg.Channel, ts))
-		b.mu.Unlock()
+// reconsider takes in that someone changed the text of a message or deleted it. aside judges a thread
+// again after a change to its first message, and a run's thread no longer quotes what is gone
+// (TestWhatAPersonDeletesGoes). Slack can send an edit after the deletion (TestALateEditOfADeletedMessage).
+func (b *Bridge) reconsider(ctx context.Context, msg *slackevents.MessageEvent) {
+	at, did := msg.DeletedTimeStamp, deleted
+	switch {
+	case msg.SubType == slack.MsgSubTypeMessageChanged && (msg.PreviousMessage == nil || msg.PreviousMessage.Text != msg.Message.Text):
+		at, did = msg.Message.Timestamp, edited
+	case msg.SubType != slack.MsgSubTypeMessageDeleted:
+		return
+	}
+	thread := threadOf(msg)
+	b.withdraw(ctx, place{channel: msg.Channel, ts: thread, after: at})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if at == thread {
+		delete(b.asides, talkKey(msg.Channel, thread))
+	}
+	if t := b.threads[b.runs[msg.Channel+"/"+thread]]; t != nil && t.changed[at] != deleted {
+		t.changed[at] = did
 	}
 }
 
@@ -269,7 +279,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg, thread, unread, phrases)
+		around, elsewhere = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread, phrases)
 	}
 
 	b.mu.Lock()
@@ -774,12 +784,19 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		var span trace.Span
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
-		near, err := b.nearly(ctx, t, turn)
-		if err != nil {
-			fail(span, causeOf(err))
-			return err
+		b.mu.Lock()
+		taken := b.runs[t.channel+"/"+t.ts] != ""
+		b.mu.Unlock()
+		// Once a run has the thread, the agent answers nothing more in it, and the run may be the one
+		// that the message meant (TestARunStartsInAConversation).
+		if !taken {
+			near, err := b.nearly(ctx, t, turn)
+			if err != nil {
+				fail(span, causeOf(err))
+				return err
+			}
+			parts[len(parts)-1].hint(t, turn, near)
 		}
-		parts[len(parts)-1].hint(t, turn, near)
 		title := ""
 		if strings.TrimSpace(turn.Reply) == "" {
 			title = noReply
@@ -789,7 +806,9 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if err := b.sendReply(ctx, t, key, title, part); err != nil {
+			p := linePost(key, part.text)
+			p.title, p.styled = title, part.blocks
+			if _, err := b.send(ctx, t.thread, p); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -831,13 +850,9 @@ type replyPost struct {
 	blocks []slack.Block
 }
 
-func hintBlock(text string) slack.Block {
-	return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text)))
-}
-
 func (p *replyPost) add(text string) {
 	p.text += text
-	p.blocks = append(p.blocks, hintBlock(text))
+	p.blocks = append(p.blocks, hint(text))
 }
 
 // hint adds what the reader of turn's reply has to know. near are the phrases that the turn's
@@ -866,60 +881,46 @@ func (p *replyPost) hint(t *talk, turn engine.Turn, near []string) {
 	}
 }
 
-// sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
-// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
-// after which Slack may have stored the post, because a second post would repeat the text
-// (TestAReplyKeepsItsBlocks).
-func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
-	p := linePost(key, part.text)
-	p.title = title
-	styled := p
-	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(part.blocks...))
-	_, err := b.send(ctx, t.thread, styled)
-	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
-	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
-		return err
-	}
-	if _, err := b.send(ctx, t.thread, p); err != nil {
-		return err
-	}
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
-	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
-	return nil
-}
-
 // rendering lets one reply render at a time. A hostile one can take most of the bridge's memory
 // limit, so several at once could pass it.
 var rendering sync.Mutex
 
+// render is an agent's text as the posts that show it. whole is false when it is too long.
+func (b *Bridge) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
+	rendering.Lock()
+	defer rendering.Unlock()
+	read := truncate(text, maxSource)
+	parts, whole := split(b.pieces(ctx, read, markdown))
+	for _, part := range parts {
+		posts = append(posts, replyPost{written(part), rendered(part)})
+	}
+	return posts, whole && read == text
+}
+
 // replyPosts is a finished turn as its thread shows it, without its hint. What the bridge adds has a
 // block of its own.
 func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
-	rendering.Lock()
-	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	read := truncate(text, maxSource)
-	parts, whole := split(b.pieces(ctx, read, markdown))
-	posts := make([]replyPost, len(parts))
-	for i, part := range parts {
-		posts[i] = replyPost{written(part), rendered(part)}
-	}
+	posts, whole := b.render(ctx, text)
 	if turn.NewSession {
 		note := noteReread
 		if t.agent.Context == contextNone {
 			note = noteReset
 		}
 		posts[0].text = note + posts[0].text
-		posts[0].blocks = append([]slack.Block{hintBlock(note)}, posts[0].blocks...)
+		posts[0].blocks = append([]slack.Block{hint(note)}, posts[0].blocks...)
 	}
-	if !whole || read != text {
+	if !whole {
 		posts[len(posts)-1].add(cutShort)
 	}
 	return posts
 }
+
+// hint is text that the bridge adds to an agent's, in a block of its own.
+func hint(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
 
 // What the bridge adds to a reply. The ones for an agent that gets no context say alone.
 const (

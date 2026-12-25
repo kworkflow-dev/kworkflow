@@ -86,15 +86,15 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	for _, s := range wf.Spec.Steps {
 		step, err := l.step(s, seen)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
-		}
 		def.Steps = append(def.Steps, step)
 		seen[s.Name] = true
 		if s.Parallel != nil {
 			for _, inner := range s.Leaves() {
 				seen[inner.Name] = true
 			}
+		}
+		if err := errors.Join(err, l.report(s.Report, seen)); err != nil {
+			errs = append(errs, fmt.Errorf("step %q: %w", s.Name, err))
 		}
 	}
 	for leaf := range ir.Leaves(def.Steps) {
@@ -113,11 +113,19 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	if c := wf.Spec.Conversation; c != nil {
 		def.Checklist = slices.Clone(c.Checklist)
+		if c.Agent != nil {
+			def.Agent = c.Agent.Name
+		}
 		top := def.AllSteps()
 		for _, name := range c.Checklist {
 			if !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == name }) {
 				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
 			}
+		}
+		if c.Result != nil {
+			var err error
+			def.Result, err = lowerResult(c.Result, top, l.hide(expr.StepScope(seen)))
+			errs = append(errs, err)
 		}
 	}
 	for name, v := range wf.Spec.Output {
@@ -434,9 +442,12 @@ func (l *lowerer) hide(s expr.Scope) expr.Scope {
 // step lowers a top-level step that may read the steps in seen.
 func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 	if s.Parallel == nil && s.ForEach == nil {
-		return l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		step, err := l.leaf(s.LeafStep, l.hide(expr.StepScope(seen)), nil)
+		step.Report = s.Report
+		return step, err
 	}
 	step, errs := l.common(s.LeafStep, l.hide(expr.StepScope(seen)))
+	step.Report = s.Report
 	if s.Retry != nil {
 		errs = append(errs, errors.New("retry is not allowed on a parallel or forEach; set it on the steps inside"))
 	}
@@ -464,15 +475,41 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
 			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
 		}
-		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen))); err != nil {
-			errs = append(errs, fmt.Errorf("items: %w", err))
-		}
+		errs = append(errs, checkTemplate("items", f.Items, l.hide(expr.StepScope(seen))))
 		step.ForEach.ContinueOnFailure, err = switchSetting("onFailure", f.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
 		errs = append(errs, err)
 		step.ForEach.Steps, err = l.list(f.Steps, seen, true)
 		errs = append(errs, err)
 	}
 	return step, errors.Join(errs...)
+}
+
+// report checks a top-level step's report, which may read the steps in seen.
+func (l *lowerer) report(report string, seen map[string]bool) error {
+	return checkTemplate("report", report, l.hide(expr.StepScope(seen)))
+}
+
+func checkTemplate(field, template string, scope expr.Scope) error {
+	if err := expr.CheckTemplate(template, scope); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
+	}
+	return nil
+}
+
+func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope) (*ir.Result, error) {
+	out := &ir.Result{Text: r.Text, Quote: r.Quote}
+	errs := []error{checkTemplate("conversation.result.text", r.Text, scope)}
+	for i, link := range r.Links {
+		if strings.Contains(link.Text, "${{") {
+			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
+		}
+		errs = append(errs, checkTemplate(fmt.Sprintf("conversation.result.links[%d].url", i), link.URL, scope))
+		out.Links = append(out.Links, ir.Link{Text: link.Text, URL: link.URL})
+	}
+	if r.Quote != "" && !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == r.Quote && s.Report != "" }) {
+		errs = append(errs, fmt.Errorf("conversation.result.quote: %q is not a top-level step or a stage with a report", r.Quote))
+	}
+	return out, errors.Join(errs...)
 }
 
 // list lowers the steps of a branch or a forEach body. Each reads the steps in before and

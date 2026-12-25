@@ -103,12 +103,11 @@ const (
 	askWaits = "An earlier request in this thread may still be starting, so I didn't start yours. Ask outside this thread."
 	askOver  = "This is already settled. To start something, ask again."
 	cardOver = "This can't be started any more."
+	cardGone = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
 	askTaken = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
-	// askOther and askNotSent answer a request in a run's thread. The run gets the message for
-	// askOther, which may be about its work.
-	askOther   = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread."
-	askNotSent = askOther + " The run here didn't get your message. If you meant it for this run, say it in other words."
-	joined     = "From here on, replies in this thread go to this run."
+	// askOther answers a request in a run's thread.
+	askOther = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread. The run here didn't get your message. If you meant it for this run, say it in other words."
+	joined   = "From here on, replies in this thread go to this run."
 )
 
 // shows says whether channel shows the runs of the Workflow namespace/name.
@@ -173,7 +172,7 @@ func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, perso
 func (b *Bridge) startAsked(ctx context.Context, r request, at place, person Person) (why string) {
 	if at.ts != at.after {
 		read, err := b.readThread(ctx, at.channel, at.ts)
-		if reason, why := b.taken(ctx, at, r.Key, read, err); why != "" {
+		if reason, why := b.occupied(ctx, at, r.Key, read, err); why != "" {
 			conclude(ctx, refused, reason)
 			return why
 		}
@@ -186,9 +185,9 @@ func (b *Bridge) startAsked(ctx context.Context, r request, at place, person Per
 	return open
 }
 
-// taken says why the thread at can't take a run for the request with key, for a span and for a
+// occupied says why the thread at can't take a run for the request with key, for a span and for a
 // person, or "" when it can. read and err are what readThread returned.
-func (b *Bridge) taken(ctx context.Context, at place, key string, read threadRead, err error) (reason, why string) {
+func (b *Bridge) occupied(ctx context.Context, at place, key string, read threadRead, err error) (reason, why string) {
 	thread := at.channel + "/" + at.ts
 	b.mu.Lock()
 	run, other := b.runs[thread], b.asks[thread].key
@@ -418,7 +417,7 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 		conclude(ctx, ignored, "already_asked")
 		return ""
 	}
-	if reason, why := b.taken(ctx, at, r.Key, read, nil); why != "" {
+	if reason, why := b.occupied(ctx, at, r.Key, read, nil); why != "" {
 		conclude(ctx, refused, reason)
 		return why
 	}
@@ -437,15 +436,35 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 	blocks = append(blocks, slack.NewActionBlock("ask",
 		slack.NewButtonBlockElement(startAction, string(value), plainText("Start")).WithStyle(slack.StylePrimary),
 		slack.NewButtonBlockElement(cancelAction, string(value), plainText("Cancel"))))
-	_, err = b.send(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), threadPost{key: cardKey + r.Key,
+	ts, err := b.send(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), threadPost{key: cardKey + r.Key,
 		opts: []slack.MsgOption{slack.MsgOptionText(question+"\n"+escape(what), false), slack.MsgOptionBlocks(blocks...)}})
 	if err != nil {
 		b.logger.ErrorContext(ctx, "post a card", "channel", at.channel, "error", err)
 		conclude(ctx, failed, causeOf(err))
 		return askNoCard
 	}
+	b.mu.Lock()
+	b.cards[r.Key] = ts
+	b.mu.Unlock()
 	conclude(ctx, accepted, "asked_to_confirm")
 	return ""
+}
+
+// withdraw takes back the open card for the message at after, which its writer changed or deleted,
+// because the card quotes it (TestACardGoesWithItsMessage).
+func (b *Bridge) withdraw(ctx context.Context, at place) {
+	key := at.channel + "/" + at.after
+	b.mu.Lock()
+	card := b.cards[key]
+	delete(b.cards, key)
+	b.mu.Unlock()
+	if card == "" {
+		return
+	}
+	p := threadPost{key: overKey + key, opts: []slack.MsgOption{slack.MsgOptionText(cardGone, false), slack.MsgOptionBlocks(slack.NewSectionBlock(plainText(cardGone), nil, nil))}}
+	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, p); err != nil {
+		b.logger.ErrorContext(ctx, "take back a card", "channel", at.channel, "thread", at.ts, "error", err)
+	}
 }
 
 // cardClicked starts or cancels what the card at ts proposes. Slack's copy of the card says
@@ -488,11 +507,14 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		return
 	}
 	settle := func(note string) error {
+		b.mu.Lock()
+		delete(b.cards, name)
+		b.mu.Unlock()
 		t := newThread(talkKey(channel, root), channel, root)
 		blocks := append(slices.Clone(card.Blocks.BlockSet[:min(2, len(card.Blocks.BlockSet))]), slack.NewContextBlock("", mrkdwn(note)))
 		return b.update(ctx, t, ts, threadPost{key: overKey + name, opts: []slack.MsgOption{slack.MsgOptionText(note, false), slack.MsgOptionBlocks(blocks...)}})
 	}
-	reason, why := b.taken(ctx, at, r.Key, read, nil)
+	reason, why := b.occupied(ctx, at, r.Key, read, nil)
 	if reason == "thread_of_a_run" {
 		_ = settle("This thread has a run.")
 		tell(refused, reason, why)

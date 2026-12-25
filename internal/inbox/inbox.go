@@ -589,6 +589,8 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusForbidden, app.Message())
 		case engine.ErrInvalidResponse:
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
+		case engine.ErrApprovalOver:
+			return httpx.Error(http.StatusPreconditionFailed, app.Message())
 		case engine.ErrNoMoreMessages:
 			return errNoMoreMessages
 		case engine.ErrQueueFull:
@@ -713,8 +715,11 @@ type RunDetail struct {
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
 // the caller may not read are both 404, as TestGetRun shows.
-func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ string) error {
+func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via string) error {
 	ns := r.PathValue("namespace")
+	if run, ok := strings.CutSuffix(r.PathValue("id"), "/messages"); ok {
+		return b.runAnswers(w, r, "run/"+ns+"/"+run, Person(id, via))
+	}
 	if err := b.checkNamespace(r.Context(), id, ns, errNoRun); err != nil {
 		return err
 	}

@@ -47,6 +47,29 @@ spec:
     title: 'issue #${{ input.issue }}${{ has(input.title) ? ": " + input.title : "" }}'
     # The rows of the thread's checklist. Few runs reach stuck, so it has none.
     checklist: [implement, ci, review, approve]
+    # Answers replies in the thread, from where the run is and the reports below. Give it no tools.
+    agent:
+      name: coordinator
+    # The thread's last message, however the run ends. The agent's words go in the quote, which
+    # names their author, and the links come from the input and GitHub's event.
+    result:
+      text: >-
+        Issue #${{ input.issue }}: ${{
+        steps.approve.status == 'succeeded' ? 'the fix is approved. Merge its pull request to finish.' :
+        steps.implement.visits > 1 || steps.implement.output.?data.?sha.hasValue() ?
+        'the work so far is on its branch. Take it from there, or label the issue again for a new try.' :
+        'I saw no commit. Label the issue again for a new try.' }}
+      # A link whose url is empty has no button. GitHub names no pull request for a fork's commit.
+      links:
+        - text: View the pull request
+          url: >-
+            ${{ steps.ci.output.?event.data.workflow_run.pull_requests.orValue([])
+            .map(p, 'https://github.com/' + input.repo + '/pull/' + string(int(p.number)))[?0].orValue('') }}
+        - text: View the branch
+          url: >-
+            ${{ steps.implement.visits > 1 || steps.implement.output.?data.?sha.hasValue() ?
+            'https://github.com/' + input.repo + '/tree/kw/issue-' + string(int(input.issue)) : '' }}
+      quote: review
     allowedSenders:
       starter: true
       policies: [maintainers]
@@ -79,6 +102,8 @@ spec:
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
+      # What came out of the stage, for the run's Slack thread. Everyone in the channel reads it.
+      report: Commit ${{ steps.implement.output.data.sha.substring(0, 7) }}
       maxVisits: 6
       next:
         - when: steps.implement.visits > 5
@@ -98,6 +123,13 @@ spec:
         filter: >-
           event.type == 'workflow_run.completed' &&
           event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      # When CI fails, the thread quotes this, so it says where to look.
+      report: >-
+        ${{ steps.ci.output.event.data.workflow_run.conclusion == 'success' ? 'CI passed.' :
+        (steps.ci.output.event.data.workflow_run.conclusion == 'failure' ? 'CI failed' :
+        'CI ended with the result ' + string(steps.ci.output.event.data.workflow_run.conclusion)) +
+        ' on commit ' + steps.implement.output.data.sha.substring(0, 7) + '. See ' +
+        steps.ci.output.event.data.workflow_run.html_url }}
       # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
       next:
         - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
@@ -114,10 +146,15 @@ spec:
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
           for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
           []} when the change is ready to merge, or {"verdict": "changes", "findings":
-          ["<what to change>"]}. When the data has messages, a maintainer is discussing the
+          ["<what to change, in a full sentence>"]}. When the data has messages, a maintainer is discussing the
           change with you. Add "answer" to the JSON, a string under 2,000 characters that
           answers them all. When they ask for a change, use the verdict changes.
         continueFrom: review
+      report: >-
+        ${{ steps.review.output.data.findings.size() > 0 ?
+        steps.review.output.data.findings.join(' ') :
+        steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
+        "The reviewer asked for changes and didn't say which." }}
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement

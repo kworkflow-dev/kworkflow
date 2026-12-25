@@ -153,7 +153,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error
 		b.Logger.ErrorContext(ctx, "read workflow", "namespace", s.Namespace, "workflow", s.Workflow, "error", err)
 		return Started{}, errUnavailable
 	}
-	def, err := b.admit(c, &wf)
+	def, err := b.startable(c, &wf)
 	if err != nil {
 		return Started{}, err
 	}
@@ -205,8 +205,8 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error
 	return out, nil
 }
 
-// admit compiles wf if c may start it.
-func (b *Inbox) admit(c Caller, wf *v1alpha1.Workflow) (*ir.Definition, error) {
+// startable compiles wf if c may start it.
+func (b *Inbox) startable(c Caller, wf *v1alpha1.Workflow) (*ir.Definition, error) {
 	// Before the gate and the compile, whose answers say more about the Workflow.
 	if wf.Spec.AllowedStarters == nil || c.agent != "" && !slices.Contains(wf.Spec.AllowedStarters.Agents, c.agent) {
 		return nil, errStartRefused
@@ -255,7 +255,7 @@ func (b *Inbox) listRequests(w http.ResponseWriter, r *http.Request, person Iden
 		if wf.Spec.AllowedStarters == nil || len(wf.Spec.AllowedStarters.Requests) == 0 {
 			continue
 		}
-		if _, err := b.admit(Person(person, via), &wf); err != nil {
+		if _, err := b.startable(Person(person, via), &wf); err != nil {
 			continue
 		}
 		for _, req := range wf.Spec.AllowedStarters.Requests {

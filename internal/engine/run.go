@@ -911,7 +911,9 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			return nil
 		}
-		maps.Copy(data, jsonData(res.Text))
+		changed := jsonData(res.Text)
+		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
+		maps.Copy(data, changed)
 		output["text"], output["taskId"] = text, res.TaskID
 	}
 	return nil

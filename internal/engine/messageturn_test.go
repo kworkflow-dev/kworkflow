@@ -199,7 +199,7 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve")},
 		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes")},
 		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}},
-		"a key set to null":  {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": nil}},
+		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}},
 		"the same reply":     {[]string{review, review + "\n"}, review, object("approve")},
 		"a blank reply":      {[]string{review, "\n"}, review, object("approve")},
 		"fenced replies":     {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"}},

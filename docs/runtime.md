@@ -1148,8 +1148,9 @@ is an object with the changed keys.
 
 - **`output.data`.** The top-level keys of a later reply's JSON object replace those of the reply
   before. After `{"verdict": "approve", "findings": []}`, the reply `{"verdict": "changes"}` changes
-  the verdict and keeps `findings`. A reply such as "ok, done" changes no key. A list is one value,
-  so a later `findings` replaces the whole list. Test: `TestAReplyToAMessageAddsToTheResult`.
+  the verdict and keeps `findings`. A reply such as "ok, done" changes no key, and neither does a
+  `null`. A list or an object is one value, so a later `findings` replaces the whole list. Test:
+  `TestAReplyToAMessageAddsToTheResult`.
 - **`output.text`.** It holds the first reply and then each later one, with a blank line between. A
   reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the

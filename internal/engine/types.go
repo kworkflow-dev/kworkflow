@@ -471,6 +471,8 @@ type DispatchTarget struct {
 	WorkflowID string
 	Run        RunInput
 	Lane       *Lane `json:",omitempty"`
+	// Memo is set on a run that a caller of the inbox or of startRun asked for.
+	Memo *RunMemo `json:",omitempty"`
 }
 
 // Lane is a target's concurrency lane and the policy its event brings to it.

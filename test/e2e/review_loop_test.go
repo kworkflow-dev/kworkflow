@@ -539,6 +539,15 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			t.Errorf("implement opened %d tasks for the run's input, want 1", n)
 		}
 		viaBridge := inboxClient{t, serverURL, bridgeToken}
+		if status, again := viaBridge.Start(testNS, "review-loop", input, "alice"); status != http.StatusOK || again != id {
+			t.Errorf("start the issue's work again: %d %s, want 200 and the open run %s", status, again, id)
+		}
+		byLabel := labelled(t, 11).GetID()
+		if status, again := alice.Start(testNS, "review-loop", map[string]any{"issue": 11, "repo": "o/r"}, ""); status != http.StatusOK || again != byLabel {
+			t.Errorf("start the work of a labelled issue: %d %s, want 200 and the trigger's run %s", status, again, byLabel)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byLabel, "", "test over") })
+		input["issue"] = 10
 		status, id = viaBridge.Start(testNS, "review-loop", input, "alice")
 		if status != http.StatusCreated {
 			t.Fatalf("a bridge starts the workflow for alice: %d %s, want 201", status, id)
@@ -555,6 +564,35 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		if status, body := viaBridge.Start(testNS, "review-loop", input, ""); status != http.StatusForbidden {
 			t.Errorf("a bridge starts the workflow as itself: %d %s, want 403", status, body)
+		}
+	})
+
+	t.Run("a maintainer asks for a run in Slack, with the phrase the workflow declares", func(t *testing.T) {
+		viaBridge := inboxClient{t, serverURL, bridgeToken}
+		asked := viaBridge.Requests(testNS, "alice")
+		if len(asked) != 1 || asked[0].Workflow != "review-loop" || asked[0].Text != "fix issue <issue:number> in <repo>" {
+			t.Fatalf("alice may ask for %+v, want review-loop's phrase", asked)
+		}
+		const thread = "C1:1700000000.000001:1700000000.000001"
+		input := map[string]any{"issue": 8, "repo": "o/r"}
+		status, id := viaBridge.StartAsked(testNS, asked[0], input, "alice", thread)
+		if status != http.StatusCreated {
+			t.Fatalf("start what alice asked for: %d %s, want 201", status, id)
+		}
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		if status, again := viaBridge.StartAsked(testNS, asked[0], input, "alice", thread); status != http.StatusOK || again != id {
+			t.Errorf("Slack delivers the message again: %d %s, want 200 and %s", status, again, id)
+		}
+		waitFor(t, 30*time.Second, "the run to wait in ci, without a title in its input", func() bool {
+			run, status := alice.Run(id)
+			return status == http.StatusOK && current(run) == "ci" && run.Title == "issue #8"
+		})
+		waitFor(t, 30*time.Second, "the runs list to say where alice asked", func() bool {
+			return slices.ContainsFunc(alice.Runs(), func(r inbox.RunItem) bool { return r.ID == id && r.Thread == thread })
+		})
+		asked[0].Version = "another/1"
+		if status, body := viaBridge.StartAsked(testNS, asked[0], input, "alice", "C1:2.2:2.2"); status != http.StatusConflict {
+			t.Errorf("start another version of the workflow: %d %s, want 409", status, body)
 		}
 	})
 

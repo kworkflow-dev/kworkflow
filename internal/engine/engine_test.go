@@ -887,6 +887,28 @@ func TestRunScheduledTimeIsTheFireTimeOfAScheduledRun(t *testing.T) {
 	}
 }
 
+// TestRunStartedAtTellsAnOlderEventApart compares a time in the input with the run's start.
+func TestRunStartedAtTellsAnOlderEventApart(t *testing.T) {
+	def := definition(skippedStep())
+	def.Output = map[string]string{"older": "${{ timestamp(input.at) < run.startedAt }}"}
+	env := newEnv(t, nil)
+	started := env.Now()
+	for _, tc := range []struct {
+		at   time.Time
+		want bool
+	}{{started.Add(-time.Hour), true}, {started.Add(time.Hour), false}} {
+		env := newEnv(t, nil)
+		env.SetStartTime(started)
+		res, err := run(t, env, def, map[string]any{"at": tc.at.Format(time.RFC3339)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Output["older"] != tc.want {
+			t.Errorf("%s is older than the run: %v, want %v", tc.at, res.Output["older"], tc.want)
+		}
+	}
+}
+
 func TestDataFollowsTheMessageAsLabelledJSON(t *testing.T) {
 	fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
 	env := newEnv(t, fake)

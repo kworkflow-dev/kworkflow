@@ -62,12 +62,14 @@ func (b *Bridge) ask(ctx context.Context, run, channel string, msg slack.Msg, pe
 	body := map[string]any{"text": unescape(msg.Text), "id": channel + "/" + msg.Timestamp, "answer": true}
 	b.mu.Lock()
 	t := b.threads[run]
-	answers := t != nil && t.answers
+	// Before the first poll the bridge doesn't know the run's agent, and a run without one ignores the
+	// context (TestAskingWhereARunStarted).
+	answers := t == nil || t.answers
 	b.mu.Unlock()
 	if answers {
 		if me, err := b.self(ctx); err == nil {
 			msgs, unread := thread()
-			around, _ := b.around(ctx, me.TeamID, channel, msg, msgs, unread)
+			around, _ := b.around(ctx, me.TeamID, channel, msg, msgs, unread, nil)
 			around.HowToStop = howToStop
 			body["context"] = around
 		}

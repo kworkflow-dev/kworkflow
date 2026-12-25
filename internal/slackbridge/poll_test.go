@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
@@ -49,6 +51,53 @@ type stubInbox struct {
 	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
+	// requests are what the inbox says each person may ask for, and starts the bodies it took to
+	// start a run, by the run's ID.
+	requests map[string][]inbox.RequestItem
+	starts   map[string]startBody
+	// keyed makes the input the concurrency key.
+	keyed bool
+	// unreadable makes each read of a run fail.
+	unreadable bool
+}
+
+type startBody struct {
+	Input               map[string]any
+	ID, Version, Thread string
+	as                  string
+}
+
+// start starts a run as the inbox does: the same person and ID give the same run.
+func (s *stubInbox) start(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	var body startBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		t.Errorf("decode a start: %v", err)
+	}
+	body.as = r.Header.Get("Impersonate-User")
+	run := "run/" + r.PathValue("rest") + "/api" + ids.Short(body.as+body.ID)
+	if _, dup := s.starts[run]; dup {
+		writeJSON(w, inbox.Started{ID: run})
+		return
+	}
+	if !slices.ContainsFunc(s.requests[body.as], func(q inbox.RequestItem) bool {
+		return "team-a/"+q.Workflow == r.PathValue("rest") && q.Version == body.Version
+	}) {
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]string{"error": "the workflow changed since then"})
+		return
+	}
+	if s.keyed {
+		for id, open := range s.starts {
+			if s.details[id].Close == nil && reflect.DeepEqual(open.Input, body.Input) {
+				writeJSON(w, inbox.Started{ID: id, AlreadyOpen: true})
+				return
+			}
+		}
+	}
+	s.starts[run] = body
+	s.details[run] = running("review")
+	s.list = append([]inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: time.Now().UTC().Format(startLayout), Thread: body.Thread}}, s.list...)
+	writeJSON(w, inbox.Started{ID: run})
 }
 
 type stubAsked struct {
@@ -78,8 +127,13 @@ var completed = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED)
 
 // newStub returns a bridge on a stub inbox and a fake Slack. Alice of T1 is mapped.
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
-	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}}
+	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}, starts: map[string]startBody{}}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/requests/{namespace}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, map[string]any{"requests": s.requests[r.Header.Get("Impersonate-User")]})
+	})
 	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -93,6 +147,10 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		run, answers := strings.CutSuffix("run/"+r.PathValue("rest"), "/messages")
+		if s.unreadable {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		d, ok := s.details[run]
 		if ok && answers {
 			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
@@ -110,6 +168,10 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	mux.HandleFunc("POST /v1/runs/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if strings.Count(r.PathValue("rest"), "/") == 1 {
+			s.start(t, w, r)
+			return
+		}
 		run, action := path.Split("run/" + r.PathValue("rest"))
 		run = strings.TrimSuffix(run, "/")
 		d, ok := s.details[run]

@@ -61,6 +61,22 @@ func (f *fakeSlack) updated() int {
 	return f.updates
 }
 
+// loseAnswers has Slack take each post that keep picks, and lose its first answer.
+func (f *fakeSlack) loseAnswers(keep func(post) bool) {
+	lost := map[string]bool{}
+	f.refuse(func(p post) bool {
+		if p.method != "chat.postMessage" || lost[p.text] || !keep(p) {
+			return false
+		}
+		lost[p.text] = true
+		f.posts = append(f.posts, p)
+		return true
+	})
+}
+
+// copied is p with a timestamp still to come.
+func (p post) copied() post { p.ts = ""; return p }
+
 func (f *fakeSlack) refuse(refuse func(post) bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -295,48 +311,28 @@ func TestTwoPeopleClick(t *testing.T) {
 	require.Equal(t, 1, toldAlice(fs, "This is already decided."))
 }
 
-// TestALostAnswerToATaskPost has Slack store a task's message twice. Both lose their buttons.
+// TestALostAnswerToATaskPost loses Slack's answer to a task's message. The bridge finds the message
+// and takes the buttons off.
 func TestALostAnswerToATaskPost(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
-	var lost *post
-	fs.refuse(func(p post) bool {
-		if lost != nil {
-			return p.method == "chat.update" && p.ts == lost.ts
-		}
-		if p.text != "One?" {
-			return false
-		}
-		fs.posts = append(fs.posts, p)
-		lost = &p
-		return true
-	})
+	fs.loseAnswers(func(p post) bool { return p.text == "One?" })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	clickOn(b, t, *lost, "UALICE", 0)
-	require.Equal(t, 1, count(visible(fs), "*One?* <@UALICE> approved."), "%q", visible(fs))
-	fs.refuse(nil)
+	require.Equal(t, []string{"*One?* [Approve] [Reject]"}, visible(fs))
+	clickApprove(t, b, fs, "One?")
 	restart(b).pollOnce(t.Context())
-	require.Equal(t, 2, count(visible(fs), "*One?* <@UALICE> approved."), "%q", visible(fs))
+	require.Equal(t, []string{"*One?* <@UALICE> approved."}, visible(fs))
 }
 
-// TestADeletedCopyOfATask deletes one of a task's two messages. The other says who decided,
-// so the thread doesn't say it again.
+// TestADeletedCopyOfATask deletes one of the two messages that an older bridge posted for a task.
+// The other says who decided, so the thread doesn't say it again.
 func TestADeletedCopyOfATask(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	d := atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
 	s.open(d)
-	stored := false
-	fs.refuse(func(p post) bool {
-		if stored || p.text != "One?" {
-			return false
-		}
-		fs.posts = append(fs.posts, p)
-		stored = true
-		return true
-	})
 	b.pollOnce(t.Context())
-	b.pollOnce(t.Context())
+	fs.add(fs.sent(func(p post) bool { return p.text == "One?" })[0].copied())
 	first := fs.sent(func(p post) bool { return p.text == "One?" })[0]
 	b = restart(b)
 	b.pollOnce(t.Context())

@@ -1101,7 +1101,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
-| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue` and has no `report`, or an `unlisted` one that ended well |
+| `back` | On a stage that the run returned to: the step it came `from`, the `visit` of that step, such as `review/2` for the second, and the `status`, `failed`, `of` and `report` it had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue` and has no `report`, or an `unlisted` one that ended well |
 
 A round ends when the run returns to a stage that already ended. Every step that ran since that
 stage is then `pending` again and keeps its `times`, so a client doesn't have to work out which

@@ -174,8 +174,10 @@ review:
 
 - A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
   `event` where the stage's other templates may.
-- Put the result first. The checklist shows about the first 60 characters, and a post about a step back
-  shows all of it, up to 500.
+- Put the result first. The checklist shows about the first 60 characters. When the step ends, a message
+  in the thread shows all of it, up to 500, with
+  [what comes next](slack.md#what-the-bridge-posts). A step that `conversation.checklist` leaves out
+  gets no such message.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
@@ -226,7 +228,8 @@ conversation:
   not exist, test for it, as in
   `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. Build the address from the input or an event, because an agent can reply with any
   address.
-- `quote` names a stage with a `report`. Put an agent's words there and not in `text`, because the
+- `quote` names a stage with a `report`. The thread shows a report once, so the last message has the
+  quote only when no earlier message showed it. Put an agent's words there and not in `text`, because the
   quote names the step they came from, and the text reads as the Workflow's own.
 
 [`review-loop`](../examples/review-loop/) uses both.

@@ -989,7 +989,7 @@ func TestAnAnswerAfterAStop(t *testing.T) {
 
 const (
 	openHere = "No answer yet. The buttons that answer it are on this post."
-	backPlan = "The answer to *approve_plan* was no, so I've gone back to *plan* (2nd time)."
+	backPlan = "The answer to approve_plan was no, so I've gone back to plan (2nd time)."
 )
 
 // heardBy is the context of the last message that a run's agent got.
@@ -1055,7 +1055,7 @@ func TestTheRunsAgentGetsReportsAsQuotes(t *testing.T) {
 	s.update(func() { s.details[stubRun] = back })
 	b.pollOnce(t.Context())
 	write(t, b, fs, "C1", root, "UALICE", "why?")
-	require.Equal(t, []string{"kworkflow notice: After Review the fix, I've gone back to Write the fix. | From Review the fix:\n> " + lie}, brief(heardBy(s)))
+	require.Equal(t, []string{"kworkflow notice: Review the fix is done: | > " + lie + "\nAfter Review the fix, I've gone back to Write the fix."}, brief(heardBy(s)))
 	elsewhere := atStage("approve_plan", ir.KindApproval, 1)
 	elsewhere.Elsewhere, elsewhere.Agent, elsewhere.Steps[0].DiscussWith = true, "lead", "plan"
 	s.update(func() { s.details[stubRun] = elsewhere })

@@ -71,9 +71,9 @@ func TestASetbackQuotesItsReport(t *testing.T) {
 		})
 	}
 	for want, run := range map[string]inbox.RunDetail{
-		"After *Review the fix*, I've gone back to *Write the fix*. text From {b:Review the fix}:\nquote The new check never runs.":         back("review"),
-		"After *Wait for the tests*, I've gone back to *Write the fix*. text From {b:Wait for the tests}:\nquote The new check never runs.": back("ci"),
-		"*Review the fix* failed, and I went on. text From {b:Review the fix}:\nquote I ran out of ideas.": reports(
+		"text {b:Review the fix} is done:\nquote The new check never runs.\ntext After {b:Review the fix}, I've gone back to {b:Write the fix}.":         back("review"),
+		"text {b:Wait for the tests} is done:\nquote The new check never runs.\ntext After {b:Wait for the tests}, I've gone back to {b:Write the fix}.": back("ci"),
+		"text {b:Review the fix} failed. From {b:Review the fix}:\nquote I ran out of ideas.\ntext I'm on to the next step: {b:Check for a newer commit}. I'll wait until <12:30, or Jan 2 12:30 UTC> at the latest.": reports(
 			runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30)), "review", "I ran out of ideas."),
 	} {
 		b, fs := threadFor(t, run)

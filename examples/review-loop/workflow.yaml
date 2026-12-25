@@ -132,7 +132,7 @@ spec:
         filter: >-
           event.type == 'workflow_run.completed' &&
           event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
-      # When CI fails, the thread quotes this, so it says where to look.
+      # The thread quotes this, so for a failed CI run it says where to look.
       report: >-
         ${{ steps.ci.output.event.data.workflow_run.conclusion == 'success' ? 'CI passed.' :
         (steps.ci.output.event.data.workflow_run.conclusion == 'failure' ? 'CI failed' :

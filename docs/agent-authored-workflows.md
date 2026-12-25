@@ -245,7 +245,8 @@ both refuse a change past either limit, and the message says what to change.
 - `authoring.minScheduleInterval`, 5 minutes by default, is the shortest time allowed
   between two fires of one trigger. The server measures all the trigger's schedules together,
   in their time zones, so five crons that each fire every 5 minutes, a minute apart, count as
-  one a minute. It checks every fire in the coming year (`TestCheckInterval`). A lone `at`
+  one a minute. It checks every fire in the coming year, and around
+  each later `at` (`TestCheckInterval`). It counts an hour that a time zone repeats once. A lone `at`
   passes. The server refuses an `at` that is closer than the limit to another `at` or to a
   cron's fire, and ignores one that has passed.
 

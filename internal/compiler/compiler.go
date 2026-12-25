@@ -346,10 +346,11 @@ func defaultGroup(name string) string {
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
 // CheckInterval refuses the sources of a compiled trigger when their schedules, taken together, fire
-// less than limit apart in the year after now.
+// less than limit apart in the year after now, or around a one-time schedule after that.
 func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now time.Time) error {
+	year := now.AddDate(1, 0, 0)
 	next := map[int]func(time.Time) time.Time{}
-	fires := map[int]time.Time{}
+	var late []time.Time
 	for i, s := range sources {
 		switch {
 		case s.Schedule == nil:
@@ -362,6 +363,9 @@ func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now ti
 				}
 				return time.Time{}
 			}
+			if at.After(year) {
+				late = append(late, at)
+			}
 		default:
 			spec, err := cronParser.Parse(s.Schedule.Cron)
 			if err != nil {
@@ -371,11 +375,46 @@ func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now ti
 			if err != nil {
 				return fmt.Errorf("sources[%d].schedule: timeZone: %w", i, err)
 			}
-			next[i] = func(after time.Time) time.Time { return spec.Next(after.In(zone)) }
+			next[i] = func(after time.Time) time.Time { return nextInZone(spec, zone, after) }
 		}
-		fires[i] = next[i](now)
 	}
+	if err := checkFires(sources, next, limit, now, year); err != nil {
+		return err
+	}
+	for _, at := range late {
+		if err := checkFires(sources, next, limit, at.Add(-limit), at.Add(limit)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
+// nextInZone is when spec fires next in zone. It runs spec on a clock without changes, because in a
+// zone that changes its clock spec.Next can return a time before after (TestCheckInterval). An hour
+// that the clock skips has no fires, and one that it repeats has them once.
+func nextInZone(spec cron.Schedule, zone *time.Location, after time.Time) time.Time {
+	local := after.In(zone)
+	wall := time.Date(local.Year(), local.Month(), local.Day(), local.Hour(), local.Minute(), local.Second(), 0, time.UTC)
+	for {
+		if wall = spec.Next(wall); wall.IsZero() {
+			return wall
+		}
+		at := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), 0, 0, zone)
+		if at.After(after) && sameClock(at, wall) {
+			return at
+		}
+	}
+}
+
+func sameClock(a, b time.Time) bool { return a.Hour() == b.Hour() && a.Minute() == b.Minute() }
+
+// checkFires refuses two fires in a row less than limit apart between from and to. next has each
+// schedule's next fire after a time, by its source.
+func checkFires(sources []v1alpha1.TriggerSource, next map[int]func(time.Time) time.Time, limit time.Duration, from, to time.Time) error {
+	fires := map[int]time.Time{}
+	for i, n := range next {
+		fires[i] = n(from)
+	}
 	var last time.Time
 	previous := 0
 	for {
@@ -385,16 +424,14 @@ func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now ti
 				source = i
 			}
 		}
-		if source < 0 || fires[source].After(now.AddDate(1, 0, 0)) {
+		if source < 0 || fires[source].After(to) {
 			return nil
 		}
 		at := fires[source]
 		gap := at.Sub(last)
-		if source == previous {
+		if source == previous && sameClock(at, last) {
 			// A daily cron is 23 hours apart when its zone moves the clock forward, and still daily.
-			_, was := last.Zone()
-			_, is := at.Zone()
-			gap = max(gap, gap+time.Duration(is-was)*time.Second)
+			gap = gap.Round(24 * time.Hour)
 		}
 		switch {
 		case last.IsZero() || gap >= limit:
@@ -402,7 +439,7 @@ func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now ti
 			return fmt.Errorf("sources[%d].schedule: %q can fire %s apart, and a trigger's schedules together may fire at most once every %s; use a cron with fewer fire times",
 				source, sources[source].Schedule.Cron, gap, limit)
 		default:
-			return fmt.Errorf("sources[%d].schedule and sources[%d].schedule can fire %s apart, and a trigger's schedules together may fire at most once every %s; move one further from the other, or merge two crons into one with fewer fire times",
+			return fmt.Errorf("sources[%d].schedule and sources[%d].schedule can fire %s apart, and a trigger's schedules together may fire at most once every %s; move one further from the other, or remove one",
 				min(source, previous), max(source, previous), gap, limit)
 		}
 		last, previous = at, source

@@ -614,6 +614,12 @@ func TestCheckInterval(t *testing.T) {
 		{[]string{"2026-02-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute},
 		{[]string{"2026-02-01T08:57:00Z", "0 9 * * *"}, 3 * time.Minute},
 		{[]string{"2026-07-01T08:02:00Z", "0 9 * * *|Europe/London"}, 2 * time.Minute},
+		{[]string{"55,0 1,3 8 3 *|America/New_York"}, 5 * time.Minute},   // 02:00 to 03:00 is skipped
+		{[]string{"51 1,3,5 * * *|Pacific/Chatham"}, time.Hour},          // 02:45 to 03:45 is skipped
+		{[]string{"*/50 2,3 * * *|Pacific/Chatham"}, 10 * time.Minute},   // spec.Next goes back from 02:50
+		{[]string{"0 19 * * *|Australia/Lord_Howe"}, 24 * time.Hour},     // moves by 30 minutes
+		{[]string{"2028-06-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute}, // after the year
+		{[]string{"2028-06-01T09:00:00Z", "2028-06-01T09:00:10Z"}, 10 * time.Second},
 	} {
 		sources := schedules(t, tc.sources)
 		if err := CheckInterval(sources, tc.want, now); err != nil {

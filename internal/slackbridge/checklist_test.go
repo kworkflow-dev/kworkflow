@@ -143,7 +143,7 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 				ended("Shall I go ahead?", "Approved in the inbox."),
 				"After *Wait for the tests*, I've gone back to *Write the fix* (2nd time).",
 				ended("Which style?", endedWithRun),
-				"That was my last step, so I'm done.",
+				"I'm done.",
 			}, threadTexts(fs))
 			require.Equal(t, len(points)-1+2, fs.updated(), "one change for each point after the first, and one for each task")
 		})
@@ -194,7 +194,7 @@ func TestARowOfTheChecklist(t *testing.T) {
 		"✗ x · 4 of 5 done, 1 failed": {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 4, Failed: 1},
 		"– x · skipped":               {Status: engine.StatusSkipped},
 		"– x · stopped":               {Status: engine.StatusCanceled, Times: 1},
-		"✓ x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
+		"– x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
 		"✗ x · ran out of time":       {Status: engine.StatusTimedOut, Kind: ir.KindAgent, Times: 1},
 		"✗ x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
 		"✗ late · nobody answered":    {Name: "late", Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
@@ -318,7 +318,7 @@ func TestSetbacks(t *testing.T) {
 func TestTheEndWaitsForARefusedLine(t *testing.T) {
 	end := ends(runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "review", clock(9, 5)), "review", engine.StatusSucceeded)
 	end.Status, end.Close = string(completed), new(time.Now())
-	const line, last = "*Write a plan* failed, and I went on.", "That was my last step, so I'm done."
+	const line, last = "*Write a plan* failed, and I went on.", "I'm done."
 	for polls, want := range map[int][]string{1: {line, last}, maxCloseTries: {last}} {
 		s, b, fs, _ := newStub(t)
 		s.open(end)
@@ -439,7 +439,7 @@ func TestAChangeSlackRefuses(t *testing.T) {
 	end := ends(after, "implement", engine.StatusSucceeded)
 	end.Status, end.Close = string(completed), new(time.Now())
 	see(end)
-	require.Equal(t, "That was my last step, so I'm done.", last(threadTexts(fs)))
+	require.Equal(t, "I'm done.", last(threadTexts(fs)))
 	b.checklists.update = update
 	now = now.Add(time.Hour)
 	b.checklists.settle(t.Context())

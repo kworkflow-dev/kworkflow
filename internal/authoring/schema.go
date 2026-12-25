@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
@@ -48,6 +49,8 @@ var schemas = []crdSchema{
 
 var workflowSchema, triggerSchema = schemas[0], schemas[1]
 
+var innerReport = regexp.MustCompile(`[.]steps\[\d+][.]report$`)
+
 // Decode runs on u, a Workflow, WorkflowTrigger or EventSource as a create request carries
 // it, what the API server does before it validates it: refuse unknown fields, drop the
 // nulls the schema doesn't allow, apply the defaults, pick a name for a generateName, and
@@ -80,6 +83,9 @@ func Decode(u *unstructured.Unstructured) error {
 		errs := make([]error, len(unknown))
 		for i, path := range unknown {
 			errs[i] = fmt.Errorf("unknown field %q", path)
+			if innerReport.MatchString(path) {
+				errs[i] = fmt.Errorf("%w: a report goes on a stage or a top-level step, such as the parallel or the forEach around this one", errs[i])
+			}
 		}
 		return runtime.NewStrictDecodingError(errs)
 	}

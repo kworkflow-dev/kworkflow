@@ -201,7 +201,7 @@ func TestARunEndsWithRepliesToAnswer(t *testing.T) {
 	s.close(completed)
 	late := write(t, b, fs, "C1", root, "UALICE", "hello?")
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent. I can't pass on messages any more.", last(said(fs)))
+	require.Equal(t, "I'm done. 1 message never reached an agent. I can't pass on messages any more.", last(said(fs)))
 	require.Equal(t, []string{first, late}, answered(fs))
 
 	write(t, b, fs, "C1", root, "UALICE", "are you sure?")
@@ -274,7 +274,7 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"That was my last step, so I'm done. " + unsure}, said(fs))
+	require.Equal(t, []string{"I'm done. " + unsure}, said(fs))
 	require.Equal(t, []string{missed}, answered(fs))
 
 	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
@@ -336,7 +336,7 @@ func TestAStopAfterTheEndLeavesNoStatus(t *testing.T) {
 	clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
 	b.statuses.settle(t.Context())
 	require.Empty(t, fs.shownStatuses())
-	require.Equal(t, 1, toldAlice(fs, "That was my last step, so I'm done."))
+	require.Equal(t, 1, toldAlice(fs, "I'm done."))
 }
 
 // TestAStopBeforeTheThreadIsRead stops a run whose thread a restarted bridge hasn't read yet.
@@ -402,7 +402,7 @@ func TestTheWordStatus(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	write(t, b, fs, "C1", root, "UALICE", "status")
 	write(t, b, fs, "C1", root, "UALICE", "stop")
-	require.Equal(t, 2, toldAlice(fs, "That was my last step, so I'm done."))
+	require.Equal(t, 2, toldAlice(fs, "I'm done."))
 	require.Empty(t, s.texts, "the run gets no message")
 }
 
@@ -513,9 +513,9 @@ func TestAPersonWhoMayNotStopARun(t *testing.T) {
 
 	s.close(completed)
 	clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
-	require.Equal(t, 1, toldAlice(fs, "That was my last step, so I'm done."))
+	require.Equal(t, 1, toldAlice(fs, "I'm done."))
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done.", last(said(fs)))
+	require.Equal(t, "I'm done.", last(said(fs)))
 }
 
 func TestARefusedReplyNamesNoAccount(t *testing.T) {

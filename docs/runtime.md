@@ -1019,8 +1019,12 @@ no worker answers the query (test `TestGetRun`). A closed run that can't answer,
 such as one that ended before its first workflow task, has only the fields that Temporal keeps
 for it.
 
+- **A run that ended by itself or was cancelled.** It adds `result`, when its Workflow has a
+  [`conversation.result`](#reports-and-a-runs-result).
+
 The response never holds a run's output, a step's input or output, or a failure message,
-because any of them can carry step data. Only the users in `server.codecAccess` read
+because any of them can carry step data. The title, the reports and the result are the texts that
+the Workflow's author chose to show. Only the users in `server.codecAccess` read
 payloads decrypted, through `/codec/`. See [who sees run data](auth.md#who-sees-run-data).
 
 `GET /v1/tasks/{id}` returns one open task in the shape `GET /v1/tasks` lists, to a caller
@@ -1041,11 +1045,13 @@ leaves out, which have `unlisted: true`. Each has:
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
-| `back` | On a stage that the run returned to: the step it came `from`, the `status` that step had, and its `failed` and `of`. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue`, or an `unlisted` one that ended well |
+| `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
+| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue` and has no `report`, or an `unlisted` one that ended well |
 
-A round ends when the run returns to a stage that already ended. Every step after that stage in
-the list is then `pending` again and keeps its `times`, so a client doesn't have to work out which
-results are old (test `TestAReturnMakesTheLaterStepsPending`). A run that calls another shows the
+A round ends when the run returns to a stage that already ended. Every step that ran since that
+stage is then `pending` again and keeps its `times`, so a client doesn't have to work out which
+results are old (tests `TestAReturnMakesTheLaterStepsPending` and
+`TestANewRoundDropsOldReportsInAnyOrder`). A run that calls another shows the
 call as one step. The called run has its own list.
 
 ### A run's title
@@ -1064,6 +1070,44 @@ on without one (test `TestABadTitleDoesNotFailTheRun`).
 
 A title can quote the run's input, so choose what it shows. Everyone who may read the run sees
 it, and so does everyone in the run's Slack channel. An agent that calls `runStatus` doesn't.
+
+### Reports and a run's result
+
+A step's output is private, so a run shows only what its Workflow's author picks from it. A `report`
+on a top-level step or a stage [says what came out of it](stages.md#report-what-came-out), and
+`conversation.result` [says what the run leaves](stages.md#say-what-a-run-leaves).
+
+- The engine evaluates a report when the step ends, before it takes the stage's `next`. A step that
+  was skipped, or whose failure ends the run, gets none.
+- It evaluates the result when the last step ended, also when the run failed or was cancelled. In it,
+  a step that never ran has the status `pending` and an empty output (test
+  `TestEveryEndHasItsResult`).
+- It cleans both as it cleans a [title](#a-runs-title), and cuts each to 500 characters (test
+  `TestAStepsReport`).
+- One that fails to evaluate is left out, and never fails the run or takes another with it (tests
+  `TestABadReportDoesNotFailTheRun` and `TestACostlyTextKeepsTheLinks`). The engine logs a warning with the field's name. The
+  reason is in the run's history, in the result of the `evalPublic` local activity, because it can
+  quote step data.
+- A link stays only when its address is `http` or `https`, has no user name, has a host of letters,
+  digits, dots and hyphens, is at most 1,000 characters, and has no space, `*` or other character that
+  could pass for text after the address (test `TestALinksAddress`).
+
+`GET /v1/runs/{namespace}/{id}` returns the texts, such as:
+
+```json
+"result": {
+  "text": "Issue #12: the fix is approved. Merge its pull request to finish.",
+  "links": [{"text": "View the pull request", "url": "https://github.com/acme/shop/pull/45"}],
+  "quote": "review"
+}
+```
+
+`quote` is the step whose `report` belongs with the text.
+
+Everyone who may read the run sees a report and the result, and so does everyone in the run's Slack
+channel. Temporal stores them with the run. So don't put a secret in one, or an agent's text that can
+hold one. With [payload encryption](operations.md#payload-encryption) on, Temporal's copy is encrypted,
+and the API and Slack still show the text. An agent that calls `runStatus` sees neither.
 
 ## Messages to a run
 

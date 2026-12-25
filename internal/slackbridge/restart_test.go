@@ -72,7 +72,7 @@ func TestRestartReusesThreads(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 2, "no thread opens twice")
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), ended("Two?", noLongerOpen)}, textsIn(fs, review))
-	require.Equal(t, []string{"That was my last step, so I'm done."}, textsIn(fs, build))
+	require.Equal(t, []string{"I'm done."}, textsIn(fs, build))
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	require.Equal(t, 4, fs.calls["/api/conversations.history"], "a page for each of the 3 top-level messages, and the old bridge's empty read")

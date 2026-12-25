@@ -405,7 +405,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	case run.Unread > 1:
 		text += fmt.Sprintf(" %d messages never reached an agent.", run.Unread)
 	}
-	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })))
+	p := resultPost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })), run)
 	p.replies = replies
 	return p
 }

@@ -12,6 +12,8 @@ const MaxValueBytes = maxValueBytes
 
 var Checklist = checklist
 
+var Address = address
+
 var RunCheckInterval, LaneLinger = runCheckInterval, laneLinger
 
 func SetRunCheckInterval(d time.Duration) func() {

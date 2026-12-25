@@ -64,24 +64,28 @@ type titleInput struct {
 	Vars     map[string]any
 }
 
-// evalTitle returns the title as one line of at most maxTitle characters. It drops Unicode's
-// format characters, which are invisible and can reverse the text around them.
 func evalTitle(ctx context.Context, in titleInput) (string, error) {
 	v, err := expr.NewBudget(ctx).Value(in.Template, in.Vars)
 	if err != nil {
 		return "", finalError(ErrExpression, "conversation.title: %v", err)
 	}
+	return oneLine(expr.Format(v), maxTitle), nil
+}
+
+// oneLine is text as one line of at most limit characters. It drops Unicode's format characters,
+// which are invisible and can reverse the text around them.
+func oneLine(text string, limit int) string {
 	shown := strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
-	}, expr.Format(v))
-	title := []rune(strings.Join(strings.Fields(shown), " "))
-	if len(title) > maxTitle {
-		title = append(title[:maxTitle-1], '…')
+	}, text)
+	line := []rune(strings.Join(strings.Fields(shown), " "))
+	if len(line) > limit {
+		line = append(line[:limit-1], '…')
 	}
-	return string(title), nil
+	return string(line)
 }
 
 // setTitle evaluates the run's title for StatusQuery. A title that fails doesn't fail the run

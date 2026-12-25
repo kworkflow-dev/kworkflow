@@ -164,8 +164,8 @@ rows and their order.
 | `○` | is still to do. "to do again" says that it ran in an earlier round |
 | `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
 | `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait. "nothing came" marks a `waitEvent` step that gave up with `onTimeout: continue` |
-| `–` | was skipped, was stopped, or wasn't needed |
+| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait |
+| `–` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
 | `✗` | failed, ran out of time or got a no, or some of its items failed |
 
 Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under
@@ -173,11 +173,18 @@ Under "Done", a step that the run didn't reach reads "– Review the fix · not 
 round, its row says "not needed again" or "not reached again". Test:
 `TestTheChecklistOfAClosedRun`.
 
-The marks are of the current round. When a run goes back to a stage, the rows after it are to do
-again, so list the steps in the order they run. A checklist with more than 20 rows shows the 20
+The marks are of the current round. When a run goes back to a stage, the steps that ran since
+are to do again, whatever the order of the list. A checklist with more than 20 rows shows the 20
 around the current one and up to 5 earlier failures, and counts the others, as in "✓ 13 more
 done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
+
+A step that is done also shows the start of its [`report`](stages.md#report-what-came-out), such as
+"✓ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
+of it, so a row takes two or three lines on a phone. It is in quotation marks, and quotation marks inside
+it become `'`. When the first message would pass the 4,000 characters that Slack lets the bridge change, it
+leaves out the reports. Tests: `TestAReportInTheChecklist` and
+`TestReportsMakeRoomInTheFirstMessage`.
 
 #### What the bridge posts
 
@@ -187,7 +194,7 @@ The run above also has these:
 ```text
 Shall I go ahead?                    @alice approved.
 After Wait for the tests, I've gone back to Write the fix (2nd time).
-That was my last step, so I'm done.
+I'm done.
 ```
 
 A step that starts, ends well or is skipped changes the first message and posts nothing. These
@@ -203,13 +210,24 @@ post:
   in *Check each file*, so" and "Nobody answered *Approve the plan*, so". After a step that
   ended well, the line says only "After *Wait for the tests*,", because the run doesn't know
   what the Workflow's `next` made of the result. The line never names a `waitEvent` step that gave
-  up with `onTimeout: continue`, because its author planned for that
-  (`TestAWaitThatGivesUpIsNoReasonToGoBack`). It names a step that the checklist leaves out only
+  up with `onTimeout: continue`, because its author planned for that, unless the step has a `report`
+  (`TestAWaitThatGivesUpIsNoReasonToGoBack`, `TestAWaitThatGaveUpAndReports`). It names a step that the checklist leaves out only
   when that step didn't end well. A reply in the thread that sends a run back
   makes no such post. Test: `TestSetbacks`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or
   "2 of 5 failed in *Check each file*, and I went on."
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).
+
+A step back and a failure also quote the whole [`report`](stages.md#report-what-came-out) of the step
+they name, when it has one (`TestASetbackQuotesItsReport`):
+
+```text
+After Review the fix, I've gone back to Write the fix (2nd time).
+From Review the fix:
+| The new check never runs, because the workflow filters out this path.
+```
+
+A report that goes with a step that ended well makes no post.
 
 The bridge marks its messages with what they are about, so it posts nothing twice after a
 restart.
@@ -234,7 +252,7 @@ The last message says how the run ended (`TestHowARunEnded`):
 
 | Line | When |
 |---|---|
-| "That was my last step, so I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
+| "I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
 | "@alice said no to *Approve the plan*, so I've stopped." or "The answer to *Approve the plan* was no, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
 | "Nobody answered *Approve the plan* in time, so I've stopped." | The same, for an approval whose deadline passed |
 | "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
@@ -244,6 +262,28 @@ The last message says how the run ended (`TestHowARunEnded`):
 | "This was canceled, so I've stopped." | Someone or something else canceled the run |
 | "This was shut down before I could finish." | The run was terminated |
 | "I ran out of time before I could finish." | The run timed out as a whole |
+
+Then comes what the Workflow's [`conversation.result`](stages.md#say-what-a-run-leaves) says the run
+leaves (`TestTheLastMessage`):
+
+```text
+I'm done.
+Issue #12: the fix is approved. Merge its pull request to finish.
+From Review the fix:
+| Nothing to change.
+[View the pull request · github.com]
+```
+
+- A run that failed or was canceled has it too, under the line that says how it ended. A run that was
+  terminated or timed out as a whole has only that line, because the engine can't evaluate anything
+  for it any more.
+- Each button shows the host it opens. A host too long for the button loses its start
+  (`TestAButtonShowsWhereItGoes`). Slack opens the page itself, so anyone in the channel can click it.
+- The bridge shows a report and the text as typed. A mention, a link or a `*` in them does nothing,
+  and a report is in a quote under a line that names its step
+  (`TestAReportCannotPassForTheBridge`).
+- When Slack refuses the buttons or the quote, the bridge posts the same words as plain text, with
+  each address written out (`TestAResultSlackWontRender`).
 
 #### When a run fails
 

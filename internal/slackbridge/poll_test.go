@@ -275,7 +275,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "That was my last step, so I'm done.")
+	require.Contains(t, threadTexts(fs), "I'm done.")
 	s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: completed, Start: start}} })
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "the inbox may still list a run that closed a moment ago")
@@ -408,7 +408,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-2:],
+	require.Equal(t, []string{ended("Three?", endedWithRun), "I'm done."}, texts[len(texts)-2:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -517,7 +517,7 @@ func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	clickApprove(t, b, fs, "One?")
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "That was my last step, so I'm done.")
+	require.Contains(t, threadTexts(fs), "I'm done.")
 	fs.mu.Lock()
 	fs.fail = nil
 	fs.mu.Unlock()

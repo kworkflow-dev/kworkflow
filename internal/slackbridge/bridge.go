@@ -767,9 +767,11 @@ func mrkdwn(text string) *slack.TextBlockObject {
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
 // title. replies are those it answers. shown is a digest of the first message, which its metadata
 // holds, so a restarted bridge knows whether Slack has the latest one. since is its thread's.
+// styled are blocks that say what the text says, which Slack may refuse.
 type threadPost struct {
 	key     string
 	opts    []slack.MsgOption
+	styled  []slack.Block
 	title   string
 	body    slack.Block
 	replies []reply
@@ -838,7 +840,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 		if skip {
 			continue
 		}
-		ts, err := b.send(ctx, t, p)
+		ts, err := b.sendStyled(ctx, t, p)
 		if err == nil {
 			b.mu.Lock()
 			if isTask {
@@ -1210,6 +1212,11 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		span.SetAttributes(attribute.String("kworkflow.run", run))
 	}
 	button := cb.ActionCallback.BlockActions[0]
+	// Slack opens the page itself and tells the bridge.
+	if strings.HasPrefix(button.ActionID, linkKey) {
+		conclude(ctx, ignored, "opened_a_link")
+		return
+	}
 	var a answer
 	invalid := json.Unmarshal([]byte(button.Value), &a)
 	if a.ID != "" {

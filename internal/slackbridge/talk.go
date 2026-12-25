@@ -754,7 +754,9 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if err := b.sendReply(ctx, t, key, title, part); err != nil {
+			p := linePost(key, part.text)
+			p.title, p.styled = title, part.blocks
+			if _, err := b.sendStyled(ctx, t.thread, p); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -785,26 +787,27 @@ type replyPost struct {
 	blocks []slack.Block
 }
 
-// sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
-// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
+// sendStyled posts p, with its styled blocks when it has some. When Slack refuses the post, it posts the text alone,
+// as TestAReplySlackWontRender and TestAResultSlackWontRender show. It leaves a rate limit to the next try, and also an error
 // after which Slack may have stored the post, because a second post would repeat the text
 // (TestAReplyKeepsItsBlocks).
-func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
-	p := linePost(key, part.text)
-	p.title = title
+func (b *Bridge) sendStyled(ctx context.Context, t *thread, p threadPost) (string, error) {
+	if len(p.styled) == 0 {
+		return b.send(ctx, t, p)
+	}
 	styled := p
-	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(part.blocks...))
-	_, err := b.send(ctx, t.thread, styled)
+	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(p.styled...))
+	ts, err := b.send(ctx, t, styled)
 	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
 	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
-		return err
+		return ts, err
 	}
-	if _, err := b.send(ctx, t.thread, p); err != nil {
-		return err
+	if ts, err = b.send(ctx, t, p); err != nil {
+		return ts, err
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
-	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
-	return nil
+	b.logger.WarnContext(ctx, "post without formatting", "channel", t.channel, "thread", t.ts, "key", p.key, "reason", refusal.Err)
+	return ts, nil
 }
 
 // rendering lets one reply render at a time. A hostile one can take most of the bridge's memory

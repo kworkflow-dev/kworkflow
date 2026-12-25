@@ -68,7 +68,7 @@ func (u *updates) want(ctx context.Context, t *thread, ts string, p threadPost) 
 	st := u.posts[m]
 	if st == nil {
 		st = &postState{}
-		if ts == t.ts {
+		if ts == t.first {
 			st.shown = t.shown
 		}
 		u.posts[m] = st

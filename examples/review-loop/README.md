@@ -30,6 +30,11 @@ A maintainer can also start a run without the trigger, through the inbox, as
 [starting a run](../../docs/runtime.md#starting-a-run) describes. The body carries the input
 the trigger would map, such as `{"input": {"issue": 6, "repo": "o/r", "title": "Issue 6"}}`.
 
+In Slack, a maintainer writes `@kworkflow fix issue 6 in o/r` in the channel that shows this
+Workflow's runs. `allowedStarters.requests` declares that phrase, and the run and its checklist
+are in the thread of the message. The phrase gives no title, so the Workflow does without one. See
+[ask for a run](../../docs/slack.md#ask-for-a-run).
+
 While a run is open, a maintainer can read which stage it is in, what is done and what is left, how
 its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
@@ -117,9 +122,11 @@ the following:
 
 - The `maintainers` users, who must exist in the inbox tokens or sign in through OIDC.
 
-The trigger has no `concurrency` key, so labelling the issue again while a run is open
-starts a second run on the same branch. Choose a policy for your repository. [How runs
-behave](../../docs/runtime.md#concurrency-keys) describes the options.
+Two runs for one issue would push to the same branch. The Workflow's
+`allowedStarters.concurrencyKey` and the trigger's `concurrency` render the same key, and the trigger's
+`group` is the Workflow's name, so one run is open per issue. Labelling the issue again starts
+nothing, and a maintainer who asks again gets a link to the open run. [Concurrency
+keys](../../docs/runtime.md#runs-that-people-and-agents-ask-for) describes the options.
 
 ## Try it
 

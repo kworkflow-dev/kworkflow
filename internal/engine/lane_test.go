@@ -214,6 +214,16 @@ func TestLaneSkipsAnEventWhileItsRunIsRunning(t *testing.T) {
 	if skipped() != 1 {
 		t.Errorf("skipped = %v", skipped())
 	}
+	for id, want := range map[string]string{e1.WorkflowID: "", e2.WorkflowID: e1.WorkflowID, "unknown": ""} {
+		v, err := env.QueryWorkflow("kw-behind", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := v.Get(&got); err != nil || got != want {
+			t.Errorf("%s is behind %q, %v, want %q", id, got, err, want)
+		}
+	}
 }
 
 func TestLaneSkipsAnEventWhileAnotherWaits(t *testing.T) {
@@ -406,7 +416,7 @@ func TestLaneConfirmsACloseBeforeItStartsTheNextRun(t *testing.T) {
 	if want := []string{e1.WorkflowID, e2.WorkflowID}; !slices.Equal(r.started, want) {
 		t.Fatalf("started %v, want %v", r.started, want)
 	}
-	var want []time.Duration
+	want := []time.Duration{0}
 	for i := range engine.SettleChecks {
 		want = append(want, time.Minute+time.Duration(i)*time.Second)
 	}
@@ -416,7 +426,7 @@ func TestLaneConfirmsACloseBeforeItStartsTheNextRun(t *testing.T) {
 		got = append(got, at.Sub(start))
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("checked e1 at %v, want %v: each second after it said it closed, 30 seconds after that, then when it closed", got, want)
+		t.Errorf("checked e1 at %v, want %v: as e2 arrived, each second after it said it closed, 30 seconds after that, then when it closed", got, want)
 	}
 }
 
@@ -432,8 +442,46 @@ func TestLaneFindsARunThatClosedWithoutSayingSo(t *testing.T) {
 	if want := []string{e1.WorkflowID, e2.WorkflowID}; !slices.Equal(r.started, want) {
 		t.Errorf("started %v, want %v", r.started, want)
 	}
-	if n, want := len(r.checksOf(e1.WorkflowID)), int(closedAfter/engine.RunCheckInterval)+1; n != want {
+	if n, want := len(r.checksOf(e1.WorkflowID)), int(closedAfter/engine.RunCheckInterval)+2; n != want {
 		t.Errorf("checked e1 %d times, want %d", n, want)
+	}
+}
+
+// A terminated run doesn't tell its lane. The next event starts at once, or after the event that
+// waited for the run.
+func TestLaneAdmitsAnEventOnceItsRunWasTerminated(t *testing.T) {
+	for _, policy := range []ir.ConcurrencyPolicy{ir.Skip, ir.Queue, ir.Replace} {
+		for _, waits := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, another waits: %v", policy, waits), func(t *testing.T) {
+				env, r := laneEnv(t)
+				start := env.Now()
+				e1, e2, e3 := target("e1", policy), target("e2", ir.Queue), target("e3", policy)
+				next := e3
+				at(env, 0, engine.StartSignal, e1)
+				if waits {
+					next = e2
+					at(env, 10*time.Second, engine.StartSignal, e2)
+				}
+				env.RegisterDelayedCallback(func() { r.closedQuietly(e1.WorkflowID) }, time.Minute)
+				at(env, 2*time.Minute, engine.StartSignal, e3)
+				r.closeAt(3*time.Minute, next.WorkflowID)
+				r.closeAt(4*time.Minute, e3.WorkflowID)
+				runLane(t, env)
+				want := []string{e1.WorkflowID, next.WorkflowID}
+				if waits && policy != ir.Skip {
+					want = append(want, e3.WorkflowID)
+				}
+				if !slices.Equal(r.started, want) {
+					t.Errorf("started %v, want %v", r.started, want)
+				}
+				if at := r.lastStart[next.WorkflowID].Sub(start); at != 2*time.Minute {
+					t.Errorf("%s started at %v, want when e3 came", next.WorkflowID, at)
+				}
+				if slices.Contains(r.cancelled, e1.WorkflowID) {
+					t.Errorf("cancelled %v, but e1 was over", r.cancelled)
+				}
+			})
+		}
 	}
 }
 

@@ -539,11 +539,14 @@ func TestWithoutHints(t *testing.T) {
 			for _, channel := range []string{"C1", "D1"} {
 				talk := newTalk(Agent{Context: context}, channel, "1")
 				talk.called = called
-				posts := new(Bridge).replyPosts(t.Context(), talk, engine.Turn{N: 1, Reply: "Hi.", State: engine.TurnDone, NewSession: true})
-				require.Len(t, posts, 1)
-				posted := posts[0].text
-				require.NotEqual(t, "Hi.", posted)
-				require.Equal(t, "Hi.", withoutHints(posted))
+				for _, near := range [][]string{nil, {"fix issue <issue>"}} {
+					turn := engine.Turn{N: 1, Reply: "Hi.", State: engine.TurnDone, NewSession: true}
+					posts := new(Bridge).replyPosts(t.Context(), talk, turn)
+					require.Len(t, posts, 1)
+					posts[0].hint(talk, turn, near)
+					require.NotEqual(t, "Hi.", posts[0].text)
+					require.Equal(t, "Hi.", withoutHints(posts[0].text))
+				}
 			}
 		}
 	}

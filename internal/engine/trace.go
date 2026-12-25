@@ -2,12 +2,15 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
@@ -56,17 +59,30 @@ func newTrace(ctx context.Context, name string, attrs ...attribute.KeyValue) (co
 	return ctx, span
 }
 
-// StartRun starts a run in a trace of its own. The trace also links to in.Traceparent, the
-// event that a lane held the run for.
-func StartRun(ctx context.Context, c starter, o client.StartWorkflowOptions, in RunInput) error {
+// StartRun starts t's run on queue in a trace of its own, whatever t.Lane says. created is false
+// when a run with its ID exists. The trace also links to t.Run.Traceparent, the event that a lane
+// held the run for.
+func StartRun(ctx context.Context, c starter, queue string, t DispatchTarget) (created bool, err error) {
 	ctx, span := newTrace(ctx, "start run",
-		namespaceAttr.String(in.Definition.Namespace), workflowAttr.String(in.Definition.Name), runAttr.String(o.ID))
+		namespaceAttr.String(t.Run.Definition.Namespace), workflowAttr.String(t.Run.Definition.Name), runAttr.String(t.WorkflowID))
 	defer span.End()
-	if in.Traceparent != "" {
-		span.AddLink(trace.Link{SpanContext: spanContext(in.Traceparent)})
+	if t.Run.Traceparent != "" {
+		span.AddLink(trace.Link{SpanContext: spanContext(t.Run.Traceparent)})
 	}
-	_, err := c.ExecuteWorkflow(ctx, o, RunWorkflowName, in)
-	return err
+	o := client.StartWorkflowOptions{
+		ID:                                       t.WorkflowID,
+		TaskQueue:                                queue,
+		WorkflowIDReusePolicy:                    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		WorkflowExecutionErrorWhenAlreadyStarted: true,
+	}
+	if t.Memo != nil {
+		o.Memo = map[string]any{RunMemoField: *t.Memo}
+	}
+	_, err = c.ExecuteWorkflow(ctx, o, RunWorkflowName, t.Run)
+	if _, dup := errors.AsType[*serviceerror.WorkflowExecutionAlreadyStarted](err); dup {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func traceparent(sc trace.SpanContext) string {

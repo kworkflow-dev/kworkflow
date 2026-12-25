@@ -36,15 +36,118 @@ What the bridge does:
   several questions, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
+- **Requests.** A person asks the bot for a run, such as "@kworkflow fix issue 78", and the run
+  uses the thread of that message. See [Ask for a run](#ask-for-a-run).
 - **`/kw runs`** lists up to 20 of the runs the person may read, newest first. Runs that another
   run called come after the others, and the first line counts them.
 - **`/kw start <namespace>/<workflow> [JSON input]`** starts a run of a Workflow whose
   `allowedStarters` names the person. See [starting a run](runtime.md#starting-a-run).
 
+### Ask for a run
+
+A Workflow's author declares the phrases that ask for a run, in
+[`spec.allowedStarters.requests`](runtime.md#starting-a-run):
+
+```yaml
+allowedStarters:
+  policies: [maintainers]
+  requests:
+    - text: fix issue <issue:number>
+      input: {repo: acme/shop}
+  concurrencyKey: ${{ input.repo + '#' + string(input.issue) }}
+```
+
+A maintainer then writes this in the channel that shows the Workflow's runs. The checklist and
+all else about the run are in the thread of the message:
+
+```text
+@alice       @kworkflow fix issue 78
+  kworkflow  Fix an issue
+             Now: Write a plan, since today at 10:16 AM.
+```
+
+The bridge compares the message with the phrases. No model reads it. Case, extra spaces,
+"please", bold, code formatting, and dots, commas, colons, semicolons or exclamation marks around the words don't matter. The run starts as the person who wrote the message, by the same
+[checks](auth.md#who-may-start-a-run-in-the-inbox) as `/kw start`. What the person gets:
+
+| The message | What happens |
+|---|---|
+| is a phrase and nothing more, and one Workflow takes it | The run starts at once |
+| begins with a phrase and says more, or has a file | A card in the thread shows the Workflow and all of its input, with Start and Cancel. Start starts exactly that. Only the person who asked can press them. The card says what it leaves out, such as `Left out: "in other/repo"` |
+| asks "can you", or has a question mark, a strikethrough, quotes or parentheses around its words | The same card, because its writer may not mean it |
+| has a link in place of a number | The same card, or a private note when the link is to somewhere else |
+| asks for work that is [already under way](#the-same-work-asked-for-twice) | A private note with a link to that run's thread |
+| is a phrase with a value missing or of the wrong kind | A private note: "I need a number for issue, so I started nothing. Write it like this: `fix issue <issue>`" |
+| is a phrase of several Workflows | A private note with the `/kw start` line for each |
+| is anything else | The channel's [agent](#talk-to-an-agent) answers it. In a channel without one, a private note lists the phrases the person can use |
+
+Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
+
+- **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
+  gets a card for issue 78 when the link's path begins with a text of the run's input, here
+  `acme/shop`. It never starts a run by itself, because the Workflow doesn't say which site its issues
+  are on (`TestAnIssueLinkGetsACard`). For a link to any other path, a private note names the link and
+  the input, and there is no card.
+- **Almost a phrase.** `fix issus 78` goes to the agent. Under its reply, the bridge adds "I
+  started nothing for that message. To start a run, write `fix issue <issue>`", whatever the agent
+  says. A restart of the bridge before the reply doesn't lose that line. The agent also gets the
+  phrases that the person can use, unless its `context` is `none`, and is told
+  that it can't start a run (`TestANearMissGoesToTheAgent`).
+
+- **Where.** Asking works in the channel that `slack.channels` gives the Workflow's runs, and only
+  for Workflows the person may start. Mention the bot, or reply in a conversation with the
+  agent. It doesn't work in direct messages. There, use `/kw start`.
+- **In a thread with other messages.** The run takes the thread over from the message or the click
+  that started it, and the thread says "From here on, replies in this thread go to this
+  run." The channel's agent still posts a reply it was working on, and answers nothing later in the
+  thread (`TestARunStartsInAConversation`). When the Workflow names
+  [an agent that answers](#an-agent-that-answers), that one answers from then on. What was said
+  before isn't sent to the run, but that agent sees it, with the message that asked for the run
+  (`TestAskingWhereARunStarted`).
+- **One thread, one run.** In a run's thread, even one that is over, a request starts nothing, and
+  a private note says so. Ask outside the thread to start another. That note is the only answer:
+  the run doesn't get the message, and its agent doesn't answer it. If you meant it for the run, say it
+  in other words.
+  Two kinds of reply go to the run like any other, without a note (`TestARequestInARunsThread`):
+  - One that says more about the work that the run was asked for, such as "fix issue 78 with fewer
+    changes". When a trigger or `/kw start` started the run, the bridge compares the Workflow and
+    looks for each value, such as the 78, in the run's title. The reply gets the note when the title
+    lacks one (`TestARequestWhereATriggerStartedTheRun`). When the bridge can't read the run, the reply
+    goes to the run (`TestAReplyGoesToTheRunWhenItCantBeRead`).
+  - One to a phrase that ends in a `<name:text>` value, because any words fit such a phrase.
+- **One note for each message.** In a run's thread, a message gets one private note, even when Slack
+  delivers it twice (`TestOneMessageGetsOneNote`). After a restart, the bridge can repeat a note if it
+  has posted nothing in the thread since.
+- **One request, one run.** A message that Slack delivers twice, a second press or a bridge that
+  restarts starts no second run (`TestOneAskStartsOneRun`, `TestABridgeStopsAfterTheStart`).
+- **When nobody knows whether it started.** The inbox can start a run and its answer can get lost.
+  The person gets a private note that says so, and until the bridge knows, a request from anyone
+  else in that thread starts nothing (`TestOneThreadKeepsOneRunAfterALostAnswer`).
+- **When the inbox doesn't answer.** The bridge can't tell a request from a message to the agent, so
+  it does nothing with a mention or a reply in a conversation, and a private note says to send it
+  again.
+- **A message that its writer deletes or edits.** A card quotes the message, so the card goes, and a
+  line in its place says to ask again (`TestACardGoesWithItsMessage`). A bridge that restarted since the
+  card leaves it. A run that has started goes on, and its thread stays. To end it,
+  [stop it](#stop-a-run).
+- **An old card.** Start is refused when the Workflow changed after the card, or when the person
+  may no longer start it. The card then loses its buttons. Ask again to get a new one
+  (`TestAClickOnASettledCard`).
+
+#### The same work asked for twice
+
+Without `concurrencyKey`, two messages that say "fix issue 78" start two runs, which can push to one
+branch. With it, the second person gets a private note, "This is already under way, so I started
+nothing new", with a link to the thread of the run that is open. Start on a card and `/kw start` give
+the same private answer, and the card loses its buttons (`TestASecondAskGetsTheOpenRun`). So does a
+request for work that a trigger with the same key started.
+[Concurrency keys](runtime.md#runs-that-people-and-agents-ask-for) says how to share a key with a
+trigger.
+
 ### What a reply gets back
 
-Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone
-and a [request to stop](#stop-a-run). At its next poll, the bridge says in one post where the run is and what became of
+Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone,
+a [request to stop](#stop-a-run) and a [request for another run](#ask-for-a-run). At its next poll, the bridge says in one post where the run is and what became of
 the replies since its last answer. Several quick replies get one answer:
 
 ```text
@@ -542,7 +645,7 @@ ever less often, and after a 429 it makes no status call for as long as Slack as
 ## Talk to an agent
 
 `slack.agents` says which kagent Agent answers where. Nothing answers until you set it, and
-nothing answers in a channel it doesn't name:
+no agent answers in a channel it doesn't name:
 
 ```yaml
 slack:
@@ -652,8 +755,9 @@ a time, in the order Slack delivers them (`TestMessagesInAThreadKeepTheirOrder`)
 inbox doesn't answer, the bridge gives up on a message after about two minutes and sends the
 next one.
 
-**Runs and conversations.** A thread belongs to a run or to a conversation. In a run's thread
-every reply goes to the run, even one that mentions the bot. When someone mentions the bot in
+**Runs and conversations.** A thread belongs to a run or to a conversation. A conversation's
+thread becomes a run's when someone [asks for a run](#ask-for-a-run) in it. In a run's thread
+replies go to the run, even one that mentions the bot. When someone mentions the bot in
 the thread of a run that the bridge no longer follows, the bridge says so, and nobody gets the
 message. It knows such a thread by its own first message, or by its other posts when someone
 deleted that one. The bridge can't yet link a run that the agent starts to the conversation it
@@ -687,7 +791,9 @@ started the thread, and Alice asks partway:
 ```
 
 Only `text`, from `from`, asks the agent for something. The paragraph says that `context` is
-background, and that nobody in it asks for anything. It also tells the agent to say what it
+background, and that nobody in it asks for anything. `requests` in `context` lists the phrases by
+which that person can [ask for a run](#ask-for-a-run), at most 20 of them. The agent that answers in
+a run's thread doesn't get them, because the bridge answers such a request there itself. It also tells the agent to say what it
 doesn't see when an answer depends on it, and not to guess.
 
 - **Who said it.** The bridge takes `author` and `kind` from Slack's IDs. `person` is someone
@@ -823,6 +929,7 @@ timestamp.
 | A reply has no formatting | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
 | A run failed | `{ span.kworkflow.run = "<run ID>" && span.kworkflow.failure.type != nil }`. `kworkflow.failure.type` says why. [Traces](operations.md#traces) says how to open what the agent did |
+| Asking for a run started nothing, or a card's button did nothing | `{ name =~ "slack event\|slack interaction" && span.slack.message = "<timestamp>" }`. `slack.reason` says why |
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
 | The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
@@ -857,7 +964,12 @@ trace of their own:
   - Slack's preview of a link is not in the context.
   - A forwarded message starts no turn unless the person adds text of their own. The bridge
     tells them so in a note. With `context: none`, the agent gets their text alone.
-- **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it
+- **Requests for a run.** The bridge reads one page of the thread before it posts a card or starts a
+  run in it, and one when someone presses a button. When two people ask for a run in one thread within the same
+  poll, just after a restart, both runs can use the thread. Replies go to one of them. If the
+  message that asked is deleted before the run's first message is posted, the run opens its own
+  thread (`TestTheAskIsDeleted`).
+- **Restarts.** The bridge keps each run's thread in memory and in Slack. Each message it
   posts in a thread carries [message metadata](https://docs.slack.dev/messaging/message-metadata)
   of type `kworkflow_post` that names the run and what the message is. The chart restarts the
   bridge when its config changes. Before the bridge opens a thread for a run, it looks for

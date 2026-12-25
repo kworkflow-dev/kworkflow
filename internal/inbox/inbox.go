@@ -172,7 +172,7 @@ func (t Tokens) identify(r *http.Request) (Identity, bool) {
 
 // temporalAPI is the part of the Temporal client the inbox needs.
 type temporalAPI interface {
-	engine.RunClient
+	engine.LaneClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
 	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error
@@ -235,6 +235,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tasks/respond", b.actingFor(b.respond))
 	mux.HandleFunc("GET /v1/runs", b.actingFor(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
+	mux.HandleFunc("GET /v1/requests/{namespace}", b.actingFor(b.listRequests))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.actOnRun))
 	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
@@ -609,6 +610,8 @@ type RunItem struct {
 	Start  string                 `json:"start"`
 	// Parent is the ID of the run that called this one.
 	Parent string `json:"parent,omitempty"`
+	// Thread is where a bridge's person asked for the run, as the bridge named it.
+	Thread string `json:"thread,omitempty"`
 }
 
 const maxPrefixes = 50
@@ -675,11 +678,18 @@ func (b *Inbox) listRuns(w http.ResponseWriter, r *http.Request, id Identity, _ 
 	})
 	runs := []RunItem{}
 	for _, e := range execs {
+		var by engine.RunMemo
+		if _, has := e.GetMemo().GetFields()[engine.RunMemoField]; has {
+			if err := b.memo(r.Context(), e, engine.RunMemoField, &by); err != nil {
+				b.Logger.WarnContext(r.Context(), "decode run", "run", e.Execution.WorkflowId, "error", err)
+			}
+		}
 		runs = append(runs, RunItem{
 			ID:     e.Execution.WorkflowId,
 			Status: engine.StatusOf(e.Status),
 			Start:  e.StartTime.AsTime().Format("2006-01-02 15:04:05Z"),
 			Parent: e.GetParentExecution().GetWorkflowId(),
+			Thread: by.Thread,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs, "truncated": truncated})

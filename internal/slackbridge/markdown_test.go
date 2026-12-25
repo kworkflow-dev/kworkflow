@@ -511,6 +511,7 @@ func TestSplit(t *testing.T) {
 		} {
 			posts := new(Bridge).replyPosts(t.Context(), talk, engine.Turn{N: 1, State: engine.TurnDone, NewSession: true, Reply: tc.text})
 			require.Len(t, posts, tc.posts, name)
+			posts[len(posts)-1].hint(talk, engine.Turn{N: 1}, nil)
 			want := directHint
 			if tc.cut {
 				want = cutShort + directHint
@@ -535,6 +536,8 @@ func TestHintsMoveNoCut(t *testing.T) {
 	before := new(Bridge).replyPosts(t.Context(), talk, turn)
 	talk.called, turn.NewSession = true, true
 	after := new(Bridge).replyPosts(t.Context(), talk, turn)
+	before[len(before)-1].hint(newTalk(Agent{}, "C1", "1"), turn, nil)
+	after[len(after)-1].hint(talk, turn, nil)
 	require.Len(t, after, len(before))
 	for i := range before {
 		require.Equal(t, withoutHints(before[i].text), withoutHints(after[i].text))

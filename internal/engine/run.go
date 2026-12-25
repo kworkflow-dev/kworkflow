@@ -884,6 +884,10 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
+			// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
+			if sc.item != nil {
+				delete(output, "replies")
+			}
 			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
 			if sc == r.top {
 				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
@@ -901,9 +905,11 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	}
 }
 
-// agentOutput is a step's output when res is its agent's only reply.
+// agentOutput is a step's output when res is its agent's only reply. Expressions read it as it is,
+// so it holds no type of this package.
 func agentOutput(res AgentStepResult) map[string]any {
-	return map[string]any{"text": res.Text, "replies": []string{res.Text}, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
+	data := jsonData(res.Text)
+	return map[string]any{"text": res.Text, "data": maps.Clone(data), "replies": []map[string]any{{"text": res.Text, "data": data}}, "taskId": res.TaskID, "contextId": res.ContextID}
 }
 
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
@@ -912,7 +918,7 @@ func agentOutput(res AgentStepResult) map[string]any {
 // leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
 // run's own cancel returns an error.
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
-	replies, data := output["replies"].([]string), output["data"].(map[string]any)
+	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
 	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
 		if in.Turn > maxMessageTurns {
@@ -924,10 +930,10 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		if err != nil && ctx.Err() != nil {
 			return err
 		}
-		text := output["text"].(string)
-		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(replies[len(replies)-1]) {
-			replies = append(replies, res.Text)
-			text = strings.TrimSpace(strings.Join(replies, "\n\n"))
+		text, alone := output["text"].(string), agentOutput(res)
+		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
+			replies = append(replies, alone["replies"].([]map[string]any)...)
+			text = strings.TrimSpace(text + "\n\n" + res.Text)
 			err = r.keeps(step.Name, text)
 		}
 		if err != nil {
@@ -940,7 +946,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
 			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
 		}
-		changed := jsonData(res.Text)
+		changed := alone["data"].(map[string]any)
 		maps.DeleteFunc(changed, func(_ string, v any) bool { return v == nil })
 		maps.Copy(data, changed)
 		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID

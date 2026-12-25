@@ -178,7 +178,7 @@ The variables hold these values:
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list with that reply, and then one for each time the agent answered messages), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, and then one for each time the agent answered messages, and not inside a `forEach`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -336,15 +336,16 @@ Each rule prevents a failure that the schema alone does not catch.
    such turns in each attempt, and none with under five minutes of the step's `timeout` left,
    or a tenth of a shorter one. The step already has its result by then, and such a turn
    only adds to it. A later JSON object's top-level keys replace those in `output.data`, and
-   `output.text` holds every reply, one after the other, and `output.replies` is the list of
-   them. A turn that fails leaves the result as it
+   `output.text` holds every reply, one after the other. `output.replies` lists each as
+   `{text, data}`, with `data: {}` for a reply that isn't one JSON object. A turn that fails leaves the result as it
    was, and the next agent step gets the messages. So read `output.data`, never
    `json.parse(output.text)`, and put a `data` key in an approval's `title`. An agent that does new
    work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is
-   broken" after `{"verdict": "approve"}` leaves the verdict at `approve`, so before a step that can't
-   be undone, check that the last reply still has the key, with
-   `steps.review.output.replies[size(steps.review.output.replies) - 1].contains('"verdict"')`. Set a
+   broken" after `{"verdict": "approve"}` leaves the verdict at `approve`. So before a step that can't
+   be undone, read the approval from the last reply alone, with
+   `steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'`, and ask the agent again
+   when it isn't there. Read `changes` from `output.data`, so a later "OK" doesn't drop it. Set a
    `timeout` with room for a second turn, and make side effects safe to repeat. In a
    `parallel` or `forEach`, a message waits for the next agent step to start. `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step
@@ -1259,8 +1260,8 @@ spec:
   - Put the agent's answer in the approval's `title`, such as
     `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
     under 3,000 characters, or Slack shows no buttons. When the title shows a `data` key, also show
-    the last entry of `output.replies` when it has more than one, and give that to the agent that does the approved
-    work. An answer only in prose leaves the key as it was.
+    the later entries of `output.replies`, and give them to the agent that does the approved
+    work. An answer only in prose, or in broken JSON, leaves the key as it was.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first

@@ -506,8 +506,9 @@ opens again as a new task with the new plan.
 The approver sees only the `title`, so put the agent's answer there. When a message can change a long
 plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
 later reply replaces a key and only adds to `output.text`. An agent can also answer a message only in
-prose, and then the key keeps its old value. So when `output.replies` has more than one entry, show the
-last one too, and give it to the agent that does the approved work.
+prose, and then the key keeps its old value. So show
+the later entries of `output.replies` too, and give them to the agent that does the approved work. An
+entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

@@ -191,24 +191,32 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 	object := func(verdict string) map[string]any {
 		return map[string]any{"verdict": verdict, "findings": []any{"rename x"}}
 	}
+	said := func(text string, data map[string]any) map[string]any {
+		return map[string]any{"text": text, "data": data}
+	}
+	first, none := said(review, object("approve")), map[string]any{}
+	changes := map[string]any{"verdict": "changes"}
+	const broken, mixed = `{"verdict": "changes", "findings": ["x is "broken""]}`, `X is broken. {"verdict": "changes"}`
 	for name, tt := range map[string]struct {
 		replies []string
 		text    string
 		data    map[string]any
-		// kept are the replies in the output, when they aren't all of replies.
-		kept []string
+		kept    []any
 	}{
-		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve"), nil},
-		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes"), nil},
-		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, nil},
-		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, nil},
-		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []string{review}},
-		"a blank reply":      {[]string{review, "\n"}, review, object("approve"), []string{review}},
-		"fenced replies":     {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"}, nil},
-		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", map[string]any{}, nil},
-		"prose, then object": {[]string{"The plan.", `{"n": 1}`}, "The plan.\n\n{\"n\": 1}", map[string]any{"n": 1.0}, nil},
-		"two more turns":     {[]string{review, `{"verdict": "changes"}`, "Bye."}, review + "\n\n{\"verdict\": \"changes\"}\n\nBye.", object("changes"), nil},
-		"a blank first":      {[]string{" ", "Hello."}, "Hello.", map[string]any{}, []string{"", "Hello."}},
+		"prose":              {[]string{review, "You're welcome!"}, review + "\n\nYou're welcome!", object("approve"), []any{first, said("You're welcome!", none)}},
+		"broken JSON":        {[]string{review, broken}, review + "\n\n" + broken, object("approve"), []any{first, said(broken, none)}},
+		"mixed JSON":         {[]string{review, mixed}, review + "\n\n" + mixed, object("approve"), []any{first, said(mixed, none)}},
+		"a changed key":      {[]string{review, `{"verdict": "changes"}`}, review + "\n\n" + `{"verdict": "changes"}`, object("changes"), []any{first, said(`{"verdict": "changes"}`, changes)}},
+		"a new key":          {[]string{`{"sha": "a"}`, `{"note": "b"}`}, "{\"sha\": \"a\"}\n\n{\"note\": \"b\"}", map[string]any{"sha": "a", "note": "b"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"note": "b"}`, map[string]any{"note": "b"})}},
+		"a null keeps a key": {[]string{`{"sha": "a"}`, `{"sha": null}`}, "{\"sha\": \"a\"}\n\n{\"sha\": null}", map[string]any{"sha": "a"}, []any{said(`{"sha": "a"}`, map[string]any{"sha": "a"}), said(`{"sha": null}`, map[string]any{"sha": nil})}},
+		"the same reply":     {[]string{review, review + "\n"}, review, object("approve"), []any{first}},
+		"a blank reply":      {[]string{review, "\n"}, review, object("approve"), []any{first}},
+		"fenced replies": {[]string{"Done:\n```json\n{\"sha\": \"a\"}\n```", "Now:\n```json\n{\"sha\": \"b\"}\n```"}, "Done:\n```json\n{\"sha\": \"a\"}\n```\n\nNow:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"},
+			[]any{said("Done:\n```json\n{\"sha\": \"a\"}\n```", map[string]any{"sha": "a"}), said("Now:\n```json\n{\"sha\": \"b\"}\n```", map[string]any{"sha": "b"})}},
+		"prose, then prose":  {[]string{"The plan.", "Use the helper."}, "The plan.\n\nUse the helper.", none, []any{said("The plan.", none), said("Use the helper.", none)}},
+		"prose, then object": {[]string{"The plan.", `{"n": 1}`}, "The plan.\n\n{\"n\": 1}", map[string]any{"n": 1.0}, []any{said("The plan.", none), said(`{"n": 1}`, map[string]any{"n": 1.0})}},
+		"two more turns":     {[]string{review, `{"verdict": "changes"}`, "Bye."}, review + "\n\n{\"verdict\": \"changes\"}\n\nBye.", object("changes"), []any{first, said(`{"verdict": "changes"}`, changes), said("Bye.", none)}},
+		"a blank first":      {[]string{" ", "Hello."}, "Hello.", none, []any{said("", none), said("Hello.", none)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := fakea2a.New(nil)
@@ -225,14 +233,7 @@ func TestAReplyToAMessageAddsToTheResult(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			replies := []any{}
-			if tt.kept == nil {
-				tt.kept = tt.replies
-			}
-			for _, r := range tt.kept {
-				replies = append(replies, r)
-			}
-			if want := map[string]any{"text": tt.text, "data": tt.data, "replies": replies}; !reflect.DeepEqual(res.Output, want) {
+			if want := map[string]any{"text": tt.text, "data": tt.data, "replies": tt.kept}; !reflect.DeepEqual(res.Output, want) {
 				t.Errorf("the step's output reads %v, want %v", res.Output, want)
 			}
 			if got, want := res.Steps["a"].Output["taskId"], fmt.Sprintf("task-%d", len(tt.replies)-1); got != want {

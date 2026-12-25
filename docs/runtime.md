@@ -1230,9 +1230,12 @@ is an object with the changed keys.
   reply that is blank or repeats the one before isn't added. So after such a turn the text can hold
   two JSON objects, and `json.parse(steps.x.output.text)` has no value. It can also hold a plan and then the
   new plan. Read `output.data` for the current values, and put a `data` key in an approval's `title`.
-- **`output.replies`.** It is the same replies as a list, so an expression can tell where each ends.
-  It has one entry when nobody wrote. `steps.x.output.replies[size(steps.x.output.replies) - 1]` is
-  the last. The run's result has the text, so it leaves out `replies` as it does `data`.
+- **`output.replies`.** It is the same replies as a list of `{text, data}`, with one entry when nobody
+  wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
+  `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
+  it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`. A
+  step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
+  has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
@@ -1245,8 +1248,10 @@ is an object with the changed keys.
   value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
   the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit
   and review it. Take such a fact from its source when you can, such as the commit from a CI event.
-  Before a step that can't be undone, check that the last of `output.replies` still has the key. A
-  reviewer that approves and then answers "X is broken" leaves `verdict` at `approve`.
+  A reviewer that approves and then answers "X is broken" leaves `verdict` at `approve`, also when it
+  says so in broken JSON. So before a step that can't be undone, read the approval from the `data` of the
+  last of `output.replies`, and ask the agent again when it isn't there. Treat a request for changes the
+  other way round. Read it from `output.data`, so that a later "OK" in prose doesn't drop it.
 - **Failures.** When a turn for messages fails, runs out of time, asks for input with no `policy` to
   say who may answer, or loses its session, the step succeeds with the result it had. It does so too
   when a reply would make the text longer than

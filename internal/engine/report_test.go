@@ -101,7 +101,7 @@ func TestTheReportOnAReplyToAMessage(t *testing.T) {
 		want    []string
 	}{
 		"the reply":                {"${{ steps.a.output.text }}", []string{first, "I use the helper now.", "You're welcome!"}, []string{"1 I use the helper now.", "2 You're welcome!"}},
-		"the last of the replies":  {"${{ steps.a.output.replies[size(steps.a.output.replies) - 1] }}", []string{first, "ok"}, []string{"1 ok"}},
+		"the last of the replies":  {"${{ steps.a.output.replies.last().value().text }}", []string{first, "ok"}, []string{"1 ok"}},
 		"a key that the reply has": {summary, []string{first, `{"summary": "Use the helper."}`}, []string{"1 Use the helper."}},
 		"no key in the reply":      {summary, []string{first, "I use the helper now."}, []string{"1 I use the helper now."}},
 		"the same reply again":     {"${{ steps.a.output.text }}", []string{"ok", "ok", "ok"}, []string{"1 ok", "2 ok"}},

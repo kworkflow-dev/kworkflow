@@ -226,11 +226,11 @@ func TestStartRun(t *testing.T) {
 		// As the authoring server builds it, with no namespace check, which reads people.
 		ib := *ib
 		ib.Access = nil
-		_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name, map[string]any{}, "k1")
+		_, _, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}, Key: "k1"})
 		require.Equal(t, errStartRefused, err, "allowedStarters names alice only as a person")
 		code, byPerson := start(path+"-agents", "alice-token", `{"id": "k1", "input": {}}`, "")
 		require.Equal(t, http.StatusCreated, code, byPerson)
-		byAgent, created, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", name+"-agents", map[string]any{}, "k1")
+		byAgent, created, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: name + "-agents", Input: map[string]any{}, Key: "k1"})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byAgent, "", "test over") })
 		require.True(t, created)
@@ -246,7 +246,7 @@ func TestStartRun(t *testing.T) {
 			wf := startable(t, "team-a", name+"-recreated", "  allowedStarters: {agents: [factory]}\n")
 			wf.UID = types.UID(uid)
 			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
-			id, created, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "k1")
+			id, created, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}, Key: "k1"})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
 			return id, created
@@ -265,7 +265,7 @@ func TestStartRun(t *testing.T) {
 		ib := *ib
 		ib.Access = nil
 		for _, workflow := range []string{name + "-none", name + "-broken", name + "-gated", name + "-closed-broken", name + "-only-workflows", name + "-only-workflows-broken", name + "%2Fstatus"} {
-			_, _, err := ib.StartRun(t.Context(), Agent("alice"), "team-a", workflow, map[string]any{}, "")
+			_, _, err := ib.StartRun(t.Context(), Agent("alice"), Start{Namespace: "team-a", Workflow: workflow, Input: map[string]any{}})
 			require.Equal(t, errStartRefused, err, workflow)
 		}
 	})
@@ -306,7 +306,7 @@ spec:
 			require.NoError(t, yaml.Unmarshal([]byte(body), wf), spec)
 			wf.Namespace, wf.Name = "team-a", name+"-separated"
 			ib.Workflows = fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build()
-			_, _, err := ib.StartRun(t.Context(), Agent("factory"), "team-a", wf.Name, map[string]any{}, "")
+			_, _, err := ib.StartRun(t.Context(), Agent("factory"), Start{Namespace: "team-a", Workflow: wf.Name, Input: map[string]any{}})
 			var se *httpx.StatusError
 			require.ErrorAs(t, err, &se, spec)
 			require.Equal(t, http.StatusConflict, se.Status, spec)

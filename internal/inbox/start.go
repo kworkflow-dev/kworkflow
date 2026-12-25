@@ -22,6 +22,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // MaxStartInput bounds a started run's input in the JSON encoding Temporal stores, where
@@ -60,7 +61,8 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 	if err != nil || dec.Decode(&req) != nil || dec.Decode(&json.RawMessage{}) != io.EOF || req.Input == nil {
 		return errBadStart
 	}
-	id, created, err := b.StartRun(r.Context(), Person(person, via), r.PathValue("namespace"), r.PathValue("workflow"), req.Input, req.ID)
+	id, created, err := b.StartRun(r.Context(), Person(person, via), Start{
+		Namespace: r.PathValue("namespace"), Workflow: r.PathValue("workflow"), Input: req.Input, Key: req.ID})
 	if err != nil {
 		return err
 	}
@@ -72,13 +74,21 @@ func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity
 	return nil
 }
 
-// StartRun starts a run of the Workflow ns/name with input for c, who becomes its
-// initiator. The Workflow's spec.allowedStarters decides who may, as TestStartRun shows.
-// With a key, a retry with the same key returns the same run and created false, until Temporal's
-// retention removes the closed run. A retry after that starts a new one. An agent's
-// key starts a new run once the Workflow is deleted and created again, as TestStartRun shows.
-func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input map[string]any, key string) (id string, created bool, err error) {
-	if encoded, _ := json.Marshal(input); len(encoded) > MaxStartInput {
+// Start is a run to start.
+type Start struct {
+	Namespace, Workflow string
+	Input               map[string]any
+	// Key, when set, names the run, so a retry with it starts no second one.
+	Key string
+}
+
+// StartRun starts s for c, who becomes the run's initiator. The Workflow's spec.allowedStarters
+// decides who may, as TestStartRun shows. A retry with the same key returns the same run and
+// created false, until Temporal's retention removes the closed run. A retry after that starts a new
+// one. An agent's key starts a new run once the Workflow is deleted and created again, as
+// TestStartRun shows.
+func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (id string, created bool, err error) {
+	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
 		return "", false, errInputTooBig
 	}
 	// An agent can't tell a missing Workflow from one that doesn't name it (TestStartRun).
@@ -87,48 +97,37 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 		noWorkflow = errStartRefused
 	}
 	// A name with an escaped /, such as x%2Fstatus, names no Workflow, and TestStartRun shows it gets 404.
-	if len(validation.IsDNS1123Label(ns)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
+	if len(validation.IsDNS1123Label(s.Namespace)) > 0 || len(validation.IsDNS1123Subdomain(s.Workflow)) > 0 {
 		return "", false, noWorkflow
 	}
-	if err := b.checkNamespace(ctx, c.person, ns, noWorkflow); err != nil {
+	if err := b.checkNamespace(ctx, c.person, s.Namespace, noWorkflow); err != nil {
 		return "", false, err
 	}
 	var wf v1alpha1.Workflow
-	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: name}, &wf); err != nil {
+	if err := b.Workflows.Get(ctx, ctrlclient.ObjectKey{Namespace: s.Namespace, Name: s.Workflow}, &wf); err != nil {
 		// The server's Role may not reach the namespace.
 		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 			return "", false, noWorkflow
 		}
-		b.Logger.ErrorContext(ctx, "read workflow", "namespace", ns, "workflow", name, "error", err)
+		b.Logger.ErrorContext(ctx, "read workflow", "namespace", s.Namespace, "workflow", s.Workflow, "error", err)
 		return "", false, errUnavailable
 	}
-	// Before the gate and the compile, whose answers say more about the Workflow.
-	if wf.Spec.AllowedStarters == nil || c.agent != "" && !slices.Contains(wf.Spec.AllowedStarters.Agents, c.agent) {
-		return "", false, errStartRefused
-	}
-	// An agent's Workflow runs only at a version a person approved for a trigger.
-	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated {
-		return "", false, httpx.Error(http.StatusConflict, "an agent applied this workflow, so only an approved trigger starts it")
-	}
-	def, err := compiler.Compile(&wf, b.SessionIdleBudget)
+	def, err := b.admit(c, &wf)
 	if err != nil {
-		return "", false, httpx.Error(http.StatusConflict, "the workflow doesn't compile: "+err.Error())
-	}
-	if !c.mayStart(def.Starters) {
-		return "", false, errStartRefused
+		return "", false, err
 	}
 	if c.agent != "" && def.ExcludesInitiator() {
 		return "", false, httpx.Error(http.StatusConflict, "a policy in this workflow sets excludeInitiator, and a run an agent starts can't say which person asked for it, so only a person may start it")
 	}
 	suffix := uuid.NewString()
-	if key != "" {
+	if key := s.Key; key != "" {
 		if c.agent != "" {
 			// An agent reads no run from before the Workflow, so its key must not return one.
 			key = string(wf.UID) + "\x00" + key
 		}
 		suffix = c.scope(key)
 	}
-	id = engine.RunID(ns, name, RunIDPrefix+ids.Short(suffix))
+	id = engine.RunID(s.Namespace, s.Workflow, RunIDPrefix+ids.Short(suffix))
 	err = engine.StartRun(ctx, b.Temporal, client.StartWorkflowOptions{
 		ID:                                       id,
 		TaskQueue:                                engine.TaskQueue,
@@ -137,7 +136,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 		Memo:                                     map[string]any{engine.RunMemoField: engine.RunMemo{Initiator: c.name(), InitiatorSystem: c.system()}},
 	}, engine.RunInput{
 		Definition:      *def,
-		Input:           input,
+		Input:           s.Input,
 		Initiator:       c.name(),
 		InitiatorSystem: c.system(),
 		Via:             c.via,
@@ -152,4 +151,24 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, ns, name string, input m
 	}
 	b.Logger.InfoContext(ctx, "run started", "run", id, "initiator", c.name(), "system", c.system(), "via", c.via, "new", created)
 	return id, created, nil
+}
+
+// admit compiles wf if c may start it.
+func (b *Inbox) admit(c Caller, wf *v1alpha1.Workflow) (*ir.Definition, error) {
+	// Before the gate and the compile, whose answers say more about the Workflow.
+	if wf.Spec.AllowedStarters == nil || c.agent != "" && !slices.Contains(wf.Spec.AllowedStarters.Agents, c.agent) {
+		return nil, errStartRefused
+	}
+	// An agent's Workflow runs only at a version a person approved for a trigger.
+	if _, gated := wf.Annotations[v1alpha1.ApprovalGatedAnnotation]; gated {
+		return nil, httpx.Error(http.StatusConflict, "an agent applied this workflow, so only an approved trigger starts it")
+	}
+	def, err := compiler.Compile(wf, b.SessionIdleBudget)
+	if err != nil {
+		return nil, httpx.Error(http.StatusConflict, "the workflow doesn't compile: "+err.Error())
+	}
+	if !c.mayStart(def.Starters) {
+		return nil, errStartRefused
+	}
+	return def, nil
 }

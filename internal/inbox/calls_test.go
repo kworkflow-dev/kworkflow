@@ -86,7 +86,7 @@ steps: [{name: ship, approval: {policy: owners, title: "Ship?"}}]
 		t.Helper()
 		ib := *ib
 		ib.Access = nil
-		id, _, err := ib.StartRun(t.Context(), Agent("coder"), "team-a", name, map[string]any{}, "")
+		id, _, err := ib.StartRun(t.Context(), Agent("coder"), Start{Namespace: "team-a", Workflow: name, Input: map[string]any{}})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
 		return id

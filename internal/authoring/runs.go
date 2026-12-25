@@ -272,7 +272,7 @@ type StartedRun struct {
 
 // startRun starts a run as the agent, who becomes its initiator.
 func (s *Server) startRun(ctx context.Context, agent string, in startInput) (StartedRun, error) {
-	id, _, err := s.starter.StartRun(ctx, inbox.Agent(agent), s.namespace, in.Name, in.Input, in.ID)
+	id, _, err := s.starter.StartRun(ctx, inbox.Agent(agent), inbox.Start{Namespace: s.namespace, Workflow: in.Name, Input: in.Input, Key: in.ID})
 	return StartedRun{ID: id}, err
 }
 

@@ -174,15 +174,32 @@ func (b *Bridge) reconsider(ctx context.Context, msg *slackevents.MessageEvent) 
 		return
 	}
 	thread := threadOf(msg)
-	b.withdraw(ctx, place{channel: msg.Channel, ts: thread, after: at})
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if at == thread {
 		delete(b.asides, talkKey(msg.Channel, thread))
 	}
 	if t := b.threads[b.runs[msg.Channel+"/"+thread]]; t != nil && t.changed[at] != deleted {
 		t.changed[at] = did
 	}
+	b.mu.Unlock()
+	if b.mayHaveCard(ctx, msg, at != thread) {
+		b.withdraw(ctx, place{channel: msg.Channel, ts: thread, after: at})
+	}
+}
+
+// mayHaveCard says whether msg changed a message that converse could have taken for a request. For any
+// other, the bridge reads no thread (TestAChangeWithoutACardReadsNothing).
+func (b *Bridge) mayHaveCard(ctx context.Context, msg *slackevents.MessageEvent, reply bool) bool {
+	was := msg.PreviousMessage
+	_, answers := b.config.agent(msg.Channel)
+	switch {
+	case len(b.config.namespaces(msg.Channel)) == 0 || was != nil && !byPerson(was.BotID, was.User, was.SubType):
+		return false
+	case was == nil || answers && reply:
+		return true
+	}
+	me, err := b.self(ctx)
+	return err != nil || calls(slack.Message{Msg: *was}, me.UserID)
 }
 
 // converse starts the run that msg asks for, or sends msg to the agent that answers in its
@@ -807,7 +824,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 				continue
 			}
 			p := linePost(key, part.text)
-			p.title, p.styled = title, part.blocks
+			p.title, p.blocks = title, part.blocks
 			if _, err := b.send(ctx, t.thread, p); err != nil {
 				fail(span, causeOf(err))
 				return err

@@ -32,8 +32,8 @@ What the bridge does:
   inbox. Once the task is over, the bridge changes the task's message. The title stays, and
   one line replaces the buttons and says how the task ended. When the inbox fails before it
   confirms a click's answer, the bridge tells the person who clicked that it doesn't know
-  whether the answer went through. A task that one click can't answer, such as a free-text question or
-  several questions, says to answer it in the inbox.
+  whether the answer went through. A task that one click can't answer, such as a free-text question,
+  several questions or a question with an empty choice, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
 - **Requests.** A person asks the bot for a run, such as "@kworkflow fix issue 78", and the run
@@ -127,9 +127,12 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   it does nothing with a mention or a reply in a conversation, and a private note says to send it
   again.
 - **A message that its writer deletes or edits.** A card quotes the message, so the card goes, and a
-  line in its place says to ask again (`TestACardGoesWithItsMessage`). A bridge that restarted since the
-  card leaves it. A run that has started goes on, and its thread stays. To end it,
-  [stop it](#stop-a-run).
+  line in its place says to ask again, also when the bridge restarted since
+  (`TestACardGoesWithItsMessage`). The bridge finds the card by reading the thread, so the card stays when
+  Slack refuses that read or when the message changes while no bridge runs. If its message was deleted, a
+  click on such a card starts nothing, and the card goes then
+  (`TestACardWhoseMessageIsGoneStartsNothing`). A run that has started goes on, and its thread stays. To
+  end it, [stop it](#stop-a-run).
 - **An old card.** Start is refused when the Workflow changed after the card, or when the person
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).
@@ -737,7 +740,7 @@ never writes a mention (`FuzzAgentTextStaysHarmless`). What people see:
   inside one only when it doesn't fit a post by itself. The rest of a code block is a code block in
   the next post, and a table has its header again (`TestSplit`).
 - **When Slack refuses a post,** the bridge posts the same text without formatting
-  (`TestAReplySlackWontRender`). When Slack asks it to wait, or may have stored the post, the
+  (`TestAReplySlackWontRender`). [That holds for runs too](#when-slack-refuses-what-a-message-holds). When Slack asks it to wait, or may have stored the post, the
   bridge tries again with the formatting (`TestAReplyKeepsItsBlocks`).
 - **Emoji codes.** A code such as `:tada:` shows as typed.
 - **Extreme replies.** A reply with hundreds of lists or quotes in one another shows as typed. So
@@ -783,6 +786,30 @@ both from Slack's event. A person can't choose it by typing. Each message has it
 timestamp as its `id`, so a message that Slack delivers twice reaches the agent once.
 [Conversations with an agent](runtime.md#conversations-with-an-agent) says how long a
 conversation lasts and what the agent gets.
+
+#### When Slack refuses what a message holds
+
+Slack can refuse a message because of its buttons, its formatting or its length. The bridge then posts
+the message without blocks. When Slack refuses a change to a message, the bridge does the same.
+
+| Message | What people see |
+|---|---|
+| A run's first message | What the run is about, what it does, its checklist and its ID. Times are in UTC. In place of the button, a line says to write `stop` |
+| A task | Its title, and "Answer this in the inbox." It has no buttons, because it doesn't show all that a person would approve |
+| How a task ended | The task's title and how it ended |
+| A card for a [request](#ask-for-a-run) | No card. The person who asked gets a private note with the `/kw start` line that starts the same |
+| An agent's reply, or how a run ended | The same text without formatting. An answer to a reply in a run's thread keeps its button if Slack takes it |
+
+Tests: `TestARunWhoseBlocksSlackRefuses`, `TestARefusedChangeOfTheFirstMessage`,
+`TestATaskWhoseNoteSlackRefuses`, `TestACardSlackWontRender` and `TestAHeldReplyKeepsItsButton`.
+
+For each message or change that people see this way, the bridge logs `post without formatting` once. The
+line has Slack's error and the places in the message that Slack names, such as
+`invalid_blocks at /1/elements/0/text/text`, and none of the message's text
+(`TestARefusalIsLoggedWithoutItsText`). `kw_slack_posts_total` counts the refusals.
+
+After any other error, such as for an archived channel or a missing scope, the bridge tries the message
+again as it was (`TestOtherRefusalsKeepTheBlocks`).
 
 ## What the agent knows of a thread
 
@@ -940,7 +967,7 @@ timestamp.
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |
 | A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
 | No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
-| A reply has no formatting | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
+| A message has no formatting or buttons | `{ span.slack.plain_text != nil }`. `slack.plain_text` says why. For a change to a message, `{ name = "slack update" && span.error.type = "invalid_blocks" }` |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
 | A run failed | `{ span.kworkflow.run = "<run ID>" && span.kworkflow.failure.type != nil }`. `kworkflow.failure.type` says why. [Traces](operations.md#traces) says how to open what the agent did |
 | Asking for a run started nothing, or a card's button did nothing | `{ name =~ "slack event\|slack interaction" && span.slack.message = "<timestamp>" }`. `slack.reason` says why |
@@ -979,7 +1006,8 @@ trace of their own:
   - A forwarded message starts no turn unless the person adds text of their own. The bridge
     tells them so in a note. With `context: none`, the agent gets their text alone.
 - **Requests for a run.** The bridge reads one page of the thread before it posts a card or starts a
-  run in it, and one when someone presses a button. When two people ask for a run in one thread within the same
+  run in it, and one when someone presses a button. It also reads the thread when someone edits or
+  deletes a message that can have a card. When two people ask for a run in one thread within the same
   poll, just after a restart, both runs can use the thread. Replies go to one of them. If the
   message that asked is deleted before the run's first message is posted, the run opens its own
   thread (`TestTheAskIsDeleted`).
@@ -1095,7 +1123,8 @@ trace of their own:
   [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
   with many busy runs they can be some seconds late.
   - A first message changes only when its text does. No post, answer or poll waits for that
-    change (`TestAStuckUpdateHoldsUpNothing`). While Slack refuses it, the bridge tries again
+    change (`TestAStuckUpdateHoldsUpNothing`). When Slack refuses only the blocks, the message
+    changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses that too, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts
     (`TestAChangeSlackRefuses`). `kw_slack_checklist_updates_total` counts the changes.
   - A restarted bridge knows from the message's metadata whether it is up to date, and changes

@@ -669,7 +669,7 @@ func TestAReplySlackWontRender(t *testing.T) {
 
 // A post that Slack may take later, or may have stored already, keeps its blocks.
 func TestAReplyKeepsItsBlocks(t *testing.T) {
-	for _, trouble := range []string{"429", "ratelimited", "rate_limited", "internal_error", "fatal_error"} {
+	for _, trouble := range []string{"429", "ratelimited", "rate_limited", "internal_error", "fatal_error", "is_archived"} {
 		t.Run(trouble, func(t *testing.T) {
 			s, _, b, fs, _ := newTalkStub(t)
 			root := write(t, b, fs, "D1", "", "UALICE", "hello")

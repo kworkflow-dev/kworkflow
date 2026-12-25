@@ -70,6 +70,22 @@ func (l bits) mrkdwn() string {
 	return out.String()
 }
 
+// typed is the line where Slack formats nothing.
+func (l bits) typed() string {
+	var out strings.Builder
+	for _, s := range l {
+		switch {
+		case !s.at.IsZero():
+			out.WriteString(s.fallback())
+		case s.url != "":
+			out.WriteString(escape(s.text + ": " + s.url))
+		default:
+			out.WriteString(escape(s.text))
+		}
+	}
+	return out.String()
+}
+
 func (l bits) elements() []slack.RichTextSectionElement {
 	var out []slack.RichTextSectionElement
 	for _, s := range l {
@@ -103,26 +119,26 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 		lines = append(append(lines, bits{}), rows...)
 	}
 	lines = append(lines, bits{}, bits{raw("Run ID: "), {text: run.ID, code: true}})
-	var text []string
+	var text, typed []string
 	var elements []slack.RichTextSectionElement
 	for i, l := range lines {
 		if i > 0 {
 			elements = append(elements, slack.NewRichTextSectionTextElement("\n", nil))
 		}
-		text, elements = append(text, l.mrkdwn()), append(elements, l.elements()...)
+		text, typed, elements = append(text, l.mrkdwn()), append(typed, l.typed()), append(elements, l.elements()...)
 	}
 	blocks := []slack.Block{slack.NewRichTextBlock("", slack.NewRichTextSection(elements...))}
 	if run.Close == nil {
 		blocks = append(blocks, slack.NewActionBlock(stopKey, stopButton(run.ID).
 			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
+		typed = append(typed, "To stop this run, write "+stopWord+" in this thread.")
 	}
 	all := strings.Join(text, "\n")
 	if short := withoutReports(run); len([]rune(all)) > maxUpdate && !slices.Equal(short.Steps, run.Steps) {
 		return firstMessage(short, since, asked)
 	}
 	content, _ := json.Marshal([]any{text, blocks})
-	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, opts: []slack.MsgOption{
-		slack.MsgOptionText(all, false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}}
+	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, text: all, alone: strings.Join(typed, "\n"), asTyped: true, blocks: blocks}
 }
 
 // named is what people read for a step: its description, or its name when it has none.

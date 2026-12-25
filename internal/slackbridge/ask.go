@@ -94,11 +94,13 @@ const (
 	// maxLeft is how many characters of what a card leaves out it shows.
 	maxLeft = 200
 
-	askUnread   = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
-	askTooLong  = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
-	askNoCard   = "Slack didn't take my question, so I started nothing. Ask again in a minute."
-	askNoThread = "Slack didn't let me read this thread, so I did nothing. Try again in a minute."
-	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
+	askUnread  = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
+	askTooLong = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
+	askNoCard  = "Slack didn't take my question, so I started nothing. Ask again in a minute."
+	// askNoButtons goes before the command that starts what the card would have.
+	askNoButtons = "Slack can't show my question, so I started nothing. To start this, write "
+	askNoThread  = "Slack didn't let me read this thread, so I did nothing. Try again in a minute."
+	askUnsure    = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
 	// askWaits is for another request in the thread of one that got askUnsure.
 	askWaits = "An earlier request in this thread may still be starting, so I didn't start yours. Ask outside this thread."
 	askOver  = "This is already settled. To start something, ask again."
@@ -325,10 +327,15 @@ func (b *Bridge) requests(ctx context.Context, namespace string, person Person) 
 func which(fits []fit) string {
 	lines := []string{"More than one workflow takes that, so I started nothing. Start the one you mean:"}
 	for _, r := range fits {
-		input, _ := json.Marshal(r.Input)
-		lines = append(lines, "`"+escape(strings.ReplaceAll(fmt.Sprintf("/kw start %s/%s %s", r.Namespace, r.Workflow, input), "`", "\\u0060"))+"`")
+		lines = append(lines, command(r.request))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// command starts what r asks for.
+func command(r request) string {
+	input, _ := json.Marshal(r.Input)
+	return "`" + escape(strings.ReplaceAll(fmt.Sprintf("/kw start %s/%s %s", r.Namespace, r.Workflow, input), "`", "\\u0060")) + "`"
 }
 
 func startRefusal(err error) string {
@@ -439,16 +446,16 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 	blocks = append(blocks, slack.NewActionBlock("ask",
 		slack.NewButtonBlockElement(startAction, string(value), plainText("Start")).WithStyle(slack.StylePrimary),
 		slack.NewButtonBlockElement(cancelAction, string(value), plainText("Cancel"))))
-	ts, err := b.send(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), threadPost{key: cardKey + r.Key,
-		opts: []slack.MsgOption{slack.MsgOptionText(question+"\n"+escape(what), false), slack.MsgOptionBlocks(blocks...)}})
+	card := threadPost{key: cardKey + r.Key, text: question + "\n" + escape(what)}
+	_, err = b.sendAs(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, blocks)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "post a card", "channel", at.channel, "error", err)
 		conclude(ctx, failed, causeOf(err))
+		if refusesContent(err) {
+			return askNoButtons + command(r)
+		}
 		return askNoCard
 	}
-	b.mu.Lock()
-	b.cards[r.Key] = ts
-	b.mu.Unlock()
 	conclude(ctx, accepted, "asked_to_confirm")
 	return ""
 }
@@ -457,17 +464,29 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 // because the card quotes it (TestACardGoesWithItsMessage).
 func (b *Bridge) withdraw(ctx context.Context, at place) {
 	key := at.channel + "/" + at.after
-	b.mu.Lock()
-	card := b.cards[key]
-	delete(b.cards, key)
-	b.mu.Unlock()
-	if card == "" {
+	read, err := b.readThread(ctx, at.channel, at.ts)
+	if err != nil {
+		b.logger.ErrorContext(ctx, "read a card", "channel", at.channel, "thread", at.ts, "error", err)
+	}
+	i := slices.IndexFunc(read.ours, func(m slack.Message) bool { _, k, _ := b.ours(m); return k == cardKey+key })
+	if i < 0 {
 		return
 	}
-	p := threadPost{key: overKey + key, opts: []slack.MsgOption{slack.MsgOptionText(cardGone, false), slack.MsgOptionBlocks(slack.NewSectionBlock(plainText(cardGone), nil, nil))}}
-	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, p); err != nil {
+	b.takeBack(ctx, at, key, read.ours[i].Timestamp)
+}
+
+// takeBack replaces the card at ts for the request key with a line that says why it went.
+func (b *Bridge) takeBack(ctx context.Context, at place, key, ts string) {
+	p := threadPost{key: overKey + key, text: cardGone, blocks: []slack.Block{slack.NewSectionBlock(plainText(cardGone), nil, nil)}}
+	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), ts, p); err != nil {
 		b.logger.ErrorContext(ctx, "take back a card", "channel", at.channel, "thread", at.ts, "error", err)
 	}
+}
+
+// has says whether the message at ts is still in the thread. Slack shows a deleted one that has
+// replies as a tombstone.
+func (r threadRead) has(ts string) bool {
+	return slices.ContainsFunc(r.all, func(m slack.Message) bool { return m.Timestamp == ts && m.SubType != "tombstone" })
 }
 
 // cardClicked starts or cancels what the card at ts proposes. Slack's copy of the card says
@@ -509,13 +528,15 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		tell(refused, "already_settled", askOver)
 		return
 	}
+	if !read.has(strings.TrimPrefix(name, channel+"/")) {
+		b.takeBack(ctx, at, name, ts)
+		tell(refused, "message_deleted", cardGone)
+		return
+	}
 	settle := func(note string) error {
-		b.mu.Lock()
-		delete(b.cards, name)
-		b.mu.Unlock()
 		t := newThread(talkKey(channel, root), channel, root)
 		blocks := append(slices.Clone(card.Blocks.BlockSet[:min(2, len(card.Blocks.BlockSet))]), slack.NewContextBlock("", mrkdwn(note)))
-		return b.update(ctx, t, ts, threadPost{key: overKey + name, opts: []slack.MsgOption{slack.MsgOptionText(note, false), slack.MsgOptionBlocks(blocks...)}})
+		return b.update(ctx, t, ts, threadPost{key: overKey + name, text: note, blocks: blocks})
 	}
 	reason, why := b.occupied(ctx, at, r.Key, read, nil)
 	if reason == "thread_of_a_run" {

@@ -295,10 +295,10 @@ func (a *answerPosted) asOf(did change) (p threadPost, ok bool) {
 		}
 		blocks = append(blocks, block)
 	}
-	p = styledPost(a.key, said+fate)
-	if len(a.blocks) > 0 {
-		p.opts = append(p.opts, slack.MsgOptionBlocks(blocks...))
+	if len(a.blocks) == 0 {
+		blocks = nil
 	}
+	p = styledPost(a.key, said+fate, blocks...)
 	p.title, p.replies, p.shown = title, slices.Clone(a.replies), string(did)+" "+a.line
 	return p, ok
 }

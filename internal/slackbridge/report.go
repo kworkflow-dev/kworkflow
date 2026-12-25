@@ -77,10 +77,7 @@ func unbold(line string) string { return strings.ReplaceAll(line, "*", "") }
 // styledPost is a post whose blocks say what text says. Slack shows text as typed where it shows
 // it at all, which is in notifications and when it refuses the blocks (TestAResultSlackWontRender).
 func styledPost(key, text string, blocks ...slack.Block) threadPost {
-	p := linePost(key, text)
-	p.opts = append(p.opts, slack.MsgOptionDisableMarkdown())
-	p.styled = blocks
-	return p
+	return threadPost{key: key, text: text, asTyped: true, blocks: blocks}
 }
 
 // resultPost is line, which says how run ended, then what the Workflow says the run leaves.

@@ -67,7 +67,7 @@ func (b *Inbox) askRun(w http.ResponseWriter, r *http.Request, runID string, c C
 	}
 	msg.KeepApproval = agent != ""
 	id := updateID(c, req.ID)
-	out := AskedMessage{SentMessage: SentMessage{ID: id}}
+	out := AskedMessage{ID: id}
 	sent, err := b.send(ctx, c, run, msg, id)
 	switch {
 	case err == nil:

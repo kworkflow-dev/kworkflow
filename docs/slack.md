@@ -210,8 +210,7 @@ post:
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).
 
 A step back and a failure also quote the whole [`report`](stages.md#report-what-came-out) of the step
-they name, when it has one (`TestASetbackQuotesItsReport`). A step whose attempt failed has a report
-only when its template can read what the step left:
+they name, when it has one (`TestASetbackQuotesItsReport`):
 
 ```text
 After Review the fix, I've gone back to Write the fix (2nd time).
@@ -267,7 +266,8 @@ The agent on Review the fix wrote:
 ```
 
 - A run that failed or was canceled has it too, under the line that says how it ended. A run that was
-  terminated or timed out as a whole has only that line, because it can't evaluate anything any more.
+  terminated or timed out as a whole has only that line, because the engine can't evaluate anything
+  for it any more.
 - With a text, a run that reached its end says "I'm done."
 - Each button shows the host it opens. A host too long for the button loses its start
   (`TestAButtonShowsWhereItGoes`). Slack opens the page itself, so anyone in the channel can click it.

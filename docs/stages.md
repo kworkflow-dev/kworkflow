@@ -156,8 +156,8 @@ an open run keeps the text it started with.
 
 ## Report what came out
 
-A checklist says that the review is done, and not what the reviewer found. Give a stage a `report` to
-show that:
+The checklist says that the review is done. To say what the reviewer found, give the stage a
+`report`:
 
 ```yaml
 review:
@@ -171,7 +171,7 @@ review:
 
 - A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
   `event` where the stage's other templates may.
-- Put the news first. The checklist shows about the first 60 characters, and a post about a step back
+- Put the result first. The checklist shows about the first 60 characters, and a post about a step back
   shows all of it, up to 500.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
 - Leave it empty when there is nothing to say, with an expression that gives `''`.

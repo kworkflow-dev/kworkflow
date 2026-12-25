@@ -142,8 +142,7 @@ func (r *runner) conclude(ctx workflow.Context) {
 	}
 }
 
-// WithoutQuotes is s without the texts that can quote a run's input or output. Its readers get
-// the texts only where a person chose who reads them.
+// WithoutQuotes is s without the texts that can quote a run's input or output.
 func (s RunStatus) WithoutQuotes() RunStatus {
 	s.Title, s.Result, s.Steps = "", nil, slices.Clone(s.Steps)
 	for i := range s.Steps {

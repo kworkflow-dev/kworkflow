@@ -512,7 +512,7 @@ Each rule prevents a failure that the schema alone does not catch.
     only what you pick.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
       `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
-      60 characters, and in full, up to 500, when the run goes back from the stage. Put the news
+      60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
       first, and ask the agent for a short field to report. A step inside a `parallel` or a `forEach`
       can't have one.
     - `conversation.result` ends the thread. `text` says what there is now and what the person can do

@@ -825,13 +825,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 		if skip {
 			continue
 		}
-		var ts string
-		var err error
-		if len(p.styled) > 0 {
-			err = b.sendStyled(ctx, t, p)
-		} else {
-			ts, err = b.send(ctx, t, p)
-		}
+		ts, err := b.sendStyled(ctx, t, p)
 		if err == nil {
 			b.mu.Lock()
 			if isTask {

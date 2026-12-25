@@ -297,7 +297,7 @@ func outcomeOf(err error, done string) string {
 		return "forbidden"
 	case http.StatusNotFound:
 		return "not_found"
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestTimeout, http.StatusRequestEntityTooLarge:
 		return "invalid"
 	}
 	return "unavailable"

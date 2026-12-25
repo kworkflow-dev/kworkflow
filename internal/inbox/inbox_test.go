@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -797,6 +799,32 @@ func TestRespond(t *testing.T) {
 			t.Error("a malformed request reached Temporal")
 		}
 	})
+}
+
+// The unavailable outcome fires an alert, so a sender must not cause one with a bad body.
+func TestABadBodyIsNotAnOutage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		body io.Reader
+		want int
+	}{
+		"late":             {iotest.ErrReader(os.ErrDeadlineExceeded), http.StatusRequestTimeout},
+		"over 1 MiB":       {strings.NewReader(strings.Repeat(" ", 1<<20+1)), http.StatusRequestEntityTooLarge},
+		"over the maximum": {strings.NewReader(`{"id":"t","reason":"` + strings.Repeat("x", engine.MaxResponseSize) + `"}`), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid, unavailable := responded(t, "invalid"), responded(t, "unavailable")
+			r := httptest.NewRequest(http.MethodPost, "/v1/tasks/respond", tt.body)
+			r.Header.Set("Authorization", "Bearer alice-token")
+			w := httptest.NewRecorder()
+			newMux(&fakeTemporal{}).ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Errorf("status = %d, want %d", w.Code, tt.want)
+			}
+			if invalid() != 1 || unavailable() != 0 {
+				t.Errorf("counted %v invalid and %v unavailable, want 1 and 0", invalid(), unavailable())
+			}
+		})
+	}
 }
 
 func TestOpenTasksGaugeCountsRunningTasksOnScrape(t *testing.T) {

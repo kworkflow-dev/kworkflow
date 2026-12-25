@@ -275,7 +275,10 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 				continue
 			case slices.Contains(noticeKeys, kind):
 				m.Kind, m.Author = engine.KindNotice, kworkflow
-				m.Text = cutLast(b.withNames(team, msg.Text), "\n\n")
+				m.Text, m.Quote, _ = strings.Cut(b.withNames(team, msg.Text), "\n")
+				if m.Quote = unescape(m.Quote); kind == "elsewhere" {
+					m.Quote = "" // A hint follows this line.
+				}
 				add(m)
 				continue
 			case strings.HasPrefix(key, replyPrefix) && title != noReply:
@@ -347,16 +350,18 @@ func sizeOf(v any) int {
 	return len(b)
 }
 
-// cut shortens m's text until m takes at most maxAround.
+// cut shortens m's quote and then its text until m takes at most maxAround.
 func cut(m *engine.ContextMessage) {
-	for over := max(sizeOf(m)-maxAround, len(m.Text)-maxAround); over > 0 && m.Text != ""; over = sizeOf(m) - maxAround {
-		m.Cut = true
-		// JSON writes a byte as at most six.
-		end := max(0, min(len(m.Text)-(over+5)/6, maxAround))
-		for end > 0 && !utf8.RuneStart(m.Text[end]) {
-			end--
+	for _, text := range []*string{&m.Quote, &m.Text} {
+		for over := max(sizeOf(m)-maxAround, len(*text)-maxAround); over > 0 && *text != ""; over = sizeOf(m) - maxAround {
+			m.Cut = true
+			// JSON writes a byte as at most six.
+			end := max(0, min(len(*text)-(over+5)/6, maxAround))
+			for end > 0 && !utf8.RuneStart((*text)[end]) {
+				end--
+			}
+			*text = (*text)[:end]
 		}
-		m.Text = m.Text[:end]
 	}
 }
 

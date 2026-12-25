@@ -27,13 +27,17 @@ func (s *stubTalks) last() *engine.MessageContext {
 	return s.around[len(s.around)-1]
 }
 
-// brief is each message of c as its author, its kind, how it is linked, its text and its outcome.
+// brief is each message of c as its author, its kind, how it is linked, its text, its outcome and
+// its quote.
 func brief(c *engine.MessageContext) []string {
 	out := []string{}
 	for _, m := range c.Messages {
 		text := m.Text
 		if m.Outcome != "" {
 			text += " => " + m.Outcome
+		}
+		if m.Quote != "" {
+			text += " | " + m.Quote
 		}
 		out = append(out, strings.TrimSpace(m.Author+" "+m.Kind+" "+m.Linked)+": "+text)
 	}
@@ -304,6 +308,15 @@ func TestALongMessageIsCut(t *testing.T) {
 			require.Equal(t, text, m.Text)
 		}
 	}
+}
+
+func TestALongQuoteIsCutBeforeItsLine(t *testing.T) {
+	m := engine.ContextMessage{Kind: engine.KindNotice, Text: "I'm done.", Quote: strings.Repeat("<é", maxAround)}
+	cut(&m)
+	require.Equal(t, "I'm done.", m.Text)
+	require.True(t, m.Cut)
+	require.LessOrEqual(t, jsonSize(t, m), maxAround)
+	require.Greater(t, jsonSize(t, m), maxAround-200)
 }
 
 // Four linked threads and the thread itself are each too long.

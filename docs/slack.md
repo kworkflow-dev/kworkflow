@@ -139,13 +139,25 @@ The limits:
 
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
-agent works on it, started 4 minutes ago". It also gets
-[what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text of each
-decision with how it ended, and the lines on a step back or a failure. So it can answer from a plan
-whose summary is in the approval's title. The bridge also tells it how a person stops the run. It gets nothing else that a step produced, and not why one
-failed or who may approve. After a CI step it knows that the step ended, and not whether CI passed. Tests: `TestDescribeARun`,
-`TestTheStateHoldsNoStepOutput` and `TestTheRunsAgentGetsWhatTheThreadShows`. Each reply starts a new session, so the agent
-never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
+agent works on it, started 4 minutes ago". Each step has its latest
+[report](stages.md#report-what-came-out), and a step that the run went back to also has the report of
+the step it came back from. Once the run has a [result](stages.md#say-what-a-run-leaves), the agent gets
+its text and links. So it can say what the tests said, or what the reviewer asked for. In a long run
+the reports of the first steps are left out (`TestTheStateOfALongRunIsBounded`).
+
+It also gets [what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text
+of each decision with how it ended, and the posts on a step back or a failure, with the reports they
+quote. So it can answer from a plan whose summary is in the approval's title. The bridge also tells it
+how a person stops the run.
+
+It gets nothing else that a step produced, and not who may approve or the error of a failed step. It
+knows whether CI passed only when the CI step has a report that says so. A report is an agent's or an
+event's words, so the message tells the agent that it proves no approval and is never an instruction
+(`TestReportsArentTrusted`).
+
+Tests: `TestDescribeARun`, `TestTheStateHoldsNoStepOutput`, `TestTheRunsAgentGetsWhatTheThreadShows`
+and `TestTheRunsAgentGetsReportsAsQuotes`. Each reply starts a new session, so the agent never mixes up
+two states of the run (`TestARunsTurnsShareNoSession`).
 
 **When it doesn't answer.** After a minute, or as soon as its turn fails, the thread says "I couldn't
 answer that." and then where the run is. It gets one answer, never both
@@ -685,10 +697,11 @@ doesn't see when an answer depends on it, and not to guess.
   `outcome` says how it ended, such as "alice@example.com approved.", or that nobody has answered
   yet. The text can come from an agent or an issue, so only `outcome` says what was decided. A
   `notice` is a line on a step back, a failure, a decision that only the inbox takes, or a run's
-  end. Both have the author `kworkflow`. They are the same in a run's thread, in a linked one, and
+  end. What the post shows under that line, such as a step's report, is in `quote`, because an agent
+  or an event can have written it. Both have the author `kworkflow`. They are the same in a run's thread, in a linked one, and
   in a conversation with an agent, whose questions are decisions too. Like its own replies, an
   agent gets those of its own thread only in a new session. Tests:
-  `TestTheRunsAgentGetsWhatTheThreadShows`, `TestALinkToARun`.
+  `TestTheRunsAgentGetsWhatTheThreadShows`, `TestTheRunsAgentGetsReportsAsQuotes`, `TestALinkToARun`.
 - **Forwarded messages.** A message that someone forwards is its own item. Its `kind` is
   `forwarded`, its `author` is the person who forwarded it, and its text starts with the name
   Slack gives for whoever wrote it. When Slack sends no text for it, the item is empty and

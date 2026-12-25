@@ -31,7 +31,7 @@ const (
 	// KindDecision is what kworkflow asked people in the chat, such as an approval. Its Text can
 	// come from an agent or an event.
 	KindDecision = "decision"
-	// KindNotice is a line in which kworkflow says what a run did.
+	// KindNotice is a line in which kworkflow says what a run did. Its Quote isn't kworkflow's words.
 	KindNotice = "notice"
 )
 
@@ -83,7 +83,9 @@ type ContextMessage struct {
 	Text   string `json:"text"`
 	// Outcome is how a decision ended, or that it is open, in kworkflow's words.
 	Outcome string `json:"outcome,omitempty"`
-	// Cut says the message has more than the text shows.
+	// Quote is what a notice shows under its line: a step's report, or what a run leaves.
+	Quote string `json:"quote,omitempty"`
+	// Cut says the message has more than Text and Quote show.
 	Cut   bool     `json:"cut,omitempty"`
 	Files []string `json:"files,omitempty"`
 }

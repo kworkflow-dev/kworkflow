@@ -1107,7 +1107,8 @@ on a top-level step or a stage [says what came out of it](stages.md#report-what-
 Everyone who may read the run sees a report and the result, and so does everyone in the run's Slack
 channel. Temporal stores them with the run. So don't put a secret in one, or an agent's text that can
 hold one. With [payload encryption](operations.md#payload-encryption) on, Temporal's copy is encrypted,
-and the API and Slack still show the text. An agent that calls `runStatus` sees neither.
+and the API and Slack still show the text. An agent that calls `runStatus` sees neither. The
+[agent that answers in the run's thread](slack.md#an-agent-that-answers) gets both.
 
 ## Messages to a run
 
@@ -1252,7 +1253,7 @@ else may send it, because it says what other people wrote:
 | `files` | The names of the message's own files. |
 | `linkedOmitted` | How many messages of linked threads it left out. |
 | `howToStop` | How a person stops the run in this chat, in the bridge's words. Only the [agent that answers in a run's thread](#messages-to-a-run) gets it. |
-| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
+| `messages` | Each with `author`, `kind` (`person`, `unmapped`, `bot`, `agent`, `forwarded`, `decision` or `notice`), `at` and `text`. A `decision` is what kworkflow asked people, and `outcome` says how it ended or that it is open. A `notice` is a line on what a run did, and `quote` is what its post shows under that line, such as a step's report. Optional: `edited`, a time, `linked` (`message` or `thread`), `cut` and `files`. |
 
 Send the whole thread each time. The conversation remembers the `at` of the last message whose
 turn finished and whose context doesn't lack the `thread`. It gives the agent only what came

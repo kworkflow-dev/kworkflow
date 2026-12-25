@@ -52,9 +52,9 @@ for CI, that is `review` when CI passes and `implement` when it fails. `implemen
 `message` tells the coder to follow them.
 
 A reply in the run's Slack thread is such a message too. `conversation.agent` names the
-`coordinator`, which answers it in the thread, from where the run is and
-what the thread shows, such as the title of the merge approval. It answers while `coder` works,
-and it can't change the run, as
+`coordinator`, which answers it in the thread, from where the run is, each stage's `report` and
+what the thread shows, such as the title of the merge approval. So it can say whether CI passed and
+what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
 [an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
 
 At the merge approval, a maintainer can ask the reviewer about the change with the same call. In

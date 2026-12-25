@@ -454,8 +454,9 @@ type Conversation struct {
 	Checklist []string `json:"checklist,omitempty"`
 	// Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
 	// Everyone who may send the run a message may talk to it. With each message it gets where the
-	// run is: its title and what each step does, did and waits for. It also gets what the thread
-	// shows, such as the title of each approval, and nothing else of what a step produced.
+	// run is: its title, what each step does, did and waits for, the steps' reports and the run's
+	// result. It also gets what the thread shows, such as the title of each approval, and nothing
+	// else of what a step produced.
 	// The message still goes to the run, except while an approval with discussWith is open: then a
 	// button under the answer sends it. Name an agent without tools, because it does what the
 	// people in the thread ask of it. When it is unset, or doesn't answer within a minute, the

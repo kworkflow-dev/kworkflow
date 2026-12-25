@@ -203,6 +203,7 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 		second := moves(moves(fixing, "implement", "", "ci"), "ci", "", "review")
 		third := runs(second, "review", clock(9, 20))
 		require.Equal(t, []string{
+			"text {b:Wait for the tests} is done. I'm on to the next step: {b:Review the fix}.",
 			"text {b:Review the fix} is done:\nquote " + planned + "\ntext After {b:Review the fix}, I've gone back to {b:Write the fix} (2nd time).",
 			"text {b:Write the fix} is done. {b:Wait for the tests} is done. I'm on to {b:Review the fix} (2nd time).",
 			"text I'm on to {b:Review the fix} (3rd time).",

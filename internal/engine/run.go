@@ -888,16 +888,26 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
-			// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
-			if sc.item != nil {
-				delete(output, "replies")
-			}
 			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
-			if sc == r.top {
+			var stopped error
+			if input.Data[ir.MessagesKey] != nil && strings.TrimSpace(res.Text) == "" {
+				// An agent that only acts would act twice if it got its messages again
+				// (TestABlankFirstReplyLeavesTheMessagesForTheNextAgent).
+				r.returnMessages(input.Data)
+			} else if sc == r.top {
 				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
-				if err := r.messageTurns(ctx, sc, step, id, input, output); err != nil {
-					return StepResult{Output: output}, err
-				}
+				stopped = r.messageTurns(ctx, sc, step, id, input, output)
+			}
+			if sc.item != nil {
+				// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
+				delete(output, "replies")
+			} else if sc == r.top && (stopped != nil || len(r.messages.queued) > 0) {
+				// A verdict from before a message that got no answer isn't the last one
+				// (TestAnApprovalDoesNotOutliveAnUnansweredMessage).
+				output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})
+			}
+			if stopped != nil {
+				return StepResult{Output: output}, stopped
 			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
@@ -922,11 +932,10 @@ func agentOutput(res AgentStepResult) map[string]any {
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
-// messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). When messages got no
-// answer, the last of replies is blank, so a verdict from before them isn't the last one
-// (TestAnApprovalDoesNotOutliveAnUnansweredMessage). Only the run's own cancel returns an error, and
-// output still holds what the agent said before it (TestAStopDuringATurnForMessagesKeepsTheReply).
-func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) (stopped error) {
+// messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the run's own
+// cancel returns an error, and output still holds what the agent said before it
+// (TestAStopDuringATurnForMessagesKeepsTheReply).
+func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
 	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
@@ -937,8 +946,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
 		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
 		if err != nil && ctx.Err() != nil {
-			stopped = err
-			break
+			return err
 		}
 		text, alone := output["text"].(string), agentOutput(res)
 		reply := strings.TrimSpace(res.Text)
@@ -965,10 +973,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		maps.Copy(data, changed)
 		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
 	}
-	if stopped != nil || len(r.messages.queued) > 0 {
-		output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})
-	}
-	return stopped
+	return nil
 }
 
 // answer is step's report on res alone, for the people whose messages res replies to. It is "" when

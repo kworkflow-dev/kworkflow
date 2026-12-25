@@ -337,9 +337,12 @@ Each rule prevents a failure that the schema alone does not catch.
    or a tenth of a shorter one. The step already has its result by then, and such a turn
    only adds to it. A later JSON object's top-level keys replace those in `output.data`, and
    `output.text` holds every reply, one after the other. `output.replies` lists each as
-   `{text, data}`, with `data: {}` for a reply that isn't one JSON object. A turn that fails or ends with a blank reply leaves
-   `data` and `text` as they were, and the next agent step gets the messages. `output.replies` then
-   ends with a blank entry, as it does when a message came too late for a turn. So read `output.data`, never
+   `{text, data}`, with `data: {}` for a reply that isn't one JSON object. A turn that fails or
+   ends with a blank reply leaves `data` and `text` as they were, and the next agent step gets the
+   messages. `output.replies` then ends with a blank entry, as it does when a message came too late
+   for a turn. When a step starts with messages and its agent's first reply is blank, the next agent
+   step gets them. So ask an agent that only acts, such as one that deploys, to say what it did.
+   Read `output.data`, never
    `json.parse(output.text)`, and put a `data` key in an approval's `title`. An agent that does new
    work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is

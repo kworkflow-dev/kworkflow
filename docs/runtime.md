@@ -1316,6 +1316,13 @@ is an object with the changed keys.
   turn already did. The worker logs `a turn for messages failed`, and the run's trace has a
   `messages not handled` span. Tests: `TestAFailedTurnForMessagesKeepsTheResult`,
   `TestAFailedTurnForMessagesIsInTheTrace`.
+- **A blank first reply.** The step still succeeds when its agent's first reply is blank, and its
+  `output.text` is empty. A blank reply answers nobody, so when the step started with messages, they wait
+  for the next agent step, together with any that came since. The same agent gets no turn for them,
+  because it may have acted on them already, such as with a deploy. So an agent that never writes text
+  leaves its messages for the next agent. When no agent step follows, they count as unread. Ask such an
+  agent to say what it did. Tests: `TestABlankFirstReplyStillCompletesTheStep`,
+  `TestABlankFirstReplyLeavesTheMessagesForTheNextAgent`, `TestAMessageOutlivesTheItemThatHadIt`.
 - **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit
   or a posted comment. The agent may change it, undo it or repeat it. Only the text asks it not to
   repeat work, so make such work safe to repeat, or put it behind a tool approval.

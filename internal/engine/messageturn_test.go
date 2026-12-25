@@ -433,6 +433,8 @@ func TestAMessageOutlivesTheItemThatHadIt(t *testing.T) {
 		"items that fail in the order they took theirs": {each(2), 4,
 			[][]fakea2a.Stage{busy(reply("ok")), {{State: working, Polls: 6}, reply("ok")}, {{State: working, Polls: 5}, fails}, {{State: working, Polls: 8}, fails}, {reply("ok")}},
 			[]string{"", "", "first", "second", "first,second"}},
+		"an item whose agent says nothing": {each(1), 2, [][]fakea2a.Stage{busy(reply("ok")), busy(reply(" ")), {reply("ok")}},
+			[]string{"", "first", "first,second"}},
 		"the forEach runs out of time": {short, 2, [][]fakea2a.Stage{busy(reply("ok")), {{State: working}}, {reply("ok")}},
 			[]string{"", "first", "first,second"}},
 		"a branch": {parallelStep(true, []ir.Step{agentStep("x", "go"), agentStep("y", "go")}, []ir.Step{gate}), 0, [][]fakea2a.Stage{busy(reply("ok")), busy(fails), {reply("ok")}},

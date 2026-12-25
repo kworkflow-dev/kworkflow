@@ -1149,10 +1149,9 @@ attempt of an agent step failed, `retry` had already started the next attempt, a
 the next agent step starts. The run then counts the message as read, but no agent got it. Send it
 again.
 
-The first release after 0.38.1 puts a message back in the queue when an agent gave it a blank reply, or
-failed with it in a `parallel` or `forEach`. An open run in which that happened stays `Running` with
-`[TMPRL1100]` when an approval with `discussWith`, or another turn for messages, came after it. Terminate
-it, or roll the worker back.
+The first release after 0.38.1 changes what a run does with a message that no agent answered. An open
+run that took a message before the upgrade can stay `Running` with `[TMPRL1100]`. Let such runs finish or
+cancel them first. Runs that took no message replay.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)

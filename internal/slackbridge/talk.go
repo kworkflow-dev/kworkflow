@@ -248,7 +248,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg, thread, unread)
+		around, elsewhere = b.around(ctx, team, msg.Channel, *msg.Message, thread, unread)
 	}
 
 	b.mu.Lock()
@@ -754,7 +754,9 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 			if key <= t.last {
 				continue
 			}
-			if err := b.sendReply(ctx, t, key, title, part); err != nil {
+			p := linePost(key, part.text)
+			p.title, p.styled = title, part.blocks
+			if _, err := b.send(ctx, t.thread, p); err != nil {
 				fail(span, causeOf(err))
 				return err
 			}
@@ -785,48 +787,30 @@ type replyPost struct {
 	blocks []slack.Block
 }
 
-// sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
-// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
-// after which Slack may have stored the post, because a second post would repeat the text
-// (TestAReplyKeepsItsBlocks).
-func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part replyPost) error {
-	p := linePost(key, part.text)
-	p.title = title
-	styled := p
-	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(part.blocks...))
-	_, err := b.send(ctx, t.thread, styled)
-	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
-	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
-		return err
-	}
-	if _, err := b.send(ctx, t.thread, p); err != nil {
-		return err
-	}
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
-	b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
-	return nil
-}
-
 // rendering lets one reply render at a time. A hostile one can take most of the bridge's memory
 // limit, so several at once could pass it.
 var rendering sync.Mutex
 
+// render is an agent's text as the posts that show it. whole is false when it is too long.
+func (b *Bridge) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
+	rendering.Lock()
+	defer rendering.Unlock()
+	read := truncate(text, maxSource)
+	parts, whole := split(b.pieces(ctx, read, markdown))
+	for _, part := range parts {
+		posts = append(posts, replyPost{written(part), rendered(part)})
+	}
+	return posts, whole && read == text
+}
+
 // replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
 // its own.
 func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
-	rendering.Lock()
-	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
 	if turn.State == engine.TurnFailed {
 		text = turnFailure(turn.ErrorType)
 	}
-	read := truncate(text, maxSource)
-	parts, whole := split(b.pieces(ctx, read, markdown))
-	posts := make([]replyPost, len(parts))
-	for i, part := range parts {
-		posts[i] = replyPost{written(part), rendered(part)}
-	}
-	hint := func(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
+	posts, whole := b.render(ctx, text)
 	alone := t.agent.Context == contextNone
 	if turn.NewSession {
 		note := noteReread
@@ -841,7 +825,7 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []re
 		last.text += text
 		last.blocks = append(last.blocks, hint(text))
 	}
-	if !whole || read != text {
+	if !whole {
 		add(cutShort)
 	}
 	switch {
@@ -859,6 +843,9 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []re
 	}
 	return posts
 }
+
+// hint is text that the bridge adds to an agent's, in a block of its own.
+func hint(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
 
 // What the bridge adds to a reply. The ones for an agent that gets no context say alone.
 const (

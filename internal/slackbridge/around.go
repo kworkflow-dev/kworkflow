@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/slack-go/slack"
-	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -86,11 +85,12 @@ func when(ts string) time.Time {
 // around is the context of msg, a message from a mapped person in team. thread is what the
 // bridge read of msg's thread, or unread is why it couldn't. elsewhere says that the person
 // linked to another channel, which the bridge never reads (TestALinkOpensOnlyThisChannel).
-func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.MessageEvent, thread []slack.Message, unread error) (around *engine.MessageContext, elsewhere bool) {
-	around = &engine.MessageContext{At: when(msg.TimeStamp), Files: fileNames(msg.Message.Files)}
+func (b *Bridge) around(ctx context.Context, team, channel string, msg slack.Msg, thread []slack.Message, unread error) (around *engine.MessageContext, elsewhere bool) {
+	around = &engine.MessageContext{At: when(msg.Timestamp), Files: fileNames(msg.Files)}
+	root := cmp.Or(msg.ThreadTimestamp, msg.Timestamp)
 	missing := func(what string, err error) {
 		if err != nil {
-			b.logger.WarnContext(ctx, "read context", "channel", msg.Channel, "thread", threadOf(msg), "missing", what, "error", err)
+			b.logger.WarnContext(ctx, "read context", "channel", channel, "thread", root, "missing", what, "error", err)
 		}
 		if !slices.Contains(around.Missing, what) {
 			around.Missing = append(around.Missing, what)
@@ -100,10 +100,10 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	if unread != nil {
 		missing(engine.MissingThread, unread)
 	} else {
-		read[threadOf(msg)] = b.said(team, thread)
+		read[root] = b.said(team, thread)
 	}
-	if !slices.ContainsFunc(thread, func(m slack.Message) bool { return m.Timestamp == msg.TimeStamp }) {
-		thread = append(slices.Clip(thread), slack.Message{Msg: *msg.Message})
+	if !slices.ContainsFunc(thread, func(m slack.Message) bool { return m.Timestamp == msg.Timestamp }) {
+		thread = append(slices.Clip(thread), slack.Message{Msg: msg})
 	}
 	var own, others []*engine.ContextMessage
 	for _, m := range b.said(team, thread) {
@@ -119,7 +119,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 	var targets []*engine.ContextMessage
 	var linked [][]*engine.ContextMessage
 	for i, l := range linksIn(msg.Text, b.me.Load().URL) {
-		if l.channel != msg.Channel {
+		if l.channel != channel {
 			elsewhere = true
 			missing(engine.MissingLink, nil)
 			continue
@@ -137,7 +137,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 			msgs = b.said(team, found)
 			read[l.thread] = msgs
 			// The thread the person writes in is already there.
-			if l.thread != threadOf(msg) {
+			if l.thread != root {
 				for _, m := range msgs {
 					m.Linked = engine.LinkedThread
 				}
@@ -151,7 +151,7 @@ func (b *Bridge) around(ctx context.Context, team string, msg *slackevents.Messa
 		}
 		msgs[target].Linked = engine.LinkedMessage
 		targets = append(targets, msgs[target])
-		if l.thread == threadOf(msg) {
+		if l.thread == root {
 			linked = append(linked, msgs[target:target+1])
 		}
 	}

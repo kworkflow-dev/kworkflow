@@ -748,13 +748,15 @@ func mrkdwn(text string) *slack.TextBlockObject {
 }
 
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
-// title. replies are those it answers. shown is a digest of the first message, which its metadata
-// holds, so a restarted bridge knows whether Slack has the latest one. since is its thread's.
+// title. styled are blocks to show in place of the text, when Slack takes them. replies are
+// those it answers. shown is a digest of the first message, which its metadata holds, so a
+// restarted bridge knows whether Slack has the latest one. since is its thread's.
 type threadPost struct {
 	key     string
 	opts    []slack.MsgOption
 	title   string
 	body    slack.Block
+	styled  []slack.Block
 	replies []reply
 	shown   string
 	since   time.Time
@@ -769,8 +771,29 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 }
 
 // send posts p in t's thread, or in t's channel when t has no thread yet, and returns its
-// timestamp.
+// timestamp. When Slack refuses p's styled blocks, it posts the text alone, as
+// TestAReplySlackWontRender shows. It leaves a rate limit to the next try, and also an error
+// after which Slack may have stored the post, because a second post would repeat the text
+// (TestAReplyKeepsItsBlocks).
 func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, error) {
+	if len(p.styled) == 0 {
+		return b.sendAs(ctx, t, p)
+	}
+	styled := p
+	styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(p.styled...))
+	ts, err := b.sendAs(ctx, t, styled)
+	refusal, refused := errors.AsType[slack.SlackErrorResponse](err)
+	if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
+		return ts, err
+	}
+	if ts, err = b.sendAs(ctx, t, p); err == nil {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
+		b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
+	}
+	return ts, err
+}
+
+func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost) (string, error) {
 	ctx, span := start(ctx, "slack post", append(t.attributes(), attribute.String("slack.post", p.key))...)
 	defer span.End()
 	if kind, task, _ := strings.Cut(p.key, "/"); kind == "task" || kind == "answer" {

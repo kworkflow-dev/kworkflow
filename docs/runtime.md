@@ -1236,8 +1236,11 @@ is an object with the changed keys.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
   Slack thread [posts it](slack.md#what-the-bridge-posts). So `${{ steps.x.output.text }}` shows what
-  the agent said back, and not its first reply again. A step without a `report`, or whose report comes
-  out empty or fails, shows no reply in the thread. Test: `TestTheReportOnAReplyToAMessage`.
+  the agent said back, and not its first reply again. The thread shows nothing when the reply is blank,
+  when the report comes out empty or fails, and when the report says what it would say of a blank reply,
+  such as "Pull request 45" or "The coder left no summary.". Those words answer nobody. A step without
+  a `report`, or one that `conversation.checklist` leaves out, shows no reply either. Tests:
+  `TestTheReportOnAReplyToAMessage`, `TestAnUnlistedStepsAnswerStaysOut`.
 - **An answer only in prose.** An agent that does new work and doesn't name it in JSON leaves the old
   value in `output.data`. For example, a coder that pushes another commit and answers "Done, I use
   the helper now" leaves the `sha` of its first commit there, and later steps wait for that commit

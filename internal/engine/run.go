@@ -909,9 +909,8 @@ func agentOutput(res AgentStepResult) map[string]any {
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails changes nothing there and
-// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). While the
-// step's report on a reply is evaluated, that reply stands in for the step's result
-// (TestTheReportOnAReplyToAMessage). Only the run's own cancel returns an error.
+// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
+// run's own cancel returns an error.
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]string), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
@@ -938,10 +937,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			return nil
 		}
-		alone := maps.Clone(output)
-		maps.Copy(alone, agentOutput(res))
-		sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
-		if report := r.report(ctx, step); report != "" {
+		if report := r.answer(ctx, sc, step, output, res); report != "" {
 			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
 		}
 		changed := jsonData(res.Text)
@@ -950,6 +946,26 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
 	}
 	return nil
+}
+
+// answer is step's report on res alone, for the people whose messages res replies to. It is "" when
+// conversation.checklist leaves the step out, and when the report says the same of a blank reply, so
+// it isn't about what the agent said (TestTheReportOnAReplyToAMessage).
+func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
+	if r.row(step.Name).Unlisted || strings.TrimSpace(res.Text) == "" {
+		return ""
+	}
+	report := func() string {
+		alone := maps.Clone(output)
+		maps.Copy(alone, agentOutput(res))
+		sc.steps[step.Name] = StepResult{Status: StatusSucceeded, Output: alone, Visits: sc.visit}
+		return r.report(ctx, step)
+	}
+	out := report()
+	if res.Text = ""; out == "" || out == report() {
+		return ""
+	}
+	return out
 }
 
 // keeps fails a text that a message made too long for the step or the run to keep.

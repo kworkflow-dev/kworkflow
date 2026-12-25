@@ -56,6 +56,24 @@ func TestTheReportAfterAMessage(t *testing.T) {
 	}
 }
 
+func TestAnUnlistedStepsAnswerStaysOut(t *testing.T) {
+	for listed, want := range map[string]int{"a": 1, "b": 0} {
+		fake := fakea2a.New(nil)
+		env := newEnv(t, fake)
+		fake.Plan = func(i int) []fakea2a.Stage {
+			if i == 0 {
+				tell(env, 2*time.Second, "use the helper")
+			}
+			return busy(reply(fmt.Sprint("reply ", i)))
+		}
+		def := definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.text }}"), agentStep("b", "Go."))
+		def.Checklist = []string{listed}
+		_, err := run(t, env, def, nil)
+		require.NoError(t, err)
+		require.Len(t, queryStatus(t, env).MessageReports, want, "the checklist has %s", listed)
+	}
+}
+
 // afterMessages is where a run is after its only step gave each of replies, the first to its task
 // and each other to a message.
 func afterMessages(t *testing.T, report string, replies ...string) engine.RunStatus {
@@ -87,7 +105,9 @@ func TestTheReportOnAReplyToAMessage(t *testing.T) {
 		"a key that the reply has": {summary, []string{first, `{"summary": "Use the helper."}`}, []string{"1 Use the helper."}},
 		"no key in the reply":      {summary, []string{first, "I use the helper now."}, []string{"1 I use the helper now."}},
 		"the same reply again":     {"${{ steps.a.output.text }}", []string{"ok", "ok", "ok"}, []string{"1 ok", "2 ok"}},
-		"a blank reply":            {"${{ steps.a.output.text }}", []string{first, "\n"}, nil},
+		"a blank reply":            {"The coder said: ${{ steps.a.output.text }}", []string{first, "\n"}, nil},
+		"words without the reply":  {"Pull request ${{ run.id }}", []string{first, "You're welcome!", first}, nil},
+		"words for no JSON":        {"${{ has(steps.a.output.data.sha) ? 'I pushed ' + steps.a.output.data.sha : 'No commit.' }}", []string{`{"sha": "a"}`, "ok", `{"sha": "b"}`}, []string{"2 I pushed b"}},
 		"a report that fails":      {"${{ steps.a.output.data.summary }}", []string{first, "ok"}, nil},
 		"no report":                {"", []string{first, "a secret"}, nil},
 		"no message":               {"${{ steps.a.output.text }}", []string{first}, nil},

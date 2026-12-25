@@ -271,6 +271,7 @@ func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine
 	var out []reply
 	waits := false
 	for _, r := range b.owed[t.run] {
+		r.did = t.changed[r.ts]
 		switch {
 		case run.Close != nil:
 		case r.late:

@@ -114,14 +114,28 @@ for the one before it. When an answer won't be right under its message, a small 
 the person and quotes the first line of the message, such as `@alice: "is CI green?"`. Tests:
 `TestQuickRepliesToAnAgentGetTheirOwnAnswers`, `TestWhichReplyAnAnswerIsFor`.
 
-**A reply that its writer deletes or edits.** The bridge shows none of the words that are gone. A
-reply deleted before its answer posts gets no answer. After an edit, the line above the answer says
-"this is about your message from before you changed it", because the agent had the older text. When the
-quote is already in the thread, the bridge changes that post. It then has the same line, or "this is
-about a message that's gone". The bridge doesn't change the agent's own words, which can repeat what
-someone wrote. A run that already has the message keeps it as it was, and so do the
-[copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread). Tests:
-`TestWhatAPersonDeletesGoes`, `TestADeletionInTheMiddle`.
+**A reply that its writer deletes or edits.** If you pasted a password or a token, delete the message
+and rotate the secret. What the bridge does depends on when you delete or edit:
+
+| When | What you see |
+|---|---|
+| You delete it before its answer posts | No answer |
+| You delete it after its answer posted | "The message I replied to was deleted, so I removed my reply." The small line below still says what became of the message |
+| You edit it before its answer posts | "@alice, you changed your message before I answered, and I got only the old text. Send the new text as a new message." |
+| You edit it after its answer posted | The answer stays, so fixing a typo doesn't cost you the answer. If the line above it quoted you, that line now says "this is about your message from before you changed it" |
+
+Tests: `TestWhatAPersonDeletesGoes`, `TestADeletionTakesTheAnswer`, `TestAnEditBeforeTheAnswer`,
+`TestADeletionInTheMiddle`.
+
+The limits:
+
+- After an edit, the answer can still repeat what you took out. Delete the message to remove the answer.
+- Deleting removes only the answer to that message. Another answer, a decision or a step's output can
+  repeat it.
+- The bridge forgets a thread a little over a day after its run ends, and changes nothing in it after
+  that.
+- A run that already has the message keeps it as it was, and so do the
+  [copies in Temporal and kagent](auth.md#what-a-conversation-keeps-of-a-thread).
 
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
@@ -165,6 +179,9 @@ restarted bridge can ask it, the line says that the bridge can't tell.
 - Only the person who wrote the reply can press it. It sends the message as it reads then, so an edit
   counts, and a deleted message isn't sent. Tests: `TestAskingForChanges`,
   `TestTheButtonOfADeletedMessage`.
+- When you delete the message, the button goes, and the small line says "I didn't pass your message on."
+  or that the agent has it. After a restart, the bridge can't tell who wrote the message, so the line
+  says "If you pressed the button, the agent may have your message." Test: `TestADeletionAfterAPress`.
 - It is for the decision that was open when the person wrote. When that one ends, the button goes, and
   a press after that sends nothing, not even when a new decision is open. The run checks that itself.
   The small line of a reply that nobody sent on then says "That decision is over now. Reply again if

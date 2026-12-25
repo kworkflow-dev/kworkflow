@@ -164,7 +164,7 @@ func (b *Bridge) aside(ctx context.Context, team string, msg *slackevents.Messag
 
 // reconsider takes in that someone changed the text of a message or deleted it. aside judges a thread
 // again after a change to its first message, and a run's thread no longer quotes what is gone
-// (TestWhatAPersonDeletesGoes).
+// (TestWhatAPersonDeletesGoes). Slack can send an edit after the deletion (TestALateEditOfADeletedMessage).
 func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
 	at, did := msg.DeletedTimeStamp, deleted
 	switch {
@@ -179,7 +179,7 @@ func (b *Bridge) reconsider(msg *slackevents.MessageEvent) {
 	if at == thread {
 		delete(b.asides, talkKey(msg.Channel, thread))
 	}
-	if t := b.threads[b.runs[msg.Channel+"/"+thread]]; t != nil {
+	if t := b.threads[b.runs[msg.Channel+"/"+thread]]; t != nil && t.changed[at] != deleted {
 		t.changed[at] = did
 	}
 }

@@ -489,6 +489,21 @@ func (b *Bridge) ours(msg slack.Message) (run, key, title string) {
 	return run, key, title
 }
 
+// repliesTo are the replies that msg, a post of the bridge, answers.
+func repliesTo(msg slack.Message) []reply {
+	answers, _ := msg.Metadata.EventPayload["replies"].([]any)
+	held, _ := msg.Metadata.EventPayload["held"].([]any)
+	var replies []reply
+	for i, ts := range answers {
+		r := reply{ts: fmt.Sprint(ts)}
+		if i < len(held) {
+			r.held = fmt.Sprint(held[i])
+		}
+		replies = append(replies, r)
+	}
+	return replies
+}
+
 // errNoMetadata means the bridge can't tell what a thread already has.
 var errNoMetadata = errors.New("slack returned the bridge's own message without its metadata, which can mean the app lacks the metadata.message:read scope")
 
@@ -563,13 +578,9 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		posts++
 		t.posted[key] = true
 		p := threadPost{key: key, title: title, text: msg.Text}
-		answers, _ := msg.Metadata.EventPayload["replies"].([]any)
-		held, _ := msg.Metadata.EventPayload["held"].([]any)
-		for i, ts := range answers {
-			r := reply{ts: fmt.Sprint(ts)}
-			if i < len(held) {
-				r.held = fmt.Sprint(held[i])
-			}
+		p.replies = repliesTo(msg)
+		for i := range p.replies {
+			r := &p.replies[i]
 			if from, ok := byTime[r.ts]; !ok {
 				t.changed[r.ts] = deleted
 			} else {
@@ -579,13 +590,12 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 					t.changed[r.ts] = edited
 				}
 			}
-			p.replies = append(p.replies, r)
 		}
 		b.mu.Lock()
 		b.heard(t, p.replies)
 		b.mu.Unlock()
-		if len(p.replies) == 1 && len(msg.Blocks.BlockSet) > 0 {
-			p.replies[0].missed = slices.ContainsFunc(msg.Blocks.BlockSet, func(block slack.Block) bool { return block.ID() == passOnKey })
+		if len(p.replies) == 1 && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
+			p.replies[0].missed = hasBlock(msg.Blocks.BlockSet, passOnKey)
 			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
 		}
 		switch key {
@@ -861,6 +871,11 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, err
 	}
 	ts, err := b.sendAs(ctx, t, p)
 	if err == nil {
+		if len(p.replies) == 1 {
+			b.mu.Lock()
+			t.answerPosts[ts] = &answerPosted{threadPost: p}
+			b.mu.Unlock()
+		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
 		b.logger.WarnContext(ctx, "post a reply without formatting", "channel", t.channel, "thread", t.ts, "reason", refusal.Err)
 	}
@@ -1017,9 +1032,6 @@ func splitNote(text string) (title, note string) {
 	return "", text
 }
 
-// oneLine is title's firstLine without a heading's marks.
-func oneLine(title string) string { return firstLine(strings.TrimLeft(title, "# \n")) }
-
 // firstLine is text's first line, cut to 80 characters.
 func firstLine(text string) string {
 	line, _, more := strings.Cut(text, "\n")
@@ -1052,7 +1064,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	p.ending, t.posted[key] = true, true
 	at, tries, noted, limited := slices.Clone(p.ts), p.tries, p.noted, false
 	b.mu.Unlock()
-	full := bold(oneLine(p.title)) + "\n" + text
+	full := bold(firstLine(strings.TrimLeft(p.title, "# \n"))) + "\n" + text
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {

@@ -35,8 +35,8 @@ type asked struct {
 	span trace.SpanContext
 	// words are the agent's answer, once there is one, and why says why there is none.
 	words, why string
-	// edited says that the agent got the reply as it was before its writer changed it.
-	edited bool
+	// did is what became of the reply since the agent got it.
+	did change
 }
 
 const (
@@ -48,7 +48,13 @@ const (
 	// agentsWords is the title of a post that holds an agent's answer.
 	agentsWords = "agent"
 	wordsCut    = "_The rest of my answer is too long for Slack._"
-	messageGone = "That message is gone."
+	// editedAfter and editedBefore follow a person's name.
+	editedAfter  = ", this is about your message from before you changed it."
+	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
+	replyRemoved = "The message I replied to was deleted, so I removed my reply."
+	notPassedOn  = "I didn't pass your message on."
+	// maybePassedOn is for a message that is gone, whose writer a restarted bridge doesn't know.
+	maybePassedOn = "If you pressed the button, the agent may have your message."
 )
 
 // ask sends msg to the run and to its agent.
@@ -103,7 +109,8 @@ func (b *Bridge) turnsOf(ctx context.Context, t *thread, run inbox.RunDetail) ma
 
 // settle takes the agent's answer from turns, and says whether there is nothing more to wait for.
 // When the run is stopping, an answer from before would say that it goes on
-// (TestAnAnswerAfterAStop).
+// (TestAnAnswerAfterAStop). An answer to a text that its writer changed can repeat what they took out
+// (TestAnEditBeforeTheAnswer).
 func (r *reply) settle(turns map[int]engine.Turn, stopping bool) bool {
 	switch {
 	case r.turn == 0:
@@ -113,13 +120,16 @@ func (r *reply) settle(turns map[int]engine.Turn, stopping bool) bool {
 		return true
 	}
 	turn := turns[r.turn]
-	r.edited = turn.Text != "" && turn.Text != unescape(r.text)
-	switch turn.State {
-	case engine.TurnDone:
+	if turn.Text != "" && turn.Text != unescape(r.text) {
+		r.did = edited
+	}
+	switch {
+	case r.did == edited:
+	case turn.State == engine.TurnDone:
 		if r.words = strings.TrimSpace(turn.Reply); r.words == "" {
 			r.why = "blank_answer"
 		}
-	case engine.TurnFailed:
+	case turn.State == engine.TurnFailed:
 		r.why = cmp.Or(turn.ErrorType, "failed_turn")
 	default:
 		r.why = "timeout"
@@ -158,19 +168,21 @@ func (b *Bridge) answerReply(ctx context.Context, t *thread, run inbox.RunDetail
 	}
 	ctx, span := start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", r.turn))...)
 	defer span.End()
+	b.mu.Lock()
+	under := t.latest <= r.ts
+	r.did = cmp.Or(t.changed[r.ts], r.did)
+	b.mu.Unlock()
+	if r.did != "" {
+		r.words, r.why = "", "message_"+string(r.did)
+	}
 	if r.words == "" {
 		conclude(ctx, "fixed", r.why)
 	} else {
 		conclude(ctx, "answered", "")
 	}
-	b.mu.Lock()
-	under := t.latest <= r.ts
-	did := t.changed[r.ts]
-	b.mu.Unlock()
-	if did == deleted {
+	if r.did == deleted {
 		return
 	}
-	r.edited = r.edited || did == edited
 	if err := b.post(ctx, t, []threadPost{b.ownPost(ctx, run, r, under)}); err != nil {
 		fail(span, causeOf(err))
 	}
@@ -181,8 +193,11 @@ func (b *Bridge) answerReply(ctx context.Context, t *thread, run inbox.RunDetail
 // the run is. Its text, which Slack shows without the blocks, quotes nobody.
 func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, r reply, under bool) threadPost {
 	fate := strings.TrimSpace(became(run, []reply{r}))
+	who := "<@" + r.user + ">"
 	said, title := standing(run, ""), ""
-	if r.unanswered(run) {
+	if r.did == edited {
+		said = who + editedBefore
+	} else if r.unanswered(run) {
 		said = "I couldn't answer that. " + said
 	}
 	words := []slack.Block{slack.NewSectionBlock(mrkdwn(said), nil, nil)}
@@ -196,16 +211,11 @@ func (b *Bridge) ownPost(ctx context.Context, run inbox.RunDetail, r reply, unde
 	}
 	foot = append(foot, slack.NewContextBlock(fateBlock, mrkdwn(fate)))
 	if with := run.Current(); r.held != "" && r.held == with.Discussed() {
-		foot = append(foot, slack.NewActionBlock(passOnKey, passOnButton(run, r, named(run.Descriptions, with.DiscussWith))))
+		foot = append(foot, slack.NewActionBlock(passOnKey, passOnButton(r, named(run.Descriptions, with.DiscussWith))))
 	}
-	who := "<@" + r.user + ">"
 	var top []slack.Block
-	if quote := b.quote(r.text); r.edited {
-		top = []slack.Block{hint(who + insteadOf[edited])}
-	} else if !under && quote != "" {
+	if quote := b.quote(r.text); r.did == "" && !under && quote != "" {
 		top = []slack.Block{slack.NewContextBlock(quoteBlock, mrkdwn(who+": "+escape(quote)))}
-	}
-	if len(top) > 0 {
 		fate = who + ": " + fate
 	}
 	p := linePost(heardKey+r.ts, said+"\n\n"+fate)
@@ -224,12 +234,6 @@ const (
 	deleted change = "deleted"
 )
 
-// insteadOf follows a person's name in place of the words that they changed or deleted.
-var insteadOf = map[change]string{
-	edited:  ", this is about your message from before you changed it.",
-	deleted: ", this is about a message that's gone.",
-}
-
 // quote is the first line of a message, with names in place of mentions, or "" for one without text.
 func (b *Bridge) quote(text string) string {
 	if me := b.me.Load(); me != nil {
@@ -242,22 +246,14 @@ func (b *Bridge) quote(text string) string {
 }
 
 // passOnButton sends r to the agent for step, and ends the approval that kept r back, and no other.
-func passOnButton(run inbox.RunDetail, r reply, step string) *slack.ButtonBlockElement {
+func passOnButton(r reply, step string) *slack.ButtonBlockElement {
 	what := fmt.Sprintf("The agent for %s gets your message as it reads now. After that, I'll ask for the decision again. This doesn't approve anything.", step)
-	return slack.NewButtonBlockElement(passOnKey, r.ts+" "+r.held+" "+run.ID, plainText("Send my message to the agent")).
+	return slack.NewButtonBlockElement(passOnKey, r.ts, plainText("Send my message to the agent")).
 		WithConfirm(slack.NewConfirmationBlockObject(plainText("Ask for changes?"), plainText(what), plainText("Send"), plainText("Don't send")))
 }
 
-// readPassOn reads a pass-on button's value: the reply to send, the approval to end, and the run.
-func readPassOn(value string) (ts, approval, run string, ok bool) {
-	parts := strings.Split(value, " ")
-	if len(parts) != 3 {
-		return "", "", "", false
-	}
-	return parts[0], parts[1], parts[2], true
-}
-
-// answerPosted is a post of ownPost as Slack has it. Its reply is replies[0].
+// answerPosted is a post of ownPost as Slack has it. Its reply is replies[0]. It has no blocks when
+// Slack took only its text.
 type answerPosted struct {
 	threadPost
 	blocks []slack.Block
@@ -265,15 +261,29 @@ type answerPosted struct {
 	line string
 }
 
-// asOf is the post after what its writer did to the reply, and once there is a line. It has none of
-// the words that a person changed or deleted. ok says that it differs from what was posted.
+// asOf is the post after what its writer did to the reply, and once there is a line. It quotes no
+// words that a person changed or deleted. The agent's answer to a deleted message can repeat it, so
+// that goes too (TestADeletionTakesTheAnswer). ok says that the post differs from what was posted.
 func (a *answerPosted) asOf(did change) (p threadPost, ok bool) {
+	p = a.threadPost
+	said := cutLast(p.text, "\n\n")
+	fate := p.text[len(said):]
+	if a.line != "" {
+		fate = "\n\n" + a.line
+	}
 	var blocks []slack.Block
+	gone := did == deleted && (a.title == agentsWords || hasBlock(a.blocks, quoteBlock))
+	if gone {
+		said, p.title, ok = replyRemoved, "", true
+		blocks = append(blocks, slack.NewSectionBlock(mrkdwn(said), nil, nil))
+	}
 	for _, block := range a.blocks {
 		switch id := block.ID(); {
-		case id == quoteBlock && did != "":
+		case gone && id != fateBlock && id != passOnKey:
+			continue
+		case id == quoteBlock && did == edited:
 			who, _, _ := strings.Cut(block.(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject).Text, ":")
-			block, ok = hint(who+insteadOf[did]), true
+			block, ok = hint(who+editedAfter), true
 		case id == fateBlock && a.line != "":
 			block, ok = slack.NewContextBlock(fateBlock, mrkdwn(a.line)), true
 		case id == passOnKey && a.line != "":
@@ -282,14 +292,17 @@ func (a *answerPosted) asOf(did change) (p threadPost, ok bool) {
 		}
 		blocks = append(blocks, block)
 	}
-	p = a.threadPost
-	if a.line != "" {
-		p.text = cutLast(p.text, "\n\n") + "\n\n" + a.line
+	p.text, p.replies = said+fate, slices.Clone(p.replies)
+	p.opts = []slack.MsgOption{slack.MsgOptionText(p.text, false)}
+	if len(a.blocks) > 0 {
+		p.opts = append(p.opts, slack.MsgOptionBlocks(blocks...))
 	}
-	p.replies = slices.Clone(p.replies)
-	p.opts = []slack.MsgOption{slack.MsgOptionText(p.text, false), slack.MsgOptionBlocks(blocks...)}
 	p.shown = string(did) + " " + a.line
 	return p, ok
+}
+
+func hasBlock(blocks []slack.Block, id string) bool {
+	return slices.ContainsFunc(blocks, func(block slack.Block) bool { return block.ID() == id })
 }
 
 // revise keeps the answers in t true: what they quote, and what they say of a reply that an approval
@@ -298,18 +311,16 @@ func (b *Bridge) revise(ctx context.Context, t *thread, run inbox.RunDetail) {
 	b.mu.Lock()
 	over := map[*answerPosted]reply{}
 	for _, a := range t.answerPosts {
-		r := &a.replies[0]
-		switch {
-		case r.held == "" || a.line != "":
-		case t.changed[r.ts] == deleted && r.number == 0:
-			a.line = messageGone
-		case run.Close != nil || run.Stopping || run.Current().Discussed() != r.held:
-			over[a] = *r
+		r := a.replies[0]
+		r.did = t.changed[r.ts]
+		if r.held != "" && a.line == "" && (r.did == deleted || run.Close != nil || run.Stopping || run.Current().Discussed() != r.held) {
+			over[a] = r
 		}
 	}
 	b.mu.Unlock()
 	for a, r := range over {
-		if r.number == 0 && run.Close == nil {
+		stranger := r.person.User == ""
+		if r.number == 0 && run.Close == nil && !stranger {
 			var known bool
 			if r.number, known = b.taken(ctx, t, r); !known {
 				continue
@@ -319,13 +330,27 @@ func (b *Bridge) revise(ctx context.Context, t *thread, run inbox.RunDetail) {
 			continue
 		}
 		b.mu.Lock()
+		if r.number == 0 && a.replies[0].number > 0 {
+			b.mu.Unlock()
+			continue // A press came since, so the next poll has its number.
+		}
 		if r.number > 0 {
 			r.held = ""
 		}
-		a.replies[0], a.line = r, strings.TrimSpace(became(run, []reply{r}))
+		switch {
+		case r.number == 0 && stranger:
+			a.line = maybePassedOn
+		case r.number == 0 && r.did == deleted && run.Close == nil:
+			a.line = notPassedOn
+		default:
+			a.line = strings.TrimSpace(became(run, []reply{r}))
+		}
 		if r.number > 0 || a.line == unsure {
 			delete(t.kept, r.ts)
+		} else if r.did == deleted {
+			r.held = "" // The line stands, also after a restart.
 		}
+		a.replies[0] = r
 		b.mu.Unlock()
 	}
 	b.mu.Lock()
@@ -348,34 +373,47 @@ func (b *Bridge) taken(ctx context.Context, t *thread, r reply) (number int, kno
 	if err != nil {
 		return 0, !unconfirmedBy(err)
 	}
-	return sent.Number, sent.Held != r.held
+	// The run can't get a deleted message any more. Any other may still be sent.
+	return sent.Number, sent.Held != r.held || r.did == deleted
 }
 
-// passOnClicked sends the run the reply that value names, for the person who wrote it, when the
-// approval that kept it back is still open. It sends the reply as Slack has it now, which is what
-// the person sees (TestAskingForChanges). The next poll says under the answer what became of it.
-func (b *Bridge) passOnClicked(ctx context.Context, value, channel, root, user string, person Person) {
-	ts, approval, run, ok := readPassOn(value)
-	if !ok {
-		conclude(ctx, ignored, "no_answer_in_button")
-		return
-	}
+// passOnClicked sends the run the reply at ts, for the person who wrote it, when the approval that
+// kept it back is still open. The metadata of the post with the button names the run and that
+// approval. It sends the reply as Slack has it now, which is what the person sees
+// (TestAskingForChanges). The next poll says under the answer what became of it.
+func (b *Bridge) passOnClicked(ctx context.Context, ts, channel, root, user string, person Person) {
 	refuse := func(reason, why string) {
 		conclude(ctx, refused, reason)
 		b.tell(ctx, channel, root, user, why)
 	}
 	read, err := b.readThread(ctx, channel, root)
 	i := slices.IndexFunc(read.all, func(m slack.Message) bool { return m.Timestamp == ts })
+	var run, approval string
+	for _, m := range read.ours {
+		for _, r := range repliesTo(m) {
+			if r.ts == ts {
+				run, _, _ = b.ours(m)
+				approval = r.held
+			}
+		}
+	}
+	b.mu.Lock()
+	t := b.threads[run]
+	gone := t != nil && t.changed[ts] == deleted
+	b.mu.Unlock()
 	switch {
 	case err != nil:
 		b.logger.ErrorContext(ctx, "read a thread", "channel", channel, "thread", root, "error", err)
 		refuse(causeOf(err), "I couldn't read your message. Try again in a minute.")
 		return
-	case i < 0 || !byPerson(read.all[i].BotID, read.all[i].User, read.all[i].SubType) || read.all[i].Text == "":
+	case gone || i < 0 || !byPerson(read.all[i].BotID, read.all[i].User, read.all[i].SubType) || read.all[i].Text == "":
 		refuse("message_gone", "That message is gone, so I didn't pass it on.")
 		return
 	case read.all[i].User != user:
 		refuse("not_the_writer", "Only <@"+read.all[i].User+"> can pass that message on. Reply with your own.")
+		return
+	case approval == "":
+		conclude(ctx, ignored, "already_passed_on")
 		return
 	}
 	body := map[string]string{"text": unescape(read.all[i].Text), "id": channel + "/" + ts, "approval": approval}
@@ -397,8 +435,8 @@ func (b *Bridge) passOnClicked(ctx context.Context, value, channel, root, user s
 	defer b.mu.Unlock()
 	if t := b.threads[run]; t != nil {
 		for _, a := range t.answerPosts {
-			if a.replies[0].ts == ts {
-				a.replies[0].number = sent.Number
+			if r := &a.replies[0]; r.ts == ts {
+				r.number, r.held, a.line = sent.Number, approval, ""
 			}
 		}
 	}

@@ -144,13 +144,19 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 // like a closed run, because a retry gets the same answer.
 var errNoMoreMessages = httpx.Error(http.StatusConflict, "this can't take any more messages")
 
+// errApprovalOpen answers a message that a run kept out, so that its approval stays open.
+var errApprovalOpen = httpx.Error(http.StatusConflict, "a decision is open here, and the message would close it")
+
 var errRunOver = httpx.Error(http.StatusConflict, "this is already over")
 
 type messageRequest struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
-	// Context is only for a conversation. A run's messages ignore it.
+	// Context is for the agent that answers the message, so a run without one ignores it.
 	Context *engine.MessageContext `json:"context"`
+	// Answer asks the agent in the run's conversation.agent to answer the message. A run without
+	// one takes the message as any other.
+	Answer bool `json:"answer"`
 }
 
 // actAs is the person the caller sends as: the caller, or the person the Impersonate-User
@@ -207,6 +213,20 @@ func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error)
 
 var errMessageTooBig = httpx.Error(http.StatusRequestEntityTooLarge, "the message is over 4 KiB as JSON")
 
+// checkContext refuses a context that no bridge sent or that is malformed.
+func checkContext(c *engine.MessageContext, via string) error {
+	if c == nil {
+		return nil
+	}
+	if via == "" {
+		return httpx.Error(http.StatusForbidden, "only a bridge may send a message's context")
+	}
+	if err := c.Check(); err != nil {
+		return httpx.Error(http.StatusUnprocessableEntity, err.Error())
+	}
+	return nil
+}
+
 func messageTooBig(m engine.Message) bool {
 	return engine.QueuedMessage{From: m.From, Via: m.Via, At: time.Now(), Text: m.Text}.Size() > engine.MaxMessageSize
 }
@@ -239,6 +259,9 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, p
 		return err
 	}
 	ns := r.PathValue("namespace")
+	if req.Answer {
+		return b.askRun(w, r, "run/"+ns+"/"+id, Person(person, via), req)
+	}
 	sent, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+id, req.Text, req.ID, time.Time{})
 	if err != nil {
 		return err
@@ -299,9 +322,14 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 	if err != nil {
 		return SentMessage{}, err
 	}
-	id := updateID(c, key)
+	return b.send(ctx, c, run, msg, updateID(c, key))
+}
+
+// send puts msg in run's queue. It returns errApprovalOpen when the run kept it out for
+// msg.KeepApproval.
+func (b *Inbox) send(ctx context.Context, c Caller, run workflow.Execution, msg engine.Message, id string) (SentMessage, error) {
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
-		WorkflowID:   runID,
+		WorkflowID:   run.ID,
 		RunID:        run.RunID,
 		UpdateID:     id,
 		UpdateName:   engine.MessageUpdate,
@@ -316,10 +344,13 @@ func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key 
 		// Temporal's limit on a run's updates.
 		return SentMessage{}, errNoMoreMessages
 	}
+	if engine.ErrorType(err) == engine.ErrApprovalOpen {
+		return SentMessage{}, errApprovalOpen
+	}
 	if err != nil {
 		se := classify(err)
 		if se.Status >= 500 {
-			b.Logger.ErrorContext(ctx, "send message", "run", runID, "sender", c.name(), "error", err)
+			b.Logger.ErrorContext(ctx, "send message", "run", run.ID, "sender", c.name(), "error", err)
 		}
 		return SentMessage{}, se
 	}

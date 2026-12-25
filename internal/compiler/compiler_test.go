@@ -752,7 +752,6 @@ func TestCompileErrors(t *testing.T) {
 			w.Spec.Output = map[string]string{"pr": "${{ has(event.data) ? event.data.pr : input.pr }}"}
 		}, `output "pr": `},
 		{"data sets the messages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"messages": "x"} }, `data.messages: the engine sets this key`},
-		{"data sets the droppedMessages key", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Data = map[string]string{"droppedMessages": "x"} }, `data.droppedMessages: the engine sets this key`},
 		{"reminders too often", func(w *v1alpha1.Workflow) { remind(w, 30*time.Second) }, `policy "reviewers": remind.every is 30s, must be at least 1m0s`},
 		{"no reminder before the deadline", func(w *v1alpha1.Workflow) { remind(w, time.Hour) }, "remind.every is 1h0m0s, must be shorter than the 1h0m0s deadline"},
 	}

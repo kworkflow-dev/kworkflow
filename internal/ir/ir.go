@@ -326,9 +326,6 @@ func (s Schedule) Key() string {
 	return ids.Short(s.Cron + "\x00" + s.TimeZone)
 }
 
-// The data keys an agent step receives the run's waiting messages under. The compiler
-// refuses a step that sets either (TestCompileErrors).
-const (
-	MessagesKey        = "messages"
-	DroppedMessagesKey = "droppedMessages"
-)
+// MessagesKey is the data key an agent step receives the run's waiting messages under. The
+// compiler refuses a step that sets it (TestCompileErrors).
+const MessagesKey = "messages"

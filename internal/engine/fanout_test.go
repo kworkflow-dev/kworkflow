@@ -548,6 +548,10 @@ func TestAFailureAsAForEachTimesOut(t *testing.T) {
 				dctx, _ := workflow.NewDisconnectedContext(ctx)
 				if *in.Item == 0 {
 					if tt.fails {
+						// Let the other item start. The failure cancels one that hasn't, and the step ends early.
+						if err := workflow.Sleep(ctx, time.Second); err != nil {
+							return nil, err
+						}
 						return nil, temporal.NewNonRetryableApplicationError("no", engine.ErrAgentFailed, nil)
 					}
 					return &engine.AgentStepResult{Text: big}, nil

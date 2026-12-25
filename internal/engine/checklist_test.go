@@ -129,24 +129,21 @@ func TestAReturnMakesTheLaterStepsPending(t *testing.T) {
 		}
 		return []fakea2a.Stage{{State: completed, Text: "ok"}}
 	}))
-	got := map[time.Duration]*engine.RunStatus{}
-	for _, at := range []time.Duration{time.Minute, time.Hour + 5*time.Second} {
-		env.RegisterDelayedCallback(func() { got[at] = new(queryStatus(t, env)) }, at)
-	}
+	asks, back := statusAt(t, env, time.Minute), statusAt(t, env, time.Hour+5*time.Second)
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice"}, nil)
 	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	wantRows(t, *got[time.Minute], "implement succeeded x3 after review succeeded", "review succeeded x3", "ok running x1", "check succeeded x3 unlisted")
-	wantRows(t, *got[time.Hour+5*time.Second], "implement running x4 after ok rejected", "review pending x3", "ok pending x1", "check pending x3 unlisted")
-	now := got[time.Hour+5*time.Second].Current()
+	wantRows(t, *asks, "implement succeeded x3 after review succeeded", "review succeeded x3", "ok running x1", "check succeeded x3 unlisted")
+	wantRows(t, *back, "implement running x4 after ok rejected", "review pending x3", "ok pending x1", "check pending x3 unlisted")
+	now := back.Current()
 	if now == nil || now.Name != "implement" || now.Agents != 1 || now.Since == nil || now.Until != nil {
 		t.Errorf("the current step is %+v, want implement with an agent at work", now)
 	}
-	if now := got[time.Minute].Current(); now == nil || now.Until == nil || now.Until.Sub(*now.Since) != time.Hour || now.Agents != 0 {
+	if now := asks.Current(); now == nil || now.Until == nil || now.Until.Sub(*now.Since) != time.Hour || now.Agents != 0 {
 		t.Errorf("the current step is %+v, want an approval that ends in an hour", now)
 	}
-	if first := got[time.Minute].Steps[0]; first.Ended == nil || first.Ended.Before(*first.Since) || now.Ended != nil {
+	if first := asks.Steps[0]; first.Ended == nil || first.Ended.Before(*first.Since) || now.Ended != nil {
 		t.Errorf("implement ended at %v, and its next round at %v, want only the first", first.Ended, now.Ended)
 	}
 	wantRows(t, queryStatus(t, env), "implement succeeded x4 after ok rejected", "review succeeded x4", "ok rejected x2", "check succeeded x4 unlisted")
@@ -196,12 +193,11 @@ func TestAFanOutCountsItsItems(t *testing.T) {
 		return []fakea2a.Stage{{State: completed, Text: "ok"}}
 	}
 	env := newEnv(t, fake)
-	var got engine.RunStatus
-	env.RegisterDelayedCallback(func() { got = queryStatus(t, env) }, 5*time.Second)
+	got := statusAt(t, env, 5*time.Second)
 	if _, err := run(t, env, definition(files), prs(4)); err != nil {
 		t.Fatal(err)
 	}
-	wantRows(t, got, "files running x1 2+1/4")
+	wantRows(t, *got, "files running x1 2+1/4")
 	if now := got.Current(); now == nil || now.Agents != 1 {
 		t.Errorf("the current step is %+v, want one agent at work", now)
 	}

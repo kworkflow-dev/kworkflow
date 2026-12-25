@@ -61,6 +61,10 @@ func newSuite() *testsuite.WorkflowTestSuite {
 	return &suite
 }
 
+// deadlockTimeout is the one the worker uses. The SDK's 1-second default failed tests with
+// large values under the race detector.
+const deadlockTimeout = 5 * time.Second
+
 func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	return newEnvTimeout(t, fake, 0)
@@ -72,6 +76,7 @@ func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironme
 func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	env := newSuite().NewTestWorkflowEnvironment()
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
 	a := &engine.Activities{}
 	if fake != nil {
 		t.Cleanup(fake.Close)

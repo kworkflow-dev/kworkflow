@@ -356,8 +356,8 @@ func (b *Bridge) say(ctx context.Context, t *talk, person Person, text, id strin
 
 // unconfirmedBy says whether err leaves open that the inbox did what it was asked.
 func unconfirmedBy(err error) bool {
-	ie, ok := errors.AsType[*inboxError](err)
-	return !ok || ie.status >= 500
+	status := statusOf(err)
+	return status == 0 || status >= http.StatusInternalServerError
 }
 
 // sendRefusal says in one sentence why the agent didn't get a message, without the inbox's

@@ -304,7 +304,7 @@ func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 		span := trace.SpanFromContext(ctx)
 		span.AddEvent("read run failed", trace.WithAttributes(attribute.String("kworkflow.run", run)))
 		fail(span, causeOf(err))
-		if ie, ok := errors.AsType[*inboxError](err); ok && (ie.status == http.StatusNotFound || ie.status == http.StatusForbidden) {
+		if status := statusOf(err); status == http.StatusNotFound || status == http.StatusForbidden {
 			if t == nil {
 				// A listed run keeps its found thread through a miss, as
 				// TestRestartKeepsAFoundThreadThroughAReadMiss shows.

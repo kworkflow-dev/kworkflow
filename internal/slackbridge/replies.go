@@ -3,7 +3,6 @@ package slackbridge
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -217,13 +216,6 @@ func stopRefusal(err error) string {
 		return "This is already over."
 	}
 	return "I couldn't stop."
-}
-
-func statusOf(err error) int {
-	if ie, ok := errors.AsType[*inboxError](err); ok {
-		return ie.status
-	}
-	return 0
 }
 
 // catchUp takes the replies in t that no post answers. A note to one person leaves no trace in the

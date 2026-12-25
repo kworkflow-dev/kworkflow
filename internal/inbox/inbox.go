@@ -590,6 +590,8 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
 		case engine.ErrNoMoreMessages:
 			return errNoMoreMessages
+		case engine.ErrQueueFull:
+			return httpx.Error(http.StatusTooManyRequests, app.Message())
 		}
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {

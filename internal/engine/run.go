@@ -902,13 +902,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Item:              sc.index(),
 		DiscussWith:       r.discussWith(step),
 	}
-	var d Decision
-	var err error
+	execute := ExecuteHumanTask
 	if task.DiscussWith != "" {
-		d, err = r.discuss(ctx, opts, task)
-	} else {
-		d, err = ExecuteHumanTask(ctx, opts, task)
+		execute = r.discuss
 	}
+	d, err := execute(ctx, opts, task)
 	if err != nil {
 		return StepResult{}, err
 	}
@@ -957,6 +955,15 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	var d Decision
 	err = task.Get(ctx, &d)
 	return d, err
+}
+
+// discussWith is the agent stage that a message to the run goes to while step's approval is open,
+// or "" when the message leaves it open.
+func (r *runner) discussWith(step ir.Step) string {
+	if step.Approval == nil || r.replies >= ir.MaxReplies {
+		return ""
+	}
+	return step.Approval.DiscussWith
 }
 
 func minPositive(values ...time.Duration) time.Duration {

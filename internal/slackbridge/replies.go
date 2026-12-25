@@ -49,14 +49,17 @@ const (
 	stopWord   = "stop"
 )
 
-// command is the word that text consists of, or "" when text is for the run.
+// command is the word that text stands for, or "" when text is for the run.
 func (b *Bridge) command(text string) string {
 	if me := b.me.Load(); me != nil {
 		text = strings.ReplaceAll(text, "<@"+me.UserID+">", "")
 	}
 	word := strings.ToLower(strings.Trim(text, " \t\r\n.!?"))
-	if word == statusWord || word == stopWord {
-		return word
+	switch word {
+	case statusWord:
+		return statusWord
+	case stopWord, "stop it", "please stop", "stop please", "cancel":
+		return stopWord
 	}
 	return ""
 }
@@ -135,7 +138,10 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text st
 		switch {
 		case err == nil:
 			conclude(ctx, accepted, "")
-			r.number = sent.Number
+			// A bridge from 0.34.0 or older sent this reply and ticked it, and its receipt has no number.
+			if r.number = sent.Number; r.number == 0 {
+				return
+			}
 		case statusOf(err) == http.StatusConflict:
 			b.refusedBy(ctx, "take a message", r.user, err)
 			r.late = true
@@ -163,21 +169,21 @@ func (b *Bridge) expectAnswer(ctx context.Context, run string) {
 
 // stopClicked stops run for the person who confirmed it with a Stop button.
 func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user string, person Person) {
-	b.expectAnswer(ctx, run)
 	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/cancel", person, nil, nil); err != nil {
 		b.refusedBy(ctx, "stop a run", user, err)
 		b.tell(ctx, channel, thread, user, stopRefusal(err))
 		return
 	}
 	conclude(ctx, accepted, "")
+	b.expectAnswer(ctx, run)
 	b.mu.Lock()
 	t := b.threads[run]
-	first := t != nil && t.stopper == ""
-	if first {
+	again := t != nil && t.stopper != ""
+	if t != nil && !again {
 		t.stopper = user
 	}
 	b.mu.Unlock()
-	if !first {
+	if again {
 		b.tell(ctx, channel, thread, user, "I'm already stopping.")
 	}
 }
@@ -359,7 +365,7 @@ func became(run inbox.RunDetail, replies []reply) string {
 	case run.Stopping:
 		passed(waiting, ", but it starts no more agent steps to read it.", ", but it starts no more agent steps to read them.")
 	default:
-		passed(waiting, ". It waits for the next agent step.", ". They wait for the next agent step.")
+		passed(waiting, ". The next agent step will read it, if there is one.", ". The next agent step will read them, if there is one.")
 	}
 	passed(read, ", and an agent step has it.", ", and an agent step has them.")
 	return out
@@ -443,7 +449,7 @@ func (o firstMessage) options(stop string) []slack.MsgOption {
 	blocks := []slack.Block{o.body}
 	if stop != "" {
 		blocks = append(blocks, slack.NewActionBlock(stopKey, stopButton(stop).
-			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Go on")))))
+			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
 	}
 	return []slack.MsgOption{slack.MsgOptionText(o.text, false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}
 }

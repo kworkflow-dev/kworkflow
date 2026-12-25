@@ -44,13 +44,13 @@ What the bridge does:
 
 ### What a reply gets back
 
-Every reply in a run's thread goes to the run, whatever it says, except the word `status` or
-`stop` alone. At its next poll, the bridge says in one post where the run is and what became of
+Every reply in a run's thread goes to the run, whatever it says, except the word `status` alone
+and a [request to stop](#stop-a-run). At its next poll, the bridge says in one post where the run is and what became of
 the replies since its last answer. Several quick replies get one answer:
 
 ```text
 @alice     What's the status?
-kworkflow  I'm on Write the plan again (2nd time). Passed to the run. It waits for the next agent step.
+kworkflow  I'm on Write the plan again (2nd time). Passed to the run. The next agent step will read it, if there is one.
 ```
 
 The bridge writes the answer from the run's state. No model reads the reply, so a question gets
@@ -67,7 +67,7 @@ the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
 
 | What became of the reply | When |
 |---|---|
-| "Passed to the run. It waits for the next agent step." | The run has the message. An agent step that is already running doesn't get it, and the run can end before another starts |
+| "Passed to the run. The next agent step will read it, if there is one." | The run has the message. An agent step that is already running doesn't get it, and the run can end before another starts |
 | "Passed to the run, and an agent step has it." | An agent step started with the message since |
 | "Passed to the run, but it starts no more agent steps to read it." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
@@ -93,7 +93,8 @@ Whoever may send the run a message may also [stop it](auth.md#who-may-stop-a-run
 ways, and each asks first, because a stopped run can't be resumed:
 
 - Press **Stop** on the thread's first message. Slack asks "Stop this run?".
-- Reply with the word `stop`. The bridge asks in a note that only you see, with a Stop button.
+- Reply with `stop`, `stop it`, `please stop`, `stop please` or `cancel`, and nothing else. The
+  bridge asks in a note that only you see, with a Stop button. Test: `TestWaysToSayStop`.
 
 The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names who stopped it:
 
@@ -106,7 +107,8 @@ An agent can keep working for a while, because kagent can refuse or delay the ca
 message loses its button once the run ends. A bridge that restarts still knows who
 stopped the run. Tests: `TestAPersonStopsARun`, `TestAPersonWhoMayNotStopARun` and
 `TestTheStopButtonGoesWithTheRun`. Someone who stops a run any other way, such as through the
-inbox's API, isn't named: "This was canceled, so I've stopped."
+inbox's API, isn't named: "This was canceled, so I've stopped." Stopping a run that another
+run called doesn't stop the caller.
 
 ### What a run's thread says
 
@@ -641,7 +643,12 @@ trace of their own:
     that time goes to the run, and the bridge answers it once it has read the thread
     (`TestAReplyBeforeTheThreadIsRead`). A click in that time tells only the person who
     clicked who decided, and the thread later says "Approved." without a name.
-  - The bridge answers no reply written over a day after the run closed, once it has restarted.
+  - Once a thread says how its run ended, a restarted bridge answers none of the replies written
+    while it was down (`TestARepliedRunEndsWhileNoBridgeRuns`).
+  - A restarted bridge sends an open run each reply that no post answers. That includes a reply it
+    refused because it didn't know the person, if the configuration names them now.
+  - When someone presses Stop before a restarted bridge has read the thread, the thread doesn't
+    say who stopped the run.
   - The bridge can't tell whether a person got a note. When it has posted nothing since they wrote
     `status` or `stop`, a restart sends the note again (`TestAWordWhileNoBridgeRan`).
   - A name the bridge hadn't shown yet, such as one in a change Slack refused, is lost in a
@@ -652,7 +659,8 @@ trace of their own:
     reads the threads of open runs and of runs that closed in the last 24 hours. Test:
     `TestAThreadFromAnOlderBridge`.
   - **Threads from 0.34.0 or older.** Their first message gets no Stop button, but the word `stop`
-    works in them. The bridge answers the old replies once, even those with a check mark.
+    works in them. The bridge doesn't answer the replies that the run already
+    has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`).
   - **Threads with older wording.** The bridge knows its messages by their metadata, so it
     repeats none of them in new words. Test: `TestARestartInAThreadWithTheOldWords`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.

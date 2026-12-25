@@ -617,7 +617,9 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.mu.Lock()
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
 		b.mu.Unlock()
-		b.catchUp(ctx, t, earlier)
+		if !t.posted[closedKey] {
+			b.catchUp(ctx, t, earlier)
+		}
 	}
 	status := ""
 	if name, _ := place(detail); detail.Working {

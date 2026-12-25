@@ -92,7 +92,7 @@ func clickStop(t *testing.T, b *Bridge, p post, user string) {
 }
 
 func TestEveryReplyGetsAnAnswer(t *testing.T) {
-	const waits = " Passed to the run. It waits for the next agent step."
+	const waits = " Passed to the run. The next agent step will read it, if there is one."
 	question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/h", Kind: engine.KindQuestion, Title: "Which one?"}
 	discussed := approval(gateTask(1), "Plan A")
 	discussed.DiscussWith = "plan"
@@ -144,7 +144,7 @@ func TestQuickRepliesGetOneAnswer(t *testing.T) {
 		write(t, b, fs, "C1", root, "UBOB", "me too"), write(t, b, fs, "C1", root, "UBOB", "me too!"))
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{"Now: *implement*.",
-		"I'm on *implement*. Passed 2 messages to the run, and an agent step has them. Passed 1 message to the run. It waits for the next agent step. " +
+		"I'm on *implement*. Passed 2 messages to the run, and an agent step has them. Passed 1 message to the run. The next agent step will read it, if there is one. " +
 			"<@UBOB>, I can't take messages from you here."}, said(fs))
 	require.Equal(t, sent, answered(fs))
 
@@ -244,7 +244,7 @@ func TestRepliesWhileNoBridgeRan(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Equal(t, []string{answeredBefore, missed}, answered(fs))
 	require.Equal(t, map[string]string{"C1/" + answeredBefore: "skip the docs", "C1/" + missed: "use the helper"}, s.texts[stubRun])
-	require.Equal(t, "I'm on *implement*. Passed to the run. It waits for the next agent step.", last(said(fs)))
+	require.Equal(t, "I'm on *implement*. Passed to the run. The next agent step will read it, if there is one.", last(said(fs)))
 
 	restart(b).pollOnce(t.Context())
 	require.Len(t, answered(fs), 2)
@@ -260,11 +260,51 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	require.Equal(t, []string{"Now: *implement*.", "That was my last step, so I'm done. I can't pass on messages any more."}, said(fs))
 	require.Equal(t, []string{missed}, answered(fs))
 
-	late := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "why?", bot: human})
-	b = restart(b)
-	b.pollOnce(t.Context())
-	require.Equal(t, []string{missed, late}, answered(fs))
+	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
+	restart(b).pollOnce(t.Context())
+	require.Equal(t, []string{missed}, answered(fs), "a finished thread gets no more posts at a restart")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
+}
+
+func TestAReplyThatAnOlderBridgeSentGetsNoAnswer(t *testing.T) {
+	s, old, fs, root := replied(t)
+	s.update(func() { s.oldReceipts = true })
+	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "skip the docs", bot: human})
+	b := restart(old)
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Equal(t, []string{"Now: *implement*."}, said(fs))
+}
+
+func TestAStopAfterTheEndLeavesNoStatus(t *testing.T) {
+	s, b, fs, root := replied(t)
+	write(t, b, fs, "C1", root, "UALICE", "stop")
+	s.close(completed)
+	b.pollOnce(t.Context())
+	b.statuses.settle(t.Context())
+	clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
+	b.statuses.settle(t.Context())
+	require.Empty(t, fs.shownStatuses())
+	require.Equal(t, 1, toldAlice(fs, "This is already over."))
+}
+
+// TestAStopBeforeTheThreadIsRead stops a run whose thread a restarted bridge hasn't read yet.
+func TestAStopBeforeTheThreadIsRead(t *testing.T) {
+	s, old, fs, _ := replied(t)
+	clickStop(t, restart(old), bridgeThreads(fs)[0], "UALICE")
+	require.Equal(t, []string{stubRun + " as alice"}, s.canceled)
+	require.Empty(t, toldTo(fs, "UALICE"))
+}
+
+func TestWaysToSayStop(t *testing.T) {
+	s, b, fs, root := replied(t)
+	texts := []string{"Stop!", "stop it", "Please stop.", "stop please", "cancel"}
+	for _, text := range texts {
+		write(t, b, fs, "C1", root, "UALICE", text)
+	}
+	require.Len(t, toldTo(fs, "UALICE"), len(texts))
+	require.Empty(t, s.texts[stubRun])
+	require.Empty(t, s.canceled, "the words only ask")
 }
 
 // TestAReplyBeforeTheThreadIsRead writes in a thread that the bridge has found and couldn't
@@ -384,7 +424,7 @@ func TestAPersonStopsARun(t *testing.T) {
 
 func TestOnlyALoneWordIsForTheBridge(t *testing.T) {
 	s, b, fs, root := replied(t)
-	texts := []string{"don't stop", "stop it", "please stop", "stop the docs", "What's the status?", "the status code is wrong"}
+	texts := []string{"don't stop", "stop the docs", "cancel the docs", "What's the status?", "the status code is wrong"}
 	for _, text := range texts {
 		write(t, b, fs, "C1", root, "UALICE", text)
 	}

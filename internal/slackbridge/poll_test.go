@@ -40,6 +40,8 @@ type stubInbox struct {
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
 	texts    map[string]map[string]string
 	canceled []string
+	// oldReceipts leaves the number out of the answer to a message, as 0.34.0 did.
+	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
 }
@@ -111,7 +113,11 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			d.Unread++
 		}
 		s.texts[run][m.ID], s.details[run] = m.Text, d
-		writeJSON(w, inbox.SentMessage{ID: m.ID, Number: d.Messages})
+		sent := inbox.SentMessage{ID: m.ID, Number: d.Messages}
+		if s.oldReceipts {
+			sent.Number = 0
+		}
+		writeJSON(w, sent)
 	})
 	mux.HandleFunc("POST /v1/tasks/respond", func(w http.ResponseWriter, r *http.Request) {
 		var a answer

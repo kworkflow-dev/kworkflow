@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +44,8 @@ import (
 // implement, which continues one kagent session. Implement's visit cap, an unreadable review
 // and any other CI conclusion each route to stuck. A message sent to the run in the inbox
 // reaches implement's next visit, and one sent at the merge approval goes to the reviewer,
-// whose answer the next approval shows. A maintainer cancels a run through the inbox, which then
+// whose answer the next approval shows. One sent while the coder works gives it another turn, and
+// the run goes on with that turn's commit. A maintainer cancels a run through the inbox, which then
 // says how many messages no agent step read. A bridge signed in with its ServiceAccount token answers
 // a gate for a maintainer. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
@@ -89,15 +91,21 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 
 	// coder replies with sha(issue, visit). reviewer's verdict depends on the issue: on
 	// issues 1 and 4 it asks for changes on visit 2's commit only, on issue 2 always, and on
-	// issue 3 it replies without a verdict.
+	// issue 3 it never gives a verdict.
 	var mu sync.Mutex
 	implemented := map[int]int{}
+	var interrupted atomic.Bool
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
 	fake.PlanText = func(text string) []fakea2a.Stage {
 		var issue int
 		reply := ""
-		if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
+		if strings.HasPrefix(text, "Fix issue 9 ") {
+			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: interrupted.Load}, {State: string(kagent.StateCompleted), Text: fmt.Sprintf(`{"sha": %q}`, sha(9, 1))}}
+		}
+		if strings.HasPrefix(text, "People sent you the messages") {
+			reply = fmt.Sprintf(`{"sha": %q, "answer": "I use the helper now."}`, sha(9, 2))
+		} else if _, err := fmt.Sscanf(text, "Fix issue %d", &issue); err == nil {
 			mu.Lock()
 			implemented[issue]++
 			reply = fmt.Sprintf(`{"sha": %q}`, sha(issue, implemented[issue]))
@@ -312,7 +320,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("a review without a verdict goes to stuck", func(t *testing.T) {
+	t.Run("a reviewer without a verdict is asked again, and then the run goes to stuck", func(t *testing.T) {
 		run := labelled(t, 3)
 		ci(t, "YOUR-CI-WORKFLOW", sha(3, 1), "completed", "success")
 		// The inbox shows the run in stuck, waiting on the maintainers' task.
@@ -323,7 +331,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		decide(t, "Issue 3 has a review reply that couldn't be read. Take it over?", map[string]any{"approved": true})
 		res := finish(t, run)
-		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 1, "stuck": 1}; !maps.Equal(got, want) {
+		if got, want := visits(res), map[string]int{"implement": 1, "ci": 1, "review": 2, "stuck": 1}; !maps.Equal(got, want) {
 			t.Errorf("visits = %v, want %v", got, want)
 		}
 		if got, want := res.Output, map[string]any{"sha": sha(3, 1), "approved": false}; !maps.Equal(got, want) {
@@ -377,6 +385,30 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 		if !strings.Contains(text(1), `"from": "alice"`) || !strings.Contains(text(1), `"text": "`+message+`"`) {
 			t.Errorf("implement's second visit sent %q, want alice's message in its data", text(1))
+		}
+	})
+
+	t.Run("a message sent while the coder works gives it another turn, and ci waits for that turn's commit", func(t *testing.T) {
+		run := labelled(t, 9)
+		waitFor(t, 30*time.Second, "the coder to work", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Current() != nil && v.Current().Agents == 1 && v.Current().TakesMessages
+		})
+		if status, body := alice.Message(run.GetID(), "use the helper instead"); status != http.StatusAccepted {
+			t.Fatalf("send a message: %d %s, want 202", status, body)
+		}
+		interrupted.Store(true)
+		ci(t, "YOUR-CI-WORKFLOW", sha(9, 2), "completed", "success")
+		decide(t, "Merge the fix for issue 9 at "+sha(9, 2)+"?", map[string]any{"approved": true})
+		if got, want := visits(finish(t, run)), map[string]int{"implement": 1, "ci": 1, "review": 1, "approve": 1}; !maps.Equal(got, want) {
+			t.Errorf("visits = %v, want %v", got, want)
+		}
+		if v, _ := alice.Run(run.GetID()); len(v.MessageReports) != 1 || v.MessageReports[0].Report != "I use the helper now." {
+			t.Errorf("the run reports %+v to alice, want the coder's answer", v.MessageReports)
+		}
+		turns := opens("People sent you the messages")
+		if len(turns) != 1 || turns[0]["contextId"] == "" || !strings.Contains(turns[0]["parts"].([]map[string]any)[0]["text"].(string), `"text": "use the helper instead"`) {
+			t.Errorf("the coder got %v, want one more turn in its session with the message", turns)
 		}
 	})
 
@@ -446,9 +478,9 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	})
 
 	t.Run("the run's agent answers a question at the merge approval, which stays open until the message is sent on", func(t *testing.T) {
-		run := labelled(t, 9)
+		run := labelled(t, 10)
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
-		ci(t, "YOUR-CI-WORKFLOW", sha(9, 1), "completed", "success")
+		ci(t, "YOUR-CI-WORKFLOW", sha(10, 1), "completed", "success")
 		var asked string
 		waitFor(t, time.Minute, "the merge approval", func() bool {
 			v, status := alice.Run(run.GetID())

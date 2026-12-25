@@ -56,7 +56,7 @@ func (s *stubInbox) change(f func(d *inbox.RunDetail)) {
 func (s *stubInbox) close(status engine.ExecutionStatus) {
 	s.change(func(d *inbox.RunDetail) {
 		end := closedAt(time.Now())
-		end.Status, end.Messages, end.Unread, end.Agent = string(status), d.Messages, d.Unread, d.Agent
+		end.Status, end.Messages, end.Unread, end.Agent, end.MessageReports = string(status), d.Messages, d.Unread, d.Agent, d.MessageReports
 		*d = end
 	})
 }
@@ -99,6 +99,8 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	described := atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
 	described.Descriptions = map[string]string{"approve_plan": "Approve the plan"}
 	paused := atStage("implement", ir.KindAgent, 1, question)
+	listens := atWork("implement", 1)
+	listens.Steps[0].TakesMessages = true
 	between := running("implement")
 	between.Steps[0].Status = engine.StatusSucceeded
 	for name, tt := range map[string]struct {
@@ -106,6 +108,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 		want string
 	}{
 		"an agent works":             {atWork("implement", 1), "I'm on *implement*." + waits},
+		"an agent takes messages":    {listens, "I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time."},
 		"it works again":             {atWork("implement", 2), "I'm on *implement* (2nd time)." + waits},
 		"an agent waits for someone": {paused, "I'm on *implement*, and I'm waiting for an answer. A reply here doesn't give it." + waits},
 		"an approval":                {described, "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." + waits},
@@ -201,7 +204,7 @@ func TestARunEndsWithRepliesToAnswer(t *testing.T) {
 	s.close(completed)
 	late := write(t, b, fs, "C1", root, "UALICE", "hello?")
 	b.pollOnce(t.Context())
-	require.Equal(t, "I'm done. 1 message never reached an agent. I can't pass on messages any more.", last(said(fs)))
+	require.Equal(t, "I'm done. 1 message still waited for an agent. I can't pass on messages any more.", last(said(fs)))
 	require.Equal(t, []string{first, late}, answered(fs))
 
 	write(t, b, fs, "C1", root, "UALICE", "are you sure?")
@@ -459,7 +462,7 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.pollOnce(t.Context())
 			require.Equal(t, []string{
 				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
-				"I've stopped, as <@UALICE> asked. 1 message never reached an agent. " + unsure}, said(fs))
+				"I've stopped, as <@UALICE> asked. 1 message still waited for an agent. " + unsure}, said(fs))
 			b.settleUpdates(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))
@@ -523,7 +526,7 @@ func TestARefusedReplyNamesNoAccount(t *testing.T) {
 		http.StatusServiceUnavailable:    "I don't know whether I got your message. If nothing comes of it, send it again.",
 		http.StatusNotFound:              "I couldn't take your message: this is long over, or you don't have access to it.",
 		http.StatusForbidden:             "I can't take messages from you here.",
-		http.StatusTooManyRequests:       "too many messages wait for the next agent, so I didn't pass yours on. Send it again once that agent has started.",
+		http.StatusTooManyRequests:       "too many messages wait for an agent, so I didn't pass yours on. Send it again later.",
 		http.StatusRequestEntityTooLarge: "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages.",
 		http.StatusBadRequest:            "I couldn't take your message.",
 	} {

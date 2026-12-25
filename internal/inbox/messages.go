@@ -279,7 +279,7 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, p
 		return err
 	}
 	if agent != "" && strings.TrimSpace(req.Text) != "" {
-		msg.KeepApproval, msg.Held, msg.System, msg.Context = false, out.Held != "", engine.SystemInbox, req.Context
+		msg.KeepApproval, msg.Number, msg.Held, msg.System, msg.Context = false, out.Number, out.Held, engine.SystemInbox, req.Context
 		out.Turn = b.startTurn(ctx, engine.RunConversationKey(r.PathValue("namespace"), agent, runID), runID, msg, key)
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, out)

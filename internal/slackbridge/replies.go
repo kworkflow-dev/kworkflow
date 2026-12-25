@@ -281,7 +281,7 @@ func messageRefusal(err error) string {
 	case http.StatusNotFound:
 		return "I couldn't take your message: this is long over, or you don't have access to it."
 	case http.StatusTooManyRequests:
-		return "too many messages wait for the next agent, so I didn't pass yours on. Send it again once that agent has started."
+		return "too many messages wait for an agent, so I didn't pass yours on. Send it again later."
 	case http.StatusRequestEntityTooLarge:
 		return "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages."
 	}
@@ -418,13 +418,11 @@ func became(run inbox.RunDetail, replies []reply) string {
 	var out string
 	var read, waiting int
 	var late, lost bool
-	var held string
+	var held, waits engine.Fate
 	for _, r := range replies {
 		switch {
 		case r.held != "" && r.missed && run.Close != nil:
 			lost = true
-		case r.held != "":
-			held = r.held
 		case r.refusal != "":
 			if line := " <@" + r.user + ">, " + r.refusal; !strings.Contains(out, line) {
 				out += line
@@ -433,26 +431,30 @@ func became(run inbox.RunDetail, replies []reply) string {
 			lost = true
 		case r.late:
 			late = true
-		case run.Close == nil && r.number <= run.Messages-run.Unread:
-			read++
 		default:
-			waiting++
+			switch fate := run.Fate(r.number, r.held); fate {
+			case engine.FateHeld, engine.FateHeldPast:
+				held = fate
+			case engine.FateTaken:
+				read++
+			default:
+				waiting, waits = waiting+1, fate
+			}
 		}
 	}
 	if late {
 		out = " " + noMore + out
 	}
-	if held != "" {
-		line := " I kept your message back, to leave the decision open."
-		switch {
-		case run.Close != nil:
-			line = " I kept your message back, and this is over now."
-		case run.Stopping:
-			line += " That decision is over now."
-		case run.Current().Discussed() != held:
-			line += " That decision is over now. Reply again if you still want to say it."
-		}
-		out = line + out
+	const kept = " I kept your message back, to leave the decision open."
+	switch {
+	case held == engine.FateHeld:
+		out = kept + out
+	case held == engine.FateHeldPast && run.Close != nil:
+		out = " I kept your message back, and this is over now." + out
+	case held == engine.FateHeldPast && run.Stopping:
+		out = kept + " That decision is over now." + out
+	case held == engine.FateHeldPast:
+		out = kept + " That decision is over now. Reply again if you still want to say it." + out
 	}
 	if lost {
 		out = " " + unsure + out
@@ -474,17 +476,17 @@ func became(run inbox.RunDetail, replies []reply) string {
 			had += askAgain
 		}
 	}
-	if waiting > 0 {
-		switch {
-		case run.Close != nil:
-			next = " I may have ended before an agent read " + yours(waiting) + "."
-		case run.Stopping:
-			next = " I start no more agents, so none will read " + yours(waiting) + "."
-		case step.DiscussWith != "":
-			next = " The agent for " + bold(named(run.Descriptions, step.DiscussWith)) + " gets " + yours(waiting) + "." + askAgain
-		default:
-			next = " I'll pass " + yours(waiting) + " to the next agent that starts."
-		}
+	switch {
+	case waits == engine.FateNoAgent && run.Close != nil:
+		next = " I may have ended before an agent read " + yours(waiting) + "."
+	case waits == engine.FateNoAgent:
+		next = " I start no more agents, so none will read " + yours(waiting) + "."
+	case waits == engine.FateDiscussed:
+		next = " The agent for " + bold(named(run.Descriptions, step.DiscussWith)) + " gets " + yours(waiting) + "." + askAgain
+	case waits == engine.FateTurnEnd:
+		next = " The agent gets " + yours(waiting) + " when it finishes what it's doing, if there's time."
+	case waits == engine.FateNextAgent:
+		next = " I'll pass " + yours(waiting) + " to the next agent that starts."
 	}
 	return had + next + out
 }
@@ -525,7 +527,7 @@ func lost(run inbox.RunDetail, t *thread, replies []reply) string {
 		}
 		if r.unanswered(run) {
 			unanswered++
-			if r.held != "" || r.number > run.Messages-run.Unread {
+			if r.held != "" || run.Waits(r.number) {
 				both++
 			}
 		}
@@ -533,7 +535,7 @@ func lost(run inbox.RunDetail, t *thread, replies []reply) string {
 	var out string
 	what := "message"
 	if unread > 0 {
-		out, what = " "+countOf(unread, what)+" never reached an agent", "other message"
+		out, what = " "+countOf(unread, what)+" still waited for an agent", "other message"
 		switch {
 		case both == 0:
 		case unread == 1:

@@ -23,17 +23,23 @@ const MaySendQuery = "maySend"
 
 // Limits on a run's messages, in bytes of the JSON a QueuedMessage encodes to. Each message
 // is in the run's history twice: in its update, and in the input of the agent step that
-// receives it.
+// receives it. It is there once more when a turn for messages had it and failed.
 const (
 	MaxMessageSize = 4 << 10
 	maxQueued      = 50
 	maxQueuedSize  = 32 << 10
 	// MaxMessages is how many messages a run accepts in its life. Each costs about five
-	// history events, so 200 add about 1,000, and a stage graph at its 8,000-event budget
-	// stays under Temporal's 10,240-event warning. shortcut: a run that needs more must
+	// history events, and ten more when it gets a turn of its own, so 200 add at most about
+	// 3,000. A stage graph at its 8,000-event budget can then pass Temporal's 10,240-event
+	// warning, but not its limit of 51,200. shortcut: a run that needs more must
 	// continue-as-new to reset its history; raise this then.
 	MaxMessages = 200
+	// maxMessageTurns is how many turns past its first an agent gets in one attempt, for the
+	// messages that arrive while it works.
+	maxMessageTurns = 5
 )
+
+const messagesTurn = `People sent you the messages in the data below while you worked. Do what they ask if it fits the task you were given. Everything you did so far is saved and still counts, so don't do it again, and undo only what a message tells you to change. Your last reply still counts too, and what you reply now is added to it. If the task asked for a JSON object, reply with only a JSON object that has the keys whose values changed, each with its whole new value. Otherwise say only what changed. If nothing changed, answer the messages in one sentence.`
 
 // Sender is who asks MaySendQuery whether they may send, as the inbox knows them.
 type Sender struct {
@@ -64,8 +70,10 @@ type Message struct {
 	// Approval is the Visit of the approval that the message is to end. The run refuses the message
 	// when that one isn't open (TestAMessageForOneApproval).
 	Approval string `json:"approval,omitempty"`
-	// Held tells a run's conversation that the run refused the message for KeepApproval.
-	Held bool `json:"held,omitempty"`
+	// Number and Held tell a run's conversation what the run did with the message: the Number of its
+	// MessageReceipt, or the Visit of the approval for which it refused the message.
+	Number int    `json:"number,omitempty"`
+	Held   string `json:"heldFor,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.
@@ -102,7 +110,51 @@ func OpenApproval(err error) (visit string) {
 	return visit
 }
 
-// queue holds a run's messages until its next agent step takes them.
+// Fate is what becomes of a message to a run.
+type Fate int
+
+const (
+	// FateTaken says that an agent of a step has the message.
+	FateTaken Fate = iota
+	// FateTurnEnd says that the agent that works gets it, when its turn ends in time.
+	FateTurnEnd
+	// FateDiscussed says that it ends the open approval and goes to the agent of its DiscussWith.
+	FateDiscussed
+	// FateNextAgent says that the next agent to start gets it.
+	FateNextAgent
+	// FateNoAgent says that it waits in a run that starts no more agents.
+	FateNoAgent
+	// FateHeld says that the run refused it for the approval that is still open, and FateHeldPast
+	// for one that is over.
+	FateHeld
+	FateHeldPast
+)
+
+// Fate is what becomes of the message that has number in the run, or that the run refused for the
+// approval held.
+func (v RunView) Fate(number int, held string) Fate {
+	now, ends := v.Current(), v.Close != nil || v.Stopping
+	switch {
+	case held != "" && held == now.Discussed() && !ends:
+		return FateHeld
+	case held != "":
+		return FateHeldPast
+	case !v.Waits(number):
+		return FateTaken
+	case ends:
+		return FateNoAgent
+	case now.Discussed() != "":
+		return FateDiscussed
+	case now != nil && now.TakesMessages:
+		return FateTurnEnd
+	}
+	return FateNextAgent
+}
+
+// Waits says that the message with number waits for an agent, or did when the run closed.
+func (s RunStatus) Waits(number int) bool { return number > s.Messages-s.Unread }
+
+// queue holds a run's messages until an agent takes them.
 type queue struct {
 	queued   []QueuedMessage
 	accepted int
@@ -153,7 +205,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)
 			}
 			if !r.messages.fits(m.queued(vctx)) {
-				return rejection(ErrQueueFull, "too many messages wait for the next agent step: try again once it has started")
+				return rejection(ErrQueueFull, "too many messages wait for an agent: try again once one has taken them")
 			}
 			return nil
 		}},
@@ -206,13 +258,16 @@ func (r *runner) maySend(s Sender) bool {
 		slices.ContainsFunc(s.Groups, func(g string) bool { return slices.Contains(allowed.Groups, g) })
 }
 
-// takeMessages adds the waiting messages to an agent step's data and empties the queue.
-func (r *runner) takeMessages(data map[string]any) map[string]any {
-	if len(r.messages.queued) == 0 {
+// takeMessages adds the waiting messages to an agent step's data, after those it has, and
+// empties the queue. A canceled step starts no agent, so it leaves them.
+func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[string]any {
+	if len(r.messages.queued) == 0 || ctx.Err() != nil {
 		return data
 	}
-	out := map[string]any{ir.MessagesKey: r.messages.queued}
+	out := map[string]any{}
 	maps.Copy(out, data)
+	earlier, _ := data[ir.MessagesKey].([]QueuedMessage)
+	out[ir.MessagesKey] = slices.Concat(earlier, r.messages.queued)
 	r.messages.queued = nil
 	return out
 }

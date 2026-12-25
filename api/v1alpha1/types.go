@@ -315,9 +315,11 @@ type Step struct {
 	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
 	// run. The engine drops invisible format characters, folds the report to one line and cuts it
 	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
-	// the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
-	// in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
-	// on without it.
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone, unless the
+	// reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+	// its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+	// without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -365,9 +367,11 @@ type Stage struct {
 	// steps, evaluated each time the step ends, except when it was skipped or its failure ends the
 	// run. The engine drops invisible format characters, folds the report to one line and cuts it
 	// to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
-	// the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
-	// in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
-	// on without it.
+	// the run goes back a step or goes on after a failure. When people send messages while the step's
+	// agent works, the thread also shows the report on each of its replies to them alone, unless the
+	// reply is blank or changes nothing in the report. Everyone who may read the run and everyone in
+	// its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes on
+	// without it.
 	// +optional
 	Report string `json:"report,omitempty"`
 	// +optional
@@ -419,8 +423,9 @@ type WorkflowSpec struct {
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
-	// Conversation says what a run is about and who may send it messages, which its next agent
-	// step receives in its data.
+	// Conversation says what a run is about and who may send it messages. The agent of a running
+	// agent step receives them in the data of another turn when it finishes its own. Otherwise
+	// the next agent step to start receives them in its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run. People start one through the inbox, with

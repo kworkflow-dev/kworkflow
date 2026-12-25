@@ -1136,6 +1136,19 @@ drops the thread of each message it takes, and the agent doesn't get that part l
 rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
 release is stuck with `[TMPRL1100]` until you terminate it.
 
+The first release after 0.36.0 gives an agent the messages sent while it works. Most open runs
+replay on both releases. These don't:
+
+- On the new release, an open run in which a message waited when an agent step outside a `parallel`
+  or `forEach` ended. It stays `Running` with `[TMPRL1100]` until you terminate it.
+- After a rollback, a run that gave an agent a turn for messages. The older release can't replay it,
+  so it stays `Running` with `[TMPRL1100]` too.
+
+An open run can also lose a message without an error. This happens when a message arrived while an
+attempt of an agent step failed, `retry` had already started the next attempt, and you upgrade before
+the next agent step starts. The run then counts the message as read, but no agent got it. Send it
+again.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1635,14 +1648,19 @@ kagent      the agent's spans
   opened it.
 - `RunWorkflow:WorkflowRun_v1` carries `kworkflow.namespace`, `kworkflow.workflow` and
   `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
-  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. When the run or the
-  attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
+  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
+  agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
+  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). When the run
+  or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
   out. It lasts from the step's start to its failure, and carries the same attributes without
   `kworkflow.attempt`. A step whose failure lets the run go on has one too. A step in a
   `parallel` or `forEach` has one, and so does the fan-out when it fails. Tests:
   `TestAFailedStepIsInTheTraceWithItsReason` and `TestAReplayAddsNoFailedStep`.
+- `messages not handled` marks a [turn for messages](runtime.md#a-message-while-an-agent-works) that
+  failed, with the same attributes. The step itself succeeded, so `kw_steps_total` doesn't count it.
+  Test: `TestAFailedTurnForMessagesIsInTheTrace`.
 - A Temporal span's name is `<operation>:<type>`, so a human task's span is
   `RunWorkflow:HumanTask_v1`.
 - `POST` is a call to kagent, which also receives the `traceparent` header. Polling
@@ -2092,7 +2110,11 @@ that limit:
   `onFailure: continue`. A declared `spec.output` over 1.5 MiB fails the same way.
 
 The result holds an agent reply once, as `text`. Expressions still read
-`steps.<name>.output.data`, which the worker parses from the text.
+`steps.<name>.output.data`, which the worker parses from the reply, and `output.replies`, which has the
+text and the parsed data of each reply. So a step that passes on another's whole `output` passes the
+reply up to four times. Pass the key it needs. After a
+[turn for messages](runtime.md#a-message-while-an-agent-works), `text` has every reply, and the 256
+KiB limit counts them together.
 
 External storage moves each payload at or over a threshold to an S3 bucket and leaves a
 reference of about 500 bytes in history, and it turns off all these limits. The threshold

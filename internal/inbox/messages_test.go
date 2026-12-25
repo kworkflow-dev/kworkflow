@@ -536,7 +536,7 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 	require.Positive(t, taken)
 	r := flood(taken)
 	require.Equal(t, http.StatusTooManyRequests, r.Code, r.Body.String())
-	require.Contains(t, r.Body.String(), "too many messages wait for the next agent step")
+	require.Contains(t, r.Body.String(), "too many messages wait for an agent")
 	r = flood(0)
 	require.Equal(t, http.StatusAccepted, r.Code, r.Body.String())
 	require.Contains(t, r.Body.String(), `"number":1`)

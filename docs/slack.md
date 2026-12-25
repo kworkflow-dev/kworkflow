@@ -152,7 +152,7 @@ the replies since its last answer. Several quick replies get one answer:
 
 ```text
 @alice     What's the status?
-kworkflow  I'm on Write the plan (2nd time). I'll pass your message to the next agent that starts.
+kworkflow  I'm on Write the plan (2nd time). The agent gets your message when it finishes what it's doing, if there's time.
 ```
 
 The bridge writes this answer from the run's state. No model reads the reply, so a question gets
@@ -169,17 +169,19 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 
 | What became of the reply | When |
 |---|---|
-| "I'll pass your message to the next agent that starts." | The run has the message. An agent that is already at work doesn't get it, and the run can end before another starts |
-| "The agent has your message." | An agent step started with the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
+| "The agent gets your message when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works) |
+| "I'll pass your message to the next agent that starts." | No agent takes the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages or is near its step's `timeout`. The run can end before another agent starts |
+| "The agent has your message." | An agent has got the message since. "After that, I'll ask for the decision again." follows when the message [closed an approval](stages.md#discuss-an-approval-with-an-agent) (`TestAReplyThatClosedAnApproval`) |
 | "The agent for *Write the plan* gets your message. After that, I'll ask for the decision again." | An approval with `discussWith` is open, and the message is about to close it |
 | "I start no more agents, so none will read your message." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
-| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for the next agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
+| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for an agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
-When the run ends with messages that no agent step read, its last line counts them, such as "2
-messages never reached an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run
-that completed, failed or was cancelled.
+When the run ends while messages wait, its last line counts them, such as "2 messages still waited
+for an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
+was cancelled. It includes a message whose turn [failed](runtime.md#a-message-while-an-agent-works),
+because the next agent would have got it.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
 restart, the bridge takes and answers the replies written while it was down
@@ -209,8 +211,10 @@ kworkflow  I skipped it, because its condition was false. I can't see why.
 ```
 
 The agent's words come first. The small line under them is kworkflow's, and says what became of the
-reply. No agent decides that: the reply goes to the run whatever the agent says. Test:
-`TestTheRunsAgentAnswersAReply`.
+reply, in the words of the [table above](#what-a-reply-gets-back). No agent decides that: the reply goes
+to the run whatever the agent says. kworkflow tells the agent the same, so it knows whether the agent
+that works will get the reply. Tests: `TestTheRunsAgentAnswersAReply`,
+`TestAMessageToAnAgentThatWorks`, `TestWhatBecomesOfAMessage`.
 
 **Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
 for the one before it. When an answer won't be right under its message, a small line above it names
@@ -268,7 +272,7 @@ answer that." and then where the run is. It gets one answer, never both
 (`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails when the agent asks a person something,
 because nobody would see the question. When the run ends or someone stops it first, the thread's line
 about that says how many messages got no answer. The line on the end counts a message once, as in
-"2 messages never reached an agent, and I didn't get to answer 1 of them."
+"2 messages still waited for an agent, and I didn't get to answer 1 of them."
 (`TestTheLastLineCountsAMessageOnce`). The bridge drops an answer that comes later, because it
 could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
 that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
@@ -325,7 +329,7 @@ The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names w
 
 ```text
 @alice asked me to stop, so I'm stopping. An agent can keep working for a while.
-I've stopped, as @alice asked. 1 message never reached an agent.
+I've stopped, as @alice asked. 1 message still waited for an agent.
 ```
 
 An agent can keep working for a while, because kagent can refuse or delay the cancel. The first
@@ -436,6 +440,16 @@ post:
   (`TestAWaitThatGivesUpIsNoReasonToGoBack`, `TestAWaitThatGaveUpAndReports`). It names a step that the checklist leaves out only
   when that step didn't end well. A reply in the thread that sends a run back
   makes no such post. Test: `TestSetbacks`.
+- **What a working agent said back.** When a person writes while an agent works, and the agent has read
+  the message, the thread shows the step's [`report`](stages.md#report-what-came-out) on that reply:
+  "*Write the fix* answered:", and then the report as a quote. It shows each reply
+  once, also after a restart. A step without a `report` shows none, and neither does one that
+  `conversation.checklist` leaves out, a blank reply, or a report that
+  [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). Nothing posts after the run's
+  end. So the thread never shows an answer that Slack still refuses 10 polls after the run
+  ended (`TestTheEndWaitsForARefusedLine` covers the wait). The inbox API has it in `messageReports`. When the next agent to start
+  takes the message instead, its answer is part of that step's own result, and nothing extra posts.
+  Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or
   "2 of 5 failed in *Check each file*, and I went on."
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).

@@ -428,7 +428,8 @@ authoring server's `--approvers`, which never sets `excludeInitiator`
 ### Who may send a run a message
 
 `POST /v1/runs/{namespace}/{id}/messages` takes `{"text": "...", "id": "..."}` and queues the
-text for the run's next agent step (`internal/inbox/messages.go:Inbox.SendMessage`). See
+text for the run (`internal/inbox/messages.go:Inbox.SendMessage`). An agent gets it when it
+finishes its turn, or when the next agent step starts. See
 [messages to a run](runtime.md#messages-to-a-run) for what the agent receives. The checks
 run in this order. Test: `TestSendMessage`.
 
@@ -484,8 +485,8 @@ run in this order. Test: `TestSendMessage`.
    decision.
 6. **The run's limit.** A run accepts 200 messages in its life. Past that, and past
    Temporal's own limit on a run's updates, the inbox answers 409 with "the run takes no
-   more messages". A retry gets the same answer. 429 means that too many messages wait for the
-   next agent step, and a retry works once it has started. 503 means a failure that a retry may
+   more messages". A retry gets the same answer. 429 means that too many messages wait for an
+   agent, and a retry works once one has taken them. 503 means a failure that a retry may
    clear. Tests: `TestTheRunRefusesMessagesItCantTake`, `TestAFloodCantEndTheRun`.
 
 With an `id`, the update ID is a hash of the caller, the sender and the `id`. Temporal
@@ -584,7 +585,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | Unlike responses, messages aren't signed, and the run doesn't check the update's sender against `allowedSenders`. Only the inbox asks. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A sender stops a run that others need | The run ends, and nobody can resume it | `allowedSenders` says who may. The audit line and the run's history name who did. Test: `TestCancelRun` |
-| A sender floods a run's queue | The run refuses everyone's messages until its next agent step starts | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
+| A sender floods a run's queue | The run refuses everyone's messages until an agent takes those that wait | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
 | A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
 

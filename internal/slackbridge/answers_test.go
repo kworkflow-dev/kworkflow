@@ -116,6 +116,81 @@ func TestTheRunsAgentAnswersAReply(t *testing.T) {
 	require.Contains(t, brief(s.asked[1].Context), "alice person: What's the status?")
 }
 
+// The agent that works can take the message when its turn ends. The answer, the fixed answer, a
+// deletion and the run's end agree on that.
+func TestAMessageToAnAgentThatWorks(t *testing.T) {
+	const gets = "The agent gets your message when it finishes what it's doing, if there's time."
+	s, b, fs, root := talking(t)
+	s.change(func(d *inbox.RunDetail) { d.Steps[0].TakesMessages = true })
+	write(t, b, fs, "C1", root, "UALICE", "use the helper instead")
+	s.answer(1, "I'm writing the fix. It started 4 minutes ago.")
+	b.pollOnce(t.Context())
+	require.Equal(t, gets, contextOf(lastPost(fs)))
+
+	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	write(t, b, fs, "C1", root, "UALICE", "did the agent hear me?")
+	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	s.answer(2, "Yes, it has your message.")
+	b.pollOnce(t.Context())
+	require.Equal(t, "The agent has your message.", contextOf(lastPost(fs)))
+
+	gone := write(t, b, fs, "C1", root, "UALICE", "the token is hunter2")
+	s.answer(3, "I can't use hunter2.")
+	b.pollOnce(t.Context())
+	fs.change(t, b, gone, "")
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.Equal(t, replyRemoved+"\n\n"+gets, last(said(fs)), "the run has the message all the same")
+
+	write(t, b, fs, "C1", root, "UALICE", "and skip the docs")
+	b.late()
+	b.pollOnce(t.Context())
+	require.Equal(t, "I couldn't answer that. I'm on implement.\n\n"+gets, last(said(fs)))
+
+	s.close(completed)
+	b.pollOnce(t.Context())
+	require.Equal(t, "I'm done. 2 messages still waited for an agent.", last(said(fs)))
+}
+
+// The person who wrote to a working agent sees what it said back, once.
+func TestWhatAWorkingAgentAnswers(t *testing.T) {
+	const line = "text {b:implement} answered:\nquote "
+	for name, restarts := range map[string]bool{"one bridge": false, "a restart before each poll": true} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, root := replied(t)
+			poll := func() {
+				for range 2 {
+					if restarts {
+						b = restart(b)
+					}
+					b.pollOnce(t.Context())
+				}
+			}
+			answers := func(number int, at time.Time, report string) {
+				s.change(func(d *inbox.RunDetail) {
+					d.Unread = 0
+					d.MessageReports = append(d.MessageReports, engine.MessageReport{Step: "implement", Number: number, At: at, Report: report})
+				})
+			}
+			answers(1, time.Now().Add(-time.Hour), "from before the thread")
+			write(t, b, fs, "C1", root, "UALICE", "use the helper instead")
+			b.pollOnce(t.Context())
+			answers(2, time.Now().Add(time.Second), "I use the helper now. <!here>")
+			poll()
+			answers(3, time.Now().Add(time.Second), "The docs are done too.")
+			s.close(completed)
+			poll()
+			require.Equal(t, []string{
+				"use the helper instead",
+				"I'm on *implement*. " + passedOn,
+				line + "I use the helper now. <!here>",
+				line + "The docs are done too.",
+				"I'm done.",
+			}, visible(fs))
+		})
+	}
+}
+
 func TestAReplyWithoutAnAnswerFromTheAgent(t *testing.T) {
 	const fixed = "I couldn't answer that. I'm on implement.\n\n" + passedOn
 	for name, silent := range map[string]func(*stubInbox, *Bridge){
@@ -210,7 +285,7 @@ func TestARunEndsWhileItsAgentThinks(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, said(fs), 1)
-	require.Equal(t, "I'm done. 1 message never reached an agent, and I didn't get to answer it.", said(fs)[0])
+	require.Equal(t, "I'm done. 1 message still waited for an agent, and I didn't get to answer it.", said(fs)[0])
 	require.Equal(t, []string{ts}, answered(fs))
 }
 
@@ -379,7 +454,7 @@ func TestAPressIsSaid(t *testing.T) {
 
 			s.close(completed)
 			b.pollOnce(t.Context())
-			require.Equal(t, "I'm done. 1 message never reached an agent.", last(said(fs)))
+			require.Equal(t, "I'm done. 1 message still waited for an agent.", last(said(fs)))
 			restart(b).pollOnce(t.Context())
 			require.Len(t, said(fs), 3)
 		})
@@ -705,17 +780,17 @@ func TestADeletionInTheMiddle(t *testing.T) {
 func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 	const done = "I'm done."
 	for want, happens := range map[string]func(s *stubInbox, write func(string)){
-		" 2 messages never reached an agent, and I didn't get to answer them.": func(_ *stubInbox, write func(string)) { write("one"); write("two") },
+		" 2 messages still waited for an agent, and I didn't get to answer them.": func(_ *stubInbox, write func(string)) { write("one"); write("two") },
 		" I didn't get to answer 1 message.": func(s *stubInbox, write func(string)) {
 			write("one")
 			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
 		},
-		" 1 message never reached an agent, and I didn't get to answer it. I didn't get to answer 1 other message.": func(s *stubInbox, write func(string)) {
+		" 1 message still waited for an agent, and I didn't get to answer it. I didn't get to answer 1 other message.": func(s *stubInbox, write func(string)) {
 			write("one")
 			s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
 			write("two")
 		},
-		" 1 message never reached an agent, and I didn't get to answer it.": func(s *stubInbox, write func(string)) {
+		" 1 message still waited for an agent, and I didn't get to answer it.": func(s *stubInbox, write func(string)) {
 			s.decide()
 			write("held")
 		},
@@ -734,7 +809,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		write(t, b, fs, "C1", p.thread, "UALICE", "and rename it")
 		s.close(completed)
 		b.pollOnce(t.Context())
-		require.Equal(t, done+" 2 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
+		require.Equal(t, done+" 2 messages still waited for an agent, and I didn't get to answer 1 of them.", last(said(fs)))
 	})
 	t.Run("kept back before a stop", func(t *testing.T) {
 		s, b, fs, root := talking(t)
@@ -744,7 +819,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		b.pollOnce(t.Context())
 		s.close(completed)
 		b.pollOnce(t.Context())
-		require.Equal(t, done+" 1 message never reached an agent.", last(said(fs)))
+		require.Equal(t, done+" 1 message still waited for an agent.", last(said(fs)))
 	})
 	t.Run("pressed just before a restart and the end", func(t *testing.T) {
 		s, b, fs, _, p := held(t)
@@ -753,7 +828,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		s.close(completed)
 		b.pollOnce(t.Context())
 		b.settleUpdates(t)
-		require.Equal(t, []string{"I can't see the plan itself.\n\n" + unsure, done + " 1 message never reached an agent. " + unsure}, said(fs))
+		require.Equal(t, []string{"I can't see the plan itself.\n\n" + unsure, done + " 1 message still waited for an agent. " + unsure}, said(fs))
 	})
 	t.Run("a run that leaves a result", func(t *testing.T) {
 		s, b, fs, root := talking(t)
@@ -761,7 +836,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		s.close(completed)
 		s.change(func(d *inbox.RunDetail) { d.Result = &ir.Result{Text: "Merge it.", Links: pullRequest} })
 		b.pollOnce(t.Context())
-		require.Equal(t, done+" 1 message never reached an agent, and I didn't get to answer it. text Merge it. [View the pull request · github.com]", last(visible(fs)))
+		require.Equal(t, done+" 1 message still waited for an agent, and I didn't get to answer it. text Merge it. [View the pull request · github.com]", last(visible(fs)))
 	})
 	t.Run("pressed just before the end", func(t *testing.T) {
 		s, b, fs, _, p := held(t)
@@ -769,7 +844,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 		s.close(completed)
 		b.pollOnce(t.Context())
 		b.settleUpdates(t)
-		require.Equal(t, []string{"I can't see the plan itself.\n\nI may have ended before an agent read your message.", done + " 1 message never reached an agent."}, said(fs))
+		require.Equal(t, []string{"I can't see the plan itself.\n\nI may have ended before an agent read your message.", done + " 1 message still waited for an agent."}, said(fs))
 	})
 }
 
@@ -859,7 +934,7 @@ func TestAHeldReplyWithoutAnAnswer(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "bye")
 	s.close(completed)
 	b.pollOnce(t.Context())
-	require.Equal(t, "I'm done. 3 messages never reached an agent, and I didn't get to answer 1 of them.", last(said(fs)))
+	require.Equal(t, "I'm done. 3 messages still waited for an agent, and I didn't get to answer 1 of them.", last(said(fs)))
 }
 
 func TestRunAnswersAreCounted(t *testing.T) {

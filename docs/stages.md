@@ -33,7 +33,8 @@ flowchart LR
   ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
-  review -- no verdict --> stuck
+  review -- no verdict --> review
+  review -- no verdict again --> stuck
   approve -- rejected --> implement
   approve -- approved --> done([end])
   implement -- 6th visit, skipped --> stuck
@@ -64,7 +65,7 @@ spec:
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
         - to: stuck
     approve:
@@ -179,6 +180,14 @@ review:
 - Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
   say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
   thread shows none.
+- A report of `output.text` has the agent's reply to a
+  [message](runtime.md#a-message-while-an-agent-works) too, after the first reply, as in "Fixed it. ok,
+  done". A first reply of 500 characters or more leaves no room for it (test
+  `TestTheReportAfterAMessage`).
+- When a person writes while the agent works, the thread also shows the report on the agent's reply to
+  them alone, right after it. A report that reads only a `data` key shows nothing for a reply in prose, so
+  fall back to the text, as in `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`.
+  Without a `report`, the person sees no reply (test `TestTheReportOnAReplyToAMessage`).
 - For a step that needs a look, put the page's address at the end, such as "The tests failed:
   https://github.com/acme/shop/actions/runs/1".
 - To say nothing in some runs, let the expression give an empty string, as in
@@ -380,13 +389,19 @@ review:
   next:
     - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
       to: implement
-    - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+    - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
       to: approve
     - to: stuck
 ```
 
+A message can make the reviewer answer "X is broken" after it approved, and `output.data` keeps the
+verdict then. So the second transition reads the
+[last reply](runtime.md#a-message-while-an-agent-works) alone.
+
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
-the run to a person instead of on to the merge approval. Reading a missing key is an error
+the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
+first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
+with "You're welcome!". Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.
@@ -475,8 +490,12 @@ opens again as a new task with the new plan.
   [an agent that answers](slack.md#an-agent-that-answers) in the run's Slack thread, a reply there
   leaves the approval open, and a button under the answer sends it on.
 - **Several messages.** The planner gets every message that arrived before its step starts,
-  in order. A message sent while it works closes the next approval before it opens, and
-  goes to the planner, so no one is asked about a plan that is about to change. Test:
+  in order. A message sent while it works goes to it
+  [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
+  after that. The title above then shows the plan and, below it, what the planner replied to the
+  message. A message that comes too late for a turn, or whose turn fails, closes the approval
+  before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
+  change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
   sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
@@ -486,13 +505,17 @@ opens again as a new task with the new plan.
   around a loop, a stage's second visit counts. `steps.<stage>.visits` counts every visit, so
   a transition on it still ends a loop. Test: `TestADiscussionTakesNoVisits`.
 - **The end of a discussion.** Messages can close approvals 10 times in one run. After that,
-  an approval stays open and a message waits for the next agent step. A message sent while
-  the agent writes its tenth answer waits too, and the sender isn't told. Test:
+  an approval stays open and a message waits for the next agent step. Test:
   `TestAMessageLeavesTheApprovalOpen`.
 - **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
   wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.
 
-The approver sees only the `title`, so put the agent's answer there.
+The approver sees only the `title`, so put the agent's answer there. When a message can change a long
+plan, ask the planner for JSON and show a key such as `steps.plan.output.data.summary`, because a
+later reply replaces a key and only adds to `output.text`. An agent can also answer a message only in
+prose, and then the key keeps its old value. So show
+the later entries of `output.replies` too, and give them to the agent that does the approved work. An
+entry's `data` is empty when the reply isn't one JSON object, and then its `text` has what the agent said.
 [Slack](slack.md) shows no buttons for a title over 3,000 characters. In the review loop,
 `approve` names `review`, and its title ends with the reviewer's `answer`.
 

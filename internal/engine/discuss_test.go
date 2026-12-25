@@ -182,44 +182,86 @@ func TestARepliedApprovalIsNoRejection(t *testing.T) {
 	}
 }
 
-// A message that no agent has read ends the next approval before anyone sees it.
+// Nobody is asked about a plan that is about to change. The planner gets a message in its next
+// turn, and one past its last turn ends the approval before it opens.
 func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testing.T) {
-	fake := fakea2a.New(func(i int) []fakea2a.Stage {
-		if i == 0 || i == 2 {
-			return []fakea2a.Stage{{State: working, Polls: 3}, {State: completed, Text: "plan 1"}}
-		}
-		return []fakea2a.Stage{{State: completed, Text: fmt.Sprintf("plan %d", i+1)}}
-	})
+	for name, tt := range map[string]struct {
+		messages, visit int
+		title           string
+	}{
+		"in another turn": {1, 1, "plan 1\n\nplan 2"},
+		"in a new visit":  {6, 2, "plan 7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			env := newEnv(t, fake)
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if i < tt.messages {
+					tell(env, 2*time.Second, fmt.Sprint(i))
+				}
+				return busy(reply(fmt.Sprintf("plan %d", i+1)))
+			}
+			g := watchGates(env)
+			def := planned(10)
+			def.Stages[0].Agent.Message = "${{ steps.plan.visits > 1 ? steps.ok.output.responder : 'nobody' }} replied."
+			g.answer(2*time.Hour, tt.visit, engine.Response{Responder: "alice"})
+			if _, err := run(t, env, def, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{""}
+			for i := range tt.messages {
+				want = append(want, fmt.Sprintf("ctx-0 %d", i))
+			}
+			wantOpenings(t, fake, want...)
+			if got := messages(fake)[tt.messages]; strings.HasPrefix(got, "alice replied.") != (tt.visit > 1) {
+				t.Errorf("visit %d of the planner was told %q, want the sender only in a new visit", tt.visit, got)
+			}
+			if got := slices.Collect(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(tt.visit)}) || g.opened[gateID(tt.visit)].Title != tt.title {
+				t.Errorf("tasks = %+v, want one at visit %d for %s", g.opened, tt.visit, tt.title)
+			}
+			for i, d := range queryStatus(t, env).Decisions[:tt.visit-1] {
+				if want := (engine.TaskDecision{Task: gateID(i + 1), Step: "ok", Outcome: engine.OutcomeReplied}); d != want {
+					t.Errorf("decision %d = %+v, want %+v", i, d, want)
+				}
+			}
+		})
+	}
+}
+
+// The button sends a held message and ends the approval. While the planner answers it, one more message
+// goes to the planner too, also from a bridge that keeps approvals open.
+func TestAMessageAfterAHeldOne(t *testing.T) {
+	fake := fakea2a.New(nil)
 	env := newEnv(t, fake)
+	var during, open engine.RunStatus
+	var second *outcome
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i == 1 {
+			second = send(env, 2*time.Second, engine.Message{From: "alice", Text: "and the docs", KeepApproval: true})
+			env.RegisterDelayedCallback(func() { during = queryStatus(t, env) }, 3*time.Second)
+		}
+		return busy(reply(fmt.Sprintf("plan %d", i+1)))
+	}
 	g := watchGates(env)
-	def := planned(10)
-	def.Stages[0].Agent.Message = "${{ steps.plan.visits > 1 ? steps.ok.output.responder : 'nobody' }} replied."
-	send(env, 3*time.Second, engine.Message{From: "bob", Text: "skip the docs"})
-	send(env, 4*time.Second, engine.Message{From: "carol", Text: "and the tests"})
-	send(env, time.Hour, engine.Message{From: "bob", Text: "why?"})
-	send(env, time.Hour+3*time.Second, engine.Message{From: "bob", Text: "quickly"})
-	moved := statusAt(t, env, 90*time.Minute)
-	g.answer(2*time.Hour, 4, engine.Response{Responder: "alice", Approved: true})
-	if _, err := run(t, env, def, map[string]any{}); err != nil {
+	held := send(env, time.Hour, engine.Message{From: "alice", Text: "add a test", KeepApproval: true})
+	send(env, time.Hour+time.Minute, engine.Message{From: "alice", Text: "add a test", Approval: "ok/1"})
+	env.RegisterDelayedCallback(func() { open = queryStatus(t, env) }, 2*time.Hour)
+	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice"})
+	if _, err := run(t, env, planned(5), map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
-	opens := fake.Opens()
-	if got := texts(t, opens[1]); !slices.Equal(got, []string{"skip the docs", "and the tests"}) {
-		t.Errorf("the planner received %q", got)
+	if engine.OpenApproval(held.rejected) != "ok/1" || second.rejected != nil {
+		t.Errorf("the messages got %v and %v, want the first held and the second taken", held.rejected, second.rejected)
 	}
-	if got := messages(fake)[1]; !strings.HasPrefix(got, "bob replied.") {
-		t.Errorf("the planner was told %q, want the first sender", got)
+	wantOpenings(t, fake, "", "ctx-0 add a test", "ctx-0 and the docs")
+	fate := func(s engine.RunStatus, number int, held string) engine.Fate {
+		return engine.RunView{RunStatus: s}.Fate(number, held)
 	}
-	if got := slices.Sorted(maps.Keys(g.opened)); !slices.Equal(got, []string{gateID(2), gateID(4)}) {
-		t.Errorf("tasks = %v, want only those of visits 2 and 4", got)
+	if got, want := []engine.Fate{fate(during, 1, ""), fate(during, 2, ""), fate(during, 0, "ok/1"), fate(open, 2, "")}, []engine.Fate{engine.FateTaken, engine.FateTurnEnd, engine.FateHeldPast, engine.FateTaken}; !slices.Equal(got, want) {
+		t.Errorf("fates = %v, want %v", got, want)
 	}
-	for i, d := range moved.Decisions {
-		if want := (engine.TaskDecision{Task: gateID(i + 1), Step: "ok", Outcome: engine.OutcomeReplied}); d != want {
-			t.Errorf("decision %d = %+v, want %+v", i, d, want)
-		}
-	}
-	if len(moved.Decisions) != 3 {
-		t.Errorf("decisions = %+v, want a reply at each of the first three visits", moved.Decisions)
+	if now := open.Current(); now.Discussed() != "ok/2" || g.opened[gateID(2)].Title != "plan 2\n\nplan 3" {
+		t.Errorf("the run is at %+v with the title %q, want the second approval with both answers", now, g.opened[gateID(2)].Title)
 	}
 }
 
@@ -290,9 +332,12 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 			if with := g.opened[gateID(tt.visit)].DiscussWith; with != "" {
 				t.Errorf("the task says a reply goes to %q", with)
 			}
-			opens := fake.Opens()
-			if got := texts(t, opens[len(opens)-1]); !slices.Equal(got, []string{fmt.Sprint(tt.visit - 1)}) {
-				t.Errorf("the coder received %q, want the last message before the decision", got)
+			var coder [][]string
+			for _, o := range fake.Opens()[tt.visit:] {
+				coder = append(coder, texts(t, o))
+			}
+			if want := [][]string{{fmt.Sprint(tt.visit - 1)}, {fmt.Sprint(tt.visit)}}; !reflect.DeepEqual(coder, want) {
+				t.Errorf("the coder received %q, want the message before the decision, then the one while it worked", coder)
 			}
 		})
 	}

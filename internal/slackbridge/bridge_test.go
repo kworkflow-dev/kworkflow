@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -491,7 +492,7 @@ func TestBridgeRestart(t *testing.T) {
 	got := threadTexts(fs)
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved."),
 		"I'm waiting for a decision: *review*. A reply here doesn't decide it. I'll pass your message to the next agent that starts.",
-		"I'm done. 1 message never reached an agent."}, got)
+		"I'm done. 1 message still waited for an agent."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -536,4 +537,42 @@ func TestADiscussionInTheThread(t *testing.T) {
 	b.HandleInteraction(t.Context(), approveOn(fs.sent(func(p post) bool { return p.text == "plan 2" })[0]))
 	seen("I'm done.")
 	require.Equal(t, 1, count(threadTexts(fs), ended("plan 2", "<@UALICE> approved.")))
+}
+
+// TestAPersonTalksToTheAgentThatWorks writes to a coder in the run's thread while it works, with
+// the engine, the inbox and the bridge.
+func TestAPersonTalksToTheAgentThatWorks(t *testing.T) {
+	var wrote atomic.Bool
+	agent := fakea2a.New(nil)
+	t.Cleanup(agent.Close)
+	agent.PlanText = func(text string) []fakea2a.Stage {
+		if strings.HasPrefix(text, "Fix it.") {
+			return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: wrote.Load}, {State: string(kagent.StateCompleted), Text: "I fixed the flaky test."}}
+		}
+		return []fakea2a.Stage{{State: string(kagent.StateCompleted), Text: "I use the old helper now."}}
+	}
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}},
+		ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1, Description: "Write the fix",
+			Agent: &ir.AgentStep{Agent: "coder", Message: "Fix it."}, Report: "${{ steps.implement.output.text }}", Next: []ir.Transition{{To: "ok"}}},
+		ir.Stage{Name: "ok", Kind: ir.KindApproval, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1,
+			Approval: &ir.ApprovalStep{Policy: ir.Policy{Users: []string{"alice", "watcher"}}, Title: "Merge it?"}, Next: []ir.Transition{{To: ir.End}}})
+	poll := func(what string, seen func() bool) {
+		t.Helper()
+		require.Eventually(t, func() bool { b.pollOnce(t.Context()); return seen() }, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
+	}
+	poll("the coder works", func() bool { return len(agent.Opens()) == 1 && len(bridgeThreads(fs)) == 1 })
+	write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", "use the old helper instead")
+	poll("an answer that says when", func() bool { return len(said(fs)) == 1 })
+	wrote.Store(true)
+	poll("the approval", func() bool { return slices.Contains(said(fs), "Merge it?") })
+	b = restart(b)
+	b.pollOnce(t.Context())
+	b.settleUpdates(t)
+	require.Equal(t, []string{
+		"use the old helper instead",
+		"I'm on *Write the fix*. The agent gets your message when it finishes what it's doing, if there's time.",
+		"text {b:Write the fix} answered:\nquote I use the old helper now.",
+		"*Merge it?* [Approve] [Reject]",
+	}, visible(fs))
+	require.Contains(t, bridgeThreads(fs)[0].text, "✓ Write the fix · “I fixed the flaky test. I use the old helper now.”")
 }

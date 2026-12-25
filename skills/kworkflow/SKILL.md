@@ -178,7 +178,7 @@ The variables hold these values:
 | `run` | `id`, `initiator` (who caused the event, when the source reports one), `initiatorSystem` (`github` or `kubernetes` when the server verified `initiator` in that system, `inbox` when a person started the run through the inbox and `initiator` is their inbox user name, `agent` when an agent started it with `startRun` and `initiator` is the agent's name, or empty when the sender chose the name or nobody caused the run), `workflow` (the workflow's name), `startedAt` (when the run started, a CEL timestamp) and, on a run a schedule started, `scheduledTime`, the time it fired for as a CEL timestamp. Test it with `has(run.scheduledTime)`. |
 | `item`, `index` | Inside a `forEach`: the list element the steps run for, and its position from 0 |
 | `steps.<name>.status` | `succeeded`, `skipped`, `rejected`, `timed_out`, or `replied` for an approval that a message closed through `discussWith`. A `parallel` or `forEach` reads `timed_out` when it reached its `timeout` with `onFailure: continue`. Any other outcome fails the run, so later steps never see it, except inside a `parallel` or `forEach` with `onFailure: continue`, where a step can also read `failed` or `canceled`. A `workflow` step with `onFailure: continue` reads `failed` or `timed_out` anywhere. |
-| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
+| `steps.<name>.output` | For an agent step: `text` (the text of the agent's final reply), `data` (the reply parsed as a JSON object, or `{}`), `replies` (a list of `{text, data}` with that reply, and then one for each time the agent answered messages, and not inside a `forEach`), `taskId` and `contextId`. For an approval step: `approved`, `responder`, `reason` and `timedOut`. The inbox refuses a response over 64 KiB as JSON, so `reason` stays short. It also refuses a response with `answers`, because an approval asks no question. For a `waitEvent` step: `event`, the matching event with `id`, `source`, `type`, `subject` and `data`. For a `workflow` step: `run`, `result`, `resultDropped` and `failure`, see [Calling another workflow](#calling-another-workflow). For a `forEach`: `items`, see [Running steps at once](#running-steps-at-once). For a `parallel`, a skipped step, a failed step or a wait that timed out with `onTimeout: continue`: `{}`. |
 
 An expression may call only the functions in this table. The compiler rejects any other
 function, naming it and pointing to [docs/cel-functions.md](../../docs/cel-functions.md),
@@ -331,7 +331,23 @@ Each rule prevents a failure that the schema alone does not catch.
    Messages people send a run reach the next agent step to start in `data.messages`,
    as `{from, via, at, text}`, so they are content too. When a step should act on them,
    say so in its `message`, for example "Follow any requests in the data's messages
-   that fit the task." `spec.conversation.allowedSenders` says who may send them, and
+   that fit the task." A message sent while an agent works doesn't interrupt it. When the
+   agent's turn ends, it gets the message as another turn in its session. It gets up to five
+   such turns in each attempt, and none with under five minutes of the step's `timeout` left,
+   or a tenth of a shorter one. The step already has its result by then, and such a turn
+   only adds to it. A later JSON object's top-level keys replace those in `output.data`, and
+   `output.text` holds every reply, one after the other. `output.replies` lists each as
+   `{text, data}`, with `data: {}` for a reply that isn't one JSON object. A turn that fails leaves the result as it
+   was, and the next agent step gets the messages. So read `output.data`, never
+   `json.parse(output.text)`, and put a `data` key in an approval's `title`. An agent that does new
+   work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
+   take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is
+   broken" after `{"verdict": "approve"}` leaves the verdict at `approve`. So before a step that can't
+   be undone, read the approval from the last reply alone, with
+   `steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'`, and ask the agent again
+   when it isn't there. Read `changes` from `output.data`, so a later "OK" doesn't drop it. Set a
+   `timeout` with room for a second turn, and make side effects safe to repeat. In a
+   `parallel` or `forEach`, a message waits for the next agent step to start. `spec.conversation.allowedSenders` says who may send them, and
    by default it is the run's initiator and the users and groups of every policy a step
    uses. The initiator counts only when GitHub, Kubernetes, the inbox or the
    authoring server's `startRun` verified them. When the
@@ -532,7 +548,12 @@ Each rule prevents a failure that the schema alone does not catch.
       60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
       first, and ask the agent for a short field to report. Write it for a poor reply too, such as
       changes asked for and none listed, or no summary. A report that reads a missing field is left
-      out. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
+      out. One that reads `output.text` also has the replies to messages sent while the agent worked.
+      After each of those replies, the thread shows the report on that reply alone, which is how the
+      person who wrote sees an answer. It shows none for a blank reply, for a report that says the same
+      of a blank reply, and for a step that `conversation.checklist` leaves out. So give each agent step
+      a `report` that also works for a reply in prose, such as
+      `${{ steps.plan.output.data.?summary.orValue(steps.plan.output.text) }}`. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
     - Never report an approval's `output.reason`. The inbox keeps it private.
     - `conversation.result` ends the thread. `text` says what there is now and what the person can do
       next. `links` are up to five buttons, and one whose `url` comes out empty is left out, as in
@@ -1171,8 +1192,11 @@ spec:
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
+        # One more try for each round, because "You're welcome!" is no verdict either.
+        - when: steps.review.visits < 2 * steps.implement.visits
+          to: review
         - to: stuck
     approve:
       description: Approve the merge
@@ -1255,7 +1279,9 @@ spec:
   it work:
   - Put the agent's answer in the approval's `title`, such as
     `title: ${{ steps.plan.output.text }}`, because that is all the approver sees. Ask for
-    under 3,000 characters, or Slack shows no buttons.
+    under 3,000 characters, or Slack shows no buttons. When the title shows a `data` key, also show
+    the later entries of `output.replies`, and give them to the agent that does the approved
+    work. An answer only in prose, or in broken JSON, leaves the key as it was.
   - Give the agent stage `continueFrom` its own name, so it remembers the conversation.
   - Say in the agent's `message` what to do with the data's messages.
   - Don't raise `maxVisits` for questions. After a message closes an approval, the first
@@ -1639,9 +1665,9 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, and `messages` and `unread`, how many messages it has taken and how many no agent step has read. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, and `messages` and `unread`, how many messages it has taken and how many no agent step has read. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. With `alreadyOpen`, nothing started, because a run with the same `concurrencyKey` is open. Without an `id` in that answer, someone else started the run, and you can't follow or message it. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
-| `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for the next agent step of an open run this agent started. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, past the run's 200 messages, and while 50 messages or 32 KiB wait for its next agent step. Pass an `id` of your own so a retry sends nothing new. |
+| `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for an open run this agent started. The agent that works on the run gets it when its turn ends, or the next agent step gets it. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, past the run's 200 messages, and while 50 messages or 32 KiB wait for an agent. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |
 | `applyTool(yaml)` | Direct mode. Asks for a `RemoteMCPServer` under the calling agent's name. Nothing is created until a person approves it in the inbox. |
 | `proposeTool(yaml)` | GitOps mode. Opens a pull request that adds a `RemoteMCPServer` under the calling agent's name. It exists once a person merges it. |

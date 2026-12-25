@@ -122,6 +122,20 @@ func failAt7(fake *fakea2a.Server, rest []fakea2a.Stage) {
 	})
 }
 
+// An item holds its agent's reply twice, as text and parsed, because many Workflows give all items to
+// an agent.
+func TestAnItemHasNoReplies(t *testing.T) {
+	def := definition(forEachStep(1, false, agentStep("review", "Go.")))
+	def.Output = map[string]string{"review": "${{ steps.each.output.items[0].steps.review.output }}"}
+	res, err := run(t, newEnv(t, okAgent()), def, prs(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(res.Output["review"].(map[string]any))); !slices.Equal(got, []string{"contextId", "data", "taskId", "text"}) {
+		t.Errorf("an item's agent output has %v", got)
+	}
+}
+
 func TestForEachFailureCancelsTheOtherItems(t *testing.T) {
 	fake := fakea2a.New(nil)
 	failAt7(fake, []fakea2a.Stage{{State: working}})

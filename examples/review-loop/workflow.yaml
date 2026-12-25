@@ -89,7 +89,8 @@ spec:
           kw/issue-${{ input.issue }} and open or update its pull request. If the data
           below has feedback, address it first. Follow any requests in the data's
           messages that fit the task. Reply with JSON: {"sha": "<the full 40-character
-          SHA of the commit you pushed>"}.
+          SHA of the commit you pushed>"}. When people sent you messages, add "answer", a
+          short string that answers them.
         # Only the stage that sent the run back here has news, so the feedback comes from
         # the first of ci, review and approve that failed in the last round.
         data:
@@ -102,8 +103,16 @@ spec:
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
-      # What came out of the stage, for the run's Slack thread. Everyone in the channel reads it.
-      report: Commit ${{ steps.implement.output.data.sha.substring(0, 7) }}
+      # What came out of the stage, for the run's Slack thread. Everyone in the channel reads it. A
+      # maintainer who writes while the coder works sees the report on the coder's reply to them, so
+      # it shows the answer, also one in prose. It never shows JSON
+      # (TestReviewLoopReportsShowNoJSON).
+      report: >-
+        ${{ cel.bind(reply, steps.implement.output.data,
+        has(reply.answer) ? string(reply.answer) :
+        has(reply.sha) ? 'Commit ' + reply.sha.substring(0, 7) :
+        steps.implement.output.text.matches('[{]|\\[\\s*"') ? "The coder's reply couldn't be read." :
+        steps.implement.output.text) }}
       maxVisits: 6
       next:
         - when: steps.implement.visits > 5
@@ -150,16 +159,26 @@ spec:
           change with you. Add "answer" to the JSON, a string under 2,000 characters that
           answers them all. When they ask for a change, use the verdict changes.
         continueFrom: review
+      # When the last reply isn't the JSON it asks for, the stage reports that reply and no older approval.
       report: >-
-        ${{ steps.review.output.data.findings.size() > 0 ?
-        steps.review.output.data.findings.join(' ') :
-        steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
-        "The reviewer asked for changes and didn't say which." }}
+        ${{ cel.bind(review, steps.review.output.data, cel.bind(last, steps.review.output.replies.last().value(),
+        last.data == {} && review.?verdict.orValue('') != 'changes' ?
+        (last.text.matches('[{]|\\[\\s*"') ? "The reviewer's reply couldn't be read." : last.text) :
+        [review.?answer.orValue(''),
+        review.?findings.orValue([]).size() > 0 ? review.findings.join(' ') :
+        review.?verdict.orValue('') == 'approve' ? 'Nothing to change.' :
+        review.?verdict.orValue('') == 'changes' ? "The reviewer asked for changes and didn't say which." : '']
+        .filter(s, s != '').join(' '))) }}
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
-        - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'approve'
+        # A message can make the reviewer add "X is broken" after it approved, and output.data keeps the
+        # verdict then. So an approval counts only when the last reply gives it.
+        - when: steps.review.output.replies.last().?data.?verdict.orValue('') == 'approve'
           to: approve
+        # One more try for each round, because "You're welcome!" is no verdict either.
+        - when: steps.review.visits < 2 * steps.implement.visits
+          to: review
         - to: stuck
     approve:
       description: Approve the merge

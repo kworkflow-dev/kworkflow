@@ -25,6 +25,10 @@ const StatusQuery = "kw-status"
 // MaxDecisions is how many of a run's latest approval decisions it keeps.
 const MaxDecisions = 20
 
+// maxMessageReports is how many of a run's latest MessageReports it keeps. shortcut: a bridge that
+// is down for more turns than this never shows the oldest; let it page them then.
+const maxMessageReports = 20
+
 // maxTasks is how many of a run's open human tasks OpenTasks lists.
 const maxTasks = 20
 
@@ -51,12 +55,24 @@ type RunStatus struct {
 	Descriptions map[string]string `json:"descriptions,omitempty"`
 	// Result is what the Workflow's author says the run leaves, once its last step ended.
 	Result *ir.Result `json:"result,omitempty"`
-	// Messages is how many messages the run has accepted, and Unread how many of those no agent
-	// step took.
+	// Messages is how many messages the run has accepted, and Unread how many of those wait
+	// for an agent.
 	Messages int `json:"messages,omitempty"`
 	Unread   int `json:"unread,omitempty"`
+	// MessageReports are what came of the latest turns that agents had for messages, oldest first.
+	MessageReports []MessageReport `json:"messageReports,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
 	Stopping bool `json:"stopping,omitempty"`
+}
+
+// MessageReport is the step's report on what its agent replied to messages, and on that reply alone
+// (TestTheReportOnAReplyToAMessage).
+type MessageReport struct {
+	Step string `json:"step"`
+	// Number is the MessageReceipt's of the last message that the agent had in that turn.
+	Number int       `json:"number"`
+	At     time.Time `json:"at"`
+	Report string    `json:"report"`
 }
 
 // The outcomes of a TaskDecision.
@@ -85,8 +101,14 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		return RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}, nil
+		s := RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+			Descriptions: def.Descriptions(), Result: r.result, Messages: r.messages.accepted, Unread: len(r.messages.queued), MessageReports: slices.Clone(r.messageReports), Stopping: ctx.Err() != nil}
+		if now := s.Current(); now != nil {
+			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
+			// of time.Now. No history records what a query reads.
+			now.TakesMessages = workflow.Now(ctx).Before(now.messagesUntil) && time.Now().Before(now.messagesUntil)
+		}
+		return s, nil
 	})
 }
 
@@ -185,7 +207,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	v.Stopping = v.Stopping && !closed
 	if now := v.Current(); closed && now != nil {
 		// A run that Temporal ended never saw its last step end.
-		now.Status, now.Until, now.Ended, now.Agents, now.DiscussWith = StatusCanceled, nil, v.Close, 0, ""
+		now.Status, now.Until, now.Ended, now.Agents, now.DiscussWith, now.TakesMessages = StatusCanceled, nil, v.Close, 0, "", false
 	}
 	if d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_FAILED {
 		f, err := CloseFailure(ctx, c, id, run)

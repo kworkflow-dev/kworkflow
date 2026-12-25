@@ -765,7 +765,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		if t.shared {
 			posts = append(posts, linePost("joined", joined))
 		}
-		posts = append(append(posts, setbacks(detail, t.since)...), askedElsewhere(detail)...)
+		posts = slices.Concat(posts, setbacks(detail, t.since), messageReports(detail, t.since), askedElsewhere(detail))
 	}
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)

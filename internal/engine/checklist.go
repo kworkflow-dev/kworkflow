@@ -37,6 +37,10 @@ type StepState struct {
 	Failed int `json:"failed,omitempty"`
 	// DiscussWith is the stage that a message to the run goes to while this approval waits.
 	DiscussWith string `json:"discussWith,omitempty"`
+	// TakesMessages says that a message to the run goes to this step's agent when its turn ends,
+	// if that is before messagesUntil.
+	TakesMessages bool `json:"takesMessages,omitempty"`
+	messagesUntil time.Time
 	// Back is set on a stage that the run returned to from a later one.
 	Back *Return `json:"back,omitempty"`
 	// Report is what the step's Workflow says came out of its latest visit in this round, on one

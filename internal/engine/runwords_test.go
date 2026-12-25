@@ -31,7 +31,7 @@ func aboutTheRun(t *testing.T, stages func(int) []fakea2a.Stage) (*testsuite.Tes
 }
 
 func state(env *testsuite.TestWorkflowEnvironment, w engine.RunWords, err error) {
-	env.OnActivity("ReadRunWords", mock.Anything, aboutRun).Return(w, err)
+	env.OnActivity("ReadRunWords", mock.Anything, aboutRun, mock.Anything, mock.Anything).Return(engine.AboutRun{Run: w}, err)
 }
 
 // toldRun is what a turn's message says of the run.
@@ -49,11 +49,14 @@ func toldRun(t *testing.T, opening string) (m struct {
 
 func TestARunsTurnsShareNoSession(t *testing.T) {
 	env, fake, in := aboutTheRun(t, replies)
-	state(env, engine.RunWords{About: "issue #12", Now: engine.StepWords{Step: "Write the fix", State: "an agent works on it"}}, nil)
+	about := engine.AboutRun{Delivery: "It waits.", Run: engine.RunWords{About: "issue #12", Now: engine.StepWords{Step: "Write the fix", State: "an agent works on it"}}}
+	env.OnActivity("ReadRunWords", mock.Anything, aboutRun, 7, "").Return(about, nil)
+	about.Delivery = "It is held."
+	env.OnActivity("ReadRunWords", mock.Anything, aboutRun, 0, "ok/1").Return(about, nil)
 	at := time.Second
 	first := inThread("status?", 2, engine.ContextMessage{Author: "bob", Kind: engine.KindPerson, At: second(1), Text: "before"})
 	held := inThread("why?", 4, engine.ContextMessage{Author: "bob", Kind: engine.KindPerson, At: second(1), Text: "before"})
-	held.Held, held.Context.HowToStop = true, "Press Stop."
+	first.Number, held.Held, held.Context.HowToStop = 7, "ok/1", "Press Stop."
 	say(env, at, first)
 	say(env, time.Minute, held)
 	turns := converse(t, env, in)
@@ -72,8 +75,7 @@ func TestARunsTurnsShareNoSession(t *testing.T) {
 			t.Errorf("turn %d got the run %+v", i+1, got)
 		}
 	}
-	if a, b := toldRun(t, opens[0]).Delivery, toldRun(t, opens[1]).Delivery; !strings.HasPrefix(a, "The next agent that starts gets this message.") ||
-		!strings.HasPrefix(b, "No agent of a step got this message") || !strings.Contains(b, "The button approves nothing.") {
+	if a, b := toldRun(t, opens[0]).Delivery, toldRun(t, opens[1]).Delivery; a != "It waits." || b != "It is held." {
 		t.Errorf("deliveries = %q and %q", a, b)
 	}
 	if a, b := toldRun(t, opens[0]).HowToStop, toldRun(t, opens[1]).HowToStop; a != "" || b != "Press Stop." {
@@ -254,7 +256,7 @@ func TestDescribeARun(t *testing.T) {
 		}}
 	got := engine.Describe(view, now)
 	want := engine.RunWords{
-		About: "issue #12: Fix the login", Unread: 1, NotShown: 1,
+		About: "issue #12: Fix the login", Waiting: 1, NotShown: 1,
 		Now: engine.StepWords{Step: "Wait for the CI run", State: "waits for this to happen, started less than a minute ago, 1 hour left"},
 		Steps: []engine.StepWords{
 			{Step: "triage", State: "skipped: its condition was false, and why isn't shown here"},
@@ -317,6 +319,41 @@ func TestDescribeARun(t *testing.T) {
 	} {
 		if got := engine.Describe(v, now).Now.State; got != want {
 			t.Errorf("now = %q, want %q", got, want)
+		}
+	}
+}
+
+// The line under the agent's answer, the fixed answers and the agent's "delivery" all come from Fate.
+func TestWhatBecomesOfAMessage(t *testing.T) {
+	at := func(s engine.StepState) engine.RunView {
+		s.Status = engine.StatusRunning
+		return engine.RunView{Steps: []engine.StepState{s}, Messages: 3, Unread: 1}
+	}
+	works, approval := at(engine.StepState{Name: "code", Kind: ir.KindAgent, TakesMessages: true}), at(engine.StepState{Name: "ok", Kind: ir.KindApproval, Times: 2, DiscussWith: "plan"})
+	stopping, stopped, closed := works, approval, works
+	stopping.Stopping, stopped.Stopping, closed.Close = true, true, new(time.Now())
+	for name, tt := range map[string]struct {
+		run    engine.RunView
+		number int
+		held   string
+		want   engine.Fate
+		says   string
+	}{
+		"an agent took it":                    {works, 2, "", engine.FateTaken, "An agent of a step has this message."},
+		"an agent took it, and the run stops": {stopping, 2, "", engine.FateTaken, "has this message"},
+		"the agent that works takes messages": {works, 3, "", engine.FateTurnEnd, "when it finishes what it's doing, if there's time"},
+		"the agent that works takes none":     {at(engine.StepState{Name: "code", Kind: ir.KindAgent}), 3, "", engine.FateNextAgent, "An agent that already works doesn't see it."},
+		"no step runs":                        {engine.RunView{Messages: 3, Unread: 1}, 3, "", engine.FateNextAgent, "The next agent that starts"},
+		"it closes the approval":              {approval, 3, "", engine.FateDiscussed, "closes the open decision"},
+		"the run stops":                       {stopping, 3, "", engine.FateNoAgent, "starts no more agents"},
+		"the run is over":                     {closed, 3, "", engine.FateNoAgent, "starts no more agents"},
+		"held for the open approval":          {approval, 0, "ok/2", engine.FateHeld, "The button approves nothing."},
+		"held for an earlier approval":        {approval, 0, "ok/1", engine.FateHeldPast, "a decision that is over now"},
+		"held, and the run stops":             {stopped, 0, "ok/2", engine.FateHeldPast, "a decision that is over now"},
+		"held, and the run went on":           {works, 0, "ok/2", engine.FateHeldPast, "a decision that is over now"},
+	} {
+		if got := tt.run.Fate(tt.number, tt.held); got != tt.want || !strings.Contains(engine.Deliveries[got], tt.says) {
+			t.Errorf("%s: fate %d says %q, want %d and %q", name, got, engine.Deliveries[got], tt.want, tt.says)
 		}
 	}
 }

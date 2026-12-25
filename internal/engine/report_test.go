@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"sigs.k8s.io/yaml"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
@@ -42,6 +45,98 @@ func TestAStepsReport(t *testing.T) {
 			require.Equal(t, tt.want, queryStatus(t, env).Steps[0].Report)
 		})
 	}
+}
+
+func TestTheReportAfterAMessage(t *testing.T) {
+	for first, want := range map[string]string{
+		"Fixed it.":              "Fixed it. ok, done",
+		strings.Repeat("é", 500): strings.Repeat("é", 499) + "…",
+	} {
+		require.Equal(t, want, afterMessages(t, "${{ steps.a.output.text }}", first, "ok, done").Steps[0].Report)
+	}
+}
+
+func TestAnUnlistedStepsAnswerStaysOut(t *testing.T) {
+	for listed, want := range map[string]int{"a": 1, "b": 0} {
+		fake := fakea2a.New(nil)
+		env := newEnv(t, fake)
+		fake.Plan = func(i int) []fakea2a.Stage {
+			if i == 0 {
+				tell(env, 2*time.Second, "use the helper")
+			}
+			return busy(reply(fmt.Sprint("reply ", i)))
+		}
+		def := definition(reporting(agentStep("a", "Go."), "${{ steps.a.output.text }}"), agentStep("b", "Go."))
+		def.Checklist = []string{listed}
+		_, err := run(t, env, def, nil)
+		require.NoError(t, err)
+		require.Len(t, queryStatus(t, env).MessageReports, want, "the checklist has %s", listed)
+	}
+}
+
+// afterMessages is where a run is after its only step gave each of replies, the first to its task
+// and each other to a message.
+func afterMessages(t *testing.T, report string, replies ...string) engine.RunStatus {
+	t.Helper()
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	fake.Plan = func(i int) []fakea2a.Stage {
+		if i < len(replies)-1 {
+			tell(env, 2*time.Second, fmt.Sprint("message ", i))
+		}
+		return busy(reply(replies[i]))
+	}
+	_, err := run(t, env, definition(reporting(agentStep("a", "Go."), report)), nil)
+	require.NoError(t, err)
+	return queryStatus(t, env)
+}
+
+// The person who wrote reads what the agent said to them, and not the step's result again.
+func TestTheReportOnAReplyToAMessage(t *testing.T) {
+	const summary = "${{ steps.a.output.data.?summary.orValue(steps.a.output.text) }}"
+	first := `{"summary": "` + strings.Repeat("x", 600) + `"}`
+	for name, tt := range map[string]struct {
+		report  string
+		replies []string
+		want    []string
+	}{
+		"the reply":                {"${{ steps.a.output.text }}", []string{first, "I use the helper now.", "You're welcome!"}, []string{"1 I use the helper now.", "2 You're welcome!"}},
+		"the last of the replies":  {"${{ steps.a.output.replies.last().value().text }}", []string{first, "ok"}, []string{"1 ok"}},
+		"a key that the reply has": {summary, []string{first, `{"summary": "Use the helper."}`}, []string{"1 Use the helper."}},
+		"no key in the reply":      {summary, []string{first, "I use the helper now."}, []string{"1 I use the helper now."}},
+		"the same reply again":     {"${{ steps.a.output.text }}", []string{"ok", "ok", "ok"}, []string{"1 ok", "2 ok"}},
+		"a blank reply":            {"The coder said: ${{ steps.a.output.text }}", []string{first, "\n"}, nil},
+		"words without the reply":  {"Pull request ${{ run.id }}", []string{first, "You're welcome!", first}, nil},
+		"words for no JSON":        {"${{ has(steps.a.output.data.sha) ? 'I pushed ' + steps.a.output.data.sha : 'No commit.' }}", []string{`{"sha": "a"}`, "ok", `{"sha": "b"}`}, []string{"2 I pushed b"}},
+		"a report that fails":      {"${{ steps.a.output.data.summary }}", []string{first, "ok"}, nil},
+		"no report":                {"", []string{first, "a secret"}, nil},
+		"no message":               {"${{ steps.a.output.text }}", []string{first}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, m := range afterMessages(t, tt.report, tt.replies...).MessageReports {
+				require.Equal(t, "a", m.Step)
+				require.NotZero(t, m.At)
+				got = append(got, fmt.Sprint(m.Number, " ", m.Report))
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The agent has had its last turn when the step's report is evaluated.
+func TestAReportWaitsForNoMessage(t *testing.T) {
+	env := newEnv(t, okAgent())
+	var takes []bool
+	env.SetOnLocalActivityCompletedListener(func(*activity.Info, converter.EncodedValue, error) {
+		status := queryStatus(t, env)
+		if now := status.Current(); now != nil {
+			takes = append(takes, now.TakesMessages)
+		}
+	})
+	_, err := run(t, env, definition(reporting(agentStep("a", "Go."), "done")), nil)
+	require.NoError(t, err)
+	require.Equal(t, []bool{false}, takes)
 }
 
 func TestABadReportDoesNotFailTheRun(t *testing.T) {
@@ -113,8 +208,8 @@ func TestAWaitThatGaveUpAndReports(t *testing.T) {
 	}
 }
 
-// The review-loop example says what sent it back and what it leaves, also after a poor reply.
-func TestReviewLoopSaysWhatCameOut(t *testing.T) {
+func exampleLoop(t *testing.T) *ir.Definition {
+	t.Helper()
 	raw, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
 	require.NoError(t, err)
 	var wf v1alpha1.Workflow
@@ -125,6 +220,121 @@ func TestReviewLoopSaysWhatCameOut(t *testing.T) {
 	}
 	def, err := compiler.Compile(&wf, 0)
 	require.NoError(t, err)
+	return def
+}
+
+// reviewed is where a run of the review-loop example is once its reviewer gave the last of replies.
+// The first are for one visit, and a message comes during each of them but its last.
+func reviewed(t *testing.T, visit int, replies ...string) engine.RunStatus {
+	t.Helper()
+	const sha = "abcdef0123456789abcdef0123456789abcdef01"
+	fake := fakea2a.New(nil)
+	env := newEnv(t, fake)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Approved: true}, nil)
+	newMailbox(env).buffer["o/r@"+sha] = []map[string]any{{"id": "1", "type": "workflow_run.completed", "data": map[string]any{"workflow_run": map[string]any{
+		"name": "YOUR-CI-WORKFLOW", "conclusion": "success", "html_url": "https://github.com/o/r/actions/runs/1", "pull_requests": []any{}}}}}
+	fake.Plan = func(i int) []fakea2a.Stage {
+		switch {
+		case i == 0:
+			return busy(reply(`{"sha": "` + sha + `"}`))
+		case i < visit:
+			tell(env, 2*time.Second, fmt.Sprint("look at X ", i))
+		case i > len(replies):
+			return []fakea2a.Stage{{State: working, Polls: 1000}}
+		}
+		return busy(reply(replies[i-1]))
+	}
+	var got engine.RunStatus
+	env.RegisterDelayedCallback(func() { got = queryStatus(t, env) }, 90*time.Second)
+	_, err := run(t, env, *exampleLoop(t), map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
+	if got.Current() == nil {
+		t.Fatalf("no stage runs after 90 seconds: %+v: %v", got, err)
+	}
+	return got
+}
+
+// An approval stands only when the reviewer's last reply gives it. Otherwise the reviewer is asked
+// once more, and then a person.
+func TestReviewLoopCountsTheLastVerdict(t *testing.T) {
+	const approve, changes = `{"verdict": "approve", "findings": []}`, `{"verdict": "changes", "findings": ["Fix X."]}`
+	for name, tt := range map[string]struct {
+		visit   int
+		replies []string
+		at      string
+		times   int
+	}{
+		"approves":               {1, []string{approve}, "approve", 1},
+		"approves, and again":    {2, []string{approve, "```json\n" + approve + "\n```"}, "approve", 1},
+		"approves, X is broken":  {2, []string{approve, "X is broken.", approve}, "approve", 2},
+		"approves, broken JSON":  {2, []string{approve, `{"verdict": "changes", "findings": ["X",]}`, approve}, "approve", 2},
+		"approves, null":         {2, []string{approve, `{"verdict": null, "findings": ["X"]}`, approve}, "approve", 2},
+		"never gives it":         {2, []string{approve, "X is broken.", "It is."}, "stuck", 2},
+		"changes, then thanks":   {2, []string{changes, "You're welcome!"}, "implement", 1},
+		"approves, then changes": {2, []string{approve, changes}, "implement", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := reviewed(t, tt.visit, tt.replies...)
+			require.Equal(t, tt.at, got.Current().Name)
+			times := map[string]int{}
+			for _, s := range got.Steps {
+				times[s.Name] = s.Times
+			}
+			require.Equal(t, tt.times, times["review"])
+			if tt.at == "implement" {
+				require.Equal(t, "Fix X.", got.Steps[0].Back.Report)
+			}
+		})
+	}
+}
+
+func TestReviewLoopReportsShowNoJSON(t *testing.T) {
+	def := exampleLoop(t)
+	report := func(step string) string {
+		for _, s := range def.Stages {
+			if s.Name == step {
+				return strings.ReplaceAll(s.Report, "steps."+step+".", "steps.a.")
+			}
+		}
+		t.Fatal(step)
+		return ""
+	}
+	for step, replies := range map[string]map[string]string{
+		"implement": {
+			`{"sha": "0123456789", "answer": "I use the helper now."}`: "I use the helper now.",
+			`{"sha": "0123456789"}`:                      "Commit 0123456",
+			`{"sha": "0123456789", "answer": "a "b" c"}`: "The coder's reply couldn't be read.",
+			`{"note": "x"}`:                              "The coder's reply couldn't be read.",
+			"I use the helper now [see it](https://a).":  "I use the helper now [see it](https://a).",
+		},
+		"review": {
+			`{"verdict": "approve"}`: "Nothing to change.",
+			`{"verdict": "approve", "findings": [], "answer": "Yes, it's safe."}`: "Yes, it's safe. Nothing to change.",
+			`{"answer": "Yes, it's safe."}`:                                       "Yes, it's safe.",
+			`{"verdict": "changes"}`:                                              "The reviewer asked for changes and didn't say which.",
+			`{"verdict": null, "findings": ["Fix X."]}`:                           "Fix X.",
+			`{"verdict": "changes", "findings": ["Fix X.",]}`:                     "The reviewer's reply couldn't be read.",
+			"X is broken. {\"verdict\": \"changes\"}":                             "The reviewer's reply couldn't be read.",
+			`["Fix X."]`:   "The reviewer's reply couldn't be read.",
+			"X is broken.": "X is broken.",
+			`{"verdict": "changes", "findings": [{"file": "a.go"}]}`: "",
+			`{"ok": true}`: "",
+		},
+	} {
+		for reply, want := range replies {
+			got := afterMessages(t, report(step), "The first reply.", reply)
+			answer := ""
+			for _, m := range got.MessageReports {
+				answer = m.Report
+			}
+			require.Equal(t, want, answer, "%s answers %s", step, reply)
+			require.Equal(t, want, afterMessages(t, report(step), reply).Steps[0].Report, "%s replies %s", step, reply)
+		}
+	}
+}
+
+// The review-loop example says what sent it back and what it leaves, also after a poor reply.
+func TestReviewLoopSaysWhatCameOut(t *testing.T) {
+	def := exampleLoop(t)
 	const sha, run1 = "abcdef0123456789abcdef0123456789abcdef01", "https://github.com/o/r/actions/runs/1"
 	branch := ir.Link{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-12"}
 	pr := ir.Link{Text: "View the pull request", URL: "https://github.com/o/r/pull/34"}
@@ -258,7 +468,7 @@ func TestALinksAddress(t *testing.T) {
 func TestAStatusWithoutQuotes(t *testing.T) {
 	const secret = "secret"
 	s := engine.RunStatus{Title: secret, Workflow: "w", Result: &ir.Result{Text: secret}, Steps: []engine.StepState{
-		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}}
+		{Name: "a", Report: secret, Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2, Report: secret}}, {Name: "b"}}, MessageReports: []engine.MessageReport{{Step: "a", Number: 1, Report: secret}}}
 	require.Equal(t, engine.RunStatus{Workflow: "w", Steps: []engine.StepState{{Name: "a", Back: &engine.Return{From: "b", Status: engine.StatusFailed, Failed: 1, Of: 2}}, {Name: "b"}}}, s.WithoutQuotes())
 	require.Equal(t, secret, s.Steps[0].Back.Report, "the status itself is as it was")
 }

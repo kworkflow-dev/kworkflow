@@ -373,6 +373,37 @@ func TestAskingWhereARunStarted(t *testing.T) {
 	require.Empty(t, talks.got(), "the channel's agent has no part in the run's thread")
 }
 
+// In the thread of a run that a request started, a message to the agent that works gets that agent's
+// answer, and a request for other work gets only the note.
+func TestAWorkingAgentAnswersWhereARunStarted(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	run := runs.list[0].ID
+	runs.update(func() {
+		d := with(atWork("implement", 1), "implement", func(s *engine.StepState) { s.TakesMessages = true })
+		d.Title = "issue #78"
+		runs.details[run] = d
+	})
+	b.pollOnce(t.Context())
+	write(t, b, fs, "C1", root, "UALICE", "use the old helper instead")
+	b.pollOnce(t.Context())
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 79 too")
+	require.Equal(t, askOther, lastTold(t, fs, "UALICE"))
+	require.Len(t, runs.texts[run], 1, "the run doesn't get a request for other work")
+	runs.update(func() {
+		d := runs.details[run]
+		d.Unread = 0
+		d.MessageReports = []engine.MessageReport{{Step: "implement", Number: 1, At: time.Now().Add(time.Second), Report: "I use the old helper now."}}
+		runs.details[run] = d
+	})
+	for range 2 {
+		b = restart(b)
+		b.pollOnce(t.Context())
+	}
+	require.Equal(t, []string{"I'm on *implement*. The agent gets your message when it finishes what it's doing, if there's time.", "implement answered:\n&gt; I use the old helper now."}, textsIn(fs, root)[1:])
+	require.Len(t, runs.began(), 1)
+}
+
 // TestACardGoesWithItsMessage deletes or edits a message with an open card, which quotes it.
 func TestACardGoesWithItsMessage(t *testing.T) {
 	for _, now := range []string{"", bot + "fix issue 79"} {

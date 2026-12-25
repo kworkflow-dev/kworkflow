@@ -5,7 +5,7 @@ pushes a commit, the repository's CI workflow checks the commit, and the `review
 reviews it. A maintainer approves the merge in the inbox. A CI run that fails or times out,
 a review that asks for changes or a rejection sends the run back to `coder`, which continues
 the same kagent conversation and gets the feedback in its data. After five rounds, after a
-CI run that ends any other way, or when the reviewer's reply has no verdict, a maintainer
+CI run that ends any other way, or when the reviewer twice gives no verdict, a maintainer
 decides whether to take the issue over. The README's
 [issue to pull request](../../README.md#software-factory) use case adds a planner and a plan
 approval before `implement`.
@@ -18,7 +18,8 @@ flowchart LR
   ci -- any other conclusion --> stuck
   review -- changes --> implement
   review -- approve --> approve
-  review -- no verdict --> stuck
+  review -- no verdict --> review
+  review -- no verdict again --> stuck
   approve -- rejected --> implement
   approve -- a message --> review
   approve -- approved --> done([end])
@@ -43,15 +44,20 @@ line of the run's Slack thread. `conversation.checklist` is the list of stages u
 stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
 `implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
 the address of a failed CI run when they send the run back. `approve` has none, because a reason
-typed in the inbox is private.
+typed in the inbox is private. A maintainer who writes in the thread while `coder` or `reviewer` works
+sees there what the agent said back, because the thread shows the `report` on that reply.
+The reports never show JSON, also when a reply is broken JSON (`TestReviewLoopReportsShowNoJSON`).
 `conversation.result` ends the thread with what the maintainer can do next, buttons for the pull
 request and the branch, and the reviewer's last words. It does so for a run that failed or was
 stopped too. Everyone in the channel reads these texts, so the agents must keep secrets out of them.
 
 A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
-run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
-start receives the messages in its data, as
+run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
+gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
+finishes, and `ci` waits for the commit that this turn's reply names. When that reply names none,
+`ci` waits for the coder's first commit, and the approval names that one. Otherwise the next agent
+stage to start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
 `message` tells the coder to follow them.
@@ -98,8 +104,9 @@ the following:
 - `reviewer` reads the commit and replies with JSON such as
   `{"verdict": "approve", "findings": []}` or
   `{"verdict": "changes", "findings": ["<what to change>"]}`, plus an `answer` string when
-  a maintainer sent it messages. A reply without one of those
-  verdicts sends the run to `stuck`. The `pr-reviewer` agent in
+  a maintainer sent it messages. When its last
+  reply is without one of those verdicts, the run asks it once more, and then goes to `stuck`. That
+  holds after an approval too, so "X is broken" in answer to a message takes the approval back. The `pr-reviewer` agent in
   [`pr-review`](../pr-review/) can read a commit but replies with a different shape, so
   change its system prompt.
 

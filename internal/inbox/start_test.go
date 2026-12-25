@@ -33,6 +33,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
@@ -228,13 +229,49 @@ func TestStartRun(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, code, body)
 		require.Contains(t, body, "allowedStarters.concurrencyKey")
 
+		// A terminated run doesn't tell its lane that it closed.
 		require.NoError(t, tc.TerminateWorkflow(t.Context(), first, "", "over"))
-		require.NoError(t, tc.SignalWorkflow(t.Context(), lane, "", engine.RunClosedSignal, first))
-		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			code, next := start(keyed, "alice-token", `{"input": {"issue": 7}}`, "")
-			assert.Equal(c, http.StatusCreated, code)
-			assert.NotEqual(c, first, next)
-		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+		code, next := start(keyed, "alice-token", `{"input": {"issue": 7}}`, "")
+		require.Equal(t, http.StatusCreated, code, next)
+		require.NotEqual(t, first, next)
+	})
+
+	t.Run("an event of a trigger that shares the key follows its own policy", func(t *testing.T) {
+		keyed := path + "-keyed"
+		status := func(id string) enumspb.WorkflowExecutionStatus {
+			desc, err := tc.DescribeWorkflow(t.Context(), id, "")
+			if err != nil {
+				return enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED
+			}
+			return desc.Status
+		}
+		for issue, policy := range map[int]ir.ConcurrencyPolicy{31: ir.Queue, 32: ir.Replace, 33: ir.Skip} {
+			input := fmt.Sprintf(`{"input": {"issue": %d}}`, issue)
+			code, asked := start(keyed, "alice-token", input, "")
+			require.Equal(t, http.StatusCreated, code, asked)
+			in := started(asked)
+			lane := engine.LaneKey{Namespace: "team-a", Group: name + "-keyed", Key: fmt.Sprint("issue ", issue)}
+			event := engine.DispatchTarget{WorkflowID: asked + "-event", Lane: &engine.Lane{LaneKey: lane, Policy: policy},
+				Run: engine.RunInput{Definition: in.Definition, Input: in.Input}}
+			require.NoError(t, tc.SignalWorkflow(t.Context(), lane.ID(), "", engine.StartSignal, event))
+			t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), event.WorkflowID, "", "test over") })
+			if policy == ir.Replace {
+				require.Eventually(t, func() bool { return status(event.WorkflowID) == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING }, testutil.Scale(30*time.Second), 100*time.Millisecond)
+				require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED, status(asked), "the event cancels the run that alice asked for")
+				w := call(mux, http.MethodPost, keyed, "alice-token", input)
+				require.JSONEq(t, `{"id": "`+event.WorkflowID+`", "alreadyOpen": true}`, w.Body.String(), "a person never cancels the event's run")
+				continue
+			}
+			// The lane has read the event once it answers a later start.
+			w := call(mux, http.MethodPost, keyed, "alice-token", input)
+			require.JSONEq(t, `{"id": "`+asked+`", "alreadyOpen": true}`, w.Body.String())
+			require.Equal(t, enumspb.WORKFLOW_EXECUTION_STATUS_UNSPECIFIED, status(event.WorkflowID), policy)
+			require.NoError(t, tc.TerminateWorkflow(t.Context(), asked, "", "over"))
+			if policy == ir.Queue {
+				w := call(mux, http.MethodPost, keyed, "alice-token", input)
+				require.JSONEq(t, `{"id": "`+event.WorkflowID+`", "alreadyOpen": true}`, w.Body.String(), "the event waited, so its run comes first")
+			}
+		}
 	})
 
 	t.Run("runs that one caller starts in one trace each get their own", func(t *testing.T) {

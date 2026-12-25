@@ -379,10 +379,11 @@ person. The signal leaves the run one workflow task before Temporal records the 
 the lane confirms the close before it starts the next run. A short `DescribeRun` activity
 describes the latest execution under the run's ID, and the lane asks again each second, five
 times at most, then once more 30 seconds later, until Temporal shows the run closed. The
-lane also runs the check on its own
-15 minutes after the run started or after its last check, however many events arrive in
-between. That finds a run that `temporal workflow terminate` ended, which sends no signal,
-and keeps the key through `temporal workflow reset`, because the new execution is the
+lane also runs the check when a new event or start arrives for the key, before it applies the
+policy. A run that `temporal workflow terminate` ended sends no signal, and this check frees its key
+(`TestLaneAdmitsAnEventOnceItsRunWasTerminated`). Without a new event, the lane runs the check
+15 minutes after the run started or after its last timed check, so an event that waited for a
+terminated run starts then. The check keeps the key through `temporal workflow reset`, because the new execution is the
 latest and still running. A close costs the lane one signal and one or two activities,
 two in the recorded histories, because the first check ran before the close landed. Each
 check costs one timer and one activity, about a hundred of each per day of waiting. The
@@ -445,7 +446,7 @@ flowchart LR
 	dispatch["EventDispatch, started by the gateway"] -- "StartRuns: Signal-With-Start" --> lane["RunLane_v1 for one key value"]
 	lane -- "StartLaneRun" --> run["Run"]
 	run -- "run-closed signal" --> lane
-	lane -- "DescribeRun, on the signal and every 15 minutes" --> run
+	lane -- "DescribeRun, on the signal, on a new event and every 15 minutes" --> run
 	lane -. "CancelRun, under replace" .-> run
 ```
 
@@ -503,9 +504,10 @@ never started, or leave out runs it did start.
 
 A Workflow's `allowedStarters.concurrencyKey` is a template over `input`. It puts the runs that
 people start through the inbox and agents through `startRun` in lanes too. The lane's group is the
-Workflow's name, or the label a trigger of that name would get. To share a key with a trigger,
-make both keys render the same text and give the trigger the Workflow's name or set its `group` to the
-Workflow's name:
+Workflow's name, or the label a trigger of that name would get. The runs share keys with a trigger
+only when the trigger's `group` is the Workflow's name, which is the default for a trigger of that
+name, and both keys render the same text. Nothing checks that. With another group, a person's run and
+a trigger's run about the same thing can overlap:
 
 ```yaml
 # In the Workflow
@@ -522,8 +524,10 @@ concurrency:
 
 A start that finds the key taken starts nothing and gets the run that is open, whatever the
 trigger's policy is, because a person who waits for an answer can't use a queue. An event that comes
-while an asked-for run is open does what the trigger's policy says. A key that fails, is
-empty or is over 1 KiB gets 400. A run that a `workflow` step calls has no key.
+while an asked-for run is open does what the trigger's policy says: `skip` drops it, `queue` starts
+its run once the asked-for run has closed, and `replace` cancels the run that the person asked for.
+Don't use `replace` on a trigger that shares keys with people whose work you want to keep. A key that
+fails, is empty or is over 1 KiB gets 400. A run that a `workflow` step calls has no key.
 
 The inbox hands the start to the lane and waits up to 10 seconds for the lane to decide, so it
 needs a running worker. After that it answers 503, and the run can still start once a worker

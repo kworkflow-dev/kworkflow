@@ -179,6 +179,9 @@ func RunLane(ctx workflow.Context, st LaneState) error {
 			var t DispatchTarget
 			c.Receive(uncancelled, &t)
 			st.IdleUntil = workflow.Now(ctx).Add(laneLinger)
+			if !st.has(t.WorkflowID) {
+				st.recheck(uncancelled, a)
+			}
 			st.admit(ctx, t)
 		})
 		// CancelRun reads NotFound as done, so a cancel waits until a check finds the run.
@@ -236,7 +239,7 @@ func (st *LaneState) admit(ctx workflow.Context, t DispatchTarget) {
 	logger := workflow.GetLogger(ctx)
 	outcome := "queued"
 	switch {
-	case t.WorkflowID == st.Running, st.Pending != nil && t.WorkflowID == st.Pending.WorkflowID, st.seen(t.WorkflowID):
+	case st.has(t.WorkflowID):
 		outcome = "duplicate"
 	case st.Running == "":
 		st.remember(ctx, t.WorkflowID)
@@ -262,13 +265,32 @@ func (st *LaneState) admit(ctx workflow.Context, t DispatchTarget) {
 	st.count(ctx, outcome)
 }
 
+// recheck frees the key when Running closed without saying so, before a new target is judged against
+// it (TestLaneAdmitsAnEventOnceItsRunWasTerminated). A lane that judged a target before this check
+// existed keeps to that until it closes or continues as new, so that its history replays.
+func (st *LaneState) recheck(ctx workflow.Context, a *Activities) {
+	if st.Running == "" || workflow.GetVersion(ctx, "recheck", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return
+	}
+	next := st.NextCheck
+	if st.check(ctx, a) != RunClosed {
+		st.NextCheck = next
+		return
+	}
+	st.closed()
+	if st.Pending != nil {
+		st.start(ctx, a)
+	}
+}
+
 func (st *LaneState) forget(ctx workflow.Context) {
 	window := workflow.Now(ctx).Add(-laneLinger)
 	st.Seen = slices.DeleteFunc(st.Seen, func(s SeenRun) bool { return s.At.Before(window) })
 }
 
-func (st *LaneState) seen(id string) bool {
-	return slices.ContainsFunc(st.Seen, func(s SeenRun) bool { return s.ID == id })
+// has says whether the lane decided on the run id already.
+func (st *LaneState) has(id string) bool {
+	return id == st.Running || st.Pending != nil && id == st.Pending.WorkflowID || slices.ContainsFunc(st.Seen, func(s SeenRun) bool { return s.ID == id })
 }
 
 func (st *LaneState) remember(ctx workflow.Context, id string) {

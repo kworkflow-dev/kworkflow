@@ -98,6 +98,8 @@ type thread struct {
 	notes map[string]string
 	// rejecters mention who rejected a task from the thread, by task ID.
 	rejecters map[string]string
+	// answers says that the run has an agent that answers in the thread.
+	answers bool
 	// stopper is the Slack ID of who stopped the run from the thread.
 	stopper string
 	// shown is the first message's threadPost.shown when the bridge posted or found it.
@@ -623,16 +625,13 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		}
 		b.mu.Lock()
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
+		t.answers = detail.Agent != ""
 		b.mu.Unlock()
 		if !t.posted[closedKey] {
 			b.catchUp(ctx, t, earlier)
 		}
 	}
-	status := ""
-	if step := detail.Current(); step != nil && step.Agents > 0 {
-		status = workingOn(named(detail.Descriptions, step.Name))
-	}
-	b.statuses.want(ctx, t, status)
+	turns := b.turnsOf(ctx, t, detail)
 	b.checklists.want(ctx, t, firstMessage(detail, t.since))
 	var posts []threadPost
 	b.mu.Lock()
@@ -653,15 +652,38 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	if !detail.Truncated {
 		b.decidedElsewhere(t, detail)
 	}
-	replies := b.answerable(t, detail)
+	t.answers = detail.Agent != ""
+	stopper := t.stopper
+	replies := b.answerable(t, detail, turns)
+	waits := len(b.owed[run]) > len(replies)
+	var own []reply
 	if detail.Close != nil {
 		t.closed = *detail.Close
 		posts = append(posts, closingPost(detail, t, replies))
-	} else if p := answerPost(detail, t.stopper, t.posted, replies); p.key != "" {
-		posts = append(posts, p)
+	} else {
+		replies = slices.DeleteFunc(replies, func(r reply) bool {
+			if r.words == "" && !r.held {
+				return false
+			}
+			own = append(own, r)
+			return true
+		})
+		if p := answerPost(detail, stopper, t.posted, replies); p.key != "" {
+			posts = append(posts, p)
+		}
 	}
 	b.mu.Unlock()
+	status := ""
+	if step := detail.Current(); waits {
+		status = answering
+	} else if step != nil && step.Agents > 0 {
+		status = workingOn(named(detail.Descriptions, step.Name))
+	}
+	b.statuses.want(ctx, t, status)
 	_ = b.post(ctx, t, posts)
+	for _, r := range own {
+		b.answerReply(ctx, t, detail, stopper, r)
+	}
 }
 
 func ordinal(n int) string {
@@ -851,6 +873,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 				shown.at(ts)
 			}
 			b.heard(t, p.replies)
+			countAnswers(ctx, p.replies)
 			b.mu.Unlock()
 			continue
 		}
@@ -1187,7 +1210,9 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
 		return
 	}
-	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, msg.Text, person)
+	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, *msg.Message, person, func() ([]slack.Message, error) {
+		return b.readAround(ctx, msg.Channel, msg.ThreadTimeStamp)
+	})
 }
 
 // answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
@@ -1231,6 +1256,10 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	if button.ActionID == stopKey {
 		span.SetAttributes(attribute.String("kworkflow.run", button.Value))
 		b.stopClicked(ctx, button.Value, channel, thread, cb.User.ID, person)
+		return
+	}
+	if button.ActionID == passOnKey {
+		b.passOnClicked(ctx, button.Value, channel, thread, message, cb.User.ID, person)
 		return
 	}
 	if invalid != nil || a.ID == "" {

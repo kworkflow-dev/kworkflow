@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/slack-go/slack"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -29,6 +31,7 @@ type reply struct {
 	missed, old bool
 	// refusal says to user why the run didn't get the reply, or why user got no private note.
 	refusal string
+	asked
 }
 
 const (
@@ -71,8 +74,8 @@ func (b *Bridge) command(text string) string {
 // hear does what a person's reply in run's thread asks for. A bridge's word gets a private note at
 // once, and anything else goes to the run (TestTheWordStatus, TestAPersonStopsARun,
 // TestEveryReplyGetsAnAnswer).
-func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, text string, person Person) {
-	switch b.command(text) {
+func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, msg slack.Msg, person Person, thread func() ([]slack.Message, error)) {
+	switch b.command(msg.Text) {
 	case statusWord:
 		line, _, err := b.status(ctx, run)
 		if err != nil {
@@ -95,7 +98,7 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, t
 			b.owe(run, r)
 		}
 	default:
-		b.take(ctx, run, channel, r, text, person)
+		b.take(ctx, run, channel, r, msg, person, thread)
 	}
 }
 
@@ -125,21 +128,21 @@ func (b *Bridge) note(ctx context.Context, run, channel, root string, r reply, l
 	}
 }
 
-// take passes r to the run as person. The next poll posts what came of it, but not that the run
-// refused an old reply, because its writer may have heard that in private
-// (TestOldRefusalsStayPrivate).
-func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text string, person Person) {
+// take passes msg to the run as person, and asks the run's agent for an answer to it. thread reads
+// what else the thread holds. A later poll posts what came of it, but not that the run refused an
+// old reply, because its writer may have heard that in private (TestOldRefusalsStayPrivate).
+func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg slack.Msg, person Person, thread func() ([]slack.Message, error)) {
 	b.expectAnswer(ctx, run)
-	if text == "" {
+	if msg.Text == "" {
 		conclude(ctx, refused, "no_text")
 		r.refusal = noText
 	} else {
-		var sent inbox.SentMessage
-		err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/messages", person, map[string]string{"text": unescape(text), "id": channel + "/" + r.ts}, &sent)
+		sent, err := b.ask(ctx, run, channel, msg, person, thread)
 		if err == nil {
 			conclude(ctx, accepted, "")
+			r.number, r.asked = sent.Number, asked{turn: sent.Turn, held: sent.Held, by: time.Now().Add(engine.RunTurnTimeout), person: person, span: trace.SpanContextFromContext(ctx)}
 			// A bridge from 0.34.0 or older sent this reply and ticked it, and its receipt has no number.
-			if r.number = sent.Number; r.number == 0 {
+			if r.number == 0 && !r.held {
 				return
 			}
 		} else {
@@ -149,7 +152,7 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, text st
 			}
 		}
 	}
-	if r.number > 0 || !r.old {
+	if r.number > 0 || r.held || !r.old {
 		b.owe(run, r)
 	}
 }
@@ -249,15 +252,16 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
 		// A bridge from 0.34.0 or older, whose first message has no checklist, refused in private.
 		r := reply{ts: msg.Timestamp, user: msg.User, missed: true, old: msg.Timestamp < last || t.shown == ""}
-		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Text, person)
+		b.hear(ctx, t.run, t.channel, t.ts, r, msg.Msg, person, func() ([]slack.Message, error) { return thread, nil })
 		span.End()
 	}
 }
 
 // answerable are the replies in t that run says enough about to answer. A read from before the
 // run took a message, or before it closed, doesn't, so those wait for the next poll
-// (TestAnAnswerWaitsForAReadThatHasTheMessage). The caller holds b.mu.
-func (b *Bridge) answerable(t *thread, run inbox.RunDetail) []reply {
+// (TestAnAnswerWaitsForAReadThatHasTheMessage). A reply that the run's agent has waits for its turn
+// in turns, up to its time limit. The caller holds b.mu.
+func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine.Turn) []reply {
 	b.heard(t, nil)
 	var out []reply
 	for _, r := range b.owed[t.run] {
@@ -267,7 +271,7 @@ func (b *Bridge) answerable(t *thread, run inbox.RunDetail) []reply {
 			if !run.Stopping && run.Messages < engine.MaxMessages {
 				continue
 			}
-		case r.number > run.Messages:
+		case r.number > run.Messages || !r.settle(turns):
 			continue
 		}
 		if out = append(out, r); len(out) == maxAnswered {
@@ -338,9 +342,11 @@ func standing(run inbox.RunDetail, stopper string) string {
 func became(run inbox.RunDetail, replies []reply) string {
 	var out string
 	var read, waiting int
-	var late, lost bool
+	var late, lost, held bool
 	for _, r := range replies {
 		switch {
+		case r.held:
+			held = true
 		case r.refusal != "":
 			if line := " <@" + r.user + ">, " + r.refusal; !strings.Contains(out, line) {
 				out += line
@@ -357,6 +363,9 @@ func became(run inbox.RunDetail, replies []reply) string {
 	}
 	if late {
 		out = " " + noMore + out
+	}
+	if held {
+		out = " " + notPassed(run) + out
 	}
 	if lost {
 		out = " " + unsure + out
@@ -403,7 +412,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()
-	p := answerPost(run, "", t.posted, b.answerable(t, run))
+	p := answerPost(run, "", t.posted, b.answerable(t, run, nil))
 	b.mu.Unlock()
 	if p.key != "" {
 		b.statuses.want(ctx, t, "")

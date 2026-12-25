@@ -245,10 +245,15 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 		switch {
 		case msg.BotID != "" && msg.BotID == me.BotID:
 			_, key, title := b.ours(msg)
-			if !strings.HasPrefix(key, replyPrefix) || title == noReply {
+			switch {
+			case strings.HasPrefix(key, replyPrefix) && title != noReply:
+				m.Text = withoutHints(msg.Text)
+			case strings.HasPrefix(key, heardKey) && title == agentsWords:
+				m.Text, _ = cutLast(msg.Text, "\n\n")
+			default:
 				continue
 			}
-			m.Kind, m.Author, m.Text = engine.KindAgent, me.UserID, withoutHints(msg.Text)
+			m.Kind, m.Author = engine.KindAgent, me.UserID
 		case msg.BotID != "" && slices.Contains([]string{"", slack.MsgSubTypeBotMessage, slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, msg.SubType):
 			m.Kind, m.Author = engine.KindBot, msg.BotID
 			m.Text, m.Cut = shown(msg)

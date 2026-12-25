@@ -380,5 +380,8 @@ func askedElsewhere(run inbox.RunDetail) []threadPost {
 }
 
 func discussHint(run inbox.RunDetail, with string) string {
+	if run.Agent != "" {
+		return fmt.Sprintf("Not ready to decide? Ask me about it here. To change it, reply with what you want, and press the button under my answer. Then I'll go back to %s.", bold(named(run.Descriptions, with)))
+	}
 	return fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(run.Descriptions, with)))
 }

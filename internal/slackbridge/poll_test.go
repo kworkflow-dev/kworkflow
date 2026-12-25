@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,10 +41,20 @@ type stubInbox struct {
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
 	texts    map[string]map[string]string
 	canceled []string
+	// asked are the messages that wanted an answer. Their turns are numbered from 1, and turns are
+	// the agent's. A run without an agent answers none.
+	asked []stubAsked
+	turns []engine.Turn
 	// oldReceipts leaves the number out of the answer to a message, as 0.34.0 did.
 	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
+}
+
+type stubAsked struct {
+	ID, Text string
+	Answer   bool
+	Context  *engine.MessageContext
 }
 
 func (s *stubInbox) update(f func()) {
@@ -80,7 +91,13 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 	mux.HandleFunc("GET /v1/runs/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		d, ok := s.details["run/"+r.PathValue("rest")]
+		run, answers := strings.CutSuffix("run/"+r.PathValue("rest"), "/messages")
+		d, ok := s.details[run]
+		if ok && answers {
+			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+			writeJSON(w, inbox.ConversationDetail{Turns: s.turns[min(after, len(s.turns)):]})
+			return
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			writeJSON(w, map[string]string{"error": "no such run"})
@@ -109,9 +126,22 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			writeJSON(w, map[string]string{"id": run})
 			return
 		}
-		var m struct{ ID, Text string }
+		var m stubAsked
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			t.Errorf("decode a message: %v", err)
+		}
+		sent := inbox.AskedMessage{SentMessage: inbox.SentMessage{ID: m.ID}}
+		if m.Answer && d.Agent != "" {
+			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
+				s.asked = append(s.asked, m)
+				sent.Turn = len(s.asked)
+				s.turns = append(s.turns, engine.Turn{N: sent.Turn, State: engine.TurnWaiting})
+			}
+			if now := d.Current(); now != nil && now.DiscussWith != "" {
+				sent.Held = true
+				writeJSON(w, sent)
+				return
+			}
 		}
 		if s.texts[run] == nil {
 			s.texts[run] = map[string]string{}
@@ -121,8 +151,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			d.Unread++
 		}
 		s.texts[run][m.ID], s.details[run] = m.Text, d
-		sent := inbox.SentMessage{ID: m.ID, Number: d.Messages}
-		if s.oldReceipts {
+		if sent.Number = d.Messages; s.oldReceipts {
 			sent.Number = 0
 		}
 		writeJSON(w, sent)

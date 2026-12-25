@@ -110,7 +110,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
-		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":"Approve the merge: waits for a person`) {
+		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":{"step":"Approve the merge","state":"waits for a person`) {
 			reply = "I wait for a yes or no on the merge."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
@@ -446,7 +446,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		const question = "what is this waiting for?"
 		sent := alice.Ask(run.GetID(), question)
-		if !sent.Held || sent.Turn != 1 {
+		if sent.Held == "" || sent.Turn != 1 {
 			t.Fatalf("the question got %+v, want it held, with a first turn", sent)
 		}
 		var turn engine.Turn

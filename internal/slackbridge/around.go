@@ -275,13 +275,13 @@ func (b *Bridge) said(team string, msgs []slack.Message) []*engine.ContextMessag
 				continue
 			case slices.Contains(noticeKeys, kind):
 				m.Kind, m.Author = engine.KindNotice, kworkflow
-				m.Text, _ = cutLast(b.withNames(team, msg.Text), "\n\n")
+				m.Text = cutLast(b.withNames(team, msg.Text), "\n\n")
 				add(m)
 				continue
 			case strings.HasPrefix(key, replyPrefix) && title != noReply:
 				m.Text = withoutHints(msg.Text)
 			case strings.HasPrefix(key, heardKey) && title == agentsWords:
-				m.Text, _ = cutLast(msg.Text, "\n\n")
+				m.Text = cutLast(msg.Text, "\n\n")
 			default:
 				continue
 			}

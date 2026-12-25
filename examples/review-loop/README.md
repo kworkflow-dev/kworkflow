@@ -50,7 +50,7 @@ and it can't change the run, as
 [an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
 
 At the merge approval, a maintainer can ask the reviewer about the change with the same call. In
-the Slack thread, `coordinator` answers a reply first, and the button "Ask for changes with this"
+the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
 under its answer sends the reply on. `discussWith: review` closes the approval and sends
 the message to the reviewer, which continues its conversation. The approval opens again as a
 new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a

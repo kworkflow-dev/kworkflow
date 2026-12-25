@@ -144,9 +144,6 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 // like a closed run, because a retry gets the same answer.
 var errNoMoreMessages = httpx.Error(http.StatusConflict, "this can't take any more messages")
 
-// errApprovalOpen answers a message that a run kept out, so that its approval stays open.
-var errApprovalOpen = httpx.Error(http.StatusConflict, "a decision is open here, and the message would close it")
-
 var errRunOver = httpx.Error(http.StatusConflict, "this is already over")
 
 type messageRequest struct {
@@ -157,6 +154,8 @@ type messageRequest struct {
 	// Answer asks the agent in the run's conversation.agent to answer the message. A run without
 	// one takes the message as any other.
 	Answer bool `json:"answer"`
+	// Approval is the open approval that the message is to end, as AskedMessage.Held names it.
+	Approval string `json:"approval"`
 }
 
 // actAs is the person the caller sends as: the caller, or the person the Impersonate-User
@@ -258,15 +257,32 @@ func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, p
 	if err != nil {
 		return err
 	}
-	ns := r.PathValue("namespace")
-	if req.Answer {
-		return b.askRun(w, r, "run/"+ns+"/"+id, Person(person, via), req)
+	if err := checkContext(req.Context, via); err != nil {
+		return err
 	}
-	sent, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+id, req.Text, req.ID, time.Time{})
+	ctx, c, runID := r.Context(), Person(person, via), "run/"+r.PathValue("namespace")+"/"+id
+	run, msg, err := b.admit(ctx, c, r.PathValue("namespace"), runID, req.Text, time.Time{})
 	if err != nil {
 		return err
 	}
-	httpx.WriteJSON(w, http.StatusAccepted, sent)
+	agent := ""
+	if req.Answer {
+		if agent, err = b.answeringAgent(ctx, run); err != nil {
+			return err
+		}
+	}
+	msg.KeepApproval, msg.Approval = agent != "", req.Approval
+	key := updateID(c, req.ID)
+	sent, err := b.send(ctx, c, run, msg, key)
+	out := AskedMessage{SentMessage: sent, Held: engine.OpenApproval(err)}
+	if err != nil && out.Held == "" {
+		return err
+	}
+	if agent != "" && strings.TrimSpace(req.Text) != "" {
+		msg.KeepApproval, msg.Held, msg.System, msg.Context = false, out.Held != "", engine.SystemInbox, req.Context
+		out.Turn = b.startTurn(ctx, engine.RunConversationKey(r.PathValue("namespace"), agent, runID), runID, msg, key)
+	}
+	httpx.WriteJSON(w, http.StatusAccepted, out)
 	return nil
 }
 
@@ -314,19 +330,25 @@ func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, si
 // step, when openRun lets c. With a key, a retry with the same key sends nothing new. Without
 // one, every send is a new message.
 func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (SentMessage, error) {
-	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
-	if messageTooBig(msg) {
-		return SentMessage{}, errMessageTooBig
-	}
-	run, err := b.openRun(ctx, c, ns, runID, "send messages here", since)
+	run, msg, err := b.admit(ctx, c, ns, runID, text, since)
 	if err != nil {
 		return SentMessage{}, err
 	}
 	return b.send(ctx, c, run, msg, updateID(c, key))
 }
 
-// send puts msg in run's queue. It returns errApprovalOpen when the run kept it out for
-// msg.KeepApproval.
+// admit is text as a message from c, and the open run that c may send it to.
+func (b *Inbox) admit(ctx context.Context, c Caller, ns, runID, text string, since time.Time) (workflow.Execution, engine.Message, error) {
+	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
+	if messageTooBig(msg) {
+		return workflow.Execution{}, msg, errMessageTooBig
+	}
+	run, err := b.openRun(ctx, c, ns, runID, "send messages here", since)
+	return run, msg, err
+}
+
+// send puts msg in run's queue. When the run kept an approval open, the receipt has only id, and the
+// error is the run's own, for engine.OpenApproval.
 func (b *Inbox) send(ctx context.Context, c Caller, run workflow.Execution, msg engine.Message, id string) (SentMessage, error) {
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   run.ID,
@@ -344,8 +366,8 @@ func (b *Inbox) send(ctx context.Context, c Caller, run workflow.Execution, msg 
 		// Temporal's limit on a run's updates.
 		return SentMessage{}, errNoMoreMessages
 	}
-	if engine.ErrorType(err) == engine.ErrApprovalOpen {
-		return SentMessage{}, errApprovalOpen
+	if engine.OpenApproval(err) != "" {
+		return sent, err
 	}
 	if err != nil {
 		se := classify(err)

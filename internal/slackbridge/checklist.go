@@ -131,7 +131,7 @@ func again(step engine.StepState) string {
 	if step.Times < 2 {
 		return ""
 	}
-	return " (" + ordinal(step.Times) + " time)"
+	return " (" + engine.Ordinal(step.Times) + " time)"
 }
 
 // asks says whether step waits for a person: an approval, or an agent whose question is open.
@@ -273,7 +273,7 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 	switch step.Status {
 	case engine.StatusRunning:
 		if step.Times > 1 {
-			note = ordinal(step.Times) + " time"
+			note = engine.Ordinal(step.Times) + " time"
 		}
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")

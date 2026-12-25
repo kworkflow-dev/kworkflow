@@ -101,7 +101,7 @@ conversation:
 
 ```text
 @alice     Why is there no triage?
-kworkflow  I skipped it, because a condition of the workflow said it isn't needed this time. I'm writing the fix now, for 4 minutes.
+kworkflow  I skipped it, because its condition was false. I can't see why.
            I'll pass your message to the next agent that starts.
 ```
 
@@ -109,21 +109,28 @@ The agent's words come first. The small line under them is kworkflow's, and says
 reply. No agent decides that: the reply goes to the run whatever the agent says. Test:
 `TestTheRunsAgentAnswersAReply`.
 
+**Several replies.** Each gets its own answer, in the order they were written, so an answer can wait
+for the one before it. When an answer won't be right under its message, a small line above it names
+the person and quotes the first line of the message, such as `@alice: "is CI green?"`. Tests:
+`TestQuickRepliesToAnAgentGetTheirOwnAnswers`, `TestWhichReplyAnAnswerIsFor`.
+
 **What the agent knows.** With each reply it gets what the run's title says, what the run does now,
 and what each step of the [checklist](#the-first-message) does and how it stands, such as "an
 agent works on it, started 4 minutes ago". It also gets
 [what the thread shows](#what-the-agent-knows-of-a-thread): what people wrote, the text of each
 decision with how it ended, and the lines on a step back or a failure. So it can answer from a plan
 whose summary is in the approval's title. It gets nothing else that a step produced, and not why one
-failed or who may approve, so it can't say whether CI passed. Tests: `TestDescribeARun`,
+failed or who may approve. After a CI step it knows that the step ended, and not whether CI passed. Tests: `TestDescribeARun`,
 `TestTheStateHoldsNoStepOutput` and `TestTheRunsAgentGetsWhatTheThreadShows`. Each reply starts a new session, so the agent
 never mixes up two states of the run (`TestARunsTurnsShareNoSession`).
 
-**When it doesn't answer.** After a minute, or as soon as its turn fails, the thread gets the fixed
-answer above. It gets one answer, never both (`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails
-when the agent asks a person something, because nobody would see the question. When the run ends
-first, its last line answers the replies that wait (`TestARunEndsWhileItsAgentThinks`). A bridge that
-restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
+**When it doesn't answer.** After a minute, or as soon as its turn fails, the thread says "I couldn't
+answer that." and then where the run is. It gets one answer, never both
+(`TestAReplyWithoutAnAnswerFromTheAgent`). A turn fails when the agent asks a person something,
+because nobody would see the question. When the run ends or someone stops it first, the thread's line
+about that says how many messages got no answer. The bridge drops an answer that comes later, because it
+could say that the run goes on (`TestARunEndsWhileItsAgentThinks`, `TestAnAnswerAfterAStop`). A bridge
+that restarts waits for the same turn (`TestABridgeRestartsWhileTheAgentThinks`).
 
 **At an approval with [`discussWith`](stages.md#discuss-an-approval-with-an-agent)**, a reply goes
 only to the agent, so a question doesn't close the approval:
@@ -132,16 +139,23 @@ only to the agent, so a question doesn't close the approval:
 kworkflow  Plan for #12: keep the session cookie after a reload. Changes only web/login.ts and its test. No API or database change.
            [Approve] [Reject]
 @alice     Does the plan touch the API?
-kworkflow  No. The plan changes only web/login.ts and its test. It has waited 4 minutes for your decision.
-           Not passed on, so the decision is still open.
-           [Ask for changes with this]
+kworkflow  No. The plan changes only web/login.ts and its test.
+           I kept your message back, to leave the decision open.
+           [Send my message to the agent]
 ```
 
-The button sends the reply to the run, which closes the approval and goes back to the agent that made
-the work. Only the person who wrote the reply can press it. It sends the message as it reads then, so
-an edit counts, and a deleted message isn't sent. Tests: `TestAskingForChanges` and
-`TestTheButtonOfADeletedMessage`. A reply that waited since before the approval opened still closes
-it.
+The button sends the reply to the agent that made the work, as a request for changes. That closes the
+approval, and the bridge asks for the decision again once the agent is done. Slack first asks "Ask for
+changes?", quotes the message, and says that this doesn't approve anything
+(`TestTheButtonSaysWhatItDoes`). Then the thread says that the agent has the message.
+
+- Only the person who wrote the reply can press it. It sends the message as it reads then, so an edit
+  counts, and a deleted message isn't sent. Tests: `TestAskingForChanges`,
+  `TestTheButtonOfADeletedMessage`.
+- It is for the decision that was open when the person wrote. When that one ends, the button goes, and
+  a press before then sends nothing, not even when a new decision is open. The run checks that itself.
+  Tests: `TestAButtonIsForOneDecision`, `TestAMessageForOneApproval`.
+- A reply that waited since before the approval opened still closes it.
 
 The word `status`, and the words that stop a run, work without the agent. The agent can't stop,
 approve or change a run. Give it no tools, as
@@ -795,6 +809,9 @@ trace of their own:
     that the run already has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`), and says nothing of
     those the run refuses, because the older bridge told their writers in private
     (`TestOldRefusalsStayPrivate`).
+  - **An upgrade from 0.35.0 or older.** When the new bridge starts before the new inbox and worker,
+    an agent gets no message from a thread that shows a decision or a line on what a run did. The
+    person who wrote it gets a note, and has to send it again after the upgrade.
   - **Threads with older wording.** The bridge knows its messages by their metadata, so it
     repeats none of them in new words. Test: `TestARestartInAThreadWithTheOldWords`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.
@@ -862,8 +879,9 @@ trace of their own:
 - **Changing a message.** The bridge changes its own messages with
   [`chat.update`](https://docs.slack.dev/reference/methods/chat.update), which needs only the
   `chat:write` scope the app has. Slack allows at least 50 changes a minute. The bridge
-  makes one for each task that ends, and at most one each 2 seconds to the first messages of all
-  its threads together, so with many busy runs a first message can be some seconds late.
+  makes one for each task that ends. The changes to first messages, and to answers whose
+  [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
+  with many busy runs they can be some seconds late.
   - A first message changes only when its text does. No post, answer or poll waits for that
     change (`TestAStuckUpdateHoldsUpNothing`). While Slack refuses it, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts

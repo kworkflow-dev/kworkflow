@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +41,34 @@ type StepState struct {
 	Back *Return `json:"back,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
+}
+
+// Visit names the step's latest start, such as "approve_plan/2".
+func (s *StepState) Visit() string { return fmt.Sprintf("%s/%d", s.Name, s.Times) }
+
+// Discussed is the Visit of an open approval that a message to the run would end, or "" for any
+// other step and for nil.
+func (s *StepState) Discussed() string {
+	if s == nil || s.DiscussWith == "" {
+		return ""
+	}
+	return s.Visit()
+}
+
+// Ordinal is n as in "2nd".
+func Ordinal(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return strconv.Itoa(n) + suffix
 }
 
 // Return is the step that ended before a run returned to an earlier one, and how it ended. A

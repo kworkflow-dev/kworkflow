@@ -21,7 +21,9 @@ import (
 // reply is what became of a person's reply in a run's thread, until a post in the thread says
 // it.
 type reply struct {
-	ts, user string
+	ts, user, text string
+	// passed says that its writer sent it on with the button under the first answer to it.
+	passed bool
 	// number is the message's in the run, when the run took it.
 	number int
 	// late says that the run was over, or took nothing more.
@@ -134,6 +136,7 @@ func (b *Bridge) note(ctx context.Context, run, channel, root string, r reply, l
 // what else the thread holds. A later poll posts what came of it, but not that the run refused an
 // old reply, because its writer may have heard that in private (TestOldRefusalsStayPrivate).
 func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg slack.Msg, person Person, thread func() ([]slack.Message, error)) {
+	r.text = msg.Text
 	b.expectAnswer(ctx, run)
 	if msg.Text == "" {
 		conclude(ctx, refused, "no_text")
@@ -144,7 +147,7 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg sla
 			conclude(ctx, accepted, "")
 			r.number, r.asked = sent.Number, asked{turn: sent.Turn, held: sent.Held, by: time.Now().Add(engine.RunTurnTimeout), person: person, span: trace.SpanContextFromContext(ctx)}
 			// A bridge from 0.35.0 or older sent this reply and ticked it, and its receipt has no number.
-			if r.number == 0 && !r.held {
+			if r.number == 0 && r.held == "" {
 				return
 			}
 		} else {
@@ -154,16 +157,24 @@ func (b *Bridge) take(ctx context.Context, run, channel string, r reply, msg sla
 			}
 		}
 	}
-	if r.number > 0 || r.held || !r.old {
+	if r.number > 0 || r.held != "" || !r.old {
 		b.owe(run, r)
 	}
+}
+
+// key is the key of the post that answers r.
+func (r reply) key() string {
+	if r.passed {
+		return passedKey + r.ts
+	}
+	return heardKey + r.ts
 }
 
 // owe has the next poll answer r in run's thread.
 func (b *Bridge) owe(run string, r reply) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !slices.ContainsFunc(b.owed[run], func(o reply) bool { return o.ts == r.ts }) {
+	if !slices.ContainsFunc(b.owed[run], func(o reply) bool { return o.key() == r.key() }) {
 		b.owed[run] = append(b.owed[run], r)
 	}
 }
@@ -262,10 +273,11 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 // answerable are the replies in t that run says enough about to answer. A read from before the
 // run took a message, or before it closed, doesn't, so those wait for the next poll
 // (TestAnAnswerWaitsForAReadThatHasTheMessage). A reply that the run's agent has waits for its turn
-// in turns, up to its time limit. The caller holds b.mu.
+// in turns, up to its time limit, and for the turns before it. The caller holds b.mu.
 func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine.Turn) []reply {
 	b.heard(t, nil)
 	var out []reply
+	waits := false
 	for _, r := range b.owed[t.run] {
 		switch {
 		case run.Close != nil:
@@ -273,7 +285,8 @@ func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine
 			if !run.Stopping && run.Messages < engine.MaxMessages {
 				continue
 			}
-		case r.number > run.Messages || !r.settle(turns):
+		case r.number > run.Messages || r.turn > 0 && waits || !r.settle(turns, run.Stopping):
+			waits = waits || r.turn > 0
 			continue
 		}
 		if out = append(out, r); len(out) == maxAnswered {
@@ -287,9 +300,9 @@ func (b *Bridge) answerable(t *thread, run inbox.RunDetail, turns map[int]engine
 // holds b.mu.
 func (b *Bridge) heard(t *thread, replies []reply) {
 	for _, r := range replies {
-		t.posted[heardKey+r.ts] = true
+		t.posted[r.key()] = true
 	}
-	b.owed[t.run] = slices.DeleteFunc(b.owed[t.run], func(r reply) bool { return t.posted[heardKey+r.ts] })
+	b.owed[t.run] = slices.DeleteFunc(b.owed[t.run], func(r reply) bool { return t.posted[r.key()] })
 	if len(b.owed[t.run]) == 0 {
 		delete(b.owed, t.run)
 	}
@@ -298,15 +311,13 @@ func (b *Bridge) heard(t *thread, replies []reply) {
 // answerPost answers replies in one post, and says who stopped the run in the first post after
 // they did. Its key is "" when there is nothing to say.
 func answerPost(run inbox.RunDetail, stopper string, posted map[string]bool, replies []reply) threadPost {
-	// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
-	run.Stopping = run.Stopping || stopper != ""
-	p := linePost("", standing(run, stopper)+became(run, replies))
+	p := linePost("", standing(run, stopper)+became(run, replies)+missed(run, replies))
 	p.replies = replies
 	switch {
 	case run.Close == nil && stopper != "" && !posted[stopKey]:
 		p.key, p.title = stopKey, stopper
 	case len(replies) > 0:
-		p.key = heardKey + replies[0].ts
+		p.key = replies[0].key()
 	}
 	return p
 }
@@ -344,11 +355,12 @@ func standing(run inbox.RunDetail, stopper string) string {
 func became(run inbox.RunDetail, replies []reply) string {
 	var out string
 	var read, waiting int
-	var late, lost, held bool
+	var late, lost bool
+	var held string
 	for _, r := range replies {
 		switch {
-		case r.held:
-			held = true
+		case r.held != "":
+			held = r.held
 		case r.refusal != "":
 			if line := " <@" + r.user + ">, " + r.refusal; !strings.Contains(out, line) {
 				out += line
@@ -366,8 +378,12 @@ func became(run inbox.RunDetail, replies []reply) string {
 	if late {
 		out = " " + noMore + out
 	}
-	if held {
-		out = " " + notPassed(run) + out
+	if held != "" && run.Close == nil {
+		over := ""
+		if run.Current().Discussed() != held {
+			over = " That decision is over now."
+		}
+		out = " I kept your message back, to leave the decision open." + over + out
 	}
 	if lost {
 		out = " " + unsure + out
@@ -404,6 +420,23 @@ func became(run inbox.RunDetail, replies []reply) string {
 	return had + next + out
 }
 
+// missed says how many of replies the agent of a run that ends didn't answer.
+func missed(run inbox.RunDetail, replies []reply) string {
+	n := 0
+	for _, r := range replies {
+		if r.unanswered(run) {
+			n++
+		}
+	}
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " I didn't get to answer 1 message."
+	}
+	return fmt.Sprintf(" I didn't get to answer %d messages.", n)
+}
+
 // closingPost says how run ended, and answers replies. How many messages no agent step read is
 // all it says of those the run took.
 func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
@@ -414,7 +447,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	case run.Unread > 1:
 		text += fmt.Sprintf(" %d messages never reached an agent.", run.Unread)
 	}
-	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })))
+	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 }))+missed(run, replies))
 	p.replies = replies
 	return p
 }

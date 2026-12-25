@@ -56,7 +56,7 @@ func (s *stubInbox) change(f func(d *inbox.RunDetail)) {
 func (s *stubInbox) close(status engine.ExecutionStatus) {
 	s.change(func(d *inbox.RunDetail) {
 		end := closedAt(time.Now())
-		end.Status, end.Unread = string(status), d.Unread
+		end.Status, end.Unread, end.Agent = string(status), d.Unread, d.Agent
 		*d = end
 	})
 }
@@ -280,7 +280,7 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
 	b = restart(b)
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Equal(t, []string{missed}, answered(fs), "a finished thread gets no more posts at a restart")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
 }
@@ -460,7 +460,7 @@ func TestAPersonStopsARun(t *testing.T) {
 			require.Equal(t, []string{
 				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
 				"I've stopped, as <@UALICE> asked. 1 message never reached an agent. " + unsure}, said(fs))
-			b.settleChecklists(t)
+			b.settleUpdates(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))
 			require.Contains(t, opening.text, "\nStopped, <!date")

@@ -129,7 +129,7 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 						b = restart(b)
 					}
 					b.pollOnce(t.Context())
-					b.settleChecklists(t)
+					b.settleUpdates(t)
 				}
 				posts := fs.sent(func(p post) bool { return p.method == "chat.postMessage" })
 				link := fmt.Sprintf("https://team.slack.com/archives/C1/p%s?thread_ts=%s&cid=C1", strings.ReplaceAll(posts[len(posts)-1].ts, ".", ""), posts[0].ts)
@@ -162,11 +162,11 @@ func TestAStoppingRunAsksNothing(t *testing.T) {
 	run := runs(issueToPR(), "approve_plan", clock(9, 0))
 	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
 	b, fs := threadFor(t, run)
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "|Answer here>")
 	run.Stopping = true
 	b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "\nStopping.\n")
 }
 
@@ -368,7 +368,7 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 		for range 2 {
 			b = restart(b)
 			b.pollOnce(t.Context())
-			b.settleChecklists(t)
+			b.settleUpdates(t)
 		}
 		require.Empty(t, threadTexts(fs))
 		s.open(runs(with(run, "implement", func(s *engine.StepState) {
@@ -387,9 +387,9 @@ func TestNothingOldShowsUpAsNew(t *testing.T) {
 func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
 	begun, release, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	update := b.checklists.update
+	update := b.updates.update
 	calls := 0
-	b.checklists.update = func(ctx context.Context, th *thread, ts string, p threadPost) error {
+	b.updates.update = func(ctx context.Context, th *thread, ts string, p threadPost) error {
 		if calls++; calls == 1 {
 			close(begun)
 			<-release
@@ -397,13 +397,13 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 		return update(ctx, th, ts, p)
 	}
 	next := func(run inbox.RunDetail) {
-		b.checklists.mu.Lock()
-		b.checklists.wait = time.Time{}
-		b.checklists.mu.Unlock()
+		b.updates.mu.Lock()
+		b.updates.wait = time.Time{}
+		b.updates.mu.Unlock()
 		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
 	}
 	next(runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusSucceeded), "implement", clock(9, 5)))
-	go func() { defer close(over); b.checklists.settle(t.Context()) }()
+	go func() { defer close(over); b.updates.settle(t.Context()) }()
 	<-begun
 	asking := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "approve_plan", clock(9, 5))
 	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
@@ -411,7 +411,7 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 	require.Equal(t, []string{"*Write a plan* failed, and I went on.", "Shall I go ahead?"}, threadTexts(fs))
 	close(release)
 	<-over
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Waiting for a decision: *Approve the plan*")
 	require.Equal(t, 2, fs.updated())
 }
@@ -421,13 +421,13 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 func TestAChangeSlackRefuses(t *testing.T) {
 	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
 	now := time.Now()
-	b.checklists.now = func() time.Time { return now }
+	b.updates.now = func() time.Time { return now }
 	tries := 0
-	update := b.checklists.update
-	b.checklists.update = func(context.Context, *thread, string, threadPost) error { tries++; return errors.New("internal_error") }
+	update := b.updates.update
+	b.updates.update = func(context.Context, *thread, string, threadPost) error { tries++; return errors.New("internal_error") }
 	see := func(run inbox.RunDetail) {
 		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
-		b.checklists.settle(t.Context())
+		b.updates.settle(t.Context())
 	}
 	after := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "implement", clock(9, 5))
 	for range 600 {
@@ -440,9 +440,9 @@ func TestAChangeSlackRefuses(t *testing.T) {
 	end.Status, end.Close = string(completed), new(time.Now())
 	see(end)
 	require.Equal(t, "That was my last step, so I'm done.", last(threadTexts(fs)))
-	b.checklists.update = update
+	b.updates.update = update
 	now = now.Add(time.Hour)
-	b.checklists.settle(t.Context())
+	b.updates.settle(t.Context())
 	require.Contains(t, bridgeThreads(fs)[0].text, "\nDone, ")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
 }
@@ -452,7 +452,7 @@ func TestAChangeSlackRefuses(t *testing.T) {
 func TestALimitedChangeWaits(t *testing.T) {
 	var at []time.Duration
 	var out error = &slack.RateLimitedError{RetryAfter: 5 * time.Second}
-	c := newChecklists(nil)
+	c := newUpdates(nil)
 	begin := time.Now()
 	now := begin
 	c.now = func() time.Time { return now }
@@ -463,17 +463,17 @@ func TestALimitedChangeWaits(t *testing.T) {
 		return err
 	}
 	one, two := newThread("run/team-a/w/1", "C1", "1.1"), newThread("run/team-a/w/2", "C1", "1.2")
-	c.want(t.Context(), one, threadPost{shown: "a"})
-	c.want(t.Context(), two, threadPost{shown: "a"})
+	c.want(t.Context(), one, one.ts, threadPost{shown: "a"})
+	c.want(t.Context(), two, two.ts, threadPost{shown: "a"})
 	for range 20 {
 		c.settle(t.Context())
 		now = now.Add(time.Second)
 	}
 	require.Equal(t, []time.Duration{0, 5 * time.Second, 7 * time.Second}, at)
-	c.want(t.Context(), one, threadPost{shown: "a"})
+	c.want(t.Context(), one, one.ts, threadPost{shown: "a"})
 	c.settle(t.Context())
 	require.Len(t, at, 3, "the same message is no change")
-	c.want(t.Context(), one, threadPost{shown: "b"})
+	c.want(t.Context(), one, one.ts, threadPost{shown: "b"})
 	require.True(t, c.forget(one))
 	require.False(t, c.forget(two))
 }
@@ -481,13 +481,13 @@ func TestALimitedChangeWaits(t *testing.T) {
 // TestALimitWithNoWait gets a 429 that asks for no wait. The change isn't tried again at once.
 func TestALimitWithNoWait(t *testing.T) {
 	tries := 0
-	c := newChecklists(func(context.Context, *thread, string, threadPost) error {
+	c := newUpdates(func(context.Context, *thread, string, threadPost) error {
 		tries++
 		return &slack.RateLimitedError{}
 	})
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	c.want(t.Context(), newThread(stubRun, "C1", "1.1"), threadPost{shown: "a"})
+	c.want(t.Context(), newThread(stubRun, "C1", "1.1"), "1.1", threadPost{shown: "a"})
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	require.Equal(t, updateSpacing, c.settle(ctx))
@@ -505,15 +505,9 @@ func TestTheFirstMessageOfAnOlderBridge(t *testing.T) {
 	for range 2 {
 		b = restart(b)
 		b.pollOnce(t.Context())
-		b.settleChecklists(t)
+		b.settleUpdates(t)
 	}
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *Write a plan*")
 	require.Equal(t, 1, fs.updated())
 	require.Empty(t, threadTexts(fs))
-}
-
-func TestOrdinal(t *testing.T) {
-	for n, want := range map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 112: "112th"} {
-		require.Equal(t, want, ordinal(n))
-	}
 }

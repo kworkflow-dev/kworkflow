@@ -14,7 +14,7 @@ import (
 )
 
 var checklistUpdates, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_checklist_updates_total",
-	metric.WithDescription("Changes to the first message of a run's Slack thread, by outcome."))
+	metric.WithDescription("Changes to the first message of a run's Slack thread, and to answers that lose their button, by outcome."))
 
 const (
 	// updateSpacing keeps the bridge under the 50 changes a minute that Slack allows an app, with
@@ -25,21 +25,27 @@ const (
 	maxUpdateRetries = 6
 )
 
-// checklists keeps the first message of each run's thread as the run is. The bridge says what each
-// should show, and settle changes it, so no post or poll waits for a change
-// (TestAStuckUpdateHoldsUpNothing).
-type checklists struct {
+// updates changes messages in runs' threads: the first message as the run goes on, and an answer whose
+// button has to go. The bridge says what each should show, and settle changes it, so no post or poll
+// waits for a change (TestAStuckUpdateHoldsUpNothing).
+type updates struct {
 	update func(ctx context.Context, t *thread, ts string, p threadPost) error
 	now    func() time.Time
 	wake   wake
 
-	mu      sync.Mutex
-	threads map[*thread]*checklistState
+	mu    sync.Mutex
+	posts map[postAt]*postState
 	// wait is when the next change may go to Slack.
 	wait time.Time
 }
 
-type checklistState struct {
+// postAt is the bridge's message at ts in t.
+type postAt struct {
+	t  *thread
+	ts string
+}
+
+type postState struct {
 	// want is the message to show, and shown what Slack has, by threadPost.shown. It is "" when
 	// the bridge doesn't know.
 	want  threadPost
@@ -50,77 +56,85 @@ type checklistState struct {
 	cause trace.SpanContext
 }
 
-func newChecklists(update func(context.Context, *thread, string, threadPost) error) *checklists {
-	return &checklists{update: update, now: time.Now, wake: make(wake, 1), threads: map[*thread]*checklistState{}}
+func newUpdates(update func(context.Context, *thread, string, threadPost) error) *updates {
+	return &updates{update: update, now: time.Now, wake: make(wake, 1), posts: map[postAt]*postState{}}
 }
 
-// want says what t's first message should show.
-func (c *checklists) want(ctx context.Context, t *thread, p threadPost) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	st := c.threads[t]
+// want says what t's message at ts should show.
+func (u *updates) want(ctx context.Context, t *thread, ts string, p threadPost) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m := postAt{t, ts}
+	st := u.posts[m]
 	if st == nil {
-		st = &checklistState{shown: t.shown}
-		c.threads[t] = st
+		st = &postState{}
+		if ts == t.ts {
+			st.shown = t.shown
+		}
+		u.posts[m] = st
 	}
 	if st.want.shown == p.shown {
 		return
 	}
 	st.want, st.cause = p, trace.SpanContextFromContext(ctx)
-	c.wake.now()
+	u.wake.now()
 }
 
-// forget drops t, and says whether its first message still lacked a change.
-func (c *checklists) forget(t *thread) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	st := c.threads[t]
-	delete(c.threads, t)
-	return st != nil && st.want.shown != st.shown
+// forget drops t's messages, and says whether one still lacked a change.
+func (u *updates) forget(t *thread) (lacks bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for m, st := range u.posts {
+		if m.t == t {
+			lacks = lacks || st.want.shown != st.shown
+			delete(u.posts, m)
+		}
+	}
+	return lacks
 }
 
 // settle makes each change that is due, and returns how long until the next one is.
-func (c *checklists) settle(ctx context.Context) time.Duration {
+func (u *updates) settle(ctx context.Context) time.Duration {
 	for ctx.Err() == nil {
-		t, wait := c.first()
+		m, wait := u.first()
 		if wait > 0 {
 			return wait
 		}
-		c.change(ctx, t)
+		u.change(ctx, m)
 	}
 	return 0
 }
 
-// first is the thread whose change is due first, and how long until then.
-func (c *checklists) first() (*thread, time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	var first *thread
+// first is the message whose change is due first, and how long until then.
+func (u *updates) first() (postAt, time.Duration) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	now := u.now()
+	var first postAt
 	at := now.Add(time.Hour)
-	for t, st := range c.threads {
+	for m, st := range u.posts {
 		if st.want.shown != st.shown && st.next.Before(at) {
-			first, at = t, st.next
+			first, at = m, st.next
 		}
 	}
-	if first != nil && c.wait.After(at) {
-		at = c.wait
+	if first.t != nil && u.wait.After(at) {
+		at = u.wait
 	}
 	return first, at.Sub(now)
 }
 
-func (c *checklists) change(ctx context.Context, t *thread) {
-	c.mu.Lock()
-	st := c.threads[t]
+func (u *updates) change(ctx context.Context, m postAt) {
+	u.mu.Lock()
+	st := u.posts[m]
 	if st == nil {
-		c.mu.Unlock()
+		u.mu.Unlock()
 		return
 	}
 	p := st.want
 	ctx = trace.ContextWithSpanContext(ctx, st.cause)
-	c.mu.Unlock()
+	u.mu.Unlock()
 
-	err := c.update(ctx, t, t.ts, p)
+	err := u.update(ctx, m.t, m.ts, p)
 	if ctx.Err() != nil {
 		return
 	}
@@ -134,13 +148,13 @@ func (c *checklists) change(ctx context.Context, t *thread) {
 	}
 	countOutcome(ctx, checklistUpdates, outcome)
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	c.wait = now.Add(updateSpacing)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	now := u.now()
+	u.wait = now.Add(updateSpacing)
 	switch {
 	case isLimited:
-		c.wait = now.Add(max(limited.RetryAfter, updateSpacing))
+		u.wait = now.Add(max(limited.RetryAfter, updateSpacing))
 	case err != nil:
 		// Slack may have taken a change that got no answer.
 		st.shown = ""

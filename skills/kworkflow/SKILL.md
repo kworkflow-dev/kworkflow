@@ -354,9 +354,10 @@ Each rule prevents a failure that the schema alone does not catch.
    `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
    step's description and state, and what the thread shows, which includes each approval's `title`.
    It gets nothing else of a step's output. So put what people will ask about into the approval's
-   `title`, such as the plan's summary. It can't change the run. Name an
-   agent without tools and without tool approvals, because everyone who may send can direct it. At an approval with `discussWith`, a reply then leaves the approval open, and
-   a button under the answer sends it to the stage. A gate
+   `title`, such as the plan's summary. It can't change the run. Name an agent without tools and
+   without tool approvals, because everyone who may send can direct it. At an approval with
+   `discussWith`, a reply then leaves the approval open, and a button under the answer sends it to
+   the stage as a request for changes. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to

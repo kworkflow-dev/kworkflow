@@ -107,7 +107,7 @@ func TestPollWaitsForTheScan(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
 	require.Equal(t, before, threadTexts(fs))
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *ship*.")
 }
 
@@ -128,7 +128,7 @@ func TestRestartFindsARunListedLater(t *testing.T) {
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *ship*.")
 }
 
@@ -187,7 +187,7 @@ func TestScanFailureSyncsThreadedRuns(t *testing.T) {
 		}
 	})
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	for _, p := range bridgeThreads(fs) {
 		require.Contains(t, p.text, "Now: *ship*.")
 	}
@@ -248,7 +248,7 @@ func TestRestartKeepsTheNewerThread(t *testing.T) {
 	s.update(func() { s.details[stubRun] = running("ship") })
 	b := restart(old)
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	for _, p := range bridgeThreads(fs) {
 		require.Equal(t, p.ts == used, strings.Contains(p.text, "Now: *ship*."))
 	}

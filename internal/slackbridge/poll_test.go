@@ -54,6 +54,7 @@ type stubInbox struct {
 type stubAsked struct {
 	ID, Text string
 	Answer   bool
+	Approval string
 	Context  *engine.MessageContext
 }
 
@@ -120,8 +121,8 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
 		if action == "cancel" {
+			w.WriteHeader(http.StatusAccepted)
 			s.canceled = append(s.canceled, run+" as "+r.Header.Get("Impersonate-User"))
 			writeJSON(w, map[string]string{"id": run})
 			return
@@ -131,14 +132,19 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			t.Errorf("decode a message: %v", err)
 		}
 		sent := inbox.AskedMessage{ID: m.ID}
+		open := d.Current().Discussed()
+		if m.Approval != "" && m.Approval != open && s.texts[run][m.ID] == "" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
 		if m.Answer && d.Agent != "" {
 			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
 				s.asked = append(s.asked, m)
 				sent.Turn = len(s.asked)
 				s.turns = append(s.turns, engine.Turn{N: sent.Turn, State: engine.TurnWaiting})
 			}
-			if now := d.Current(); now != nil && now.DiscussWith != "" {
-				sent.Held = true
+			if sent.Held = open; open != "" {
 				writeJSON(w, sent)
 				return
 			}
@@ -196,22 +202,22 @@ func running(stage string, tasks ...inbox.TaskItem) inbox.RunDetail {
 	return d
 }
 
-// settleChecklists makes the changes to first messages that are due, and those that wait for a
+// settleUpdates makes the changes to messages that are due, and those that wait for a
 // rate limit or a retry.
-func (b *Bridge) settleChecklists(t *testing.T) {
-	c := b.checklists
+func (b *Bridge) settleUpdates(t *testing.T) {
+	c := b.updates
 	c.mu.Lock()
-	n := len(c.threads)
+	n := len(c.posts)
 	c.mu.Unlock()
 	for range n {
 		c.mu.Lock()
 		c.wait = time.Time{}
-		for _, st := range c.threads {
+		for _, st := range c.posts {
 			st.next = time.Time{}
 		}
 		c.mu.Unlock()
-		if th, _ := c.first(); th != nil {
-			c.change(t.Context(), th)
+		if m, _ := c.first(); m.t != nil {
+			c.change(t.Context(), m)
 		}
 	}
 }
@@ -296,7 +302,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	for range maxMisses - 1 {
 		b.pollOnce(t.Context())
 	}
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
@@ -611,7 +617,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 		s.details[stubRun] = running("test")
 	})
 	b.pollOnce(t.Context())
-	b.settleChecklists(t)
+	b.settleUpdates(t)
 	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.")
 }
 

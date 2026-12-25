@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -19,78 +18,46 @@ import (
 // askTimeout bounds how long a message's receipt waits for the start of a turn.
 const askTimeout = 10 * time.Second
 
-// AskedMessage is what became of a message that asked for an answer.
+// AskedMessage is what became of a message.
 type AskedMessage struct {
 	SentMessage
-	// Held says that the run didn't take the message, because it would have closed an open
-	// approval. The same message without answer closes it.
-	Held bool `json:"held,omitempty"`
+	// Held names the open approval for which the run didn't take a message that asked for an answer.
+	// The same message with it as "approval", and without "answer", ends that approval.
+	Held string `json:"held,omitempty"`
 	// Turn is the agent's turn that answers the message, for GET .../messages. It is 0 when no
 	// agent answers.
 	Turn int `json:"turn,omitempty"`
 }
 
-// answeringAgent finds the open run runID and the agent in its conversation.agent. Whoever may send
-// the run a message may talk to that agent, without a grant on conversations
-// (TestWhoMayTalkToARunsAgent). The name comes from the run's own definition.
-func (b *Inbox) answeringAgent(ctx context.Context, c Caller, ns, runID, may string) (run workflow.Execution, agent string, err error) {
-	if run, err = b.openRun(ctx, c, ns, runID, may, time.Time{}); err != nil {
-		return run, "", err
-	}
+// answeringAgent is the agent in run's conversation.agent, or "". Whoever may send the run a
+// message may talk to it, without a grant on conversations (TestWhoMayTalkToARunsAgent). The name
+// comes from the run's own definition.
+func (b *Inbox) answeringAgent(ctx context.Context, run workflow.Execution) (string, error) {
 	var status engine.RunStatus
 	value, err := b.Temporal.QueryWorkflow(ctx, run.ID, run.RunID, engine.StatusQuery)
 	if err == nil {
 		err = value.Get(&status)
 	}
 	if err != nil {
-		b.Logger.ErrorContext(ctx, "ask the run who answers in it", "run", runID, "error", err)
-		return run, "", errUnavailable
+		b.Logger.ErrorContext(ctx, "ask the run who answers in it", "run", run.ID, "error", err)
+		return "", errUnavailable
 	}
-	return run, status.Agent, nil
+	return status.Agent, nil
 }
 
-// askRun sends the open run runID a message from c and has the run's agent answer it. A message
-// that would close an open approval goes only to the agent. When the agent can't be asked, the run
-// has the message all the same.
-func (b *Inbox) askRun(w http.ResponseWriter, r *http.Request, runID string, c Caller, req messageRequest) error {
-	ctx, ns := r.Context(), r.PathValue("namespace")
-	msg := engine.Message{From: c.name(), Via: c.via, Text: req.Text}
-	if messageTooBig(msg) {
-		return errMessageTooBig
-	}
-	if err := checkContext(req.Context, c.via); err != nil {
-		return err
-	}
-	run, agent, err := b.answeringAgent(ctx, c, ns, runID, "send messages here")
+// startTurn has the agent of k answer msg about run runID, and returns the number of its turn, or 0
+// when the agent can't be asked.
+func (b *Inbox) startTurn(ctx context.Context, k engine.ConversationKey, runID string, msg engine.Message, id string) int {
+	turn, err := b.askAgent(ctx, k, runID, msg, id)
 	if err != nil {
-		return err
+		b.Logger.WarnContext(ctx, "the run's agent can't answer a message", "run", runID, "agent", k.Agent, "error", err)
 	}
-	msg.KeepApproval = agent != ""
-	id := updateID(c, req.ID)
-	out := AskedMessage{ID: id}
-	sent, err := b.send(ctx, c, run, msg, id)
-	switch {
-	case err == nil:
-		out.SentMessage = sent
-	case errors.Is(err, errApprovalOpen):
-		out.Held = true
-	default:
-		return err
-	}
-	if agent != "" && strings.TrimSpace(req.Text) != "" {
-		msg.KeepApproval, msg.Held, msg.System, msg.Context = false, out.Held, engine.SystemInbox, req.Context
-		k := engine.RunConversationKey(ns, agent, runID)
-		if out.Turn, err = b.startTurn(ctx, k, runID, msg, id); err != nil {
-			b.Logger.WarnContext(ctx, "the run's agent can't answer a message", "run", runID, "agent", agent, "error", err)
-		}
-		trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.agent.name", agent),
-			attribute.String("kworkflow.conversation", k.ID()), attribute.Int("kworkflow.turn", out.Turn))
-	}
-	httpx.WriteJSON(w, http.StatusAccepted, out)
-	return nil
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.agent.name", k.Agent),
+		attribute.String("kworkflow.conversation", k.ID()), attribute.Int("kworkflow.turn", turn))
+	return turn
 }
 
-func (b *Inbox) startTurn(ctx context.Context, k engine.ConversationKey, runID string, msg engine.Message, id string) (int, error) {
+func (b *Inbox) askAgent(ctx context.Context, k engine.ConversationKey, runID string, msg engine.Message, id string) (int, error) {
 	if b.Conversations == nil {
 		return 0, errors.New("conversations are off")
 	}
@@ -114,7 +81,11 @@ func (b *Inbox) runAnswers(w http.ResponseWriter, r *http.Request, runID string,
 	ctx, cancel := context.WithTimeout(r.Context(), engine.ReadTimeout)
 	defer cancel()
 	ns := r.PathValue("namespace")
-	_, agent, err := b.answeringAgent(ctx, c, ns, runID, "read the messages here")
+	run, err := b.openRun(ctx, c, ns, runID, "read the messages here", time.Time{})
+	if err != nil {
+		return err
+	}
+	agent, err := b.answeringAgent(ctx, run)
 	if err != nil {
 		return err
 	}

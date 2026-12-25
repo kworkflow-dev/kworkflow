@@ -588,6 +588,8 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusForbidden, app.Message())
 		case engine.ErrInvalidResponse:
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
+		case engine.ErrApprovalOver:
+			return httpx.Error(http.StatusPreconditionFailed, app.Message())
 		case engine.ErrNoMoreMessages:
 			return errNoMoreMessages
 		case engine.ErrQueueFull:

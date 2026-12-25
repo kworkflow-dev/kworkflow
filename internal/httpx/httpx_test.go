@@ -146,7 +146,7 @@ func serveOnPipes(t *testing.T, h http.Handler) (dial func() net.Conn) {
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-		time.Sleep(time.Minute) // serve returns before its shutdown ends
+		time.Sleep(2 * time.Second) // a dripping sender sees that its connection is closed
 	})
 	return func() net.Conn {
 		client, server := net.Pipe()
@@ -294,6 +294,42 @@ func TestAnIdleConnectionIsClosed(t *testing.T) {
 		if took := time.Since(start); took != 2*time.Minute {
 			t.Errorf("closed after %v, want 2 minutes", took)
 		}
+	})
+}
+
+func TestServeFinishesOpenRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		l := make(pipes)
+		served := make(chan error, 1)
+		go func() {
+			served <- serve(ctx, l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(5 * time.Second) }))
+		}()
+		client, server := net.Pipe()
+		l <- server
+		if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		answered := make(chan error, 1)
+		go func() {
+			_, err := http.ReadResponse(bufio.NewReader(client), nil)
+			answered <- err
+		}()
+		synctest.Wait()
+		stop()
+		if err := <-served; err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-answered:
+			if err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Error("the server returned before it answered an open request")
+		}
+		_ = client.Close()
 	})
 }
 

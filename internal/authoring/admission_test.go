@@ -52,6 +52,14 @@ func TestAdmissionOfAuthoredObjects(t *testing.T) {
 		require.NoError(t, kube.Create(ctx, trig))
 	})
 
+	t.Run("only a listed agent answers in the thread of a labelled Workflow's runs", func(t *testing.T) {
+		wf, _ := authored(t, "answered", nil)
+		wf.Spec.Conversation = &v1alpha1.Conversation{Agent: &v1alpha1.LocalRef{Name: "root-agent"}}
+		require.ErrorContains(t, admin.Create(ctx, wf, client.DryRunAll), "an authored Workflow may use only these agents")
+		wf.Spec.Conversation.Agent.Name = "assistant"
+		require.NoError(t, admin.Create(ctx, wf, client.DryRunAll))
+	})
+
 	t.Run("a labelled Workflow names only listed assignees, whoever writes it, label or not after the write", func(t *testing.T) {
 		mallory := &v1alpha1.HumanPolicy{Users: []string{"mallory"}}
 		wf, _ := authored(t, "names-mallory", mallory)

@@ -77,6 +77,11 @@ func (in *Conversation) DeepCopyInto(out *Conversation) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.Agent != nil {
+		in, out := &in.Agent, &out.Agent
+		*out = new(LocalRef)
+		**out = **in
+	}
 	if in.AllowedSenders != nil {
 		in, out := &in.AllowedSenders, &out.AllowedSenders
 		*out = new(Senders)

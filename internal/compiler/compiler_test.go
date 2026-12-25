@@ -113,6 +113,23 @@ func TestCompileTitle(t *testing.T) {
 	}
 }
 
+func TestCompileConversationAgent(t *testing.T) {
+	wf := valid()
+	wf.Spec.Conversation = &v1alpha1.Conversation{Title: "about it"}
+	without, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf.Spec.Conversation.Agent = &v1alpha1.LocalRef{Name: "lead"}
+	with, err := Compile(wf, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Agent != "" || with.Agent != "lead" || with.Digest == without.Digest {
+		t.Errorf("agents = %q and %q with digests %s and %s, want lead in its own revision", without.Agent, with.Agent, without.Digest, with.Digest)
+	}
+}
+
 func TestCompileChecklist(t *testing.T) {
 	wf := valid()
 	plain, err := Compile(wf, 0)

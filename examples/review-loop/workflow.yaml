@@ -42,6 +42,9 @@ spec:
     title: 'issue #${{ input.issue }}: ${{ input.title }}'
     # The rows of the thread's checklist. Few runs reach stuck, so it has none.
     checklist: [implement, ci, review, approve]
+    # Answers replies in the thread, from where the run is. Give it no tools.
+    agent:
+      name: coordinator
     allowedSenders:
       starter: true
       policies: [maintainers]

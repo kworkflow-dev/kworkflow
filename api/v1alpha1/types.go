@@ -432,6 +432,15 @@ type Conversation struct {
 	// +kubebuilder:validation:items:MaxLength=63
 	// +optional
 	Checklist []string `json:"checklist,omitempty"`
+	// Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
+	// Everyone who may send the run a message may talk to it. With each message it gets where the
+	// run is: its title and what each step does, did and waits for, without what a step produced.
+	// The message still goes to the run, except while an approval with discussWith is open: then a
+	// button under the answer sends it. Name an agent without tools, because it does what the
+	// people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
+	// thread gets a fixed answer.
+	// +optional
+	Agent *LocalRef `json:"agent,omitempty"`
 	// AllowedSenders says who may send a run a message. When it is unset, the run's
 	// initiator and the users and groups of every humanPolicy a step uses may.
 	// +optional

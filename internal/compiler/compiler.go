@@ -112,6 +112,9 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 	}
 	if c := wf.Spec.Conversation; c != nil {
 		def.Checklist = slices.Clone(c.Checklist)
+		if c.Agent != nil {
+			def.Agent = c.Agent.Name
+		}
 		top := def.AllSteps()
 		for _, name := range c.Checklist {
 			if !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == name }) {

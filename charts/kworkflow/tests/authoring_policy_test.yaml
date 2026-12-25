@@ -27,6 +27,19 @@ tests:
                 (!has(object.spec.humanPolicies[p].groups) || object.spec.humanPolicies[p].groups.all(g, g in [])))
             message: the operator allows no users or groups in an authored Workflow's humanPolicies
 
+  - it: lets an authored Workflow's thread be answered only by a listed agent
+    set:
+      authoring.policy.agents: [lead]
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.validations
+          content:
+            expression: >-
+              request.kind.kind != 'Workflow' || !has(object.spec.conversation) || !has(object.spec.conversation.agent) ||
+              object.spec.conversation.agent.name in ["lead"]
+            message: "an authored Workflow may use only these agents: lead"
+
   - it: treats a null assignees as empty
     set:
       authoring.policy.assignees: null

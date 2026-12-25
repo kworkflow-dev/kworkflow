@@ -354,7 +354,7 @@ first commit failed the tests:
 ```text
 issue #12: Fix the login page
 Now: Write the fix (2nd time), since today at 10:16 AM.
-17 tool calls in this turn, the latest today at 10:41 AM.
+17 tool calls, the latest today at 10:41 AM.
 
 ✓ Write a plan
 ✓ Approve the plan
@@ -389,7 +389,7 @@ While an agent works, a third line helps tell work from a hang:
 
 | Line | When |
 |---|---|
-| "17 tool calls in this turn, the latest today at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
+| "17 tool calls, the latest today at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
 | "3 agents at work, with 23 tool calls, the latest today at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
 
 The message has no such line before the first tool call or while the agent waits for a person. It also

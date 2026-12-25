@@ -194,17 +194,14 @@ func now(run inbox.RunDetail) bits {
 }
 
 // toolCalls says how much the agents at work have done, or nil. It gives the time of the latest tool
-// call, because "a minute ago" would be wrong a minute later. An agent starts from none in each turn,
-// so the line says that the count is the turn's.
+// call, because "a minute ago" would be wrong a minute later.
 func toolCalls(run inbox.RunDetail) bits {
 	step := run.Current()
 	if run.Stopping || step == nil || step.Agents == 0 || step.ToolCalls == nil {
 		return nil
 	}
 	count := countOf(step.ToolCalls.Count, "tool call")
-	if step.Kind == ir.KindAgent {
-		count += " in this turn"
-	} else {
+	if step.Kind != ir.KindAgent {
 		count = countOf(step.Agents, "agent") + " at work, with " + count
 	}
 	return bits{raw(count + ", the latest "), {at: step.ToolCalls.Latest}, raw(".")}

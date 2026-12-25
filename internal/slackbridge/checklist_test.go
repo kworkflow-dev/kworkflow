@@ -172,8 +172,8 @@ func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
 		change func(*inbox.RunDetail, *engine.StepState)
 		want   string
 	}{
-		"one agent":             {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(17) }, "17 tool calls in this turn" + latest},
-		"one call":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(1) }, "1 tool call in this turn" + latest},
+		"one agent":             {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(17) }, "17 tool calls" + latest},
+		"one call":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(1) }, "1 tool call" + latest},
 		"no calls, or unknown":  {func(*inbox.RunDetail, *engine.StepState) {}, ""},
 		"several agents":        {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.ToolCalls = calls(23) }, "3 agents at work, with 23 tool calls" + latest},
 		"the last of several":   {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.Agents, s.ToolCalls = 1, calls(9) }, "1 agent at work, with 9 tool calls" + latest},
@@ -213,9 +213,9 @@ func TestToolCallsChangeTheFirstMessageOnceAMinute(t *testing.T) {
 		see(run, i+1)
 	}
 	require.Equal(t, 10, fs.updated()-before, "ten minutes of work")
-	require.Contains(t, see(run, 200), "120 tool calls in this turn")
+	require.Contains(t, see(run, 200), "120 tool calls")
 	require.Empty(t, see(with(run, "implement", func(s *engine.StepState) { s.Agents = 0 }), 0), "a question takes the line away at once")
-	require.Contains(t, see(run, 201), "201 tool calls in this turn", "the answer brings it back")
+	require.Contains(t, see(run, 201), "201 tool calls", "the answer brings it back")
 	require.Empty(t, see(with(run, "implement", func(s *engine.StepState) { s.Times++ }), 0), "a new visit starts from none")
 }
 

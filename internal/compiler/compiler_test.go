@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -585,22 +586,67 @@ func TestAnAgentsGroupIsItsOwn(t *testing.T) {
 	}
 }
 
-func TestMinInterval(t *testing.T) {
-	for cron, want := range map[string]time.Duration{
-		"* * * * *":         time.Minute,
-		"*/10 * * * *":      10 * time.Minute,
-		"0,50 * * * *":      10 * time.Minute, // 00:50 to 01:00
-		"5,55 9-17/4 * * *": 50 * time.Minute,
-		"0 9,17 * * *":      8 * time.Hour,
-		"0 9 * * MON-FRI":   24 * time.Hour,
-		"0 0,23 * * *":      time.Hour,      // 23:00 to 00:00 the next day
-		"0 12 1 * *":        24 * time.Hour, // monthly, counted as daily
-		"not a cron":        0,
+func TestCheckInterval(t *testing.T) {
+	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	// A source is a cron, a cron and a zone with a | between them, or an RFC 3339 time.
+	for _, tc := range []struct {
+		sources []string
+		want    time.Duration // the shortest time between two fires
+	}{
+		{[]string{"* * * * *"}, time.Minute},
+		{[]string{"*/10 * * * *"}, 10 * time.Minute},
+		{[]string{"0,50 * * * *"}, 10 * time.Minute}, // 00:50 to 01:00
+		{[]string{"5,55 9-17/4 * * *"}, 50 * time.Minute},
+		{[]string{"0 9,17 * * *"}, 8 * time.Hour},
+		{[]string{"0 9 * * MON-FRI"}, 24 * time.Hour},
+		{[]string{"0 9 * * *|America/New_York"}, 24 * time.Hour},
+		{[]string{"0 0,23 * * *"}, time.Hour},    // 23:00 to 00:00 the next day
+		{[]string{"0 12 1 * *"}, 24 * time.Hour}, // monthly, counted as daily
+		{[]string{"0-59/5 * * * *", "1-59/5 * * * *", "2-59/5 * * * *", "3-59/5 * * * *", "4-59/5 * * * *"}, time.Minute},
+		{[]string{"0 9 * * *", "0 9 * * 0-6"}, 0},
+		{[]string{"50 23 * * *", "10 0 * * *"}, 20 * time.Minute},
+		{[]string{"0 9 * * *", "30 15 * * *|Asia/Kolkata"}, time.Hour}, // 10:00 UTC
+		{[]string{"0 8 * * *", "0 9 * * *|Europe/London"}, 0},          // the same time in summer only
+		{[]string{"2026-02-01T09:00:00Z", "2026-02-01T09:03:00Z"}, 3 * time.Minute},
+		{[]string{"2026-02-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute},
+		{[]string{"2026-02-01T08:57:00Z", "0 9 * * *"}, 3 * time.Minute},
+		{[]string{"2026-07-01T08:02:00Z", "0 9 * * *|Europe/London"}, 2 * time.Minute},
 	} {
-		if got := MinInterval(cron); got != want {
-			t.Errorf("MinInterval(%q) = %s, want %s", cron, got, want)
+		sources := schedules(t, tc.sources)
+		if err := CheckInterval(sources, tc.want, now); err != nil {
+			t.Errorf("%q refused at a limit of %s: %v", tc.sources, tc.want, err)
+		}
+		err := CheckInterval(sources, tc.want+time.Second, now)
+		if want := fmt.Sprintf("can fire %s apart", tc.want); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", tc.sources, err, want)
 		}
 	}
+	for name, sources := range map[string][]string{
+		"one time":                          {"2026-02-01T09:00:00Z"},
+		"one time a day":                    {"2026-02-01T09:00:00Z", "2026-02-02T09:00:00Z"},
+		"a time that has passed":            {"2026-01-09T09:00:00Z", "2026-01-09T09:01:00Z"},
+		"a time on a day the cron skips":    {"2026-02-01T09:00:00Z", "0 9 * * MON"},
+		"a time beside a cron with no days": {"2026-02-01T09:00:00Z", "0 9 30 2 *"},
+	} {
+		if err := CheckInterval(schedules(t, sources), time.Hour, now); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func schedules(t *testing.T, specs []string) []v1alpha1.TriggerSource {
+	t.Helper()
+	var sources []v1alpha1.TriggerSource
+	for _, s := range specs {
+		var source v1alpha1.ScheduleSource
+		if at, err := time.Parse(time.RFC3339, s); err == nil {
+			source.At = &metav1.Time{Time: at}
+		} else {
+			source.Cron, source.TimeZone, _ = strings.Cut(s, "|")
+		}
+		sources = append(sources, v1alpha1.TriggerSource{Schedule: &source})
+	}
+	return sources
 }
 
 func waitStep(name, value string) v1alpha1.Step {

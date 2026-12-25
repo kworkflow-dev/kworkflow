@@ -1004,7 +1004,8 @@ shown in full, with format characters made visible`).
 
 With `authoring.autoApprove`, `Submit` sets the trigger live at once and logs an audit line.
 The admission policy's lists of agents, event sources and assignees stand in for the
-approval. A per-agent limit on live triggers and a minimum schedule interval apply. Tools
+approval. A per-agent limit on live triggers applies, and a minimum interval that each trigger's
+schedules keep together. Tools
 still wait for a person. Test: `TestDirectModeAutoApprove` (envtest). The chart refuses
 direct mode, with or without `autoApprove`, unless the policy is on
 (`templates/authoring.yaml`). The binary checks too, on every `compileWorkflow` and

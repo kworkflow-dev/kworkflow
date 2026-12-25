@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -345,29 +346,96 @@ func defaultGroup(name string) string {
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
-// MinInterval is the shortest time between two consecutive fires of a cron, and zero for
-// one that does not parse. A cron fires at the same times on every day it fires, so the
-// gaps are those between the times of one day and the gap across midnight. That last one
-// assumes the cron fires on consecutive days, so for one that does not it errs short.
-func MinInterval(c string) time.Duration {
-	s, err := cronParser.Parse(c)
-	if err != nil {
-		return 0
+// CheckInterval refuses the sources of a compiled trigger when their schedules, taken together, can
+// fire less than limit apart after now. It counts a cron as firing on every day, so for crons that
+// skip days it errs short. The time between crons in two zones changes with daylight saving time, so
+// it compares crons at each set of offsets that their zones have in the next year.
+func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now time.Time) error {
+	const day = 24 * 60 // minutes
+	var crons []zonedCron
+	var ats []int
+	for i, s := range sources {
+		switch {
+		case s.Schedule == nil:
+		case s.Schedule.At == nil:
+			spec, err := cronParser.Parse(s.Schedule.Cron)
+			if err != nil {
+				return fmt.Errorf("sources[%d].schedule: cron: %w", i, err)
+			}
+			zone, err := time.LoadLocation(s.Schedule.TimeZone)
+			if err != nil {
+				return fmt.Errorf("sources[%d].schedule: timeZone: %w", i, err)
+			}
+			crons = append(crons, zonedCron{i, spec.(*cron.SpecSchedule), zone})
+		case s.Schedule.At.After(now):
+			ats = append(ats, i)
+		}
 	}
-	spec := s.(*cron.SpecSchedule)
-	var minutes []int
-	for h := range 24 {
-		for m := range 60 {
-			if spec.Hour&(1<<h) != 0 && spec.Minute&(1<<m) != 0 {
-				minutes = append(minutes, h*60+m)
+
+	gap, first, second := time.Duration(math.MaxInt64), 0, 0
+	closer := func(d time.Duration, a, b int) {
+		if d < gap {
+			gap, first, second = d, min(a, b), max(a, b)
+		}
+	}
+	var compared []int
+	for d := range 366 {
+		offsets := make([]int, len(crons))
+		for i, c := range crons {
+			_, seconds := now.AddDate(0, 0, d).In(c.zone).Zone()
+			offsets[i] = seconds / 60
+		}
+		if slices.Equal(offsets, compared) {
+			continue
+		}
+		compared = offsets
+		// The second day gives the gap across midnight.
+		last, source := -1, 0
+		for m := range 2 * day {
+			for i, c := range crons {
+				if !c.firesAt((m + offsets[i] + day) % day) {
+					continue
+				}
+				if last >= 0 {
+					closer(time.Duration(m-last)*time.Minute, source, c.source)
+				}
+				last, source = m, c.source
 			}
 		}
 	}
-	gap := 24*60 - minutes[len(minutes)-1] + minutes[0]
-	for i := 1; i < len(minutes); i++ {
-		gap = min(gap, minutes[i]-minutes[i-1])
+	for n, i := range ats {
+		at := sources[i].Schedule.At.Time
+		for _, j := range ats[:n] {
+			closer(at.Sub(sources[j].Schedule.At.Time).Abs(), i, j)
+		}
+		for _, c := range crons {
+			// Next is zero for a cron that names no real day.
+			if next := c.spec.Next(at.Add(-limit).In(c.zone)); !next.IsZero() {
+				closer(next.Sub(at).Abs(), i, c.source)
+			}
+		}
 	}
-	return time.Duration(gap) * time.Minute
+	switch {
+	case gap >= limit:
+		return nil
+	case first == second:
+		return fmt.Errorf("sources[%d].schedule: %q can fire %s apart, and a trigger's schedules together may fire at most once every %s; use a cron with fewer fire times",
+			first, sources[first].Schedule.Cron, gap, limit)
+	}
+	return fmt.Errorf("sources[%d].schedule and sources[%d].schedule can fire %s apart, and a trigger's schedules together may fire at most once every %s; move one further from the other, or merge two crons into one with fewer fire times",
+		first, second, gap, limit)
+}
+
+// zonedCron is the cron of one of a trigger's sources.
+type zonedCron struct {
+	source int
+	spec   *cron.SpecSchedule
+	zone   *time.Location
+}
+
+// firesAt says whether the cron fires at a minute of a day in its zone, on the days it fires.
+func (c zonedCron) firesAt(minute int) bool {
+	return c.spec.Hour&(1<<(minute/60)) != 0 && c.spec.Minute&(1<<(minute%60)) != 0
 }
 
 func lowerSchedule(s *v1alpha1.ScheduleSource) (ir.Schedule, error) {

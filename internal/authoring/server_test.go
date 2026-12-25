@@ -995,7 +995,11 @@ func TestDirectModeAutoApprove(t *testing.T) {
 	t.Run("a schedule that fires more often than the limit is refused", func(t *testing.T) {
 		for _, tool := range []string{"compileWorkflow", "applyWorkflow"} {
 			_, msg := call(t, assistant, tool, map[string]any{"yaml": strings.Replace(watch, "*/10", "*/5", 1)})
-			require.Contains(t, msg, `"*/5 * * * *" can fire 5m0s apart, and a schedule may fire at most once every 10m0s`, tool)
+			require.Contains(t, msg, `"*/5 * * * *" can fire 5m0s apart, and a trigger's schedules together may fire at most once every 10m0s`, tool)
+		}
+		for _, tool := range []string{"compileWorkflow", "applyWorkflow"} {
+			_, msg := call(t, assistant, tool, map[string]any{"yaml": strings.Replace(watch, "  input:\n", "    - schedule: {cron: \"5-59/10 * * * *\"}\n  input:\n", 1)})
+			require.Contains(t, msg, "sources[0].schedule and sources[1].schedule can fire 5m0s apart", tool)
 		}
 		require.NoError(t, admin.Get(ctx, key, &trig))
 		require.Equal(t, "*/30 * * * *", trig.Spec.Sources[0].Schedule.Cron)

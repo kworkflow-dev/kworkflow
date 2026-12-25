@@ -243,10 +243,13 @@ both refuse a change past either limit, and the message says what to change.
   several at once to one pod. The chart runs one authoring pod. In a rollout the old pod finishes its calls while
   the new one serves, and two applies, one to each pod, can then pass the limit.
 - `authoring.minScheduleInterval`, 5 minutes by default, is the shortest time allowed
-  between two fires of a schedule. A cron fires at the same times on every day it fires, so
-  the server measures the gaps between those times and the gap across midnight. It assumes
-  the cron fires on consecutive days, so `30 0,23 * * MON` counts as an hour apart, although
-  its fires are at least 23 hours apart.
+  between two fires of one trigger. The server measures all the trigger's schedules together,
+  in their time zones, so five crons that each fire every 5 minutes, a minute apart, count as
+  one a minute. It counts a cron as firing on every day, so `30 0,23 * * MON` counts as an
+  hour apart, although its fires are at least 23 hours apart. Two crons that fire at 09:00 on
+  different weekdays count as 0 apart, and one cron that names both days passes. A lone `at`
+  passes. The server refuses an `at` that is closer than the limit to another `at` or to a
+  cron's fire, and ignores one that has passed.
 
 Each change that lands this way writes a log line with `audit=true`, the agent, the
 workflow, the generations of both objects, the digest and the reason. The receipt reports

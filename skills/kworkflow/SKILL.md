@@ -1687,8 +1687,10 @@ both specs in full, so the server refuses a Workflow spec or trigger spec over 1
 `compileWorkflow` reports that limit, shorten the messages or the trigger's `input`. Applying a changed spec
 suspends the trigger again and opens a new approval. For `live`, tell the person it is
 running. A server that lands changes live limits how many live workflows an agent may have,
-counting those that still wait for an approval, and how often a schedule may fire. When
-`compileWorkflow` reports either limit, change an existing workflow, delete one with `deleteWorkflow`, or use a cron with fewer fire times. In
+counting those that still wait for an approval, and how often one trigger's schedules together may fire. When
+`compileWorkflow` reports the first limit, change an existing workflow or delete one with `deleteWorkflow`.
+When it reports the second, use fewer fire times. Write two crons that fire at one time on different
+days as one cron, such as `0 9 * * MON,THU`. In
 GitOps mode, give the person the pull request's URL. Proposing the same name again updates
 that pull request. An admission policy can limit which agents and event sources an
 authored workflow may reference, a policy's `remind` agent included, and which users and

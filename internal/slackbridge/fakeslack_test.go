@@ -217,6 +217,10 @@ func (f *fakeSlack) api(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal([]byte(blocks), &p.blocks); err != nil {
 			f.t.Errorf("blocks: %v", err)
 		}
+		// Slack answers invalid_blocks to a block with an empty text.
+		if strings.Contains(blocks, `"text":""`) {
+			f.t.Errorf("%s has an empty text in a block: %s", p.method, blocks)
+		}
 		var raw any
 		_ = json.Unmarshal([]byte(blocks), &raw)
 		if text := parsed(raw); text != "" {

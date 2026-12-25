@@ -99,11 +99,10 @@ type thread struct {
 	rejecters map[string]string
 	// stopper is the Slack ID of who stopped the run from the thread.
 	stopper string
-	// opening is the first message. button says that it has a Stop button, and buttonTries counts
-	// the failed tries to take that away. Only the poll goroutine uses these.
-	opening     firstMessage
-	button      bool
-	buttonTries int
+	// opening is the first message, and stopTries how often the bridge may still try to take its
+	// Stop button off, or 0 when it has none. Only the poll goroutine uses these.
+	opening   firstMessage
+	stopTries int
 	// held is the key of the line about an approval stage that waits for the next poll.
 	held string
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
@@ -302,7 +301,7 @@ func (b *Bridge) read(ctx context.Context, ch Channel, run string, t *thread) {
 		span := trace.SpanFromContext(ctx)
 		span.AddEvent("read run failed", trace.WithAttributes(attribute.String("kworkflow.run", run)))
 		fail(span, causeOf(err))
-		if ie, ok := errors.AsType[*inboxError](err); ok && (ie.status == http.StatusNotFound || ie.status == http.StatusForbidden) {
+		if status := statusOf(err); status == http.StatusNotFound || status == http.StatusForbidden {
 			if t == nil {
 				// A listed run keeps its found thread through a miss, as
 				// TestRestartKeepsAFoundThreadThroughAReadMiss shows.
@@ -542,7 +541,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		case key == stopKey:
 			t.stopper = title
 		case key == openKey && len(blocks) > 1:
-			t.opening, t.button = firstMessage{msg.Text, blocks[0]}, true
+			t.opening, t.stopTries = firstMessage{msg.Text, blocks[0]}, maxUpdates
 		}
 		if task, ok := strings.CutPrefix(key, "task/"); ok {
 			p := t.tasks[task]
@@ -602,10 +601,10 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 				return
 			}
 			t = newThread(run, channel, "")
-			t.opening, t.button = opening(run, detail), detail.Close == nil
+			t.opening = opening(run, detail)
 			stop := ""
-			if t.button {
-				stop = run
+			if detail.Close == nil {
+				stop, t.stopTries = run, maxUpdates
 			}
 			ts, err := b.send(ctx, t, threadPost{key: openKey, opts: t.opening.options(stop)})
 			if err != nil {
@@ -731,9 +730,6 @@ func place(run inbox.RunDetail) (name string, visit int) {
 	return run.Step, 0
 }
 
-// maxSkipNames is how many steps one line about skipped steps names.
-const maxSkipNames = 5
-
 // skips is one line for the steps run skipped since the last such line in posted, and its key,
 // which names the last of them. A stage that the run skips each time it comes back gets no
 // second line, as TestSkippedSteps shows. A full list may have dropped the visit before, so
@@ -753,9 +749,6 @@ func skips(run inbox.RunDetail, posted map[string]bool) (key, line string) {
 	}
 	if len(names) == 0 {
 		return "", ""
-	}
-	if len(names) > maxSkipNames {
-		names = append(names[:maxSkipNames], "others")
 	}
 	line = strings.Join(names, ", ")
 	if last := len(names) - 1; last > 0 {

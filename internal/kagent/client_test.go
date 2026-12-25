@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/codes"
@@ -652,6 +653,44 @@ func TestRefusedOnlyForErrorsKagentSendsBeforeATask(t *testing.T) {
 			}
 			if got := Refused(err); got != tt.want {
 				t.Errorf("Refused(%v) = %v, want %v", err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolCalls(t *testing.T) {
+	const early, late = "2030-01-02T09:00:00.5Z", "2030-01-02T09:05:00Z"
+	artifact := func(at string, parts ...string) string {
+		return fmt.Sprintf(`{"metadata":{"kagent.dev/a2a/timeline-position":%q},"parts":[%s]}`, at, strings.Join(parts, ","))
+	}
+	part := func(kind, id string) string {
+		return fmt.Sprintf(`{"data":{"id":%q,"name":"Bash"},"metadata":{"kagent.dev/a2a/part-type":%q}}`, id, kind)
+	}
+	call := func(id string) string { return part("function_call", id) }
+	for name, tt := range map[string]struct {
+		artifacts []string
+		count     int
+		latest    string
+	}{
+		"none":                    {nil, 0, ""},
+		"text and thoughts":       {[]string{artifact(late, `{"text":"Hm.","metadata":{"kagent.dev/a2a/thought":true}}`, `{"text":"Done."}`)}, 0, ""},
+		"a result isn't a call":   {[]string{artifact(early, call("a")), artifact(late, part("function_response", "a"))}, 1, early},
+		"a result alone":          {[]string{artifact(late, part("function_response", "a"))}, 0, ""},
+		"two calls in one event":  {[]string{artifact(late, `{"text":"Both."}`, call("a"), call("b"))}, 2, late},
+		"a call saved twice":      {[]string{artifact(early, call("a")), artifact(late, call("a"))}, 1, early},
+		"calls without an ID":     {[]string{artifact(early, call("")), artifact(late, call(""))}, 2, late},
+		"out of order":            {[]string{artifact(late, call("a")), artifact(early, call("b"))}, 2, late},
+		"a runtime with no times": {[]string{`{"parts":[` + call("a") + `]}`, artifact("soon", call("b"))}, 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var task Task
+			if err := json.Unmarshal([]byte(`{"artifacts":[`+strings.Join(tt.artifacts, ",")+`]}`), &task); err != nil {
+				t.Fatal(err)
+			}
+			count, latest := task.ToolCalls()
+			want, _ := time.Parse(time.RFC3339Nano, tt.latest)
+			if count != tt.count || !latest.Equal(want) {
+				t.Errorf("ToolCalls() = %d, %v, want %d, %v", count, latest, tt.count, want)
 			}
 		})
 	}

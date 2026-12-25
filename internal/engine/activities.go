@@ -290,9 +290,17 @@ func replyLost(err error) bool {
 	return ok && app.Details(&lost) == nil && lost
 }
 
+// ToolCalls is how many tool calls agents made in their current turns, and when the latest was.
+// AwaitTask tells no more about an agent at work (TestAwaitTaskTellsOnlyTheCountAndTheTime).
+type ToolCalls struct {
+	Count  int       `json:"count"`
+	Latest time.Time `json:"latest,omitzero"`
+}
+
 // AwaitTask returns when the task needs attention. Until then it fails with a retry
 // delay: failed attempts add no history events, so a long wait costs almost nothing,
-// where a workflow timer would add several events per poll.
+// where a workflow timer would add several events per poll. The failure's details are the
+// agent's ToolCalls, which Temporal keeps on the pending activity until the next poll ends.
 func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSnapshot, error) {
 	task, err := a.getTask(ctx, in.Tenant, in.Namespace, in.Agent, in.TaskID)
 	if err != nil {
@@ -315,8 +323,9 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	}
 	// Benign: the SDK logs it at debug and leaves it out of failure metrics, so a
 	// waiting step is not an error on every poll.
+	count, latest := task.ToolCalls()
 	return nil, temporal.NewApplicationErrorWithOptions("task has not changed", errNoChange,
-		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign})
+		temporal.ApplicationErrorOptions{NextRetryDelay: PollInterval, Category: temporal.ApplicationErrorCategoryBenign, Details: []any{ToolCalls{count, latest}}})
 }
 
 // DeliverInput relays one human decision to kagent.

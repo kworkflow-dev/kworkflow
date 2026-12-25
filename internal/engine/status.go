@@ -11,10 +11,12 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
@@ -169,6 +171,8 @@ type RunView struct {
 	FailedStep  string `json:"failedStep,omitempty"`
 	FailureType string `json:"failureType,omitempty"`
 	Failure     string `json:"failure,omitempty"`
+	// turns are the open child workflows that each run an agent's turn.
+	turns []*workflowpb.PendingChildExecutionInfo
 }
 
 // OpenTask is a human task waiting in a run, from an approval step or an agent's question.
@@ -199,6 +203,11 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	if d.ParentWorkflowExecution != nil {
 		v.Parent = d.ParentWorkflowExecution.ID
 	}
+	for _, child := range d.RawResponse.GetPendingChildren() {
+		if child.GetWorkflowTypeName() == AgentStepWorkflowName {
+			v.turns = append(v.turns, child)
+		}
+	}
 	closed := d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 	q, err := c.QueryWorkflow(ctx, id, run, StatusQuery)
 	if err == nil {
@@ -220,6 +229,49 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		v.FailedStep, v.FailureType, v.Failure = FailedStep(f), f.GetApplicationFailureInfo().GetType(), FailureMessage(f)
 	}
 	return v, nil
+}
+
+// maxTurnReads is how many agents' turns ReadToolCalls reads at the same time.
+const maxTurnReads = 10
+
+// ReadToolCalls reads what AwaitTask last told of each agent at work in v. An agent whose task it hasn't
+// polled yet counts as one without tool calls. It returns nil when an agent's last poll failed or didn't
+// tell.
+func ReadToolCalls(ctx context.Context, c RunClient, v RunView) (*ToolCalls, error) {
+	turns := make([]*client.WorkflowExecutionDescription, len(v.turns))
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxTurnReads)
+	for i, turn := range v.turns {
+		g.Go(func() (err error) {
+			turns[i], err = c.DescribeWorkflow(ctx, turn.GetWorkflowId(), turn.GetRunId())
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	var all ToolCalls
+	for _, d := range turns {
+		for _, act := range d.RawResponse.GetPendingActivities() {
+			if act.GetActivityType().GetName() != "AwaitTask" || act.GetLastFailure() == nil {
+				continue
+			}
+			last := act.GetLastFailure().GetApplicationFailureInfo()
+			if last.GetType() != errNoChange || last.GetDetails() == nil {
+				return nil, nil
+			}
+			var calls ToolCalls
+			// The SDK encodes a failure's details without the client's converter, so without encryption.
+			if err := converter.GetDefaultDataConverter().FromPayloads(last.GetDetails(), &calls); err != nil {
+				return nil, err
+			}
+			all.Count += calls.Count
+			if calls.Latest.After(all.Latest) {
+				all.Latest = calls.Latest
+			}
+		}
+	}
+	return &all, nil
 }
 
 // OpenTasks lists up to 20 open human tasks under a run, whoever they are assigned to. Each

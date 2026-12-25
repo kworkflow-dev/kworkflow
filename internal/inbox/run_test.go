@@ -1,26 +1,35 @@
 package inbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
+	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -441,4 +450,126 @@ func TestGetRunCountsTheAgentsAtWork(t *testing.T) {
 	ended := reads("alice-token", "", 0, 0)
 	require.Equal(t, []engine.StepStatus{engine.StatusSkipped, engine.StatusSucceeded, engine.StatusSucceeded}, statuses(ended))
 	require.Equal(t, described, ended.Descriptions)
+}
+
+// turnless can't read an agent's turn.
+type turnless struct{ client.Client }
+
+func (c turnless) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	if strings.Contains(id, "/s/") {
+		return nil, errors.New("no turns today")
+	}
+	return c.Client.DescribeWorkflow(ctx, id, run)
+}
+
+// together reads two agents' turns at the same time, or none. It lists the turns by ID, because
+// Temporal's order varies.
+type together struct {
+	client.Client
+	met chan struct{}
+}
+
+func (c together) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	if strings.Contains(id, "/s/") {
+		select {
+		case c.met <- struct{}{}:
+		case <-c.met:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	d, err := c.Client.DescribeWorkflow(ctx, id, run)
+	if err == nil {
+		slices.SortFunc(d.RawResponse.GetPendingChildren(), func(a, b *workflowpb.PendingChildExecutionInfo) int {
+			return strings.Compare(a.GetWorkflowId(), b.GetWorkflowId())
+		})
+	}
+	return d, err
+}
+
+// TestGetRunCountsToolCalls reads a run while two agents work, with payload encryption on. Temporal
+// holds the count and the time in plain text all the same.
+func TestGetRunCountsToolCalls(t *testing.T) {
+	keys := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(keys, "k1"), []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(keys, "current"), []byte("k1"), 0o600))
+	codec, err := encryption.Load(keys)
+	require.NoError(t, err)
+	dc := engine.DataConverter(codec)
+	tc := testutil.Temporal(t, client.Options{DataConverter: dc})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+
+	at := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
+	var polling, begun, moved, down atomic.Bool
+	fake := fakea2a.New(nil)
+	t.Cleanup(fake.Close)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		first, second := fakea2a.Stage{State: "TASK_STATE_WORKING", Until: moved.Load}, fakea2a.Stage{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(at)}
+		if text == "one" {
+			first.Artifacts, second.Artifacts = fakea2a.ToolCalls(at, at.Add(time.Minute)), fakea2a.ToolCalls(at, at.Add(time.Minute), at.Add(time.Hour))
+		}
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Until: begun.Load}, first, second}
+	}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		for !begun.Load() && strings.HasSuffix(r.URL.Path, "/two") && bytes.Contains(body, []byte(`"GetTask"`)) && r.Context().Err() == nil {
+			polling.Store(true)
+			time.Sleep(10 * time.Millisecond)
+		}
+		if down.Load() && strings.HasSuffix(r.URL.Path, "/two") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fake.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gateway.Close)
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: gateway.URL}}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	ib := &Inbox{
+		Temporal: tc, DataConverter: dc, Tokens: Tokens{"alice-token": {User: "alice"}},
+		Access: readableBy{"alice": {"team-a"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
+	}
+	mux := http.NewServeMux()
+	ib.Routes(mux)
+
+	agent := func(name string) []ir.Step {
+		return []ir.Step{{Name: name, Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, Agent: &ir.AgentStep{Agent: name, Message: name}}}
+	}
+	def := ir.Definition{Version: ir.Version, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{
+		{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{Branches: [][]ir.Step{agent("one"), agent("two")}}},
+	}}
+	name := strings.ToLower(queue)
+	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+	require.NoError(t, err)
+	reads := func(what string, want *engine.ToolCalls) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			r := call(mux, http.MethodGet, "/v1/runs/team-a/"+name+"/1", "alice-token", "")
+			var v RunDetail
+			assert.NoError(c, json.Unmarshal(r.Body.Bytes(), &v))
+			if now := v.Current(); assert.NotNil(c, now) {
+				assert.Equal(c, 2, now.Agents)
+				assert.Equal(c, want, now.ToolCalls)
+			}
+			assert.NotContains(c, r.Body.String(), "secret")
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
+	}
+	require.Eventually(t, polling.Load, testutil.Scale(30*time.Second), 10*time.Millisecond)
+	reads("no calls yet, and a first poll under way", &engine.ToolCalls{})
+	begun.Store(true)
+	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
+	moved.Store(true)
+	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	down.Store(true)
+	reads("one agent can't be reached", nil)
+	down.Store(false)
+	reads("both can", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	ib.Temporal = together{tc, make(chan struct{})}
+	reads("both read at the same time", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	ib.Temporal = turnless{tc}
+	reads("Temporal can't say", nil)
 }

@@ -61,8 +61,9 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		"fail":    {{failed}},
 	}
 	var released sync.Map
+	called := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
 	sessions["busy"] = [][]fakea2a.Stage{{
-		{State: "TASK_STATE_WORKING", Until: func() bool { _, ok := released.Load("busy"); return ok }},
+		{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(called, called.Add(time.Minute)), Until: func() bool { _, ok := released.Load("busy"); return ok }},
 		toolApproval, completed("done"),
 	}}
 	// A continueFrom loop's two visits of coder, with a held stage between them.
@@ -171,7 +172,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("the inbox says how many agents work, and which step was skipped", func(t *testing.T) {
+	t.Run("the inbox says how many agents work, how many tool calls they made, and which step was skipped", func(t *testing.T) {
 		alice := inboxClient{t, serverURL, aliceToken}
 		agent := &ir.AgentStep{Agent: "agent", Message: "busy", Policy: &ir.Policy{Users: []string{"alice"}}}
 		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "busy", Digest: "sha256:busy", Steps: []ir.Step{
@@ -183,25 +184,26 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got inbox.RunDetail
-		reads := func(what string, status engine.StepStatus, agents, tasks int) {
+		reads := func(what string, status engine.StepStatus, agents, tasks int, calls *engine.ToolCalls) {
 			t.Helper()
 			waitFor(t, 30*time.Second, what, func() bool {
 				var code int
 				got, code = alice.Run(run.GetID())
 				return code == http.StatusOK && len(got.Steps) == 2 && got.Steps[0].Status == engine.StatusSkipped &&
-					got.Steps[1].Status == status && got.Steps[1].Agents == agents && len(got.Tasks) == tasks
+					got.Steps[1].Status == status && got.Steps[1].Agents == agents && len(got.Tasks) == tasks &&
+					reflect.DeepEqual(got.Steps[1].ToolCalls, calls)
 			})
 		}
-		reads("the agent to work", engine.StatusRunning, 1, 0)
+		reads("the agent to work", engine.StatusRunning, 1, 0, &engine.ToolCalls{Count: 2, Latest: called.Add(time.Minute)})
 		released.Store("busy", true)
-		reads("the agent to wait for alice", engine.StatusRunning, 0, 1)
+		reads("the agent to wait for alice", engine.StatusRunning, 0, 1, nil)
 		if status, body := alice.Respond(got.Tasks[0].ID, map[string]any{"approved": true}); status != http.StatusOK {
 			t.Fatalf("respond: %d %s", status, body)
 		}
 		if err := run.Get(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
-		reads("the run to end", engine.StatusSucceeded, 0, 0)
+		reads("the run to end", engine.StatusSucceeded, 0, 0, nil)
 	})
 
 	t.Run("a failed attempt opens a new task", func(t *testing.T) {

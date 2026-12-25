@@ -126,6 +126,11 @@ type thread struct {
 	stopper string
 	// shown is the first message's threadPost.shown when the bridge posted or found it.
 	shown string
+	// calls are the tool calls that the first message shows for the agents in atWork, as the inbox
+	// gave them at callsRead.
+	calls     *engine.ToolCalls
+	atWork    string
+	callsRead time.Time
 	// since is when the thread began to post news. The first message's metadata holds it, so
 	// a restarted bridge posts what came while none ran, and an upgraded one nothing from
 	// before it.
@@ -901,7 +906,37 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, r := range own {
 		b.answerReply(ctx, t, detail, r)
 	}
+	b.paceToolCalls(t, detail)
 	b.updates.want(ctx, t, t.first, firstMessage(detail, t.since, b.askedAt(t, detail)))
+}
+
+// toolCallsEvery is how often new tool calls may change a run's first message.
+const toolCallsEvery = time.Minute
+
+// paceToolCalls gives run the tool calls that t shows, while they are of the same agents and less than
+// toolCallsEvery old, or twice that when run has none, as after a failed read. A lower count
+// shows at once (TestToolCallsChangeTheFirstMessageOnceAMinute).
+func (b *Bridge) paceToolCalls(t *thread, run inbox.RunDetail) {
+	step := run.Current()
+	if step == nil {
+		return
+	}
+	atWork, now := fmt.Sprint(step.Visit(), " ", step.Agents), b.updates.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if atWork == t.atWork && t.calls != nil && t.calls.Count > 0 {
+		keep := toolCallsEvery
+		if step.ToolCalls == nil {
+			keep *= 2
+		} else if step.ToolCalls.Count < t.calls.Count {
+			keep = 0
+		}
+		if now.Sub(t.callsRead) < keep {
+			step.ToolCalls = t.calls
+			return
+		}
+	}
+	t.atWork, t.calls, t.callsRead = atWork, step.ToolCalls, now
 }
 
 // askedAt is the link to the post in t with the first of run's open tasks that it has, or "" when

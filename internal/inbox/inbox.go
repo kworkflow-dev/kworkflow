@@ -702,6 +702,9 @@ var errNoRun = httpx.Error(http.StatusNotFound, "no such run")
 // maxRunTasks is how many of a run's open tasks getRun lists.
 const maxRunTasks = 20
 
+// toolCallsTimeout is how long getRun waits for the agents' tool calls, which it can leave out.
+const toolCallsTimeout = 2 * time.Second
+
 // RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
 // tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
 // The current step's Agents leaves out an agent that waits for a person's answer, whoever the
@@ -741,6 +744,13 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 	if v.Close == nil {
 		if err := b.readTasks(ctx, id, &run); err != nil {
 			return err
+		}
+		if now := run.Current(); now != nil && now.Agents > 0 {
+			ctx, cancel := context.WithTimeout(ctx, toolCallsTimeout)
+			defer cancel()
+			if now.ToolCalls, err = engine.ReadToolCalls(ctx, b.Temporal, v); err != nil {
+				b.Logger.WarnContext(ctx, "read the tool calls of a run's agents", "run", run.ID, "error", err)
+			}
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, run)

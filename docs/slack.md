@@ -354,6 +354,7 @@ first commit failed the tests:
 ```text
 issue #12: Fix the login page
 Now: Write the fix (2nd time), since today at 10:16 AM.
+17 tool calls, the latest today at 10:41 AM.
 
 ✓ Write a plan
 ✓ Approve the plan
@@ -383,6 +384,27 @@ The second line says what the run does now:
 | "Done, today at 11:20 AM.", "Stopped at *Write the fix*, today at 11:20 AM." or "Stopped, today at 11:20 AM." | The run ended |
 
 Slack shows each time in the reader's own time zone.
+
+While an agent works, a third line helps tell work from a hang:
+
+| Line | When |
+|---|---|
+| "17 tool calls, the latest today at 10:41 AM." | One agent works. The count starts again when the step retries, when a [message](#what-a-reply-gets-back) gives the agent another turn, and when the run comes back to the stage |
+| "3 agents at work, with 23 tool calls, the latest today at 10:41 AM." | The agents of a `parallel` or a `forEach` work. The line counts only those that work now, so the number can go down when one ends |
+
+The message has no such line before the first tool call or while the agent waits for a person. It also
+has none when the agent's runtime saves no tool calls. When kworkflow can't read the count, such as
+while kagent doesn't answer, the line stays for up to two minutes. A long time
+since the latest call doesn't prove a hang, because one tool or the model can take that long.
+
+New tool calls change the message at most once a minute for each run, and the bridge never posts
+about them. A count that is lower than the one in the message, or that comes back, shows at the next
+poll. With more than about 30 busy runs, the count of each changes less often, because
+[other changes go first](#limits). The line gives a clock time, because "40 seconds ago" would be wrong before the next
+change. The channel sees the number and the time. It never sees a tool's name, its arguments or
+result, or the agent's words. Tests: `TestTheToolCallsOfTheAgentsAtWork`,
+`TestToolCallsChangeTheFirstMessageOnceAMinute`, `TestTheThreadCountsToolCalls` and
+`TestAwaitTaskTellsOnlyTheCountAndTheTime`.
 
 Then comes a row for each step or stage, by its [`description`](stages.md#describe-each-stage)
 or, without one, its name. [`conversation.checklist`](stages.md#choose-the-checklist) chooses the
@@ -1156,8 +1178,10 @@ trace of their own:
   `chat:write` scope the app has. Slack allows at least 50 changes a minute. The bridge
   makes one for each task that ends. The changes to first messages, and to answers whose
   [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
-  with many busy runs they can be some seconds late.
-  - A first message changes only when its text does. No post, answer or poll waits for that
+  with many busy runs they can be some seconds late. A change of nothing but
+  [tool calls](#the-first-message) goes only when no other change is due (`TestToolCallsGiveWay`).
+  - A first message changes only when its text does, and at most once a minute for
+    [tool calls](#the-first-message) alone. No post, answer or poll waits for that
     change (`TestAStuckUpdateHoldsUpNothing`). When Slack refuses only the blocks, the message
     changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses that too, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts

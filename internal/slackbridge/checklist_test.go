@@ -162,6 +162,167 @@ func TestTheFirstMessageAsText(t *testing.T) {
 		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
 }
 
+// TestTheToolCallsOfTheAgentsAtWork has the line under what the run does now.
+func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
+	const latest = ", the latest <!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>."
+	calls := func(n int) *engine.ToolCalls { return &engine.ToolCalls{Count: n, Latest: *clock(9, 30)} }
+	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1}
+	fanOut := engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Agents: 3, Of: 5}
+	for name, tt := range map[string]struct {
+		change func(*inbox.RunDetail, *engine.StepState)
+		want   string
+	}{
+		"one agent":             {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(17) }, "17 tool calls" + latest},
+		"one call":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = calls(1) }, "1 tool call" + latest},
+		"no calls":              {func(_ *inbox.RunDetail, s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{} }, ""},
+		"unknown":               {func(*inbox.RunDetail, *engine.StepState) {}, ""},
+		"several agents":        {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.ToolCalls = calls(23) }, "3 agents at work, with 23 tool calls" + latest},
+		"the last of several":   {func(_ *inbox.RunDetail, s *engine.StepState) { *s = fanOut; s.Agents, s.ToolCalls = 1, calls(9) }, "1 agent at work, with 9 tool calls" + latest},
+		"it waits for a person": {func(_ *inbox.RunDetail, s *engine.StepState) { s.Agents, s.ToolCalls = 0, calls(17) }, ""},
+		"the run is stopping":   {func(r *inbox.RunDetail, s *engine.StepState) { r.Stopping, s.ToolCalls = true, calls(17) }, ""},
+	} {
+		var run inbox.RunDetail
+		step := agent
+		tt.change(&run, &step)
+		run.Steps = []engine.StepState{step}
+		require.Equal(t, tt.want, toolCalls(run).mrkdwn(), name)
+	}
+}
+
+// TestToolCallsChangeTheFirstMessageOnceAMinute polls an agent that makes a call every 5 seconds. Then
+// a read fails, the agent gets a new turn and waits for a person, and its step starts again.
+func TestToolCallsChangeTheFirstMessageOnceAMinute(t *testing.T) {
+	run := runs(issueToPR(), "implement", clock(9, 30))
+	s, b, fs, _ := newStub(t)
+	now := time.Now()
+	b.updates.now = func() time.Time { return now }
+	const unknown = -1
+	poll := func(run inbox.RunDetail, calls int) string {
+		now = now.Add(5 * time.Second)
+		s.open(with(run, "implement", func(s *engine.StepState) {
+			if calls == 0 {
+				s.ToolCalls = &engine.ToolCalls{}
+			} else if calls != unknown {
+				s.ToolCalls = &engine.ToolCalls{Count: calls, Latest: *clock(9, 31)}
+			}
+		}))
+		b.pollOnce(t.Context())
+		b.settleUpdates(t)
+		line, _, _ := strings.Cut(strings.SplitN(bridgeThreads(fs)[0].text, "\n", 4)[2], ",")
+		return line
+	}
+	require.Empty(t, poll(run, 0))
+	before := fs.updated()
+	for i := range 120 {
+		poll(run, i+1)
+	}
+	require.Equal(t, 10, fs.updated()-before, "ten minutes of work")
+
+	require.Equal(t, "120 tool calls", poll(run, 120))
+	for range 12 {
+		require.Equal(t, "120 tool calls", poll(run, unknown), "a read failed")
+	}
+	require.Equal(t, "133 tool calls", poll(run, 133), "a good read")
+	for range 23 {
+		require.Equal(t, "133 tool calls", poll(run, unknown), "reads fail")
+	}
+	require.Empty(t, poll(run, unknown), "reads failed for two minutes")
+	require.Equal(t, "160 tool calls", poll(run, 160), "the first good read")
+	require.Empty(t, poll(run, 0), "a new turn")
+	require.Equal(t, "3 tool calls", poll(run, 3), "its first calls")
+	require.Equal(t, "1 tool call", poll(run, 1), "another turn")
+	require.Empty(t, poll(with(run, "implement", func(s *engine.StepState) { s.Agents = 0 }), unknown), "a question")
+	require.Equal(t, "2 tool calls", poll(run, 2), "the answer")
+	require.Empty(t, poll(with(run, "implement", func(s *engine.StepState) { s.Times++ }), unknown), "a new visit")
+}
+
+// TestToolCallsGiveWay has 120 runs whose tool calls change every minute, while Slack takes the changes
+// and while it refuses them. A step's end shows as fast as with one run.
+func TestToolCallsGiveWay(t *testing.T) {
+	for name, refusal := range map[string]error{"taken": nil, "refused": errors.New("internal_error")} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			var ended time.Time
+			changed := map[*thread]bool{}
+			c := newUpdates(func(_ context.Context, th *thread, _ string, p threadPost) error {
+				if p.shown == "end" {
+					ended = now
+					return nil
+				}
+				changed[th] = true
+				return refusal
+			})
+			c.now = func() time.Time { return now }
+			threads := make([]*thread, 120)
+			for i := range threads {
+				threads[i] = newThread(fmt.Sprint("run/team-a/w/", i), "C1", fmt.Sprint("1.", i))
+				threads[i].first, threads[i].shown = threads[i].ts, "work"
+			}
+			for second := range 600 {
+				if second%60 == 0 {
+					for _, th := range threads {
+						c.want(t.Context(), th, th.ts, threadPost{shown: fmt.Sprint("work", callsMark, second)})
+					}
+				}
+				c.settle(t.Context())
+				now = now.Add(time.Second)
+			}
+			require.Len(t, changed, 120, "each run gets its turn")
+			for _, th := range threads {
+				at := now
+				ended = time.Time{}
+				c.want(t.Context(), th, th.ts, threadPost{shown: "end"})
+				for range 3 {
+					c.settle(t.Context())
+					now = now.Add(time.Second)
+				}
+				require.False(t, ended.IsZero())
+				require.LessOrEqual(t, ended.Sub(at), updateSpacing)
+			}
+		})
+	}
+}
+
+// TestARefusalHoldsBackOnlyWhatSlackRefused has Slack refuse a step's end in one thread, and tool calls in
+// another whose step ends meanwhile.
+func TestARefusalHoldsBackOnlyWhatSlackRefused(t *testing.T) {
+	now := time.Now()
+	begin := now
+	one, two := newThread("run/team-a/w/1", "C1", "1.1"), newThread("run/team-a/w/2", "C1", "1.2")
+	two.first, two.shown = two.ts, "work"
+	taken := map[string]time.Duration{}
+	var c *updates
+	c = newUpdates(func(ctx context.Context, th *thread, _ string, p threadPost) error {
+		switch {
+		case th == one && now.Sub(begin) < updateRetry:
+			return errors.New("internal_error")
+		case strings.Contains(p.shown, callsMark):
+			c.want(ctx, two, two.ts, threadPost{shown: "end"})
+			return errors.New("internal_error")
+		}
+		taken[th.ts] = now.Sub(begin)
+		return nil
+	})
+	c.now = func() time.Time { return now }
+	c.want(t.Context(), one, one.ts, threadPost{shown: "end"})
+	c.want(t.Context(), two, two.ts, threadPost{shown: "work" + callsMark + "1"})
+	for range 15 {
+		c.settle(t.Context())
+		now = now.Add(time.Second)
+	}
+	require.Equal(t, map[string]time.Duration{one.ts: updateRetry, two.ts: 2 * updateSpacing}, taken)
+}
+
+// TestToolCallsAreMarked compares the first message before and after a tool call, and after a step.
+func TestToolCallsAreMarked(t *testing.T) {
+	shown := func(run inbox.RunDetail) string { return firstMessage(run, time.Time{}, "").shown }
+	run := runs(issueToPR(), "implement", clock(9, 30))
+	calls := with(run, "implement", func(s *engine.StepState) { s.ToolCalls = &engine.ToolCalls{Count: 1, Latest: *clock(9, 31)} })
+	require.NotEqual(t, shown(run), shown(calls))
+	require.True(t, onlyCalls(shown(run), shown(calls)))
+	require.False(t, onlyCalls(shown(calls), shown(ends(run, "implement", engine.StatusSucceeded))))
+}
+
 // TestAStoppingRunAsksNothing has a decision that is still open while the run stops.
 func TestAStoppingRunAsksNothing(t *testing.T) {
 	run := runs(issueToPR(), "approve_plan", clock(9, 0))

@@ -102,6 +102,10 @@ type thread struct {
 	stopper string
 	// shown is the first message's threadPost.shown when the bridge posted or found it.
 	shown string
+	// since is when the thread began to post setbacks. The first message's metadata holds it, so
+	// a restarted bridge posts those that came while none ran, and an upgraded one none from
+	// before it.
+	since time.Time
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
 	// misses counts the reads in a row that the reader wasn't allowed or found no run.
 	closed             time.Time
@@ -450,7 +454,7 @@ func meta(run string, p threadPost) slack.MsgOption {
 		payload["title"] = truncate(p.title, maxTitle)
 	}
 	if p.shown != "" {
-		payload["shown"] = p.shown
+		payload["shown"], payload["since"] = p.shown, p.since.Unix()
 	}
 	if len(p.replies) > 0 {
 		var ts []string
@@ -523,6 +527,7 @@ func (b *Bridge) readThread(ctx context.Context, channel, ts string) (read threa
 // returns every message in the thread.
 func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, []slack.Message, error) {
 	t := newThread(run, channel, ts)
+	t.since = b.started
 	ctx, span := start(ctx, "slack reuse thread", t.attributes()...)
 	defer span.End()
 	read, err := b.readThread(ctx, channel, ts)
@@ -548,6 +553,9 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 			t.stopper = title
 		case openKey:
 			t.shown, _ = msg.Metadata.EventPayload["shown"].(string)
+			if at, ok := msg.Metadata.EventPayload["since"].(float64); ok {
+				t.since = time.Unix(int64(at), 0)
+			}
 		}
 		if task, ok := strings.CutPrefix(key, "task/"); ok {
 			p := t.tasks[task]
@@ -604,7 +612,8 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			delete(b.found, run)
 		} else {
 			t = newThread(run, channel, "")
-			first := firstMessage(detail)
+			t.since = b.started
+			first := firstMessage(detail, t.since)
 			ts, err := b.send(ctx, t, first)
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
@@ -624,18 +633,18 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		status = workingOn(named(detail.Descriptions, step.Name))
 	}
 	b.statuses.want(ctx, t, status)
-	b.checklists.want(ctx, t, firstMessage(detail))
+	b.checklists.want(ctx, t, firstMessage(detail, t.since))
 	var posts []threadPost
 	b.mu.Lock()
 	over := t.posted[closedKey]
 	b.mu.Unlock()
 	if !over {
-		posts = append(setbacks(detail), askedElsewhere(detail)...)
+		posts = append(setbacks(detail, t.since), askedElsewhere(detail)...)
 	}
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
-			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(detail.Descriptions, task.DiscussWith))))))
+			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(discussHint(detail, task.DiscussWith))))
 		}
 		posts = append(posts, taskPost(task, blocks))
 	}
@@ -740,7 +749,7 @@ func mrkdwn(text string) *slack.TextBlockObject {
 
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
 // title. replies are those it answers. shown is a digest of the first message, which its metadata
-// holds, so a restarted bridge knows whether Slack has the latest one.
+// holds, so a restarted bridge knows whether Slack has the latest one. since is its thread's.
 type threadPost struct {
 	key     string
 	opts    []slack.MsgOption
@@ -748,6 +757,7 @@ type threadPost struct {
 	body    slack.Block
 	replies []reply
 	shown   string
+	since   time.Time
 }
 
 func linePost(key, text string) threadPost {
@@ -873,7 +883,7 @@ func howItEnded(task string, run inbox.RunDetail) string {
 		case engine.OutcomeTimedOut:
 			return "Nobody answered in time."
 		case engine.OutcomeReplied:
-			return "A message here sent this back to the agent."
+			return "A message sent this back to the agent."
 		}
 		verb := "Rejected"
 		if d.Outcome == engine.OutcomeApproved {

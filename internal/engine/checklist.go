@@ -20,10 +20,11 @@ type StepState struct {
 	Status StepStatus `json:"status"`
 	// Times is how many times the step has started. A skip isn't one.
 	Times int `json:"times,omitempty"`
-	// Since is when the step last started, and Until when an approval or a waitEvent that runs
-	// gives up.
+	// Since is when the step last started, Until when an approval or a waitEvent that runs gives
+	// up, and Ended when the step ended in this round.
 	Since *time.Time `json:"since,omitempty"`
 	Until *time.Time `json:"until,omitempty"`
+	Ended *time.Time `json:"ended,omitempty"`
 	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
 	// person, and Asked takes it off.
 	Agents int `json:"agents,omitempty"`
@@ -32,6 +33,8 @@ type StepState struct {
 	Of     int `json:"of,omitempty"`
 	Done   int `json:"done,omitempty"`
 	Failed int `json:"failed,omitempty"`
+	// DiscussWith is the stage that a message to the run goes to while this approval waits.
+	DiscussWith string `json:"discussWith,omitempty"`
 	// Back is set on a stage that the run returned to from a later one.
 	Back *Return `json:"back,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
@@ -132,17 +135,27 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	switch step.Kind {
 	case ir.KindApproval:
 		next.Until = new(now.Add(minPositive(step.Approval.Policy.Deadline, step.Timeout)))
+		next.DiscussWith = r.discussWith(step)
 	case ir.KindWaitEvent:
 		next.Until = new(now.Add(step.Timeout))
 	}
 	*row, r.now = next, row
 }
 
+// discussWith is the stage that answers a message sent while the approval step waits, or "" when
+// it takes none or the run has used its replies.
+func (r *runner) discussWith(step ir.Step) string {
+	if r.replies >= ir.MaxReplies {
+		return ""
+	}
+	return step.Approval.DiscussWith
+}
+
 // end marks a top-level step with how it ended.
-func (r *runner) end(step string, status StepStatus) {
+func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })
 	row := &r.rows[i]
-	row.Status, row.Until, row.Agents = status, nil, 0
+	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
 	if !row.Unlisted && status != StatusSkipped {
 		r.last = &Return{From: step, Status: status}
 	}

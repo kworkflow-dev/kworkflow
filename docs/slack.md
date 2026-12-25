@@ -163,13 +163,14 @@ rows and their order.
 | `✗` | failed, ran out of time or got a no, or some of its items failed |
 
 The marks are of the current round. When a run goes back to a stage, the rows after it are to do
-again, so list the steps in the order they run. A checklist with more than 20 rows shows the 20 around the current
-one and up to 5 earlier failures, and counts the others, as in "✓ 13 more done". Tests:
+again, so list the steps in the order they run. A checklist with more than 20 rows shows the 20
+around the current one and up to 5 earlier failures, and counts the others, as in "✓ 13 more
+done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
 
 #### What the bridge posts
 
-Slack sends no notification for a changed message, so whatever a person should notice is a post.
+Slack sends no notification for a changed message, so what a person should notice is a post.
 The run above also has these:
 
 ```text
@@ -209,8 +210,8 @@ One of these lines replaces a task's buttons (`TestHowATaskEnded`):
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "A message here sent this back to the agent." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
-| "This is over, so it can't be answered any more." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
+| "A message sent this back to the agent." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
+| "This is over, so it can't be answered any more." | The run closed before anyone answered, or the run doesn't say how the task ended. It lists its latest 20 approvals |
 | "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
 #### How a run ended
@@ -781,6 +782,9 @@ trace of their own:
     (`TestAChangeSlackRefuses`). `kw_slack_checklist_updates_total` counts the changes.
   - A restarted bridge knows from the message's metadata whether it is up to date, and changes
     it only when it isn't.
+  - A thread gets no post about a failure or a step back from before the bridge that opened it
+    started, and a thread from an older bridge none from before the upgrade. What happens while
+    no bridge runs is posted after the restart. Test: `TestNothingOldShowsUpAsNew`.
   - After a 429, the bridge changes no message for as long as Slack asks. It still posts, and
     an agent's reply doesn't wait for the change. Test: `TestALimitedChangeHoldsUpNoReply`.
   - When Slack refuses the change 3 times, such as for a deleted message, the bridge posts the

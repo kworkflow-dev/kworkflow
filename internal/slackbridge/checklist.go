@@ -85,7 +85,7 @@ func (l bits) elements() []slack.RichTextSectionElement {
 // firstMessage is the first message of a run's thread: what the run is about, what it does now,
 // its checklist and its ID, with a button that stops it while it is open. Rich text shows a name
 // as typed. Notifications and screen readers get the text instead.
-func firstMessage(run inbox.RunDetail) threadPost {
+func firstMessage(run inbox.RunDetail, since time.Time) threadPost {
 	// A run whose Workflow isn't loaded yet has only its ID, which has the name of its trigger
 	// or its Workflow.
 	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
@@ -108,7 +108,7 @@ func firstMessage(run inbox.RunDetail) threadPost {
 			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
 	}
 	content, _ := json.Marshal([]any{text, blocks})
-	return threadPost{key: openKey, shown: ids.Short(string(content)), opts: []slack.MsgOption{
+	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, opts: []slack.MsgOption{
 		slack.MsgOptionText(strings.Join(text, "\n"), false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}}
 }
 
@@ -301,27 +301,25 @@ func unanswered(run inbox.RunDetail, step string) bool {
 }
 
 // setbacks are the posts about each time run went back to an earlier step, and each step that
-// failed while the run went on, oldest first. A changed message notifies nobody, so these are
-// posts.
-func setbacks(run inbox.RunDetail) []threadPost {
+// failed while the run went on, oldest first, that came after since. A changed message notifies
+// nobody, so these are posts.
+func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 	type news struct {
 		at   time.Time
 		post threadPost
 	}
 	var all []news
-	add := func(kind string, s engine.StepState, text string) {
-		n := news{post: linePost(fmt.Sprintf("%s/%s/%d", kind, s.Name, s.Times), text)}
-		if s.Since != nil {
-			n.at = *s.Since
+	add := func(kind string, s engine.StepState, at *time.Time, text string) {
+		if !at.Before(since) {
+			all = append(all, news{*at, linePost(fmt.Sprintf("%s/%s/%d", kind, s.Name, s.Times), text)})
 		}
-		all = append(all, n)
 	}
 	current := run.Current()
 	for _, s := range run.Steps {
 		name := bold(named(run.Descriptions, s.Name))
 		// A message in the thread sent the run back, so its writer knows.
 		if s.Back != nil && s.Back.Status != engine.StatusReplied {
-			add("back", s, fmt.Sprintf("%s I've gone back to %s%s.", because(run, *s.Back), name, again(s)))
+			add("back", s, s.Since, fmt.Sprintf("%s I've gone back to %s%s.", because(run, *s.Back), name, again(s)))
 		}
 		// The run went on when it is on another step, or ended well. Otherwise its end says why.
 		if goesOn := current != nil && current.Name != s.Name || run.Close != nil && run.Status == statusCompleted; !goesOn {
@@ -332,7 +330,7 @@ func setbacks(run inbox.RunDetail) []threadPost {
 			if s.Of > 0 && s.Failed > 0 {
 				note = fmt.Sprintf("had %d of %d fail", s.Failed, s.Of)
 			}
-			add("failed", s, fmt.Sprintf("%s %s, and I went on.", name, note))
+			add("failed", s, s.Ended, fmt.Sprintf("%s %s, and I went on.", name, note))
 		}
 	}
 	slices.SortStableFunc(all, func(a, b news) int { return a.at.Compare(b.at) })
@@ -374,6 +372,13 @@ func askedElsewhere(run inbox.RunDetail) []threadPost {
 	if step.Kind == ir.KindApproval {
 		what = "a decision"
 	}
-	return []threadPost{linePost(fmt.Sprintf("elsewhere/%s/%d", step.Name, step.Times),
-		fmt.Sprintf("I'm waiting for %s: %s%s. Nobody can give it in this channel, so give it in the inbox.", what, bold(named(run.Descriptions, step.Name)), again(*step)))}
+	text := fmt.Sprintf("I'm waiting for %s: %s%s. Nobody can give it in this channel, so give it in the inbox.", what, bold(named(run.Descriptions, step.Name)), again(*step))
+	if step.DiscussWith != "" {
+		text += " " + discussHint(run, step.DiscussWith)
+	}
+	return []threadPost{linePost(fmt.Sprintf("elsewhere/%s/%d", step.Name, step.Times), text)}
+}
+
+func discussHint(run inbox.RunDetail, with string) string {
+	return fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(run.Descriptions, with)))
 }

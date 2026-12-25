@@ -50,7 +50,7 @@ func with(run inbox.RunDetail, name string, change func(*engine.StepState)) inbo
 // runs is run on the step called name since the time of day.
 func runs(run inbox.RunDetail, name string, since *time.Time) inbox.RunDetail {
 	return with(run, name, func(s *engine.StepState) {
-		s.Status, s.Since, s.Times = engine.StatusRunning, since, s.Times+1
+		s.Status, s.Since, s.Ended, s.Times = engine.StatusRunning, since, nil, s.Times+1
 		switch s.Kind {
 		case ir.KindAgent:
 			s.Agents = 1
@@ -62,7 +62,9 @@ func runs(run inbox.RunDetail, name string, since *time.Time) inbox.RunDetail {
 
 func ends(run inbox.RunDetail, name string, status engine.StepStatus) inbox.RunDetail {
 	run.Tasks = nil
-	return with(run, name, func(s *engine.StepState) { s.Status, s.Until, s.Agents = status, nil, 0 })
+	return with(run, name, func(s *engine.StepState) {
+		s.Status, s.Until, s.Agents, s.Ended = status, nil, 0, new(s.Since.Add(time.Minute))
+	})
 }
 
 // opening is a first message as Slack shows it, with [Stop] for its button.
@@ -162,8 +164,8 @@ func threadFor(t *testing.T, run inbox.RunDetail) (*Bridge, *fakeSlack) {
 }
 
 func TestARowOfTheChecklist(t *testing.T) {
-	run := inbox.RunDetail{}
-	run.Decisions = []engine.TaskDecision{{Step: "late", Outcome: engine.OutcomeTimedOut}}
+	run := inbox.RunDetail{
+		Decisions: []engine.TaskDecision{{Step: "late", Outcome: engine.OutcomeTimedOut}}}
 	for want, step := range map[string]engine.StepState{
 		"▸ x · 3 of 5 done, 1 failed": {Status: engine.StatusRunning, Kind: ir.KindForEach, Agents: 1, Times: 1, Of: 5, Done: 3, Failed: 1},
 		"▸ x · 2nd time, 0 of 2 done": {Status: engine.StatusRunning, Kind: ir.KindParallel, Times: 2, Of: 2},
@@ -243,7 +245,7 @@ func TestSetbacks(t *testing.T) {
 		"nothing came, which is no error": {runs(ends(runs(issueToPR(), "ci", clock(9, 0)), "ci", engine.StatusTimedOut), "review", clock(9, 30)), nil},
 		"items that failed": {
 			with(runs(issueToPR(), "review", clock(9, 30)), "ci", func(s *engine.StepState) {
-				s.Kind, s.Status, s.Times, s.Of, s.Done, s.Failed = ir.KindForEach, engine.StatusSucceeded, 1, 5, 3, 2
+				s.Kind, s.Status, s.Times, s.Ended, s.Of, s.Done, s.Failed = ir.KindForEach, engine.StatusSucceeded, 1, clock(9, 20), 5, 3, 2
 			}),
 			[]string{"*Wait for the tests* had 2 of 5 fail, and I went on."},
 		},
@@ -280,7 +282,46 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	run.Elsewhere = true
 	b, fs := threadFor(t, run)
 	restart(b).pollOnce(t.Context())
-	require.Equal(t, []string{"I'm waiting for a decision: *Approve the plan*. Nobody can give it in this channel, so give it in the inbox."}, threadTexts(fs))
+	line := "I'm waiting for a decision: *Approve the plan*. Nobody can give it in this channel, so give it in the inbox."
+	require.Equal(t, []string{line}, threadTexts(fs))
+
+	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }))
+	require.Equal(t, []string{line + " Not ready to decide? Reply here with a question or a change, and I'll go back to *Write a plan*."}, threadTexts(fs))
+}
+
+// TestNothingOldShowsUpAsNew has a run that went back and failed a step long before the bridge
+// started, with no thread, and with a thread from a bridge that posted neither line. A step that
+// fails while no bridge runs still gets its line.
+func TestNothingOldShowsUpAsNew(t *testing.T) {
+	long := func(hours int) *time.Time { return new(time.Now().Add(-time.Duration(hours) * time.Hour)) }
+	run := runs(ends(runs(issueToPR(), "plan", long(9)), "plan", engine.StatusFailed), "implement", long(8))
+	run = with(run, "implement", func(s *engine.StepState) {
+		s.Times, s.Back = 2, &engine.Return{From: "ci", Status: engine.StatusSucceeded}
+	})
+	for _, upgraded := range []bool{false, true} {
+		s, b, fs, _ := newStub(t)
+		s.open(run)
+		b.pollOnce(t.Context())
+		if upgraded {
+			fs.mu.Lock()
+			delete(fs.posts[0].metadata.EventPayload, "shown")
+			delete(fs.posts[0].metadata.EventPayload, "since")
+			fs.mu.Unlock()
+		}
+		for range 2 {
+			b = restart(b)
+			b.pollOnce(t.Context())
+			b.settleChecklists(t)
+		}
+		require.Empty(t, threadTexts(fs))
+		s.open(runs(with(run, "implement", func(s *engine.StepState) {
+			s.Status, s.Agents, s.Ended = engine.StatusFailed, 0, new(time.Now().Add(time.Second))
+		}), "review", new(time.Now())))
+		b = restart(b)
+		b.started = time.Now().Add(time.Hour)
+		b.pollOnce(t.Context())
+		require.Equal(t, []string{"*Write the fix* failed, and I went on."}, threadTexts(fs))
+	}
 }
 
 // TestAStuckUpdateHoldsUpNothing holds Slack's answer to a change of the first message while the
@@ -304,7 +345,7 @@ func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
 		b.checklists.mu.Unlock()
 		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
 	}
-	next(runs(ends(issueToPR(), "plan", engine.StatusSucceeded), "implement", clock(9, 5)))
+	next(runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusSucceeded), "implement", clock(9, 5)))
 	go func() { defer close(over); b.checklists.settle(t.Context()) }()
 	<-begun
 	asking := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "approve_plan", clock(9, 5))

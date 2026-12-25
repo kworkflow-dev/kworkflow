@@ -315,7 +315,7 @@ func standing(run inbox.RunDetail, stopper string) string {
 	switch {
 	case step.Kind == ir.KindApproval:
 		line := "I'm waiting for a decision: " + on + "."
-		if slices.ContainsFunc(run.Tasks, func(task inbox.TaskItem) bool { return task.DiscussWith != "" }) {
+		if step.DiscussWith != "" {
 			return line
 		}
 		return line + " A reply here doesn't decide it."
@@ -385,7 +385,8 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	return p
 }
 
-// afterClose answers what people wrote once t said how its run ended. The bridge no longer reads the run.
+// afterClose answers what people wrote once t said how its run ended. The bridge no longer reads
+// the run.
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()

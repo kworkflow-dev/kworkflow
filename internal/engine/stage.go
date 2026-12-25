@@ -31,7 +31,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 		if sr.Visits-r.free[name] >= st.MaxVisits {
 			err := finalError(ErrMaxVisits, "step %s: the stage has used its maxVisits of %d", name, st.MaxVisits)
 			r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
-			r.end(name, StatusFailed)
+			r.end(ctx, name, StatusFailed)
 			return err
 		}
 		if !ran {
@@ -71,7 +71,7 @@ func (r *runner) runGraph(ctx workflow.Context, top *scope) error {
 			// The step's own end is counted already, so a cancel counts nothing more.
 			if !temporal.IsCanceledError(err) {
 				r.record(ctx, top, st.Step, workflow.Now(ctx), StepResult{}, err)
-				r.end(name, StatusFailed)
+				r.end(ctx, name, StatusFailed)
 			}
 			return err
 		}

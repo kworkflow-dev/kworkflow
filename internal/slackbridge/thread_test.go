@@ -400,12 +400,12 @@ func TestHowATaskEnded(t *testing.T) {
 	cancelled := closedAt(time.Now())
 	cancelled.Status = "Canceled"
 	for want, d := range map[string]inbox.RunDetail{
-		"Approved in the inbox.":   by(engine.OutcomeApproved, false),
-		"Rejected in the inbox.":   by(engine.OutcomeRejected, false),
-		"Approved.":                by(engine.OutcomeApproved, true),
-		"Rejected.":                by(engine.OutcomeRejected, true),
-		"Nobody answered in time.": by(engine.OutcomeTimedOut, false),
-		"A message here sent this back to the agent.":                                   replied,
+		"Approved in the inbox.":                 by(engine.OutcomeApproved, false),
+		"Rejected in the inbox.":                 by(engine.OutcomeRejected, false),
+		"Approved.":                              by(engine.OutcomeApproved, true),
+		"Rejected.":                              by(engine.OutcomeRejected, true),
+		"Nobody answered in time.":               by(engine.OutcomeTimedOut, false),
+		"A message sent this back to the agent.": replied,
 		"This can't be answered here any more. It may have been answered in the inbox.": atStage("next", ir.KindAgent, 1),
 		"This is over, so it can't be answered any more.":                               cancelled,
 	} {

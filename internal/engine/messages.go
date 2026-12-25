@@ -57,6 +57,11 @@ type Message struct {
 	System string `json:"system,omitempty"`
 	// Context is what was said around a message to a conversation. A run ignores it.
 	Context *MessageContext `json:"context,omitempty"`
+	// KeepApproval makes a run refuse the message when it would end an open approval
+	// (TestAMessageCanKeepTheApprovalOpen).
+	KeepApproval bool `json:"keepApproval,omitempty"`
+	// Held tells a run's conversation that the run refused the message for KeepApproval.
+	Held bool `json:"held,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.
@@ -123,6 +128,9 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			}
 			if ctx.Err() != nil {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
+			}
+			if m.KeepApproval && r.now != nil && r.now.Status == StatusRunning && r.now.DiscussWith != "" {
+				return rejection(ErrApprovalOpen, "the message would end the approval %s", r.now.Name)
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)

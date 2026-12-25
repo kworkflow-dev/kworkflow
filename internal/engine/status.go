@@ -36,6 +36,8 @@ type RunStatus struct {
 	Workflow string `json:"workflow,omitempty"`
 	// Title says what the run is about, from its Workflow's conversation.title.
 	Title string `json:"title,omitempty"`
+	// Agent answers people in the run's thread, or "" when its Workflow names none.
+	Agent string `json:"agent,omitempty"`
 	// Steps are the run's top-level steps or stages, in the order a reader sees them.
 	Steps []StepState `json:"steps,omitempty"`
 	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first.
@@ -79,7 +81,7 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		return RunStatus{Workflow: def.Name, Title: r.title, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+		return RunStatus{Workflow: def.Name, Title: r.title, Agent: def.Agent, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
 			Descriptions: def.Descriptions(), Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}, nil
 	})
 }

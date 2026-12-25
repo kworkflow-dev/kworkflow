@@ -240,6 +240,8 @@ func asCode(phrases []string, sep string) string {
 type fit struct {
 	request
 	phrase.Match
+	// said are the values that the message gave.
+	said map[string]any
 }
 
 // heard is what a message asks for: the Workflows that fit it best, or what it lacks. phrases are
@@ -274,11 +276,12 @@ func (b *Bridge) match(ctx context.Context, channel, ts, user string, person Per
 			if m.Fit < phrase.Begins {
 				continue
 			}
+			said := maps.Clone(m.Values)
 			for name, v := range item.Input {
 				m.Values[name] = v
 			}
 			h.fits = append(h.fits, fit{request{User: user, Namespace: ns, Workflow: item.Workflow, Version: item.Version, Input: m.Values,
-				Key: channel + "/" + ts}, m})
+				Key: channel + "/" + ts}, m, said})
 		}
 	}
 	// The longest phrase that begins the message takes the most of it.

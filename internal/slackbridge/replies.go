@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/slack-go/slack"
 	"go.opentelemetry.io/otel/attribute"
@@ -99,7 +100,7 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, m
 			b.owe(run, r)
 		}
 	default:
-		if !b.otherWork(ctx, channel, root, r, msg.Text, person) {
+		if !b.otherWork(ctx, run, channel, root, r, msg.Text, person) {
 			b.take(ctx, run, channel, r, msg, person, thread)
 		}
 	}
@@ -107,8 +108,8 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, m
 
 // otherWork refuses a reply that asks for a run of its own, and says whether it was one. A reply
 // that says more about the run's own work isn't, nor is one to a phrase that takes any words
-// (TestARequestInARunsThread). A read of the phrases that fails leaves the reply to the run.
-func (b *Bridge) otherWork(ctx context.Context, channel, root string, r reply, text string, person Person) bool {
+// (TestARequestInARunsThread, TestARequestWhereATriggerStartedTheRun). A read of the phrases that fails leaves the reply to the run.
+func (b *Bridge) otherWork(ctx context.Context, run, channel, root string, r reply, text string, person Person) bool {
 	heard, err := b.match(ctx, channel, r.ts, r.user, person, asTyped(b.unmentioned(text)))
 	if err != nil {
 		b.logger.WarnContext(ctx, "list requests", "channel", channel, "error", err)
@@ -119,13 +120,39 @@ func (b *Bridge) otherWork(ctx context.Context, channel, root string, r reply, t
 	b.mu.Lock()
 	about := b.asks[channel+"/"+root].about
 	b.mu.Unlock()
-	if heard.fits[0].Rest != "" && slices.ContainsFunc(heard.fits, func(f fit) bool { return f.about() == about }) {
+	ownWork := func(f fit) bool {
+		if about == "" {
+			return b.titled(ctx, run, f)
+		}
+		return f.about() == about
+	}
+	if heard.fits[0].Rest != "" && slices.ContainsFunc(heard.fits, ownWork) {
 		return false
 	}
 	conclude(ctx, refused, "request_in_a_runs_thread")
 	// The bridge before a restart has told the writer of an old reply (TestOldRefusalsStayPrivate).
 	if !r.old {
 		b.tell(ctx, channel, root, r.user, askOther)
+	}
+	return true
+}
+
+// titled says whether run, which nobody asked for in Slack, is of f's Workflow and names each value
+// of f's phrase in its title.
+func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
+	if !strings.HasPrefix(run, "run/"+f.Namespace+"/") {
+		return false
+	}
+	ch, _ := b.config.channel(run)
+	var detail inbox.RunDetail
+	if b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail) != nil || detail.Workflow != f.Workflow {
+		return false
+	}
+	words := strings.FieldsFunc(detail.Title, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	for _, v := range f.said {
+		if !slices.Contains(words, fmt.Sprint(v)) {
+			return false
+		}
 	}
 	return true
 }

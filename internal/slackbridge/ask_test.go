@@ -728,3 +728,36 @@ func TestARequestInARunsThread(t *testing.T) {
 	write(t, b, fs, "C1", root, "UALICE", "fix issue 78 with fewer changes")
 	require.Len(t, toldTo(fs, "UALICE"), told, "the bridge still knows what the run is about")
 }
+
+func TestARequestWhereATriggerStartedTheRun(t *testing.T) {
+	for name, tt := range map[string]struct {
+		run, workflow, title, text string
+		pass                       bool
+	}{
+		"more about its work":   {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78 with fewer changes", true},
+		"only the request":      {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78", false},
+		"another issue":         {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 79 has the same cause", false},
+		"a longer number":       {"run/team-a/fix/gh-78", "fix", "issue #780: login loops", "fix issue 78 with fewer changes", false},
+		"another Workflow":      {"run/team-a/fix/gh-78", "review", "issue #78: login loops", "fix issue 78 with fewer changes", false},
+		"a run without a title": {"run/team-a/fix/gh-78", "fix", "", "fix issue 78 with fewer changes", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, runs, b, fs := newAskStub(t)
+			runs.update(func() {
+				runs.list = []inbox.RunItem{{ID: tt.run, Status: engine.ExecutionRunning, Start: oldStart}}
+				d := atWork("implement", 1)
+				d.Title, d.Workflow = tt.title, tt.workflow
+				runs.details[tt.run] = d
+			})
+			b.pollOnce(t.Context())
+			write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", tt.text)
+			if tt.pass {
+				require.Len(t, runs.texts[tt.run], 1)
+				require.Empty(t, toldTo(fs, "UALICE"))
+				return
+			}
+			require.Empty(t, runs.texts[tt.run])
+			require.Equal(t, askOther, lastTold(t, fs, "UALICE"))
+		})
+	}
+}

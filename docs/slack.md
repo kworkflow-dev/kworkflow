@@ -110,8 +110,9 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   in other words.
   Two kinds of reply go to the run like any other, without a note (`TestARequestInARunsThread`):
   - One that says more about the work that the run was asked for, such as "fix issue 78 with fewer
-    changes". The bridge doesn't know what work a trigger or `/kw start` gave a run, so in that
-    run's thread the writer gets the note.
+    changes". When a trigger or `/kw start` started the run, the bridge compares the Workflow and
+    looks for each value, such as the 78, in the run's title. The reply gets the note when the title
+    lacks one (`TestARequestWhereATriggerStartedTheRun`).
   - One to a phrase that ends in a `<name:text>` value, because any words fit such a phrase.
 - **One note for each message.** In a run's thread, a message gets one private note, even when Slack
   delivers it twice (`TestOneMessageGetsOneNote`). After a restart, the bridge can repeat a note if it

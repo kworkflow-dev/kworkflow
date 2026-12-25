@@ -55,9 +55,6 @@ type Bridge struct {
 	// asks are by thread. Nothing starts where another request did or may have
 	// (TestOneThreadKeepsOneRunAfterALostAnswer).
 	asks map[string]threadAsk
-	// cards are the timestamps of the open cards, by their request's key.
-	// shortcut: a restarted bridge doesn't know the open cards, so an edit or a deletion then changes none.
-	cards map[string]string
 	// answering counts the clicks on each task that wait on the inbox, by task ID.
 	answering map[string]int
 	// talks are the conversations with a turn, a task or a note the thread hasn't had yet,
@@ -163,7 +160,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, cards: map[string]string{}, gone: map[string]bool{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, polls: make(wake, 1)}
 	b.updates = newUpdates(b.update)
 	return b
 }

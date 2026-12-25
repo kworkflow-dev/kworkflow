@@ -447,7 +447,7 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 		slack.NewButtonBlockElement(startAction, string(value), plainText("Start")).WithStyle(slack.StylePrimary),
 		slack.NewButtonBlockElement(cancelAction, string(value), plainText("Cancel"))))
 	card := threadPost{key: cardKey + r.Key, text: question + "\n" + escape(what)}
-	ts, err := b.sendAs(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, blocks)
+	_, err = b.sendAs(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, blocks)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "post a card", "channel", at.channel, "error", err)
 		conclude(ctx, failed, causeOf(err))
@@ -456,9 +456,6 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 		}
 		return askNoCard
 	}
-	b.mu.Lock()
-	b.cards[r.Key] = ts
-	b.mu.Unlock()
 	conclude(ctx, accepted, "asked_to_confirm")
 	return ""
 }
@@ -467,15 +464,16 @@ func (b *Bridge) propose(ctx context.Context, r request, at place, rest string, 
 // because the card quotes it (TestACardGoesWithItsMessage).
 func (b *Bridge) withdraw(ctx context.Context, at place) {
 	key := at.channel + "/" + at.after
-	b.mu.Lock()
-	card := b.cards[key]
-	delete(b.cards, key)
-	b.mu.Unlock()
-	if card == "" {
+	read, err := b.readThread(ctx, at.channel, at.ts)
+	if err != nil {
+		b.logger.ErrorContext(ctx, "read a card", "channel", at.channel, "thread", at.ts, "error", err)
+	}
+	i := slices.IndexFunc(read.ours, func(m slack.Message) bool { _, k, _ := b.ours(m); return k == cardKey+key })
+	if i < 0 {
 		return
 	}
 	p := threadPost{key: overKey + key, text: cardGone, blocks: []slack.Block{slack.NewSectionBlock(plainText(cardGone), nil, nil)}}
-	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), card, p); err != nil {
+	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), read.ours[i].Timestamp, p); err != nil {
 		b.logger.ErrorContext(ctx, "take back a card", "channel", at.channel, "thread", at.ts, "error", err)
 	}
 }
@@ -520,9 +518,6 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		return
 	}
 	settle := func(note string) error {
-		b.mu.Lock()
-		delete(b.cards, name)
-		b.mu.Unlock()
 		t := newThread(talkKey(channel, root), channel, root)
 		blocks := append(slices.Clone(card.Blocks.BlockSet[:min(2, len(card.Blocks.BlockSet))]), slack.NewContextBlock("", mrkdwn(note)))
 		return b.update(ctx, t, ts, threadPost{key: overKey + name, text: note, blocks: blocks})

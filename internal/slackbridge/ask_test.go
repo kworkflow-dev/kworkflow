@@ -404,19 +404,23 @@ func TestAWorkingAgentAnswersWhereARunStarted(t *testing.T) {
 	require.Len(t, runs.began(), 1)
 }
 
-// TestACardGoesWithItsMessage deletes or edits a message with an open card, which quotes it.
+// TestACardGoesWithItsMessage deletes or edits a message with an open card, which quotes it. The
+// bridge that posted the card is up, or another one is and has heard nothing yet.
 func TestACardGoesWithItsMessage(t *testing.T) {
 	for _, now := range []string{"", bot + "fix issue 79"} {
-		for _, inThread := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%q in a thread %t", now, inThread), func(t *testing.T) {
+		for _, tt := range []struct{ inThread, restarts bool }{{}, {inThread: true}, {restarts: true}, {true, true}} {
+			t.Run(fmt.Sprintf("%q %+v", now, tt), func(t *testing.T) {
 				_, runs, b, fs := newAskStub(t)
 				root := ""
-				if inThread {
+				if tt.inThread {
 					root = write(t, b, fs, "C1", "", "UBOB", "the build is red")
 				}
 				ask := write(t, b, fs, "C1", root, "UALICE", bot+"fix issue 78, the key is hunter2")
 				card := cards(fs)[0]
 				require.True(t, fs.has(t, "hunter2"))
+				if tt.restarts {
+					b = restart(b)
+				}
 				fs.change(t, b, ask, now)
 				require.Empty(t, cards(fs))
 				require.False(t, fs.has(t, "hunter2"))
@@ -426,6 +430,34 @@ func TestACardGoesWithItsMessage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// In a conversation, a message needs no mention to get a card.
+func TestACardOfAReplyGoesWithIt(t *testing.T) {
+	_, _, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UBOB", bot+"what broke?")
+	ask := write(t, b, fs, "C1", root, "UALICE", "fix issue 78, the key is hunter2")
+	require.Len(t, cards(fs), 1)
+	fs.change(t, restart(b), ask, "")
+	require.False(t, fs.has(t, "hunter2"))
+}
+
+// Neither a message that asked for nothing nor one of the bridge's own can have a card.
+func TestAChangeWithoutACardReadsNothing(t *testing.T) {
+	_, _, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UBOB", "the build is red")
+	reads := func() int {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return len(fs.read)
+	}
+	before := reads()
+	fs.change(t, b, root, "the build is green")
+	own := func(text string) map[string]any {
+		return map[string]any{"type": "message", "bot_id": fakeBot, "user": fakeBotUser, "text": text, "ts": "1.2", "thread_ts": root}
+	}
+	b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "subtype": "message_changed", "channel": "C1", "ts": "1.3", "message": own("Two"), "previous_message": own("One")}))
+	require.Equal(t, before, reads())
 }
 
 func TestAClickOnASettledCard(t *testing.T) {

@@ -209,7 +209,7 @@ func TestAChangedFirstMessage(t *testing.T) {
 		"message":          map[string]any{"type": "message", "user": "UBOB", "text": "go!", "ts": "1800000000.000001", "thread_ts": root},
 		"previous_message": map[string]any{"type": "message", "user": "UBOB", "text": "go on", "ts": "1800000000.000001", "thread_ts": root}}))
 	write(t, b, fs, "C1", root, "UBOB", "go on")
-	require.Equal(t, reads+1, fs.reads(), "a link preview or an edited reply changes nothing, so the bridge reads only what the thread has had")
+	require.Equal(t, reads+2, fs.reads(), "a link preview or an edited reply changes no verdict, so the bridge reads only what the thread has had, and whether the edited reply has a card")
 	s.end(says("OK."))
 	settle(t, b)
 

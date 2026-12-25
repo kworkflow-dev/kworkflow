@@ -127,9 +127,10 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   it does nothing with a mention or a reply in a conversation, and a private note says to send it
   again.
 - **A message that its writer deletes or edits.** A card quotes the message, so the card goes, and a
-  line in its place says to ask again (`TestACardGoesWithItsMessage`). A bridge that restarted since the
-  card leaves it. A run that has started goes on, and its thread stays. To end it,
-  [stop it](#stop-a-run).
+  line in its place says to ask again, also when the bridge restarted since
+  (`TestACardGoesWithItsMessage`). The bridge finds the card by reading the thread, so the card stays when
+  Slack refuses that read or when the message changes while no bridge runs. A run that has started goes on,
+  and its thread stays. To end it, [stop it](#stop-a-run).
 - **An old card.** Start is refused when the Workflow changed after the card, or when the person
   may no longer start it. The card then loses its buttons. Ask again to get a new one
   (`TestAClickOnASettledCard`).
@@ -1003,7 +1004,8 @@ trace of their own:
   - A forwarded message starts no turn unless the person adds text of their own. The bridge
     tells them so in a note. With `context: none`, the agent gets their text alone.
 - **Requests for a run.** The bridge reads one page of the thread before it posts a card or starts a
-  run in it, and one when someone presses a button. When two people ask for a run in one thread within the same
+  run in it, and one when someone presses a button. It also reads the thread when someone edits or
+  deletes a message that can have a card. When two people ask for a run in one thread within the same
   poll, just after a restart, both runs can use the thread. Replies go to one of them. If the
   message that asked is deleted before the run's first message is posted, the run opens its own
   thread (`TestTheAskIsDeleted`).

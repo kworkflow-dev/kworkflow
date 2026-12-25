@@ -265,6 +265,11 @@ func (c onQueue) ExecuteWorkflow(ctx context.Context, o temporalclient.StartWork
 	return c.Client.ExecuteWorkflow(ctx, o, wf, args...)
 }
 
+func (c onQueue) SignalWithStartWorkflow(ctx context.Context, id, signal string, arg any, o temporalclient.StartWorkflowOptions, wf any, args ...any) (temporalclient.WorkflowRun, error) {
+	o.TaskQueue = c.queue
+	return c.Client.SignalWithStartWorkflow(ctx, id, signal, arg, o, wf, args...)
+}
+
 type oneRunPages struct{ onQueue }
 
 func (c oneRunPages) ListWorkflow(ctx context.Context, r *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
@@ -314,7 +319,7 @@ func testRunTools(t *testing.T, admin, kube client.Client) {
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), testNamespace))
 	queue := testutil.Queue(t)
 	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: onQueue{tc, queue}}, inboxkey.Keys)
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 	web := httptest.NewServer(authoring.NewDirect(kube, onQueue{tc, queue}, testNS, ir.Policy{}, nil, toolHosts, 0, slog.Default()).
@@ -486,6 +491,17 @@ spec:
 			require.Len(t, got.Runs, tt.runs)
 			require.Equal(t, tt.incomplete, got.Incomplete)
 		})
+	}
+
+	workflow("-keyed", "  allowedStarters: {agents: [factory, helper], concurrencyKey: '${{ string(input.issue) }}'}\n", nil)
+	keyed := map[string]any{"name": name + "-keyed", "input": map[string]any{"issue": 7}}
+	open, msg := start(factory, keyed)
+	require.Empty(t, msg)
+	require.NotEmpty(t, open)
+	for agent, want := range map[*mcp.ClientSession]string{factory: open, helper: ""} {
+		got, msg := start(agent, keyed)
+		require.Empty(t, msg)
+		require.Equal(t, want, got, "only the agent that started the open run gets its ID")
 	}
 
 	forged := map[string]any{"Initiator": "helper", "InitiatorSystem": engine.SystemInbox, "run": map[string]any{"Initiator": "helper"}, "memo": map[string]any{"run": "helper"}}

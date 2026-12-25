@@ -776,6 +776,7 @@ func TestCompileErrors(t *testing.T) {
 		{"bad if", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "((" }, "if"},
 		{"bad output", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ nope.a }}" }, "output"},
 		{"if reads a later step", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].If = "steps.approve.output.approved" }, "steps.approve is not an earlier step"},
+		{"if reads visits on a step of a workflow without stages", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "steps.analyze.visits > 1" }, "steps.analyze.visits: only a stage has visits"},
 		{"message reads a misspelled step", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].Approval.Title = "${{ steps.analyse.output.text }}" }, "steps.analyse is not an earlier step"},
 		{"output reads an unknown step", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ steps.nope.output }}" }, "steps.nope is not an earlier step"},
 		{"unknown separationOfDuties", func(w *v1alpha1.Workflow) {

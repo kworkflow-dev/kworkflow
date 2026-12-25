@@ -105,6 +105,8 @@ func TestBool(t *testing.T) {
 
 func TestCheck(t *testing.T) {
 	step := StepScope(map[string]bool{"a": true})
+	stage := StepScope(map[string]bool{"a": true})
+	stage.Stages = map[string]bool{"a": true}
 	tests := []struct {
 		name, src string
 		scope     Scope
@@ -119,6 +121,10 @@ func TestCheck(t *testing.T) {
 		{"step reads an earlier step", "steps.a.output.x == 1", step, ""},
 		{"step cannot read a later step", "steps.b.output.x == 1", step, "steps.b is not an earlier step"},
 		{"presence test of a later step", "has(steps.b.output)", step, "steps.b is not an earlier step"},
+		{"step result has no such field", "steps.a.statsu", step, "steps.a has no field statsu (only status, output and, on a stage, visits)"},
+		{"presence test of a field a step result has not", "has(steps.a.statsu)", step, "steps.a has no field statsu (only status, output and, on a stage, visits)"},
+		{"visits on a step that is no stage", "steps.a.visits", step, "steps.a.visits: only a stage has visits"},
+		{"visits on a stage", "steps.a.visits", stage, ""},
 		{"step reads the event", "event.type == 'x'", step, ""},
 		{"comprehension variables are not roots", "input.tags.exists(t, t == 'a')", step, ""},
 		{"step cannot read item", "item.number == 1", step, "item is not available here"},

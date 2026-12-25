@@ -3,14 +3,18 @@ package inbox
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +25,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
+	"github.com/kworkflow-dev/kworkflow/internal/encryption"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -441,4 +446,89 @@ func TestGetRunCountsTheAgentsAtWork(t *testing.T) {
 	ended := reads("alice-token", "", 0, 0)
 	require.Equal(t, []engine.StepStatus{engine.StatusSkipped, engine.StatusSucceeded, engine.StatusSucceeded}, statuses(ended))
 	require.Equal(t, described, ended.Descriptions)
+}
+
+// turnless can't read an agent's turn.
+type turnless struct{ client.Client }
+
+func (c turnless) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	if strings.Contains(id, "/s/") {
+		return nil, errors.New("no turns today")
+	}
+	return c.Client.DescribeWorkflow(ctx, id, run)
+}
+
+// TestGetRunCountsToolCalls reads a run while two agents work, with payloads encrypted.
+func TestGetRunCountsToolCalls(t *testing.T) {
+	keys := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(keys, "k1"), []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(keys, "current"), []byte("k1"), 0o600))
+	codec, err := encryption.Load(keys)
+	require.NoError(t, err)
+	dc := engine.DataConverter(codec)
+	tc := testutil.Temporal(t, client.Options{DataConverter: dc})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+
+	at := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
+	var moved, down atomic.Bool
+	fake := fakea2a.New(nil)
+	t.Cleanup(fake.Close)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		first, second := fakea2a.Stage{State: "TASK_STATE_WORKING", Until: moved.Load}, fakea2a.Stage{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(at.Add(time.Hour))}
+		if text == "one" {
+			first.Artifacts, second.Artifacts = fakea2a.ToolCalls(at, at.Add(time.Minute)), fakea2a.ToolCalls(at, at.Add(time.Minute), at.Add(2*time.Minute))
+		}
+		return []fakea2a.Stage{first, second}
+	}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fake.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gateway.Close)
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: gateway.URL}}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	ib := &Inbox{
+		Temporal: tc, DataConverter: dc, Tokens: Tokens{"alice-token": {User: "alice"}},
+		Access: readableBy{"alice": {"team-a"}}, SigningKey: inboxkey.Key, Logger: slog.New(slog.DiscardHandler),
+	}
+	mux := http.NewServeMux()
+	ib.Routes(mux)
+
+	agent := func(name string) []ir.Step {
+		return []ir.Step{{Name: name, Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, Agent: &ir.AgentStep{Agent: "agent", Message: name}}}
+	}
+	def := ir.Definition{Version: ir.Version, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{
+		{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{Branches: [][]ir.Step{agent("one"), agent("two")}}},
+	}}
+	name := strings.ToLower(queue)
+	_, err = tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+	require.NoError(t, err)
+	reads := func(what string, want *engine.ToolCalls) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			r := call(mux, http.MethodGet, "/v1/runs/team-a/"+name+"/1", "alice-token", "")
+			var v RunDetail
+			assert.NoError(c, json.Unmarshal(r.Body.Bytes(), &v))
+			if now := v.Current(); assert.NotNil(c, now) {
+				assert.Equal(c, 2, now.Agents)
+				assert.Equal(c, want, now.ToolCalls)
+			}
+			assert.NotContains(c, r.Body.String(), "secret")
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
+	}
+	reads("one agent made calls", &engine.ToolCalls{Count: 2, Latest: at.Add(time.Minute)})
+	moved.Store(true)
+	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	down.Store(true)
+	reads("kagent is down", nil)
+	down.Store(false)
+	reads("kagent is back", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	ib.Temporal = turnless{tc}
+	reads("Temporal can't say", nil)
 }

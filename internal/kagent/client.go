@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -243,6 +244,13 @@ const thoughtKey = "kagent.dev/a2a/thought"
 // go/api/a2a/structured_output.go.
 const schemaDigestKey = "kagent.dev/a2a/output-schema-sha256"
 
+// partTypeKey marks a data part as a tool call or a tool result, and timelineKey holds when an
+// artifact was made. kagent v1.1.0 defines both in go/api/a2a/metadata.go.
+const (
+	partTypeKey = "kagent.dev/a2a/part-type"
+	timelineKey = "kagent.dev/a2a/timeline-position"
+)
+
 // Part is one message part.
 type Part struct {
 	Text      string          `json:"text,omitempty"`
@@ -281,7 +289,8 @@ type Message struct {
 
 // Artifact is task output.
 type Artifact struct {
-	Parts []Part `json:"parts"`
+	Parts    []Part         `json:"parts"`
+	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
 // Task is an A2A task.
@@ -411,6 +420,35 @@ func (t *Task) FinalText() string {
 		}
 	}
 	return ""
+}
+
+// ToolCalls is how many tool calls the task has saved, and when the latest was made. It leaves out
+// one whose time it can't read.
+func (t *Task) ToolCalls() (count int, latest time.Time) {
+	seen := map[string]bool{}
+	for _, a := range t.Artifacts {
+		position, _ := a.Metadata[timelineKey].(string)
+		at, err := time.Parse(time.RFC3339Nano, position)
+		if err != nil {
+			continue
+		}
+		for _, p := range a.Parts {
+			if p.Metadata[partTypeKey] != "function_call" {
+				continue
+			}
+			var call struct{ ID string }
+			_ = json.Unmarshal(p.Data, &call)
+			if call.ID != "" && seen[call.ID] {
+				continue
+			}
+			seen[call.ID] = true
+			count++
+			if at.After(latest) {
+				latest = at
+			}
+		}
+	}
+	return count, latest
 }
 
 func (c *Client) endpoint(namespace, agent string) string {

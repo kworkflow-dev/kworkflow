@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/temporal"
@@ -191,6 +192,28 @@ func TestAwaitTaskIgnoresTheRequestAlreadyHandled(t *testing.T) {
 	// Polling is not a failure: benign keeps it out of the worker's error log and metrics.
 	if app.Category() != temporal.ApplicationErrorCategoryBenign {
 		t.Errorf("category = %v, want benign", app.Category())
+	}
+}
+
+// TestAwaitTaskTellsOnlyTheCountAndTheTime polls an agent whose task holds words, tool names,
+// arguments and results, and wants none of them in what reaches Temporal.
+func TestAwaitTaskTellsOnlyTheCountAndTheTime(t *testing.T) {
+	at := time.Date(2030, 1, 2, 9, 0, 0, 0, time.UTC)
+	for _, stage := range []fakea2a.Stage{
+		{State: working, Artifacts: fakea2a.ToolCalls(at, at.Add(time.Minute))},
+		{State: paused, Request: fakea2a.AskUser("r1", "secret question?", "A"), Artifacts: fakea2a.ToolCalls(at, at.Add(time.Minute))},
+	} {
+		_, a, ref := setup(t, stage)
+		_, err := await(a, ref, "r1")
+		app, ok := errors.AsType[*temporal.ApplicationError](err)
+		if !ok || app.NonRetryable() {
+			t.Fatalf("want a retryable no-change error, got %v", err)
+		}
+		failure := temporal.GetDefaultFailureConverter().ErrorToFailure(app)
+		details := failure.GetApplicationFailureInfo().GetDetails().GetPayloads()
+		require.Len(t, details, 1)
+		require.JSONEq(t, `{"count": 2, "latest": "2030-01-02T09:01:00Z"}`, string(details[0].GetData()))
+		require.NotContains(t, failure.String(), "secret")
 	}
 }
 

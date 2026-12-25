@@ -461,6 +461,24 @@ func AskUser(id, question string, choices ...string) map[string]any {
 	}
 }
 
+// ToolCalls builds the artifacts that kagent v1.1.0's harness saves for tool calls made at these
+// times, each with its result, after a word from the agent.
+func ToolCalls(at ...time.Time) []map[string]any {
+	artifact := func(at time.Time, part map[string]any) map[string]any {
+		return map[string]any{"metadata": map[string]any{"kagent.dev/a2a/timeline-position": at.Format(time.RFC3339Nano)}, "parts": []map[string]any{part}}
+	}
+	activity := func(kind string, data map[string]any) map[string]any {
+		return map[string]any{"data": data, "metadata": map[string]any{"kagent.dev/a2a/part-type": kind}}
+	}
+	out := []map[string]any{artifact(time.Unix(0, 0), map[string]any{"text": "secret words"})}
+	for i, t := range at {
+		id := fmt.Sprintf("toolu_%d", i)
+		out = append(out, artifact(t, activity("function_call", map[string]any{"id": id, "name": "secret_tool", "args": map[string]any{"command": "secret argument"}})),
+			artifact(t.Add(time.Second), activity("function_response", map[string]any{"id": id, "name": "secret_tool", "response": map[string]any{"result": "secret result"}})))
+	}
+	return out
+}
+
 // ToolApproval builds the request kagent sends for one tool approval.
 func ToolApproval(toolID, name string) map[string]any {
 	return map[string]any{

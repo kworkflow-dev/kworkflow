@@ -577,3 +577,40 @@ func TestAPersonTalksToTheAgentThatWorks(t *testing.T) {
 	}, visible(fs))
 	require.Contains(t, bridgeThreads(fs)[0].text, "✓ Write the fix · “I fixed the flaky test. I use the old helper now.”")
 }
+
+// TestTheThreadCountsToolCalls has an agent at work, with the engine, the inbox and the bridge. The
+// fake agent's words, tools, arguments and results are all secret.
+func TestTheThreadCountsToolCalls(t *testing.T) {
+	var done atomic.Bool
+	agent := fakea2a.New(func(int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(*clock(9, 0), *clock(9, 30)), Until: done.Load},
+			{State: string(kagent.StateCompleted), Text: "Fixed."}}
+	})
+	t.Cleanup(agent.Close)
+	b, fs, _ := onInbox(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL, HTTP: http.DefaultClient}},
+		ir.Stage{Name: "implement", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, MaxVisits: 1, Description: "Write the fix",
+			Agent: &ir.AgentStep{Agent: "coder", Message: "Fix it."}, Next: []ir.Transition{{To: ir.End}}})
+	shows := func(what string, want bool) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			// The thread shows new calls once a minute.
+			b.mu.Lock()
+			for _, th := range b.threads {
+				th.callsRead = time.Time{}
+			}
+			b.mu.Unlock()
+			b.pollOnce(t.Context())
+			b.settleUpdates(t)
+			threads := bridgeThreads(fs)
+			return len(threads) == 1 && strings.Contains(threads[0].text, ".\n2 tool calls in this turn, the latest <!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>.\n\n▸ Write the fix") == want &&
+				(want || strings.Contains(threads[0].text, "✓ Write the fix"))
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond, what)
+	}
+	shows("the agent works", true)
+	done.Store(true)
+	shows("the run ended", false)
+	for _, p := range fs.sent(func(post) bool { return true }) {
+		require.NotContains(t, p.text+drawn(p.blocks.BlockSet), "secret")
+	}
+	require.NotContains(t, strings.Join(threadTexts(fs), "\n"), "tool call", "no post is about them")
+}

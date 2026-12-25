@@ -369,7 +369,8 @@ Each rule prevents a failure that the schema alone does not catch.
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private
    input. Under it the thread's first message lists the steps with a mark for each: done, running,
-   waiting or to do. Describe every stage that people will see, as rule 21 says. In a graph with
+   waiting or to do. While an agent works, it also says how many tool calls the agent has made and
+   when the latest was, never which. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
    runs never need. To have replies in the thread answered in an agent's words, set

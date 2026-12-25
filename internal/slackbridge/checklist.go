@@ -115,6 +115,9 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	if asked != "" {
 		lines[1] = append(lines[1], raw(" "), bit{text: "Answer here", url: asked})
 	}
+	if calls := toolCalls(run); calls != nil {
+		lines = append(lines, calls)
+	}
 	if rows := checklist(run); len(rows) > 0 {
 		lines = append(append(lines, bits{}), rows...)
 	}
@@ -188,6 +191,23 @@ func now(run inbox.RunDetail) bits {
 		out = append(out, raw(", since "), bit{at: *step.Since})
 	}
 	return out
+}
+
+// toolCalls says how much the agents at work have done, or nil. It gives the time of the latest tool
+// call, because "a minute ago" would be wrong a minute later. An agent starts from none in each turn,
+// so the line says that the count is the turn's.
+func toolCalls(run inbox.RunDetail) bits {
+	step := run.Current()
+	if run.Stopping || step == nil || step.Agents == 0 || step.ToolCalls == nil {
+		return nil
+	}
+	count := countOf(step.ToolCalls.Count, "tool call")
+	if step.Kind == ir.KindAgent {
+		count += " in this turn"
+	} else {
+		count = countOf(step.Agents, "agent") + " at work, with " + count
+	}
+	return bits{raw(count + ", the latest "), {at: step.ToolCalls.Latest}, raw(".")}
 }
 
 // doing says before a running step's name what the run does with it.

@@ -664,8 +664,8 @@ func TestStageLines(t *testing.T) {
 	}{
 		{atStage("plan", ir.KindAgent, 1), "Now: *plan*."},
 		{atStage("implement", ir.KindAgent, 2), "Now: *implement* again (2nd time)."},
-		{atStage("ci", ir.KindWaitEvent, 1), "Now: *ci*."},
-		{atStage("ci", ir.KindWaitEvent, 3), "Now: *ci* again (3rd time)."},
+		{atStage("ci", ir.KindWaitEvent, 1), "Waiting for *ci*."},
+		{atStage("ci", ir.KindWaitEvent, 3), "Waiting for *ci* again (3rd time)."},
 		{atStage("approve_plan", ir.KindApproval, 1), "Waiting for a decision: *approve_plan*."},
 		{linear, "Now: *build*."},
 		{closedAt(time.Now()), ""},
@@ -713,9 +713,9 @@ func TestAThreadShowsDescriptions(t *testing.T) {
 			again.Transitions = []engine.Transition{{From: "approve_plan", To: "plan", RepliedTask: gateTask(1)}}
 			step(again)
 			step(atStage("approve_plan", ir.KindApproval, 2))
-			question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/a1/h1", Kind: engine.KindToolApproval, Step: "implement"}
+			question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/a1/h1", Kind: engine.KindToolApproval, Step: "implement", Title: "coder wants to run a tool"}
 			step(atStage("implement", ir.KindAgent, 1, question))
-			clickOn(b, t, taskMessage(t, fs, "Write the fix"), "UALICE", 0)
+			clickOn(b, t, taskMessage(t, fs, "coder wants to run a tool"), "UALICE", 0)
 			step(atStage("pushed", ir.KindWaitEvent, 1))
 			end := closedAt(time.Now())
 			end.Status, end.FailureType, end.FailedStep = statusFailed, engine.ErrTimedOut, "pushed"
@@ -727,7 +727,7 @@ func TestAThreadShowsDescriptions(t *testing.T) {
 				"Now: *Write the plan* again (2nd time).",
 				"Waiting for a decision: *Approve the plan* again (2nd time).",
 				"Now: *Write the fix*.",
-				"*Write the fix* <@UALICE> approved.",
+				"*coder wants to run a tool* <@UALICE> approved.",
 				"Now: *Wait for the coder's new commit*.",
 				"I couldn't finish *Wait for the coder's new commit*: I ran out of time, and some of the work may already be done." + stopped,
 			}, visible(fs))

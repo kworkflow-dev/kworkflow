@@ -64,9 +64,9 @@ Plan B                    @alice rejected.
 
 The thread shows a step or stage by its [`description`](stages.md#describe-each-stage), here
 `Write the plan` for the stage `plan`. One without a description shows its name, as in
-"Now: *plan*." That holds for every line on this page that names a step, for the status line, and
-for the heading of a task without a title, such as an agent's question. A run keeps the
-descriptions it started with. The bridge marks its messages with the step's name, so it posts
+"Now: *plan*." or, for a `waitEvent` step, "Waiting for *pushed*." That holds for every line on
+this page that names a step, and for the status line. A run keeps the descriptions it started
+with. The bridge marks its messages with the step's name, so it posts
 nothing twice after a restart. Test: `TestAThreadShowsDescriptions`.
 
 The first line shows the Workflow's

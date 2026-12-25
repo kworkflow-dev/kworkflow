@@ -111,23 +111,22 @@ pushed:
 ```
 
 The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
-"Now: *pushed*."
+"Waiting for *pushed*."
 
 - Write a short instruction, such as "Write the fix". The same text also stands in "Skipped *Write
   the fix*." and "I couldn't finish *Write the fix*".
-- Say what a wait waits for. The thread doesn't say that a stage is a wait.
+- Say in a wait's description that it waits, and for what. The thread doesn't add "Waiting for".
 - Keep the description of a stage where an agent works to 38 characters, because
   [Slack's status line](slack.md#the-status-line) cuts a longer one.
 - It is one line of at most 80 characters. The CRD refuses anything else.
-- It is plain text. The compiler refuses a `${{ }}` expression in it, because people may read it
-  before the stage runs, when an expression would have nothing to read. Put what differs between
-  runs in [`conversation.title`](runtime.md#a-runs-title).
+- It is plain text, so leave out Markdown such as `*` and `_`. The compiler refuses a `${{ }}`
+  expression in it, because people may read it before the stage runs, when an expression would
+  have nothing to read. Put what differs between runs in [`conversation.title`](runtime.md#a-runs-title).
 
 A step in `steps`, or inside a `parallel` or a `forEach`, takes a `description` too. While a
 `parallel` or a `forEach` runs, the thread shows its own description. It shows the description of a
-step inside one when that step fails the run, and as the heading of an agent's question there. The description of a
-`workflow` step shows in the calling run's thread. The called run's thread shows the descriptions
-in its own Workflow.
+step inside one when that step fails the run. The description of a `workflow` step shows in the
+calling run's thread. The called run's thread shows the descriptions in its own Workflow.
 
 A description is part of the compiled definition. Changing one changes the Workflow's digest, and
 an open run keeps the text it started with.

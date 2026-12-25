@@ -448,7 +448,7 @@ func failureTypes(t *testing.T) []string {
 	require.NoError(t, err)
 	// The first two are how a called run ended, for its caller. The others refuse a person.
 	never := []string{engine.ErrCanceled, engine.ErrTerminated,
-		engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrUnsigned}
+		engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrQueueFull, engine.ErrUnsigned}
 	var types []string
 	goast.Inspect(file, func(n goast.Node) bool {
 		if c, ok := n.(*goast.ValueSpec); ok && strings.HasPrefix(c.Names[0].Name, "Err") {

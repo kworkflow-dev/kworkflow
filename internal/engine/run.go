@@ -384,7 +384,7 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 	if err != nil {
 		return nil, r.withRecord(err)
 	}
-	result.Unread = r.messages.unread()
+	result.Unread = len(r.messages.queued)
 	return result, nil
 }
 

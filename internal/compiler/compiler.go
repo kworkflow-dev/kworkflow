@@ -616,7 +616,7 @@ func lowerAgent(a *v1alpha1.AgentStep, policies map[string]ir.Policy, scope expr
 		errs = append(errs, fmt.Errorf("message: %w", err))
 	}
 	for k, v := range a.Data {
-		if k == ir.MessagesKey || k == ir.DroppedMessagesKey {
+		if k == ir.MessagesKey {
 			errs = append(errs, fmt.Errorf("data.%s: the engine sets this key to the messages people sent the run", k))
 		}
 		if err := expr.CheckTemplate(v, scope); err != nil {

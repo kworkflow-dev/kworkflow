@@ -63,8 +63,7 @@ type RunStatus struct {
 	// one is left out.
 	Descriptions map[string]string `json:"descriptions,omitempty"`
 	// Messages is how many messages the run has accepted, and Unread how many of those no agent
-	// step took. A message the queue dropped counts until a step hears of it. A closed run has
-	// only Unread.
+	// step took. A closed run has only Unread.
 	Messages int `json:"messages,omitempty"`
 	Unread   int `json:"unread,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
@@ -111,7 +110,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
 		s := RunStatus{Workflow: def.Name, Title: r.title, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped), Descriptions: def.Descriptions(),
-			Messages: r.messages.accepted, Unread: r.messages.unread(), Stopping: ctx.Err() != nil}
+			Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}
 		steps := def.AllSteps()
 		if i := slices.IndexFunc(steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
 			s.Kind = steps[i].Kind

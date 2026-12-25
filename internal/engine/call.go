@@ -134,7 +134,7 @@ type CallEnd struct {
 // goes into its caller's history, so what passes the caller's bound stays out, the last of these
 // first. A canceled run keeps only the number of unread messages.
 func (r *runner) withRecord(err error) error {
-	unread := r.messages.unread()
+	unread := len(r.messages.queued)
 	if temporal.IsCanceledError(err) && unread > 0 {
 		return temporal.NewCanceledError(unread)
 	}

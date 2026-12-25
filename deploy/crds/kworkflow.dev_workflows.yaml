@@ -102,6 +102,24 @@ spec:
                   agent step receives them in the data of another turn when it finishes its own. Otherwise
                   the next agent step to start receives them in its data.
                 properties:
+                  agent:
+                    description: |-
+                      Agent names an Agent in the Workflow's namespace that answers in the run's Slack thread.
+                      Everyone who may send the run a message may talk to it. With each message it gets where the
+                      run is: its title, what each step does, did and waits for, the steps' reports and the run's
+                      result. It also gets what the thread shows, such as the title of each approval, and nothing
+                      else of what a step produced.
+                      The message still goes to the run, except while an approval with discussWith is open: then a
+                      button under the answer sends it. Name an agent without tools, because it does what the
+                      people in the thread ask of it. When it is unset, or doesn't answer within a minute, the
+                      thread gets a fixed answer.
+                    properties:
+                      name:
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
                   allowedSenders:
                     description: |-
                       AllowedSenders says who may send a run a message. When it is unset, the run's
@@ -147,6 +165,55 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: set
+                  result:
+                    description: Result is what the last message in the run's Slack
+                      thread adds to how the run ended.
+                    minProperties: 1
+                    properties:
+                      links:
+                        description: Links are buttons that open a page, such as the
+                          pull request.
+                        items:
+                          description: ResultLink is a button that opens a page.
+                          properties:
+                            text:
+                              description: |-
+                                Text is what the button says, such as "View the pull request". It is plain text and can't
+                                hold a ${{ }} expression. The button also shows the host that the link goes to.
+                              maxLength: 40
+                              pattern: ^\S([^\r\n]*\S)?$
+                              type: string
+                            url:
+                              description: |-
+                                URL is the page's address. May contain ${{ }} expressions over input, run and steps. The
+                                button is left out when the URL is empty or over 1,000 characters, is no http or https
+                                address, has a user name or a host with other characters than letters, digits, dots and
+                                hyphens, or has a space, a * or another character that an address must escape.
+                              minLength: 1
+                              type: string
+                          required:
+                          - text
+                          - url
+                          type: object
+                        maxItems: 5
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      quote:
+                        description: |-
+                          Quote names a top-level step or a stage whose latest report the message quotes, such as the
+                          agent step that wrote the fix.
+                        maxLength: 63
+                        minLength: 1
+                        type: string
+                      text:
+                        description: |-
+                          Text says what there is now and what the person can do next, such as "Pull request 45 is
+                          ready to merge." It follows a sentence from kworkflow that says how the run ended. May
+                          contain ${{ }} expressions over input, run and steps. The engine cleans it as it cleans a
+                          step's report.
+                        type: string
+                    type: object
                   title:
                     description: |-
                       Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
@@ -854,6 +921,17 @@ spec:
                       required:
                       - branches
                       type: object
+                    report:
+                      description: |-
+                        Report says what came out of the step, such as
+                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+                        run. The engine drops invisible format characters, folds the report to one line and cuts it
+                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+                        the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
+                        in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
+                        on without it.
+                      type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new
                         session.
@@ -1565,6 +1643,17 @@ spec:
                       required:
                       - branches
                       type: object
+                    report:
+                      description: |-
+                        Report says what came out of the step, such as
+                        ${{ steps.review.output.data.verdict }}. May contain ${{ }} expressions over input, run and
+                        steps, evaluated each time the step ends, except when it was skipped or its failure ends the
+                        run. The engine drops invisible format characters, folds the report to one line and cuts it
+                        to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when
+                        the run goes back a step or goes on after a failure. Everyone who may read the run and everyone
+                        in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes
+                        on without it.
+                      type: string
                     retry:
                       description: RetryPolicy retries a failed agent step in a new
                         session.

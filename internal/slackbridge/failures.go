@@ -8,7 +8,7 @@ import (
 
 // endings say how a run ended that nobody's answer ended, by its status.
 var endings = map[engine.ExecutionStatus]string{
-	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED):  "That was my last step, so I'm done.",
+	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED):  "I'm done.",
 	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED):   "This was canceled, so I've stopped.",
 	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED): "This was shut down before I could finish.",
 	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT):  "I ran out of time before I could finish.",

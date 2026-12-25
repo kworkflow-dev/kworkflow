@@ -517,7 +517,7 @@ func conversationWorkerWith(t *testing.T, dc converter.DataConverter, opts worke
 	fake := fakea2a.New(stages)
 	t.Cleanup(fake.Close)
 	w := worker.New(c.Client, engine.TaskQueue, opts)
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
+	engine.Register(w, &engine.Activities{Temporal: c.Client, Kagent: &kagent.Client{BaseURL: fake.URL, HTTP: http.DefaultClient}}, inboxkey.Keys)
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -196,7 +196,7 @@ func TestARefusedStatus(t *testing.T) {
 		pass(5 * time.Second)
 	}
 	see(closedAt(time.Now()))
-	require.Equal(t, []string{"That was my last step, so I'm done."}, visible(fs))
+	require.Equal(t, []string{"I'm done."}, visible(fs))
 	require.LessOrEqual(t, tries, 12, "in an hour")
 }
 

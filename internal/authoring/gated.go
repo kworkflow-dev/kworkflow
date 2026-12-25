@@ -61,6 +61,9 @@ func checkAgents(ctx context.Context, kube client.Client, wf *v1alpha1.Workflow)
 			check("humanPolicies."+name+".remind", remind.AgentRef.Name, "a reminder has no policy to ask; use a notifier without approval-gated tools")
 		}
 	}
+	if c := wf.Spec.Conversation; c != nil && c.Agent != nil {
+		check("conversation.agent", c.Agent.Name, "its answers in the thread have no policy to ask; use an agent without tools")
+	}
 	return errors.Join(errs...)
 }
 

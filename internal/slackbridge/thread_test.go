@@ -180,7 +180,7 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
 	want[4] = "*Plan B* <@UALICE> approved."
-	require.Equal(t, append(want, "That was my last step, so I'm done."), visible(fs))
+	require.Equal(t, append(want, "I'm done."), visible(fs))
 }
 
 // TestAnUpdateSlackRefuses keeps a decision's note through refused updates, and posts it as a
@@ -425,7 +425,7 @@ func failureTypes(t *testing.T) []string {
 	require.NoError(t, err)
 	// The first two are how a called run ended, for its caller. The others refuse a person.
 	never := []string{engine.ErrCanceled, engine.ErrTerminated,
-		engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrQueueFull, engine.ErrUnsigned}
+		engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrApprovalOpen, engine.ErrApprovalOver, engine.ErrQueueFull, engine.ErrUnsigned}
 	var types []string
 	goast.Inspect(file, func(n goast.Node) bool {
 		if c, ok := n.(*goast.ValueSpec); ok && strings.HasPrefix(c.Names[0].Name, "Err") {
@@ -575,11 +575,11 @@ func TestHowARunEnded(t *testing.T) {
 		rejecters map[string]string
 		want      string
 	}{
-		{run("Completed", "", ""), alice, "That was my last step, so I'm done."},
+		{run("Completed", "", ""), alice, "I'm done."},
 		{declined(engine.OutcomeRejected, true), alice, "<@UALICE> said no to *ok*, so I've stopped."},
 		{declined(engine.OutcomeRejected, true), map[string]string{"other": "<@UBOB>"}, "The answer to *ok* was no, so I've stopped."},
 		{declined(engine.OutcomeTimedOut, true), nil, "Nobody answered *ok* in time, so I've stopped."},
-		{declined(engine.OutcomeRejected, false), alice, "That was my last step, so I'm done."},
+		{declined(engine.OutcomeRejected, false), alice, "I'm done."},
 		{run("Failed", engine.ErrRejected, "ok"), alice, "<@UALICE> said no to *ok*, so I've stopped."},
 		{run("Failed", engine.ErrRejected, "ok"), map[string]string{task: "<@UALICE>", stubRun + "/s/ok/v1/h": "<@UBOB>"}, "The answer to *ok* was no, so I've stopped."},
 		{run("Failed", engine.ErrRejected, "review"), alice, "The answer to *review* was no, so I've stopped."},

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -63,6 +64,14 @@ type Message struct {
 	System string `json:"system,omitempty"`
 	// Context is what was said around a message to a conversation. A run ignores it.
 	Context *MessageContext `json:"context,omitempty"`
+	// KeepApproval makes a run refuse the message when it would end an open approval
+	// (TestAMessageCanKeepTheApprovalOpen).
+	KeepApproval bool `json:"keepApproval,omitempty"`
+	// Approval is the Visit of the approval that the message is to end. The run refuses the message
+	// when that one isn't open (TestAMessageForOneApproval).
+	Approval string `json:"approval,omitempty"`
+	// Held tells a run's conversation that the run refused the message for KeepApproval.
+	Held bool `json:"held,omitempty"`
 }
 
 // QueuedMessage is a message as an agent step receives it in its data.
@@ -88,6 +97,15 @@ type MessageReceipt struct {
 func (m QueuedMessage) Size() int {
 	b, _ := json.Marshal(m)
 	return len(b)
+}
+
+// OpenApproval is the Visit of the approval for which a run refused a message with KeepApproval, or
+// "" when err says anything else.
+func OpenApproval(err error) (visit string) {
+	if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.Type() == ErrApprovalOpen {
+		_ = app.Details(&visit)
+	}
+	return visit
 }
 
 // queue holds a run's messages until an agent takes them.
@@ -129,6 +147,13 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			}
 			if ctx.Err() != nil {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
+			}
+			open := r.now.Discussed()
+			if m.KeepApproval && open != "" {
+				return temporal.NewApplicationError("the message would end the approval "+open, ErrApprovalOpen, open)
+			}
+			if m.Approval != "" && m.Approval != open {
+				return rejection(ErrApprovalOver, "the approval %s is not open", m.Approval)
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)

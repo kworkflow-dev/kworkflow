@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -118,6 +120,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			case strings.Contains(text, "for issue 3."):
 				reply = `{"findings": []}`
 			}
+		} else if strings.Contains(text, `"text":"what is this waiting for?"`) && strings.Contains(text, `"now":{"step":"Approve the merge","state":"waits for a person`) {
+			reply = "I wait for a yes or no on the merge."
 		} else {
 			return []fakea2a.Stage{{State: string(kagent.StateFailed)}}
 		}
@@ -188,7 +192,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			"action":   action,
 			"workflow": map[string]any{"name": name},
 			"workflow_run": map[string]any{"name": name, "head_sha": commit, "conclusion": conclusion,
-				"html_url": runURL(commit)},
+				"html_url": runURL(commit), "pull_requests": []any{map[string]any{"number": 41}}},
 			"repository": map[string]any{"full_name": "o/r"},
 		})
 		deliver(t, "workflow_run", string(body))
@@ -285,7 +289,15 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			t.Errorf("the inbox shows the finished run as %d %+v, want its steps %v", status, v, want)
 		}
 		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected}) {
-			t.Errorf("implement ran again after %+v, want the rejected approve", back)
+			t.Errorf("implement ran again after %+v, want the rejected approve without its reason", back)
+		}
+		reports := []string{v.Steps[0].Report, v.Steps[1].Report, v.Steps[2].Report}
+		if want := []string{"Commit " + sha(1, 4)[:7], "CI passed.", "Nothing to change."}; !slices.Equal(reports, want) {
+			t.Errorf("the stages report %q, want %q", reports, want)
+		}
+		if want := (ir.Result{Text: "Issue #1: the fix is approved. Merge its pull request to finish.", Quote: "review", Links: []ir.Link{
+			{Text: "View the pull request", URL: "https://github.com/o/r/pull/41"}, {Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-1"}}}); !reflect.DeepEqual(v.Result, &want) {
+			t.Errorf("the run leaves %+v, want %+v", v.Result, want)
 		}
 		recordHistory(t, ctx, tc, run.GetID(), "workflow_run_review_loop_v1")
 	})
@@ -417,6 +429,10 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if v.Status != "Canceled" || v.Unread != 1 {
 			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, v.Unread)
 		}
+		if want := (ir.Result{Text: "Issue #8: the work so far is on its branch. Take it from there, or label the issue again for a new try.", Quote: "review",
+			Links: []ir.Link{{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-8"}}}); !reflect.DeepEqual(v.Result, &want) {
+			t.Errorf("the canceled run leaves %+v, want %+v", v.Result, want)
+		}
 		if status, body := alice.Cancel(run.GetID()); status != http.StatusConflict {
 			t.Errorf("cancel the closed run: %d %s, want 409", status, body)
 		}
@@ -456,6 +472,48 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if len(review) != 2 || review[0]["contextId"] != "" || review[1]["contextId"] == "" {
 			t.Errorf("the reviewer got %v, want two turns of one session", review)
 		}
+	})
+
+	t.Run("the run's agent answers a question at the merge approval, which stays open until the message is sent on", func(t *testing.T) {
+		run := labelled(t, 9)
+		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), run.GetID(), "", "test over") })
+		ci(t, "YOUR-CI-WORKFLOW", sha(9, 1), "completed", "success")
+		var asked string
+		waitFor(t, time.Minute, "the merge approval", func() bool {
+			v, status := alice.Run(run.GetID())
+			if status != http.StatusOK || len(v.Tasks) != 1 {
+				return false
+			}
+			asked = v.Tasks[0].ID
+			return true
+		})
+		const question = "what is this waiting for?"
+		sent := alice.Ask(run.GetID(), question)
+		if sent.Held == "" || sent.Turn != 1 {
+			t.Fatalf("the question got %+v, want it held, with a first turn", sent)
+		}
+		var turn engine.Turn
+		waitFor(t, time.Minute, "the agent's answer", func() bool {
+			turns := alice.Answers(run.GetID(), sent.Turn-1)
+			if len(turns) != 1 || turns[0].State != engine.TurnDone && turns[0].State != engine.TurnFailed {
+				return false
+			}
+			turn = turns[0]
+			return true
+		})
+		if turn.Reply != "I wait for a yes or no on the merge." {
+			t.Errorf("the agent's turn is %+v, want its reply", turn)
+		}
+		if v, _ := alice.Run(run.GetID()); len(v.Tasks) != 1 || v.Tasks[0].ID != asked || v.Messages != 0 {
+			t.Errorf("after the question the run is %+v, want the same approval and no message", v)
+		}
+		if status, body := alice.Message(run.GetID(), question); status != http.StatusAccepted {
+			t.Fatalf("send the message on: %d %s, want 202", status, body)
+		}
+		waitFor(t, time.Minute, "the approval to close and open again", func() bool {
+			v, _ := alice.Run(run.GetID())
+			return len(v.Tasks) == 1 && v.Tasks[0].ID != asked && len(v.Decisions) == 1 && v.Decisions[0].Outcome == engine.OutcomeReplied
+		})
 	})
 
 	t.Run("a maintainer, and a bridge for one, start the workflow by API with the trigger in place", func(t *testing.T) {

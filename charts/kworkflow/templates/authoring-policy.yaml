@@ -66,6 +66,10 @@ spec:
         object.spec.humanPolicies.all(p, !has(object.spec.humanPolicies[p].remind) ||
           object.spec.humanPolicies[p].remind.agentRef.name in {{ $agents }})
       message: {{ printf "an authored Workflow may use only these agents: %s" (join ", " $policy.agents) | quote }}
+    - expression: >-
+        request.kind.kind != 'Workflow' || !has(object.spec.conversation) || !has(object.spec.conversation.agent) ||
+        object.spec.conversation.agent.name in {{ $agents }}
+      message: {{ printf "an authored Workflow may use only these agents: %s" (join ", " $policy.agents) | quote }}
     {{- $assignees := $policy.assignees | default dict }}
     {{- $users := $assignees.users | default list }}
     {{- $groups := $assignees.groups | default list }}

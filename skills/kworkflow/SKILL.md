@@ -166,7 +166,8 @@ Each place may read these variables:
 | A step inside a `forEach` | The same, plus `item` and `index`. Earlier steps are the steps before the `forEach` and the earlier steps of its own item. |
 | `forEach.items`, and the `if` of a `parallel` or `forEach` | `input`, `event`, `run`, and `steps.<name>` of the steps before it |
 | `conversation.title` | `input`, `event` and `run`. No steps. |
-| Workflow `output` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
+| A step's or a stage's `report` | The same as its other templates, plus its own output, and the steps inside it when it is a `parallel` |
+| Workflow `output`, and `text` and `links[].url` in `conversation.result` | `input`, `event`, `run`, and `steps.<name>` of every top-level step and every step inside a `parallel` |
 
 The variables hold these values:
 
@@ -361,7 +362,15 @@ Each rule prevents a failure that the schema alone does not catch.
    waiting or to do. Describe every stage that people will see, as rule 21 says. In a graph with
    side stages, set `spec.conversation.checklist` to the stages of the main path in the order they
    run, such as `checklist: [plan, approve_plan, implement, ci, review]`, and leave out those most
-   runs never need. A gate
+   runs never need. To have replies in the thread answered in an agent's words, set
+   `spec.conversation.agent: {name: coordinator}`. With every reply it gets the run's title, each
+   step's description, state and `report`, the run's `result`, and what the thread shows, which
+   includes each approval's `title`. It gets nothing else of a step's output. So put what people will
+   ask about into a `report`, as rule 22 says, or the approval's `title`: the plan's summary, whether
+   CI passed, what the reviewer asked for. It can't change the run. Name an agent without tools and
+   without tool approvals, because everyone who may send can direct it. At an approval with
+   `discussWith`, a reply then leaves the approval open, and a button under the answer sends it to
+   the stage as a request for changes. A gate
    that sets `excludeInitiator` can't be answered from Slack unless the run was
    started through the inbox.
    To let people start a run on request, without an event, set `spec.allowedStarters` to
@@ -518,6 +527,27 @@ Each rule prevents a failure that the schema alone does not catch.
     agent works, because Slack's status line cuts a longer one. The limit is one line of 80
     characters. Write plain text without Markdown. The compiler refuses a `${{ }}` expression,
     so put what differs between runs in `conversation.title`.
+22. **Say what came out, and what a run leaves.** A step's output is private, so the thread shows
+    only what you pick.
+    - `report` on a stage or a top-level step is a template that says what came out of it, such as
+      `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
+      60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
+      first, and ask the agent for a short field to report. Write it for a poor reply too, such as
+      changes asked for and none listed, or no summary. A report that reads a missing field is left
+      out. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
+    - Never report an approval's `output.reason`. The inbox keeps it private.
+    - `conversation.result` ends the thread. `text` says what there is now and what the person can do
+      next. `links` are up to five buttons, and one whose `url` comes out empty is left out, as in
+      `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. `quote` names
+      a stage with a `report`.
+    - Write `text` for a run that failed or was cancelled too. It is evaluated for each of them. A stage the
+      run never reached is `pending` with an empty `output`, and a failed agent's `output` is empty
+      too, so read a field with `.?`, as in `steps.implement.output.?data.?sha.hasValue()`.
+    - Put an agent's words in a `report` and `quote`, never in `text`, because only the quote names the step they
+      came from. Build a `url` from the input or an event, never from an agent's reply.
+    - Everyone in the channel and everyone who may read the run sees these texts, and Temporal stores
+      them. Leave out secrets and private data. One that fails to evaluate is left out, and the run
+      goes on.
 
 ## Schedules
 
@@ -1050,6 +1080,17 @@ spec:
   humanPolicies:
     maintainers:
       users: [alice, bob]
+  conversation:
+    title: 'issue #${{ input.issue }}: ${{ input.title }}'
+    checklist: [implement, ci, review, approve]
+    result:
+      text: >-
+        ${{ steps.approve.status == 'succeeded' ? 'The fix is approved. Merge its pull request to finish.' :
+        'The work so far is on its branch. Label the issue again for a new try.' }}
+      links:
+        - text: View the branch
+          url: https://github.com/${{ input.repo }}/tree/kw/issue-${{ input.issue }}
+      quote: review
   start: implement
   stages:
     implement:
@@ -1112,10 +1153,15 @@ spec:
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
           for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
           []} when the change is ready to merge, or {"verdict": "changes", "findings":
-          ["<what to change>"]}. When the data has messages, a maintainer is discussing the
+          ["<what to change, in a full sentence>"]}. When the data has messages, a maintainer is discussing the
           change with you. Add "answer" to the JSON, a string under 2,000 characters that
           answers them all. When they ask for a change, use the verdict changes.
         continueFrom: review
+      report: >-
+        ${{ steps.review.output.data.findings.size() > 0 ?
+        steps.review.output.data.findings.join(' ') :
+        steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
+        "The reviewer asked for changes and didn't say which." }}
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
@@ -1587,7 +1633,7 @@ modes.
 | `proposeWorkflow(yaml)` | GitOps mode. Compiles them and opens a pull request that adds them as one file under the calling agent's name. They run once a person merges it. Returns the pull request's URL. |
 | `listMine()` | Lists the workflows (`items`) and tools (`tools`) this agent authored and where each stands: `pendingApproval`, `live`, `rejected`, `timedOut` or `superseded` in direct mode, `proposed` (with the pull request) or `merged` in GitOps mode. |
 | `listRuns(name, limit)` | Lists the latest runs of a workflow this agent authored, or in direct mode the runs this agent started with `startRun` of one whose `allowedStarters.agents` names it, 10 by default and at most 50, open runs first. `incomplete: true` means the agent may have started runs that the list leaves out, because the search stopped after about 500 runs or could not read who started one. A run started a moment ago may not show yet. Each has `id`, `status`, `start` and `close`. A failed run adds `failedStep`, `failureType` and `failure`, the error message. It returns no step input or output. It refuses a workflow another author holds, and in GitOps mode one that is not merged. A name that doesn't exist gets the same refusal. |
-| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, and `messages` and `unread`, how many messages it has taken and how many no agent step has read. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
+| `runStatus(id)` | Reads one run that `listRuns` would list, by the `id` that `listRuns` or `startRun` returns. It has the run's `workflow` name and `steps`, its steps or stages in order. Each has `name`, `kind`, `status` (`pending`, `running`, or how it ended), `times` it started, and where they apply `since`, `until`, `agents` at work, `takesMessages: true` while a message goes to the step's agent when its turn ends, a fan-out's `of`, `done` and `failed`, `discussWith`, the agent stage that a message sends an open approval back to, and `back` when the run returned to it. When a run goes back to a stage, the steps after it are `pending` again. It also has how the latest 20 approvals ended in `decisions` (`task`, `step`, `outcome`: `approved`, `rejected`, `timed_out` or `replied`, and `bridged: true` when a bridge such as Slack answered for the person), `declined: true` when the run ended because nobody approved the last one, `descriptions`, the text of each step that has one by the step's name, and `messages` and `unread`, how many messages it has taken and how many no agent step has read. An open run adds up to 20 open human `tasks` (`id`, `kind`, `step`, `item`, `deadlineAt`, `assignees`, but no title), and `stopping: true` once someone asked it to stop. A failed run adds `failedStep`, `failureType` and `failure`. It returns no step input or output, and no title, report or result. It refuses a run of a workflow another author holds, and answers `no run <id>` for a run from before the workflow existed, as for a run that doesn't exist. |
 | `startRun(name, input, id)` | Direct mode. Starts a run of a workflow whose `allowedStarters.agents` names this agent, with `input` as the run's `input`, at most 64 KiB. Returns `id`, the run's ID for `runStatus` and `sendToRun`. Pass an `id` of your own so a retry returns the same run. After the run closes, Temporal keeps it for the namespace's retention, and a retry after that starts a new run. If the workflow is deleted and created again, the same `id` starts a new run. It refuses a workflow an agent applied, as the inbox does, and one whose task policy sets `excludeInitiator`. A workflow that doesn't exist gets the same refusal as one that doesn't name this agent. |
 | `sendToRun(run, text, id)` | Direct mode. Queues `text`, at most 4 KiB, for an open run this agent started. The agent that works on the run gets it when its turn ends, or the next agent step gets it. It refuses a run that `runStatus` wouldn't read, and when the workflow's `conversation.allowedSenders` leaves out `starter`, past the run's 200 messages, and while 50 messages or 32 KiB wait for an agent. Pass an `id` of your own so a retry sends nothing new. |
 | `deleteWorkflow(name)` | Direct mode deletes a workflow and trigger this agent authored. GitOps mode opens a pull request that deletes them, or, for a name that was never merged, closes the agent's open pull request and deletes its branch. A name that doesn't exist gets the same refusal as one another author holds. |

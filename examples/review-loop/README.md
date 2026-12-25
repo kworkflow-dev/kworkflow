@@ -35,7 +35,15 @@ its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagen
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
 without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
 line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
-stage's `description` is its row there and in lines such as "Now: *Write the fix*." A maintainer can also send the run a message, such as a hint for the
+stage's `description` is its row there and in lines such as "Now: *Write the fix*." The `report` of
+`implement`, `ci` and `review` says there what came out of it, such as the reviewer's findings or
+the address of a failed CI run when they send the run back. `approve` has none, because a reason
+typed in the inbox is private.
+`conversation.result` ends the thread with what the maintainer can do next, buttons for the pull
+request and the branch, and the reviewer's last words. It does so for a run that failed or was
+stopped too. Everyone in the channel reads these texts, so the agents must keep secrets out of them.
+
+A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
 run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
 gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
@@ -46,8 +54,15 @@ stage to start receives the messages in its data, as
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
 `message` tells the coder to follow them.
 
-At the merge approval, a maintainer can ask the reviewer about the change with the same call,
-or with a reply in the run's Slack thread. `discussWith: review` closes the approval and sends
+A reply in the run's Slack thread is such a message too. `conversation.agent` names the
+`coordinator`, which answers it in the thread, from where the run is, each stage's `report` and
+what the thread shows, such as the title of the merge approval. So it can say whether CI passed and
+what the reviewer asked for. It answers while `coder` works, and it can't change the run, as
+[an agent that answers in the thread](../../docs/slack.md#an-agent-that-answers) describes.
+
+At the merge approval, a maintainer can ask the reviewer about the change with the same call. In
+the Slack thread, `coordinator` answers a reply first, and the button "Send my message to the agent"
+under its answer sends the reply on. `discussWith: review` closes the approval and sends
 the message to the reviewer, which continues its conversation. The approval opens again as a
 new task, with the reviewer's `answer` at the end of its title. When the maintainer asks for a
 change, the reviewer's verdict is `changes` and the run goes back to `coder`. Questions don't
@@ -69,7 +84,9 @@ the `ci` stage then waits until its timeout.
 
 The example has no agents. Coding agents differ in their runtime and in how they push to
 GitHub, so bring your own and name them `coder` and `reviewer`, or change `agentRef` in
-the workflow. They must do the following:
+the workflow. `coordinator` needs only a model. Without an Agent of that name, the thread gets
+fixed answers. `coder` and `reviewer` must do
+the following:
 
 - `coder` pushes a commit to the branch `kw/issue-<number>`, opens or updates the pull
   request, and replies with JSON such as `{"sha": "<full 40-character commit SHA>"}`. It

@@ -38,8 +38,8 @@ type Bridge struct {
 	logger   *slog.Logger
 	started  time.Time
 	statuses *statuses
-	// checklists keeps the first messages.
-	checklists *checklists
+	// updates changes first messages and answers.
+	updates *updates
 
 	mu sync.Mutex
 	// threads are the runs with a thread, by run ID, and runs the run ID of each thread, by
@@ -98,6 +98,16 @@ type thread struct {
 	notes map[string]string
 	// rejecters mention who rejected a task from the thread, by task ID.
 	rejecters map[string]string
+	// answers says that the run has an agent that answers in the thread.
+	answers bool
+	// answerPosts are the posts that each answer one reply, by timestamp, and changed what people did to
+	// their messages, by the message's timestamp.
+	answerPosts map[string]*answerPosted
+	changed     map[string]change
+	// kept holds the replies that an approval kept from the run, and that nobody passed on.
+	kept map[string]bool
+	// latest is the timestamp of the newest message in the thread that the bridge knows.
+	latest string
 	// stopper is the Slack ID of who stopped the run from the thread.
 	stopper string
 	// shown is the first message's threadPost.shown when the bridge posted or found it.
@@ -137,12 +147,13 @@ func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, lo
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
 		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]string{}}
-	b.checklists = newChecklists(b.update)
+	b.updates = newUpdates(b.update)
 	return b
 }
 
 func newThread(run, channel, ts string) *thread {
-	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]*taskPosts{}, notes: map[string]string{}, rejecters: map[string]string{}}
+	return &thread{run: run, channel: channel, ts: ts, posted: map[string]bool{}, tasks: map[string]*taskPosts{}, notes: map[string]string{}, rejecters: map[string]string{},
+		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}, kept: map[string]bool{}}
 }
 
 // every calls f every interval until ctx ends.
@@ -353,9 +364,9 @@ func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	delete(b.threads, run)
 	delete(b.runs, t.channel+"/"+t.ts)
 	b.statuses.want(ctx, t, "")
-	if b.checklists.forget(t) {
-		b.logger.ErrorContext(ctx, "gave up on a checklist", "run", run)
-		mark(ctx, giveUp, "checklist_not_updated", t.attributes()...)
+	if b.updates.forget(t) {
+		b.logger.ErrorContext(ctx, "gave up on changing a message", "run", run)
+		mark(ctx, giveUp, "message_not_updated", t.attributes()...)
 	}
 }
 
@@ -453,15 +464,15 @@ func meta(run string, p threadPost) slack.MsgOption {
 	if p.title != "" {
 		payload["title"] = truncate(p.title, maxTitle)
 	}
-	if p.shown != "" {
+	if p.key == openKey {
 		payload["shown"], payload["since"] = p.shown, p.since.Unix()
 	}
 	if len(p.replies) > 0 {
-		var ts []string
+		var ts, held []string
 		for _, r := range p.replies {
-			ts = append(ts, r.ts)
+			ts, held = append(ts, r.ts), append(held, r.held)
 		}
-		payload["replies"] = ts
+		payload["replies"], payload["held"] = ts, held
 	}
 	return slack.MsgOptionMetadata(slack.SlackMetadata{EventType: metaType, EventPayload: payload})
 }
@@ -476,6 +487,21 @@ func (b *Bridge) ours(msg slack.Message) (run, key, title string) {
 	key, _ = msg.Metadata.EventPayload["key"].(string)
 	title, _ = msg.Metadata.EventPayload["title"].(string)
 	return run, key, title
+}
+
+// repliesTo are the replies that msg, a post of the bridge, answers.
+func repliesTo(msg slack.Message) []reply {
+	answers, _ := msg.Metadata.EventPayload["replies"].([]any)
+	held, _ := msg.Metadata.EventPayload["held"].([]any)
+	var replies []reply
+	for i, ts := range answers {
+		r := reply{ts: fmt.Sprint(ts)}
+		if i < len(held) {
+			r.held = fmt.Sprint(held[i])
+		}
+		replies = append(replies, r)
+	}
+	return replies
 }
 
 // errNoMetadata means the bridge can't tell what a thread already has.
@@ -535,7 +561,14 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		fail(span, causeOf(err))
 		return nil, nil, err
 	}
+	if len(read.all) > 0 {
+		t.latest = read.all[len(read.all)-1].Timestamp
+	}
 	t.called = read.root != nil && calls(*read.root, b.me.Load().UserID)
+	byTime := map[string]slack.Message{}
+	for _, msg := range read.all {
+		byTime[msg.Timestamp] = msg
+	}
 	posts := 0
 	for _, msg := range read.ours {
 		r, key, title := b.ours(msg)
@@ -544,9 +577,26 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		}
 		posts++
 		t.posted[key] = true
-		answers, _ := msg.Metadata.EventPayload["replies"].([]any)
-		for _, ts := range answers {
-			t.posted[fmt.Sprint(heardKey, ts)] = true
+		p := threadPost{key: key, title: title, text: msg.Text}
+		p.replies = repliesTo(msg)
+		for i := range p.replies {
+			r := &p.replies[i]
+			if from, ok := byTime[r.ts]; !ok {
+				t.changed[r.ts] = deleted
+			} else {
+				r.person, _ = b.config.person(cmp.Or(from.Team, b.me.Load().TeamID), from.User)
+				// Slack gives an edit's time in whole seconds.
+				if from.Edited != nil && !when(from.Edited.Timestamp).Before(when(msg.Timestamp).Truncate(time.Second)) {
+					t.changed[r.ts] = edited
+				}
+			}
+		}
+		b.mu.Lock()
+		b.heard(t, p.replies)
+		b.mu.Unlock()
+		if p.answersOne() && (title == agentsWords || len(msg.Blocks.BlockSet) > 0) {
+			p.replies[0].missed = hasBlock(msg.Blocks.BlockSet, passOnKey)
+			t.answerPosts[msg.Timestamp] = &answerPosted{threadPost: p, blocks: msg.Blocks.BlockSet}
 		}
 		switch key {
 		case stopKey:
@@ -569,10 +619,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 			}
 		}
 		if task, ok := strings.CutPrefix(key, "answer/"); ok {
-			note := msg.Text
-			if title, rest, ok := strings.Cut(note, "\n"); ok && strings.HasPrefix(title, "*") {
-				note = rest
-			}
+			_, note := splitNote(msg.Text)
 			if who, ok := strings.CutSuffix(note, rejected); ok && strings.HasPrefix(who, "<@") {
 				t.rejecters[task] = who
 			}
@@ -601,8 +648,9 @@ const maxCloseTries = 10
 // change in detail the thread hasn't posted. A post that fails is tried again at the next poll, and the run's end up to
 // maxCloseTries times.
 func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detail inbox.RunDetail) {
-	if t == nil {
-		var earlier []slack.Message
+	fresh := t == nil
+	var earlier []slack.Message
+	if fresh {
 		if ts, ok := b.found[run]; ok {
 			var err error
 			if t, earlier, err = b.reuse(ctx, channel, run, ts); err != nil {
@@ -621,22 +669,18 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			t.ts, t.shown = ts, first.shown
 		}
-		b.mu.Lock()
-		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
-		b.mu.Unlock()
-		if !t.posted[closedKey] {
-			b.catchUp(ctx, t, earlier)
-		}
 	}
-	status := ""
-	if step := detail.Current(); step != nil && step.Agents > 0 {
-		status = workingOn(named(detail.Descriptions, step.Name))
-	}
-	b.statuses.want(ctx, t, status)
-	var posts []threadPost
 	b.mu.Lock()
+	b.threads[run], b.runs[channel+"/"+t.ts] = t, run
+	t.answers = detail.Agent != ""
 	over := t.posted[closedKey]
 	b.mu.Unlock()
+	if fresh && !over {
+		b.catchUp(ctx, t, earlier)
+	}
+	b.revise(ctx, t, detail)
+	turns := b.turnsOf(ctx, t, detail)
+	var posts []threadPost
 	if !over {
 		posts = append(setbacks(detail, t.since), askedElsewhere(detail)...)
 	}
@@ -652,16 +696,40 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	if !detail.Truncated {
 		b.decidedElsewhere(t, detail)
 	}
-	replies := b.answerable(t, detail)
+	stopper := t.stopper
+	// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
+	detail.Stopping = detail.Stopping || stopper != ""
+	replies := b.answerable(t, detail, turns)
+	waits := len(b.owed[run]) > len(replies)
+	var own []reply
 	if detail.Close != nil {
 		t.closed = *detail.Close
 		posts = append(posts, closingPost(detail, t, replies))
-	} else if p := answerPost(detail, t.stopper, t.posted, replies); p.key != "" {
-		posts = append(posts, p)
+	} else {
+		replies = slices.DeleteFunc(replies, func(r reply) bool {
+			alone := r.forAgent(detail) && !detail.Stopping
+			if alone {
+				own = append(own, r)
+			}
+			return alone
+		})
+		if p := answerPost(detail, stopper, t.posted, replies); p.key != "" {
+			posts = append(posts, p)
+		}
 	}
 	b.mu.Unlock()
+	status := ""
+	if step := detail.Current(); waits {
+		status = answering
+	} else if step != nil && step.Agents > 0 {
+		status = workingOn(named(detail.Descriptions, step.Name))
+	}
+	b.statuses.want(ctx, t, status)
 	_ = b.post(ctx, t, posts)
-	b.checklists.want(ctx, t, firstMessage(detail, t.since, b.askedAt(t, detail)))
+	for _, r := range own {
+		b.answerReply(ctx, t, detail, r)
+	}
+	b.updates.want(ctx, t, t.ts, firstMessage(detail, t.since, b.askedAt(t, detail)))
 }
 
 // askedAt is the link to the post in t with the first of run's open tasks that it has, or "" when
@@ -679,21 +747,6 @@ func (b *Bridge) askedAt(t *thread, run inbox.RunDetail) string {
 		}
 	}
 	return ""
-}
-
-func ordinal(n int) string {
-	suffix := "th"
-	if n%100 < 11 || n%100 > 13 {
-		switch n % 10 {
-		case 1:
-			suffix = "st"
-		case 2:
-			suffix = "nd"
-		case 3:
-			suffix = "rd"
-		}
-	}
-	return strconv.Itoa(n) + suffix
 }
 
 func bold(text string) string { return "*" + escape(text) + "*" }
@@ -765,20 +818,23 @@ func mrkdwn(text string) *slack.TextBlockObject {
 }
 
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
-// title. replies are those it answers. shown is a digest of the first message, which its metadata
-// holds, so a restarted bridge knows whether Slack has the latest one. since is its thread's.
+// title. styled are blocks to show in place of the text, when Slack takes them, and plain are
+// blocks for when it doesn't. replies are those it answers. shown is a digest of a post that
+// changes. The first message's metadata holds it, so a restarted bridge knows whether Slack has the
+// latest one. since is its thread's.
 type threadPost struct {
-	key     string
-	opts    []slack.MsgOption
-	title   string
-	body    slack.Block
-	replies []reply
-	shown   string
-	since   time.Time
+	key, text     string
+	opts          []slack.MsgOption
+	title         string
+	body          slack.Block
+	styled, plain []slack.Block
+	replies       []reply
+	shown         string
+	since         time.Time
 }
 
 func linePost(key, text string) threadPost {
-	return threadPost{key: key, opts: []slack.MsgOption{slack.MsgOptionText(text, false)}}
+	return threadPost{key: key, text: text, opts: []slack.MsgOption{slack.MsgOptionText(text, false)}}
 }
 
 func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
@@ -786,8 +842,38 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 }
 
 // send posts p in t's thread, or in t's channel when t has no thread yet, and returns its
-// timestamp.
+// timestamp. When Slack refuses p's styled blocks, it posts the plain ones, and then the text
+// alone, as TestAReplySlackWontRender, TestAResultSlackWontRender and TestAHeldReplyKeepsItsButton
+// show. It leaves a rate limit to the next try, and also an error after which Slack may have stored
+// the post, because a second post would repeat the text (TestAReplyKeepsItsBlocks).
 func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, error) {
+	var refusal slack.SlackErrorResponse
+	for _, blocks := range [][]slack.Block{p.styled, p.plain} {
+		if len(blocks) == 0 {
+			continue
+		}
+		styled := p
+		styled.opts = append(slices.Clone(p.opts), slack.MsgOptionBlocks(blocks...))
+		ts, err := b.sendAs(ctx, t, styled)
+		if err == nil {
+			b.keep(t, ts, p, blocks)
+		}
+		var refused bool
+		refusal, refused = errors.AsType[slack.SlackErrorResponse](err)
+		if !refused || slices.Contains([]string{"ratelimited", "rate_limited", "internal_error", "fatal_error"}, refusal.Err) {
+			return ts, err
+		}
+	}
+	ts, err := b.sendAs(ctx, t, p)
+	if err == nil && len(p.styled) > 0 {
+		b.keep(t, ts, p, nil)
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.plain_text", refusal.Err))
+		b.logger.WarnContext(ctx, "post without formatting", "channel", t.channel, "thread", t.ts, "key", p.key, "reason", refusal.Err)
+	}
+	return ts, err
+}
+
+func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost) (string, error) {
 	ctx, span := start(ctx, "slack post", append(t.attributes(), attribute.String("slack.post", p.key))...)
 	defer span.End()
 	if kind, task, _ := strings.Cut(p.key, "/"); kind == "task" || kind == "answer" {
@@ -803,6 +889,9 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (string, err
 		fail(span, causeOf(err))
 		return "", err
 	}
+	b.mu.Lock()
+	t.latest = max(t.latest, ts)
+	b.mu.Unlock()
 	span.SetAttributes(attribute.String("slack.message", ts), attribute.String("slack.thread", cmp.Or(t.ts, ts)))
 	return ts, nil
 }
@@ -845,6 +934,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 				shown.at(ts)
 			}
 			b.heard(t, p.replies)
+			countAnswers(ctx, p.replies)
 			b.mu.Unlock()
 			continue
 		}
@@ -924,9 +1014,18 @@ func gone(t *thread, task, text string) {
 	}
 }
 
-// oneLine is title's first line, without a heading's marks and cut to 80 characters.
-func oneLine(title string) string {
-	line, _, more := strings.Cut(strings.TrimLeft(title, "# \n"), "\n")
+// splitNote splits the text of a post that says how a task ended into the task's title, which a
+// post from 0.32.0 lacks, and the note.
+func splitNote(text string) (title, note string) {
+	if title, note, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(title, "*") {
+		return title, note
+	}
+	return "", text
+}
+
+// firstLine is text's first line, cut to 80 characters.
+func firstLine(text string) string {
+	line, _, more := strings.Cut(text, "\n")
 	if r := []rune(line); len(r) > 80 {
 		line, more = string(r[:80]), true
 	}
@@ -956,7 +1055,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	p.ending, t.posted[key] = true, true
 	at, tries, noted, limited := slices.Clone(p.ts), p.tries, p.noted, false
 	b.mu.Unlock()
-	full := bold(oneLine(p.title)) + "\n" + text
+	full := bold(firstLine(strings.TrimLeft(p.title, "# \n"))) + "\n" + text
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {
@@ -1142,12 +1241,15 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 }
 
 // threadOf is the timestamp of the first message in msg's thread. An edit is in the thread of
-// the message it changes, and so is the deletion of a first message.
+// the message it changes, and so is a deletion.
 func threadOf(msg *slackevents.MessageEvent) string {
 	switch msg.SubType {
 	case slack.MsgSubTypeMessageChanged:
 		return cmp.Or(msg.Message.ThreadTimestamp, msg.Message.Timestamp)
 	case slack.MsgSubTypeMessageDeleted:
+		if msg.PreviousMessage != nil {
+			return cmp.Or(msg.PreviousMessage.ThreadTimestamp, msg.DeletedTimeStamp)
+		}
 		return msg.DeletedTimeStamp
 	}
 	return cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp)
@@ -1168,6 +1270,9 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	b.mu.Lock()
 	run := b.runs[msg.Channel+"/"+msg.ThreadTimeStamp]
+	if t := b.threads[run]; t != nil {
+		t.latest = max(t.latest, msg.TimeStamp)
+	}
 	b.mu.Unlock()
 	if run == "" {
 		b.converse(ctx, team, msg)
@@ -1181,7 +1286,9 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
 		return
 	}
-	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, msg.Text, person)
+	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, *msg.Message, person, func() ([]slack.Message, error) {
+		return b.readAround(ctx, msg.Channel, msg.ThreadTimeStamp)
+	})
 }
 
 // answerUnconfirmed tells a person the inbox failed before it said whether it took their answer.
@@ -1210,6 +1317,11 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		span.SetAttributes(attribute.String("kworkflow.run", run))
 	}
 	button := cb.ActionCallback.BlockActions[0]
+	// Slack opens the page itself and tells the bridge.
+	if strings.HasPrefix(button.ActionID, linkKey) {
+		conclude(ctx, ignored, "opened_a_link")
+		return
+	}
 	var a answer
 	invalid := json.Unmarshal([]byte(button.Value), &a)
 	if a.ID != "" {
@@ -1225,6 +1337,10 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	if button.ActionID == stopKey {
 		span.SetAttributes(attribute.String("kworkflow.run", button.Value))
 		b.stopClicked(ctx, button.Value, channel, thread, cb.User.ID, person)
+		return
+	}
+	if button.ActionID == passOnKey {
+		b.passOnClicked(ctx, button.Value, channel, thread, cb.User.ID, person)
 		return
 	}
 	if invalid != nil || a.ID == "" {

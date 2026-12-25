@@ -5,6 +5,9 @@
       "release-type": "go",
       "initial-version": "0.1.0",
       "bump-minor-pre-major": true,
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "alpha.1",
       "include-component-in-tag": false,
       "extra-files": [
         {

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.37.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.36.0...v0.37.0) (2026-12-25)
+
+
+### Features
+
+* show what came out of a step and what a run leaves ([ef08152](https://github.com/kworkflow-dev/kworkflow/commit/ef08152cf8bd4b3ee1154f3b03770d75dec18873))
+* **slack:** have an agent answer replies in a run's thread ([a8ed10b](https://github.com/kworkflow-dev/kworkflow/commit/a8ed10bfc39c1da8c2ffb3140581cd3e130d71e6))
+* tell the agent in a run's thread what came out of each step ([d2f811d](https://github.com/kworkflow-dev/kworkflow/commit/d2f811d289bb25e769bca067dde801f343ab4607))
+
+
+### Bug Fixes
+
+* keep reports the thread doesn't show from the agent that answers ([dc114fc](https://github.com/kworkflow-dev/kworkflow/commit/dc114fcb8a50fd8a0e172a6986050168aa8720b4))
+* **slack:** take the answer away with a deleted message ([af71e9c](https://github.com/kworkflow-dev/kworkflow/commit/af71e9c65aa109bdc4eaff4d3650692382a69edf))
+
 ## [0.36.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.35.0...v0.36.0) (2026-12-25)
 
 

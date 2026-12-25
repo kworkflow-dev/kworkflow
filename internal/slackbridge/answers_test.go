@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	passedOn = "Passed to the run. The next agent step will read it, if there is one."
+	passedOn = "I'll pass your message to the next agent that starts."
 	keptOut  = "Not passed on, so the decision is still open."
 )
 
@@ -324,7 +324,7 @@ func TestAnAnswerAfterAStop(t *testing.T) {
 	s.answer(1, "I'm listening.")
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Contains(t, said(fs), "I'm listening.\n\nPassed to the run, but it starts no more agent steps to read it.")
+	require.Contains(t, said(fs), "I'm listening.\n\nI start no more agents, so none will read your message.")
 }
 
 const (

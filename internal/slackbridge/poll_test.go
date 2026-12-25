@@ -45,7 +45,7 @@ type stubInbox struct {
 	// the agent's. A run without an agent answers none.
 	asked []stubAsked
 	turns []engine.Turn
-	// oldReceipts leaves the number out of the answer to a message, as 0.34.0 did.
+	// oldReceipts leaves the number out of the answer to a message, as 0.35.0 did.
 	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()

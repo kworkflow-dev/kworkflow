@@ -45,8 +45,8 @@ type RunStatus struct {
 	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
 	// one is left out.
 	Descriptions map[string]string `json:"descriptions,omitempty"`
-	// Messages is how many messages the run has accepted, and Unread how many of those no agent
-	// step took.
+	// Messages is how many messages the run has accepted, and Unread how many of those wait
+	// for an agent.
 	Messages int `json:"messages,omitempty"`
 	Unread   int `json:"unread,omitempty"`
 	// Stopping says that someone or something canceled the run and it hasn't closed yet.
@@ -79,8 +79,14 @@ type TaskDecision struct {
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
 		def := &r.in.Definition
-		return RunStatus{Workflow: def.Name, Title: r.title, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
-			Descriptions: def.Descriptions(), Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}, nil
+		s := RunStatus{Workflow: def.Name, Title: r.title, Steps: slices.Clone(r.rows), Decisions: slices.Clone(r.decisions), Declined: r.declined,
+			Descriptions: def.Descriptions(), Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}
+		if now := s.Current(); now != nil {
+			// workflow.Now stands still between the run's own events, and a test's clock runs ahead
+			// of time.Now. No history records what a query reads.
+			now.TakesMessages = workflow.Now(ctx).Before(now.messagesUntil) && time.Now().Before(now.messagesUntil)
+		}
+		return s, nil
 	})
 }
 

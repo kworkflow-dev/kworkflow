@@ -189,7 +189,7 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 		messages, visit int
 		title           string
 	}{
-		"in another turn": {1, 1, "plan 2"},
+		"in another turn": {1, 1, "plan 1\n\nplan 2"},
 		"in a new visit":  {6, 2, "plan 7"},
 	} {
 		t.Run(name, func(t *testing.T) {

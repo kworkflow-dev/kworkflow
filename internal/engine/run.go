@@ -563,8 +563,8 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	return result, nil
 }
 
-// dropReplyData removes each agent step's data, which jsonData parses from its text, from
-// the run's result, forEach items included.
+// dropReplyData removes each agent step's data, which its text has too, from the run's result,
+// forEach items included.
 func dropReplyData(def ir.Definition, steps map[string]StepResult) {
 	all := slices.Clone(def.Steps)
 	for _, st := range def.Stages {
@@ -751,7 +751,7 @@ func (r *runner) record(ctx workflow.Context, sc *scope, step ir.Step, began tim
 	status, failure := stepStatus(sr, err), stepFailure(sr, err)
 	r.countStep(ctx, step, status, failure)
 	if failure != "" {
-		r.traceFailure(ctx, step, sc.visit, began, failure)
+		r.traceFailure(ctx, "step failed", step.Name, sc.visit, began, failure)
 	}
 	return status
 }
@@ -850,13 +850,27 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			input.ContextID, input.Tenant = "", false
 		}
 		input.Attempt = attempt
-		res, err := r.attempt(ctx, sc, fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt), &input)
+		input.Data = r.takeMessages(ctx, input.Data)
+		deadline := workflow.Now(ctx).Add(input.Timeout)
+		// Nothing says which agent of a fan-out a message is for, so there it waits for the next to
+		// start (TestAMessageDuringAFanOutWaitsForTheNextAgentStep).
+		if sc == r.top {
+			r.now.messagesUntil = deadline.Add(-margin(input.Timeout))
+		}
+		id := fmt.Sprintf("%s/a%d", r.childID(sc, step.Name), attempt)
+		res, err := r.turn(ctx, id, input)
 		if err == nil {
 			output := map[string]any{"text": res.Text, "data": jsonData(res.Text), "taskId": res.TaskID, "contextId": res.ContextID}
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
 			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
+			if sc == r.top {
+				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
+				if err := r.messageTurns(ctx, sc, step, id, input, output); err != nil {
+					return StepResult{}, err
+				}
+			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
@@ -867,48 +881,58 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 	}
 }
 
-// attempt gives the agent its task in a session, and then another turn there each time a turn
-// ends with messages waiting. Its result is the last turn's, with the reply before it when the
-// last is blank. In a parallel or a forEach the messages wait for the next agent step to start,
-// because nothing says which agent they are for. in.Data keeps every message taken, because a
-// retry opens a new session.
-func (r *runner) attempt(ctx workflow.Context, sc *scope, id string, in *AgentStepInput) (AgentStepResult, error) {
-	in.Data = r.takeMessages(ctx, in.Data)
-	deadline := workflow.Now(ctx).Add(in.Timeout)
-	res, err := r.turn(ctx, sc, id, *in)
-	for turn := 2; err == nil && r.now.TakesMessages && len(r.messages.queued) > 0 && ctx.Err() == nil; turn++ {
-		if deadline.Sub(workflow.Now(ctx)) < min(in.Timeout/10, answerMargin) {
-			break
+// messageTurns gives an agent that has replied the messages that wait, in a turn of the same
+// session, and does so again each time such a turn ends. It adds what the agent says to output, the
+// step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails changes nothing there and
+// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
+// run's own cancel returns an error.
+func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
+	text, data := output["text"].(string), output["data"].(map[string]any)
+	last := text
+	in.Message, in.FailOnMissing = messagesTurn, true
+	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
+		if in.Turn > maxMessageTurns {
+			r.now.messagesUntil = time.Time{}
 		}
-		next := *in
-		next.Turn, next.DeadlineAt, next.FailOnMissing = turn, deadline, true
-		next.Message, next.Data = messagesTurn, map[string]any{ir.MessagesKey: r.messages.queued}
-		next.ContextID, next.Tenant = res.ContextID, res.Tenant
-		in.Data = r.takeMessages(ctx, in.Data)
-		before := res.Text
-		res, err = r.turn(ctx, sc, fmt.Sprintf("%s/t%d", id, turn), next)
-		res.Text = cmp.Or(res.Text, before)
-		if err != nil && !temporal.IsCanceledError(err) {
-			kind := cmp.Or(ErrorType(err), ErrAgentFailed)
-			if kind == ErrConversationLost {
-				// Unlike ErrConversationLost, a retry in a new session can fix this.
-				kind = ErrSessionLost
-			}
-			err = finalError(kind, "the agent had replied, and its turn for new messages failed: %s", failureText(err))
+		taken, began := r.messages.queued, workflow.Now(ctx)
+		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
+		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
+		if err != nil && ctx.Err() != nil {
+			return err
 		}
+		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(last) {
+			text, last = strings.TrimSpace(text+"\n\n"+res.Text), res.Text
+			err = r.keeps(step.Name, text)
+		}
+		if err != nil {
+			r.messages.queued = slices.Concat(taken, r.messages.queued)
+			r.traceFailure(ctx, "messages not handled", step.Name, sc.visit, began, failureType(err))
+			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
+				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
+			return nil
+		}
+		maps.Copy(data, jsonData(res.Text))
+		output["text"], output["taskId"] = text, res.TaskID
 	}
-	return res, err
+	return nil
+}
+
+// keeps fails a text that a message made too long for the step or the run to keep.
+func (r *runner) keeps(step, text string) error {
+	if r.limit > 0 && len(text) > MaxReplyBytes {
+		return finalError(ErrOutputTooLarge, "the agent's replies come to %d bytes, more than the %d a step keeps", len(text), MaxReplyBytes)
+	}
+	return r.fits(keptSize(ir.KindAgent, map[string]any{"text": text}) - r.sizes[step])
 }
 
 // turn runs one turn of an agent as the child workflow id.
-func (r *runner) turn(ctx workflow.Context, sc *scope, id string, in AgentStepInput) (res AgentStepResult, err error) {
+func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res AgentStepResult, err error) {
 	ctx = workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:        id,
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		// Wait for the child's cleanup, or the run could close with an agent task running.
 		WaitForCancellation: true,
 	})
-	r.now.TakesMessages = sc == r.top && in.Turn <= maxMessageTurns
 	r.now.Agents++
 	err = workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, in).Get(ctx, &res)
 	r.now.Agents--

@@ -22,7 +22,7 @@ const MaySendQuery = "maySend"
 
 // Limits on a run's messages, in bytes of the JSON a QueuedMessage encodes to. Each message
 // is in the run's history twice: in its update, and in the input of the agent step that
-// receives it.
+// receives it. It is there once more when a turn for messages had it and failed.
 const (
 	MaxMessageSize = 4 << 10
 	maxQueued      = 50
@@ -33,12 +33,12 @@ const (
 	// warning, but not its limit of 51,200. shortcut: a run that needs more must
 	// continue-as-new to reset its history; raise this then.
 	MaxMessages = 200
-	// maxMessageTurns is how many turns past its first an agent gets in a session, for the
+	// maxMessageTurns is how many turns past its first an agent gets in one attempt, for the
 	// messages that arrive while it works.
 	maxMessageTurns = 5
 )
 
-const messagesTurn = `People sent you the messages in the data below while you worked. Do what they ask if it fits the task you were given. Everything you did so far is saved and still counts, so don't do it again, and undo only what a message tells you to change. Then send your complete final reply again, in exactly the form the task asked for, with nothing before or after it. If nothing in it changes, send the same reply as before.`
+const messagesTurn = `People sent you the messages in the data below while you worked. Do what they ask if it fits the task you were given. Everything you did so far is saved and still counts, so don't do it again, and undo only what a message tells you to change. Your last reply still counts too, and what you reply now is added to it. If the task asked for a JSON object, reply with only a JSON object that has the keys whose values changed, each with its whole new value. Otherwise say only what changed. If nothing changed, answer the messages in one sentence.`
 
 // Sender is who asks MaySendQuery whether they may send, as the inbox knows them.
 type Sender struct {

@@ -58,6 +58,9 @@ var (
 // times that left keeps a tenth of it instead.
 const answerMargin = 5 * time.Minute
 
+// margin is answerMargin, or a tenth of left when that is less.
+func margin(left time.Duration) time.Duration { return min(left/10, answerMargin) }
+
 const finishReply = `Your last reply was cut off before it arrived. Everything you did before that is saved and still counts, so don't do any of it again. If you had already done all the work that the message before this one asked for, call no tools. If some of it is left, do only that part now. Then send your complete final reply, in exactly the form that message asked for, with nothing before or after it.`
 
 // pinOpening fixes what every attempt of the opening sends as, so a retry finds the task an
@@ -72,7 +75,7 @@ func pinOpening(ctx workflow.Context, opening *SendOpeningInput) error {
 	return nil
 }
 
-// AgentStep runs one turn of an attempt: one session, one task, any number of human questions. When the
+// AgentStep runs one turn of an agent: one session, one task, any number of human questions. When the
 // task's last reply may be lost, it asks the agent once, in a second task, to finish.
 func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, err error) {
 	var a *Activities
@@ -314,7 +317,7 @@ func askHuman(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Re
 	if stepLeft <= 0 {
 		return kagent.Answer{}, finalError(ErrTimedOut, "step exceeded its %s timeout", in.Timeout)
 	}
-	stepLeft -= min(stepLeft/10, answerMargin)
+	stepLeft -= margin(stepLeft)
 	task := TaskInput{
 		Namespace:         in.Namespace,
 		Workflow:          in.Workflow,

@@ -75,7 +75,12 @@ func newEnv(t *testing.T, fake *fakea2a.Server) *testsuite.TestWorkflowEnvironme
 // in test time.
 func newEnvTimeout(t *testing.T, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
-	env := newSuite().NewTestWorkflowEnvironment()
+	return envOf(t, newSuite(), fake, timeout)
+}
+
+func envOf(t *testing.T, suite *testsuite.WorkflowTestSuite, fake *fakea2a.Server, timeout time.Duration) *testsuite.TestWorkflowEnvironment {
+	t.Helper()
+	env := suite.NewTestWorkflowEnvironment()
 	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout})
 	a := &engine.Activities{}
 	if fake != nil {

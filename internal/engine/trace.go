@@ -12,8 +12,6 @@ import (
 	"go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/workflow"
-
-	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 const tracerName = "github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -99,21 +97,21 @@ func traceMessage(ctx workflow.Context, sent TaskRef) {
 	}
 }
 
-// traceFailure adds a span for a step that failed. Temporal gives a step none, and only an
-// agent step's attempts are workflows with a span of their own.
-func (r *runner) traceFailure(ctx workflow.Context, step ir.Step, visit int, began time.Time, failure string) {
+// traceFailure adds a span for what failed in a step. Temporal gives a step none, and only an
+// agent's turns are workflows with a span of their own.
+func (r *runner) traceFailure(ctx workflow.Context, name, step string, visit int, began time.Time, failure string) {
 	if workflow.IsReplaying(ctx) {
 		return
 	}
 	run := workflowSpan(ctx)
 	attrs := []attribute.KeyValue{
 		namespaceAttr.String(r.in.Definition.Namespace), workflowAttr.String(r.in.Definition.Name), runAttr.String(r.id),
-		stepAttr.String(step.Name), failureAttr.String(failure),
+		stepAttr.String(step), failureAttr.String(failure),
 	}
 	if visit > 0 {
 		attrs = append(attrs, visitAttr.Int(visit))
 	}
-	_, span := run.TracerProvider().Tracer(tracerName).Start(trace.ContextWithSpan(context.Background(), run), "step failed",
+	_, span := run.TracerProvider().Tracer(tracerName).Start(trace.ContextWithSpan(context.Background(), run), name,
 		trace.WithTimestamp(began), trace.WithAttributes(attrs...))
 	span.SetStatus(codes.Error, failure)
 	span.End(trace.WithTimestamp(workflow.Now(ctx)))

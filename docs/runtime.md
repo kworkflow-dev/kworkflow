@@ -1326,7 +1326,8 @@ is an object with the changed keys.
   `output.text` is empty. A blank reply answers nobody, so when the step started with messages, they wait
   for the next agent step, together with any that came since. The same agent gets no turn for them,
   because it may have acted on them already, such as with a deploy. So an agent that never writes text
-  leaves its messages for the next agent. When no agent step follows, they count as unread. Ask such an
+  leaves its messages for the next agent. In a loop or a `forEach`, that can be the same agent, which then
+  gets them again on each visit or item. When no agent step follows, they count as unread. Ask such an
   agent to say what it did. Tests: `TestABlankFirstReplyStillCompletesTheStep`,
   `TestABlankFirstReplyLeavesTheMessagesForTheNextAgent`, `TestAMessageOutlivesTheItemThatHadIt`.
 - **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit

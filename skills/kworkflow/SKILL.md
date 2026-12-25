@@ -342,7 +342,7 @@ Each rule prevents a failure that the schema alone does not catch.
    messages. `output.replies` then ends with a blank entry, as it does when a message came too late
    for a turn or while an agent in a `parallel` worked. Read the last entry's keys with `.?`, or the
    run fails. When a step starts with messages and its agent's first reply is blank, the next agent
-   step gets them. So ask an agent that only acts, such as one that deploys, to say what it did.
+   step gets them. In a loop or a `forEach`, that can be the same agent again. So ask an agent that only acts, such as one that deploys, to say what it did.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
    `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is

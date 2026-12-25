@@ -132,6 +132,20 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                     type: object
+                  checklist:
+                    description: |-
+                      Checklist names the top-level steps or stages that the checklist in the run's Slack thread
+                      shows, in the order it shows them. Put a stage after the stages that lead to it, because
+                      when the run returns to a stage, the ones listed after it are to do again. A step left out
+                      has no row, and its questions and failures are still posted. When it is unset, the
+                      checklist shows every step, each after the ones that lead to it.
+                    items:
+                      maxLength: 63
+                      type: string
+                    maxItems: 50
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
                   title:
                     description: |-
                       Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack

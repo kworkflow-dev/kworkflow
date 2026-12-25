@@ -110,6 +110,15 @@ func Compile(wf *v1alpha1.Workflow, idleBudget time.Duration) (*ir.Definition, e
 			errs = append(errs, fmt.Errorf("conversation.title: %w", err))
 		}
 	}
+	if c := wf.Spec.Conversation; c != nil {
+		def.Checklist = slices.Clone(c.Checklist)
+		top := def.AllSteps()
+		for _, name := range c.Checklist {
+			if !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == name }) {
+				errs = append(errs, fmt.Errorf("conversation.checklist: %q is not a top-level step or a stage", name))
+			}
+		}
+	}
 	for name, v := range wf.Spec.Output {
 		if err := expr.CheckTemplate(v, l.hide(expr.StepScope(seen))); err != nil {
 			errs = append(errs, fmt.Errorf("output %q: %w", name, err))

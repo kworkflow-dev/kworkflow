@@ -41,6 +41,9 @@ type Definition struct {
 	Stages []Stage `json:",omitempty"`
 	// Title is a template that says what a run is about, or "".
 	Title string `json:",omitempty"`
+	// Checklist names the steps or stages a run's checklist shows, in its order. Nil means all of
+	// them.
+	Checklist []string `json:",omitempty"`
 	// Senders says who may send the run a message. Nil means the run's initiator and every
 	// step policy's users and groups.
 	Senders *Senders `json:",omitempty"`

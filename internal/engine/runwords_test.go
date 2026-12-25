@@ -158,7 +158,7 @@ func TestAMessageCanKeepTheApprovalOpen(t *testing.T) {
 func TestDescribeARun(t *testing.T) {
 	now := second(100_000)
 	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
-	view := engine.RunView{Status: "Running", RunStatus: engine.RunStatus{
+	view := engine.RunView{Status: "Running",
 		Title: "issue #12: Fix the login", Unread: 1,
 		Descriptions: map[string]string{"implement": "Write the fix", "ci": "Wait for the CI run"},
 		Steps: []engine.StepState{
@@ -169,8 +169,7 @@ func TestDescribeARun(t *testing.T) {
 			{Name: "merge", Kind: ir.KindApproval, Status: engine.StatusPending, Times: 1},
 			{Name: "tidy", Kind: ir.KindAgent, Status: engine.StatusPending, Unlisted: true},
 			{Name: "stuck", Kind: ir.KindApproval, Status: engine.StatusTimedOut, Times: 1, Unlisted: true},
-		},
-	}}
+		}}
 	got := engine.Describe(view, now)
 	want := engine.RunWords{
 		About: "issue #12: Fix the login", Waiting: 1, NotShown: 1,
@@ -189,7 +188,7 @@ func TestDescribeARun(t *testing.T) {
 	}
 
 	one := func(s engine.StepState) string {
-		return engine.Describe(engine.RunView{RunStatus: engine.RunStatus{Steps: []engine.StepState{s}}}, now).Steps[0].State
+		return engine.Describe(engine.RunView{Steps: []engine.StepState{s}}, now).Steps[0].State
 	}
 	for want, s := range map[string]engine.StepState{
 		"not started": {Status: engine.StatusPending},
@@ -229,16 +228,16 @@ func asJSON(t *testing.T, v any) string {
 
 func TestTheStateHoldsNoStepOutput(t *testing.T) {
 	const secret = "s3cret"
-	v := engine.RunView{ID: aboutRun, FailedStep: secret, FailureType: secret, Failure: secret, RunStatus: engine.RunStatus{Workflow: secret,
+	v := engine.RunView{ID: aboutRun, FailedStep: secret, FailureType: secret, Failure: secret, Workflow: secret,
 		Decisions: []engine.TaskDecision{{Task: secret, Step: secret, Outcome: secret}},
-		Steps:     []engine.StepState{{Name: "a", Status: engine.StatusFailed, DiscussWith: secret, Back: &engine.Return{From: secret}}}}}
+		Steps:     []engine.StepState{{Name: "a", Status: engine.StatusFailed, DiscussWith: secret, Back: &engine.Return{From: secret}}}}
 	if got := asJSON(t, engine.Describe(v, time.Now())); strings.Contains(got, secret) {
 		t.Errorf("the state holds more than the run's title, steps and counts: %s", got)
 	}
 }
 
 func TestTheStateOfALongRunIsBounded(t *testing.T) {
-	v := engine.RunView{RunStatus: engine.RunStatus{Descriptions: map[string]string{}}}
+	v := engine.RunView{Descriptions: map[string]string{}}
 	for i := range 3 * engine.MaxStateSteps {
 		s := engine.StepState{Name: fmt.Sprint("s", i), Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 9}
 		if i == 2*engine.MaxStateSteps {

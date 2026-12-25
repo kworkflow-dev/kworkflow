@@ -130,7 +130,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
 			t.Errorf("decode a message: %v", err)
 		}
-		sent := inbox.AskedMessage{SentMessage: inbox.SentMessage{ID: m.ID}}
+		sent := inbox.AskedMessage{ID: m.ID}
 		if m.Answer && d.Agent != "" {
 			if sent.Turn = 1 + slices.IndexFunc(s.asked, func(a stubAsked) bool { return a.ID == m.ID }); sent.Turn == 0 {
 				s.asked = append(s.asked, m)

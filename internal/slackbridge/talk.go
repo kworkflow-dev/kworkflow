@@ -341,14 +341,22 @@ func (b *Bridge) say(ctx context.Context, t *talk, person Person, text, id strin
 	if around != nil {
 		body["context"] = around
 	}
+	err := b.untilConfirmed(ctx, func() error {
+		return b.inbox.call(ctx, http.MethodPost, t.path()+"/messages", person, body, &out)
+	})
+	return out.Turn, err
+}
+
+// untilConfirmed makes call up to sendTries times, until the inbox says what became of it.
+func (b *Bridge) untilConfirmed(ctx context.Context, call func() error) error {
 	for try := 1; ; try++ {
-		err := b.inbox.call(ctx, http.MethodPost, t.path()+"/messages", person, body, &out)
+		err := call()
 		if err == nil || try == sendTries || !unconfirmedBy(err) {
-			return out.Turn, err
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return 0, err
+			return err
 		case <-time.After(b.interval):
 		}
 	}

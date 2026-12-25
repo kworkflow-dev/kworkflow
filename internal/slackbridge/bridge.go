@@ -1099,28 +1099,37 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 	}
 	ts := threadOf(msg)
 	span.SetAttributes(append(inThread(msg.Channel, ts), attribute.String("slack.message", msg.TimeStamp))...)
-	key := msg.Channel + "/" + ts
+	enter, leave := b.line(msg.Channel + "/" + ts)
+	return func() {
+		defer span.End()
+		defer leave()
+		enter(ctx)
+		b.handleMessage(ctx, event.TeamID, msg)
+	}
+}
+
+// line takes the next place in a thread's line. enter waits for those before it, and leave lets
+// the next one in.
+func (b *Bridge) line(key string) (enter func(context.Context), leave func()) {
 	done := make(chan struct{})
 	b.mu.Lock()
 	before := b.lines[key]
 	b.lines[key] = done
 	b.mu.Unlock()
-	return func() {
-		defer span.End()
-		defer func() {
-			b.mu.Lock()
-			if b.lines[key] == done {
-				delete(b.lines, key)
-			}
-			b.mu.Unlock()
-			close(done)
-		}()
+	enter = func(ctx context.Context) {
 		if before != nil {
 			_, wait := start(ctx, "slack wait")
 			<-before
 			wait.End()
 		}
-		b.handleMessage(ctx, event.TeamID, msg)
+	}
+	return enter, func() {
+		b.mu.Lock()
+		if b.lines[key] == done {
+			delete(b.lines, key)
+		}
+		b.mu.Unlock()
+		close(done)
 	}
 }
 

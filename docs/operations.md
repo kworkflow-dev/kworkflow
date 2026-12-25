@@ -2150,7 +2150,11 @@ the SDK's S3 driver, which Temporal calls Public Preview.
 
 A webhook source takes bodies up to its `maxBodyBytes`, 1 MiB by default and at most 25 MiB.
 GitHub [doesn't deliver a payload over 25 MB](https://docs.github.com/en/webhooks/webhook-events-and-payloads#payload-cap).
-Raise it only with external storage:
+A source stored with a higher value before the CRD had this maximum still applies while its value
+stays the same, but the gateway takes bodies only up to 25 MiB. The API server refuses a new or
+changed value over the maximum.
+
+Raise `maxBodyBytes` only with external storage:
 
 - With external storage, a 5 MiB event starts its run
   (`TestALargeEventStartsItsRunWithExternalStorage`). The gateway has 8 seconds to decode the

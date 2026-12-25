@@ -131,7 +131,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	})
 	mux.HandleFunc("GET /ws", f.socket)
 	mux.HandleFunc("POST /api/auth.test", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser, "url": "https://team.slack.com/"})
+		writeJSON(w, map[string]any{"ok": true, "bot_id": fakeBot, "user_id": fakeBotUser, "team_id": "T1", "url": "https://team.slack.com/"})
 	})
 	mux.HandleFunc("POST /api/conversations.history", f.history)
 	mux.HandleFunc("POST /api/conversations.replies", f.threadReplies)

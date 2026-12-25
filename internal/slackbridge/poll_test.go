@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,8 +36,12 @@ type stubInbox struct {
 	// hiddenFrom is a reader whose list is empty.
 	hiddenFrom string
 	details    map[string]inbox.RunDetail
-	// sent answers POST /v1/runs/{ns}/{id}/messages, or 404 when it has no ID.
-	sent inbox.SentMessage
+	// texts are the messages each run took, by the ID the bridge gave them. canceled are the runs
+	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
+	texts    map[string]map[string]string
+	canceled []string
+	// oldReceipts leaves the number out of the answer to a message, as 0.34.0 did.
+	oldReceipts bool
 	// responding, when set, runs before the inbox answers a respond call.
 	responding func()
 }
@@ -53,7 +58,7 @@ var completed = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED)
 
 // newStub returns a bridge on a stub inbox and a fake Slack. Alice of T1 is mapped.
 func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
-	s := &stubInbox{details: map[string]inbox.RunDetail{}}
+	s := &stubInbox{details: map[string]inbox.RunDetail{}, texts: map[string]map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/runs", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -76,15 +81,43 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		d.ID = "run/" + r.PathValue("rest")
 		writeJSON(w, d)
 	})
-	mux.HandleFunc("POST /v1/runs/{rest...}", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /v1/runs/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.sent.ID == "" {
+		run, action := path.Split("run/" + r.PathValue("rest"))
+		run = strings.TrimSuffix(run, "/")
+		d, ok := s.details[run]
+		switch {
+		case !ok:
 			w.WriteHeader(http.StatusNotFound)
+			return
+		case d.Close != nil:
+			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
-		writeJSON(w, s.sent)
+		if action == "cancel" {
+			s.canceled = append(s.canceled, run+" as "+r.Header.Get("Impersonate-User"))
+			writeJSON(w, map[string]string{"id": run})
+			return
+		}
+		var m struct{ ID, Text string }
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+			t.Errorf("decode a message: %v", err)
+		}
+		if s.texts[run] == nil {
+			s.texts[run] = map[string]string{}
+		}
+		if s.texts[run][m.ID] == "" {
+			d.Messages++
+			d.Unread++
+		}
+		s.texts[run][m.ID], s.details[run] = m.Text, d
+		sent := inbox.SentMessage{ID: m.ID, Number: d.Messages}
+		if s.oldReceipts {
+			sent.Number = 0
+		}
+		writeJSON(w, sent)
 	})
 	mux.HandleFunc("POST /v1/tasks/respond", func(w http.ResponseWriter, r *http.Request) {
 		var a answer
@@ -423,29 +456,6 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", endedWithRun)))
 }
 
-// A message that ends no approval isn't answered now, and its sender is told so.
-func TestAMessageToAWaitingApproval(t *testing.T) {
-	for waitsAt, told := range map[string]string{"approve": "*approve*", "approve_plan": "*Approve the plan*", "": ""} {
-		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-			d := running("approve", approval("task/1", "One?"))
-			d.Descriptions = described
-			s.details[stubRun] = d
-			s.sent.ID, s.sent.WaitsAt = "m", waitsAt
-		})
-		b.pollOnce(t.Context())
-		root := fs.sent(func(p post) bool { return p.thread == "" })[0].ts
-		write(t, b, fs, "C1", root, "UALICE", "what is the plan?")
-		require.Len(t, fs.sent(func(p post) bool { return p.method == "reactions.add" }), 1)
-		if told == "" {
-			require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
-			continue
-		}
-		require.Equal(t, 1, toldAlice(fs, "I have your message. An agent can read it once someone has decided "+told+"."))
-	}
-}
-
 // TestTaskAnswerTheInboxDidNotConfirm tells the person who clicked that the inbox may have
 // taken an answer it failed to confirm, and the thread says the task is no longer open.
 func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
@@ -639,15 +649,4 @@ func TestRunsListsCalledRunsLast(t *testing.T) {
 	}, got[:4])
 	require.Equal(t, "2 runs, newest first:", runs(0, false)[0])
 	require.Equal(t, "At least 52 runs, newest first, with the 50 or more that another run called at the end:", runs(50, true)[0])
-}
-
-// TestARunsRefusalOfAMessage is what the sender is told for each way a message to a run fails.
-func TestARunsRefusalOfAMessage(t *testing.T) {
-	for want, err := range map[string]error{
-		"I don't know whether I got your message. If nothing comes of it, send it again.":  &inboxError{status: http.StatusServiceUnavailable, message: "temporarily unavailable"},
-		"I couldn't take your message: this is long over, or you don't have access to it.": &inboxError{status: http.StatusNotFound, message: "no such run"},
-		"I couldn't take your message: this is already over.":                              &inboxError{status: http.StatusConflict, message: "this is already over"},
-	} {
-		require.Equal(t, want, messageRefusal(err))
-	}
 }

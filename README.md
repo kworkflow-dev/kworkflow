@@ -157,7 +157,7 @@ release name must not change, and Helm never upgrades the CRDs.
 | [`charts/kworkflow/README.md`](charts/kworkflow/README.md) | Every chart value, generated from `values.yaml` |
 | [`docs/agent-authored-workflows.md`](docs/agent-authored-workflows.md) | How agents add workflows, directly or through GitOps, and the tools that let an agent start, message and follow runs |
 | [`docs/argo-workflows.md`](docs/argo-workflows.md) | How kworkflow compares with Argo Workflows, when to pick each, and how to use both |
-| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, approvals, `/kw`, talking to an agent in a channel or a direct message, and what the agent knows of a thread. How to set up the Slack app, and how to find what happened in Tempo |
+| [`docs/slack.md`](docs/slack.md) | The Slack bridge: a thread per run, replies, stopping a run, approvals, `/kw`, talking to an agent in a channel or a direct message, and what the agent knows of a thread. How to set up the Slack app, and how to find what happened in Tempo |
 | [`docs/load.md`](docs/load.md) | Gateway throughput, event-to-run latency, the inbox with 10,000 open tasks, and how to rerun the test |
 | [`docs/git-egress.md`](docs/git-egress.md) | Whether an agent in a kagent sandbox can push over git while the egress gateway holds the token, and how to rerun the test |
 | [`skills/kworkflow`](skills/kworkflow/SKILL.md) | The authoring skill for Claude Code and kagent agents. `go test ./internal/compiler` compiles every YAML block in it |

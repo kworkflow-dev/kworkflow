@@ -18,6 +18,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
 	"golang.org/x/sync/singleflight"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/util/cache"
@@ -143,6 +144,8 @@ func (i *Impersonators) allowed(ctx context.Context, who Identity, attrs authori
 // like a closed run, because a retry gets the same answer.
 var errNoMoreMessages = httpx.Error(http.StatusConflict, "this can't take any more messages")
 
+var errRunOver = httpx.Error(http.StatusConflict, "this is already over")
+
 type messageRequest struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
@@ -217,18 +220,26 @@ func updateID(c Caller, key string) string {
 	return ids.Short(c.scope(key))
 }
 
-// sendMessage queues a message from person on an open run.
-func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
-	path, ok := strings.CutSuffix(r.PathValue("id"), "/messages")
-	if !ok {
-		return httpx.Error(http.StatusNotFound, "not found")
+// actOnRun sends an open run a message or cancels it. A run's ID has slashes, so the route takes
+// the action from the path's end.
+func (b *Inbox) actOnRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
+	if id, ok := strings.CutSuffix(r.PathValue("id"), "/messages"); ok {
+		return b.sendMessage(w, r, id, person, via)
 	}
+	if id, ok := strings.CutSuffix(r.PathValue("id"), "/cancel"); ok {
+		return b.cancelRun(w, r, id, person, via)
+	}
+	return httpx.Error(http.StatusNotFound, "not found")
+}
+
+// sendMessage queues a message from person on an open run.
+func (b *Inbox) sendMessage(w http.ResponseWriter, r *http.Request, id string, person Identity, via string) error {
 	req, err := readMessage(w, r)
 	if err != nil {
 		return err
 	}
 	ns := r.PathValue("namespace")
-	sent, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+path, req.Text, req.ID, time.Time{})
+	sent, err := b.SendMessage(r.Context(), Person(person, via), ns, "run/"+ns+"/"+id, req.Text, req.ID, time.Time{})
 	if err != nil {
 		return err
 	}
@@ -242,46 +253,56 @@ type SentMessage struct {
 	engine.MessageReceipt
 }
 
+// openRun finds the open run runID in namespace ns and refuses a c who may not steer it. The run
+// decides from its own definition who may, as TestSendMessage and TestCancelRun show. It answers a
+// run that started before since as a run that doesn't exist, as testRunTools in
+// internal/authoring shows. may is what c wants to do.
+func (b *Inbox) openRun(ctx context.Context, c Caller, ns, runID, may string, since time.Time) (workflow.Execution, error) {
+	if err := b.checkNamespace(ctx, c.person, ns, errNoRun); err != nil {
+		return workflow.Execution{}, err
+	}
+	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
+	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && (d.WorkflowType.Name != engine.RunWorkflowName || d.WorkflowStartTime.Before(since)) {
+		return workflow.Execution{}, errNoRun
+	}
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "describe run", "run", runID, "error", err)
+		return workflow.Execution{}, errUnavailable
+	}
+	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+		return workflow.Execution{}, errRunOver
+	}
+	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
+	var allowed bool
+	if err == nil {
+		err = value.Get(&allowed)
+	}
+	if err != nil {
+		b.Logger.ErrorContext(ctx, "ask the run who may steer it", "run", runID, "error", err)
+		return workflow.Execution{}, errUnavailable
+	}
+	if !allowed {
+		return workflow.Execution{}, httpx.Error(http.StatusForbidden, c.name()+" may not "+may)
+	}
+	return d.WorkflowExecution, nil
+}
+
 // SendMessage queues text from c on the open run runID in namespace ns for its next agent
-// step. The run decides from its own definition whether c may send, as TestSendMessage
-// shows. With a key, a retry with the same key sends nothing new. Without one, every send is
-// a new message. It answers a run that started before since as a run that doesn't exist, as
-// testRunTools in internal/authoring shows.
+// step, when openRun lets c. With a key, a retry with the same key sends nothing new. Without
+// one, every send is a new message.
 func (b *Inbox) SendMessage(ctx context.Context, c Caller, ns, runID, text, key string, since time.Time) (SentMessage, error) {
 	msg := engine.Message{From: c.name(), Via: c.via, Text: text}
 	if messageTooBig(msg) {
 		return SentMessage{}, errMessageTooBig
 	}
-	if err := b.checkNamespace(ctx, c.person, ns, errNoRun); err != nil {
+	run, err := b.openRun(ctx, c, ns, runID, "send messages here", since)
+	if err != nil {
 		return SentMessage{}, err
-	}
-	d, err := b.Temporal.DescribeWorkflow(ctx, runID, "")
-	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone || err == nil && (d.WorkflowType.Name != engine.RunWorkflowName || d.WorkflowStartTime.Before(since)) {
-		return SentMessage{}, errNoRun
-	}
-	if err != nil {
-		b.Logger.ErrorContext(ctx, "describe run", "run", runID, "error", err)
-		return SentMessage{}, errUnavailable
-	}
-	if d.Status != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
-		return SentMessage{}, httpx.Error(http.StatusConflict, "this is already over")
-	}
-	value, err := b.Temporal.QueryWorkflow(ctx, runID, d.WorkflowExecution.RunID, engine.MaySendQuery, c.sender())
-	var may bool
-	if err == nil {
-		err = value.Get(&may)
-	}
-	if err != nil {
-		b.Logger.ErrorContext(ctx, "ask the run who may send", "run", runID, "error", err)
-		return SentMessage{}, errUnavailable
-	}
-	if !may {
-		return SentMessage{}, httpx.Error(http.StatusForbidden, c.name()+" may not send messages here")
 	}
 	id := updateID(c, key)
 	handle, err := b.Temporal.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID:   runID,
-		RunID:        d.WorkflowExecution.RunID,
+		RunID:        run.RunID,
 		UpdateID:     id,
 		UpdateName:   engine.MessageUpdate,
 		WaitForStage: client.WorkflowUpdateStageCompleted,

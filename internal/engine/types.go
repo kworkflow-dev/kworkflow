@@ -195,6 +195,8 @@ const (
 	ErrInvalidResponse = "InvalidResponse"
 	// ErrNoMoreMessages refuses a message to a run that has accepted MaxMessages.
 	ErrNoMoreMessages = "NoMoreMessages"
+	// ErrQueueFull refuses a message that doesn't fit beside those that wait for an agent step.
+	ErrQueueFull = "QueueFull"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"
@@ -276,6 +278,8 @@ type RunResult struct {
 	// after it.
 	Decisions []TaskDecision `json:"decisions,omitempty"`
 	Declined  bool           `json:"declined,omitempty"`
+	// Unread is how many messages the run accepted that no agent step took.
+	Unread int `json:"unread,omitempty"`
 	// Skipped are the run's latest MaxSkipped skips, oldest first, when they fit.
 	Skipped []Skip `json:"skipped,omitempty"`
 	// Descriptions are the definition's, when they fit.

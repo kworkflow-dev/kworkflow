@@ -876,18 +876,17 @@ func TestARunsThreadIsNoConversation(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
-	// The stub has no route for a run's messages, so the bridge says the run refused it.
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Contains(t, toldTo(fs, "UALICE")[0].text, "I couldn't take your message")
+	require.Len(t, runs.texts[stubRun], 1)
 
 	b = restart(b)
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkRun, toldTo(fs, "UALICE")[1].text, "a bridge that hasn't found the thread")
+	require.Equal(t, talkRun, toldTo(fs, "UALICE")[0].text, "a bridge that hasn't found the thread")
 	fs.mu.Lock()
 	fs.fail = func(p post) bool { return p.method == "conversations.replies" }
 	fs.mu.Unlock()
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
-	require.Equal(t, talkUnread, toldTo(fs, "UALICE")[2].text, "a bridge that can't tell")
+	require.Equal(t, talkUnread, toldTo(fs, "UALICE")[1].text, "a bridge that can't tell")
 	require.Empty(t, s.got())
 }
 

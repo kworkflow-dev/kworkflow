@@ -381,7 +381,11 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
 	}
 	count(ctx, "kw_runs_total", map[string]string{"namespace": in.Definition.Namespace, "workflow": in.Definition.Name, "status": status})
-	return result, err
+	if err != nil {
+		return nil, r.withRecord(err)
+	}
+	result.Unread = len(r.messages.queued)
+	return result, nil
 }
 
 // count adds one to a counter. The workflow handler is replay-aware, so a replayed run
@@ -421,11 +425,9 @@ type runner struct {
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
-	// gates are the open approval steps that a message leaves open. repliedTask is the task
-	// the last reply closed, or "" when the reply came before its approval opened one.
-	// replies counts the replies. visited holds the stages visited since the last, and free
-	// how many of a stage's visits don't count toward its maxVisits.
-	gates       []string
+	// repliedTask is the task the last reply closed, or "" when the reply came before its
+	// approval opened one. replies counts the replies. visited holds the stages visited since
+	// the last, and free how many of a stage's visits don't count toward its maxVisits.
 	repliedTask string
 	replies     int
 	visited     map[string]bool
@@ -481,8 +483,7 @@ func (r *runner) start(ctx workflow.Context) (*RunResult, error) {
 	if r.in.Call != nil {
 		run = r.called
 	}
-	res, err := run(ctx)
-	return res, r.withRecord(err)
+	return run(ctx)
 }
 
 func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
@@ -908,18 +909,13 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		InitiatorSystem:   r.in.InitiatorSystem,
 		InitiatorUnmapped: r.in.InitiatorUnmapped,
 		Item:              sc.index(),
+		DiscussWith:       r.discussWith(step),
 	}
-	var d Decision
-	var err error
-	if with := step.Approval.DiscussWith; with != "" && r.replies < ir.MaxReplies {
-		task.DiscussWith = with
-		d, err = r.discuss(ctx, opts, task)
-	} else {
-		r.gates = append(r.gates, step.Name)
-		d, err = ExecuteHumanTask(ctx, opts, task)
-		i := slices.Index(r.gates, step.Name)
-		r.gates = slices.Delete(r.gates, i, i+1)
+	execute := ExecuteHumanTask
+	if task.DiscussWith != "" {
+		execute = r.discuss
 	}
+	d, err := execute(ctx, opts, task)
 	if err != nil {
 		return StepResult{}, err
 	}
@@ -972,6 +968,15 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 		r.repliedTask = opts.WorkflowID
 	}
 	return d, err
+}
+
+// discussWith is the agent stage that a message to the run goes to while step's approval is open,
+// or "" when the message leaves it open.
+func (r *runner) discussWith(step ir.Step) string {
+	if step.Approval == nil || r.replies >= ir.MaxReplies {
+		return ""
+	}
+	return step.Approval.DiscussWith
 }
 
 func minPositive(values ...time.Duration) time.Duration {

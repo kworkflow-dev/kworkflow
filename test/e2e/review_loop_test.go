@@ -41,7 +41,8 @@ import (
 // implement, which continues one kagent session. Implement's visit cap, an unreadable review
 // and any other CI conclusion each route to stuck. A message sent to the run in the inbox
 // reaches implement's next visit, and one sent at the merge approval goes to the reviewer,
-// whose answer the next approval shows. A bridge signed in with its ServiceAccount token answers
+// whose answer the next approval shows. A maintainer cancels a run through the inbox, which then
+// says how many messages no agent step read. A bridge signed in with its ServiceAccount token answers
 // a gate for a maintainer. It runs in a Temporal namespace of its own.
 func TestReviewLoopThroughTheBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -365,6 +366,31 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		}
 	})
 
+	t.Run("a maintainer cancels a run that waits in ci with a message no agent step read", func(t *testing.T) {
+		run := labelled(t, 8)
+		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
+			v, status := alice.Run(run.GetID())
+			return status == http.StatusOK && v.Stage == "ci"
+		})
+		if status, body := alice.Message(run.GetID(), "never mind"); status != http.StatusAccepted {
+			t.Fatalf("send a message: %d %s, want 202", status, body)
+		}
+		if status, body := alice.Cancel(run.GetID()); status != http.StatusAccepted {
+			t.Fatalf("cancel the run: %d %s, want 202", status, body)
+		}
+		var v inbox.RunDetail
+		waitFor(t, 30*time.Second, "the run to stop", func() bool {
+			v, _ = alice.Run(run.GetID())
+			return v.Close != nil
+		})
+		if v.Status != "Canceled" || v.Unread != 1 {
+			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, v.Unread)
+		}
+		if status, body := alice.Cancel(run.GetID()); status != http.StatusConflict {
+			t.Errorf("cancel the closed run: %d %s, want 409", status, body)
+		}
+	})
+
 	t.Run("a message at the merge approval goes to the reviewer, and the approval opens again with its answer", func(t *testing.T) {
 		run := labelled(t, 7)
 		ci(t, "YOUR-CI-WORKFLOW", sha(7, 1), "completed", "success")
@@ -378,8 +404,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			asked = v.Tasks[0].ID
 			return true
 		})
-		if status, body := alice.Message(run.GetID(), "is it safe?"); status != http.StatusAccepted || strings.Contains(body, "waitsAt") {
-			t.Fatalf("send a message: %d %s, want 202 without waitsAt", status, body)
+		if status, body := alice.Message(run.GetID(), "is it safe?"); status != http.StatusAccepted {
+			t.Fatalf("send a message: %d %s, want 202", status, body)
 		}
 		answered := title + " It only adds a test."
 		waitFor(t, time.Minute, "the approval with the answer", func() bool {

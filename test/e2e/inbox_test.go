@@ -87,6 +87,14 @@ func (c inboxClient) Message(id, text string) (int, string) {
 	return do(c.t, req)
 }
 
+// Cancel asks the run whose workflow ID is id to stop.
+func (c inboxClient) Cancel(id string) (int, string) {
+	c.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, c.base+"/v1/runs/"+strings.TrimPrefix(id, "run/")+"/cancel", nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return do(c.t, req)
+}
+
 // Start starts a run of the Workflow ns/name with input, and returns the status and the run's
 // workflow ID, or the body when the status isn't 200 or 201. impersonate names the person
 // the caller starts it for.

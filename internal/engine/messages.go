@@ -67,11 +67,15 @@ type QueuedMessage struct {
 	Text string    `json:"text"`
 }
 
+func (m Message) queued(ctx workflow.Context) QueuedMessage {
+	return QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
+}
+
 // MessageReceipt is what a run says of a message it accepted.
 type MessageReceipt struct {
-	// WaitsAt is an approval step that is open and stays open, so that the message waits for
-	// an agent step after it.
-	WaitsAt string `json:"waitsAt,omitempty"`
+	// Number counts the messages the run has accepted, this one included. RunStatus says how
+	// many of them still wait for an agent step.
+	Number int `json:"number"`
 }
 
 // Size is the length of m's JSON, which MaxMessageSize limits.
@@ -83,9 +87,16 @@ func (m QueuedMessage) Size() int {
 // queue holds a run's messages until its next agent step takes them.
 type queue struct {
 	queued   []QueuedMessage
-	size     int
-	dropped  int
 	accepted int
+}
+
+// fits says whether q has room for m.
+func (q queue) fits(m QueuedMessage) bool {
+	size := m.Size()
+	for _, waiting := range q.queued {
+		size += waiting.Size()
+	}
+	return len(q.queued) < maxQueued && size <= maxQueuedSize
 }
 
 // setMessageHandlers answers MaySendQuery and accepts MessageUpdate. The inbox asks the
@@ -102,27 +113,22 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,
 		func(ctx workflow.Context, m Message) (MessageReceipt, error) {
-			q := QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
-			r.messages.queued = append(r.messages.queued, q)
-			r.messages.size += q.Size()
+			r.messages.queued = append(r.messages.queued, m.queued(ctx))
 			r.messages.accepted++
-			for len(r.messages.queued) > maxQueued || r.messages.size > maxQueuedSize {
-				r.messages.size -= r.messages.queued[0].Size()
-				r.messages.queued = r.messages.queued[1:]
-				r.messages.dropped++
-			}
-			var receipt MessageReceipt
-			if len(r.gates) > 0 {
-				receipt.WaitsAt = r.gates[0]
-			}
-			return receipt, nil
+			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
-		workflow.UpdateHandlerOptions{Validator: func(ctx workflow.Context, m Message) error {
-			if err := checkMessage(ctx, m); err != nil {
+		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
+			if err := checkMessage(vctx, m); err != nil {
 				return err
+			}
+			if ctx.Err() != nil {
+				return rejection(ErrNoMoreMessages, "this can't take any more messages: it is stopping")
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)
+			}
+			if !r.messages.fits(m.queued(vctx)) {
+				return rejection(ErrQueueFull, "too many messages wait for the next agent step: try again once it has started")
 			}
 			return nil
 		}},
@@ -139,7 +145,7 @@ func checkMessage(ctx workflow.Context, m Message) error {
 		return rejection(ErrInvalidResponse, "the message has no text")
 	case !utf8.ValidString(m.Text):
 		return rejection(ErrInvalidResponse, "the text must be valid UTF-8")
-	case QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}.Size() > MaxMessageSize:
+	case m.queued(ctx).Size() > MaxMessageSize:
 		return rejection(ErrInvalidResponse, "the message is over %d bytes as JSON", MaxMessageSize)
 	}
 	return nil
@@ -177,14 +183,11 @@ func (r *runner) maySend(s Sender) bool {
 
 // takeMessages adds the waiting messages to an agent step's data and empties the queue.
 func (r *runner) takeMessages(data map[string]any) map[string]any {
-	if len(r.messages.queued) == 0 && r.messages.dropped == 0 {
+	if len(r.messages.queued) == 0 {
 		return data
 	}
 	out := map[string]any{ir.MessagesKey: r.messages.queued}
 	maps.Copy(out, data)
-	if r.messages.dropped > 0 {
-		out[ir.DroppedMessagesKey] = r.messages.dropped
-	}
-	r.messages = queue{accepted: r.messages.accepted}
+	r.messages.queued = nil
 	return out
 }

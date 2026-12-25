@@ -14,7 +14,10 @@ var endings = map[engine.ExecutionStatus]string{
 	engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_TIMED_OUT):  "I ran out of time before I could finish.",
 }
 
-var statusFailed = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
+var (
+	statusFailed   = string(engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
+	statusCanceled = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
+)
 
 // unknownFailure is the reason for a failure that failureReasons lacks.
 const unknownFailure = "something went wrong that I can't explain here"

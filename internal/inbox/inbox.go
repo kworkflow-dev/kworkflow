@@ -175,6 +175,7 @@ type temporalAPI interface {
 	engine.RunClient
 	CountWorkflow(ctx context.Context, request *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error)
 	UpdateWorkflow(ctx context.Context, options client.UpdateWorkflowOptions) (client.WorkflowUpdateHandle, error)
+	CancelWorkflowWithOptions(ctx context.Context, options client.CancelWorkflowOptions) error
 	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
 }
 
@@ -235,7 +236,7 @@ func (b *Inbox) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs", b.actingFor(b.listRuns))
 	mux.HandleFunc("GET /v1/runs/{namespace}/{id...}", b.actingFor(b.getRun))
 	mux.HandleFunc("POST /v1/runs/{namespace}/{workflow}", b.actingFor(b.startRun))
-	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.sendMessage))
+	mux.HandleFunc("POST /v1/runs/{namespace}/{id...}", b.actingFor(b.actOnRun))
 	mux.HandleFunc("POST /v1/conversations/{namespace}/{agent}/{key}/messages", within(conversationTimeout, b.actingFor(b.converse)))
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}", within(conversationTimeout, b.actingFor(b.listConversations)))
 	mux.HandleFunc("GET /v1/conversations/{namespace}/{agent}/{key}", within(conversationTimeout, b.actingFor(b.getConversation)))
@@ -280,18 +281,21 @@ func (b *Inbox) countGauge(name, help string, query func() string) prometheus.Co
 	})
 }
 
-func responseOutcome(err error) string {
+// outcomeOf names how a request ended for a counter. done is its name when err is nil.
+func outcomeOf(err error, done string) string {
 	status := http.StatusOK
 	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
 		status = se.Status
 	}
 	switch status {
 	case http.StatusOK:
-		return "decided"
+		return done
 	case http.StatusConflict:
 		return "conflict"
 	case http.StatusForbidden:
 		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return "invalid"
 	}
@@ -500,7 +504,7 @@ type respondRequest struct {
 
 func (b *Inbox) respond(w http.ResponseWriter, r *http.Request, id Identity, via string) (err error) {
 	defer func() {
-		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", responseOutcome(err))))
+		responses.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err, "decided"))))
 	}()
 	var req respondRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ID == "" {
@@ -581,6 +585,8 @@ func classify(err error) *httpx.StatusError {
 			return httpx.Error(http.StatusUnprocessableEntity, app.Message())
 		case engine.ErrNoMoreMessages:
 			return errNoMoreMessages
+		case engine.ErrQueueFull:
+			return httpx.Error(http.StatusTooManyRequests, app.Message())
 		}
 	}
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {

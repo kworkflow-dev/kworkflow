@@ -261,10 +261,7 @@ spec:
 
 	for _, r := range [][2]string{{"please check &lt;the tests&gt;", ""}, {"to the channel too", "thread_broadcast"}, {"with a file", "file_share"}} {
 		msgTS := reply(team, alice, firstTS, r[0], r[1])
-		eventually("a reaction", func(c *assert.CollectT) {
-			reacted := slackFake.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })
-			assert.Len(c, reacted, 1)
-		})
+		eventually("an answer", func(c *assert.CollectT) { assert.Contains(c, answered(slackFake), msgTS) })
 	}
 	require.Equal(t, []engine.Message{
 		{From: "alice", Via: bridgeUser, Text: "please check <the tests>"},
@@ -272,7 +269,9 @@ spec:
 		{From: "alice", Via: bridgeUser, Text: "with a file"},
 	}, messages(t, tc, first))
 	reply(team, alice, firstTS, "", "file_share")
-	toldOnly(firstTS, alice, "only read text")
+	eventually("an answer to a file", func(c *assert.CollectT) {
+		assert.Contains(c, texts(firstTS), "I'm waiting for a decision: *review*. A reply here doesn't decide it. <@UALICE>, "+noText)
+	})
 
 	reply(team, eve, secondTS, "let me in", "")
 	toldOnly(secondTS, eve, "can't match your Slack account")
@@ -316,7 +315,9 @@ spec:
 		got := texts(ts)
 		seen := map[string]int{}
 		for _, text := range got {
-			seen[text]++
+			if !strings.Contains(text, "Passed to the run.") {
+				seen[text]++
+			}
 		}
 		for text, n := range seen {
 			require.Equal(t, 1, n, "%q in %v", text, got)
@@ -420,7 +421,7 @@ func TestNoTaskPostAfterItsDecision(t *testing.T) {
 	fs.fail = func(p post) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		if stored != nil || len(p.blocks.BlockSet) != 2 {
+		if stored != nil || p.thread == "" || len(p.blocks.BlockSet) != 2 {
 			return false
 		}
 		stored = &p
@@ -472,7 +473,7 @@ func TestBridgeRestart(t *testing.T) {
 	fs.send("events_api", map[string]any{"type": "event_callback", "team_id": "T1", "event": map[string]any{
 		"type": "message", "channel": "C1", "user": "UALICE", "text": "still there?", "ts": msgTS, "thread_ts": parents[0].ts}})
 	require.Eventually(t, func() bool {
-		return len(fs.sent(func(p post) bool { return p.method == "reactions.add" && p.ts == msgTS })) == 1
+		return slices.Contains(answered(fs), msgTS)
 	}, testutil.Scale(10*time.Second), 10*time.Millisecond, "the run takes a reply in its old thread")
 	require.Equal(t, []engine.Message{{From: "alice", Via: bridgeUser, Text: "still there?"}}, messages(t, tc, run))
 
@@ -483,12 +484,14 @@ func TestBridgeRestart(t *testing.T) {
 		"actions": []map[string]string{{"type": "button", "block_id": "task", "action_id": "answer-0",
 			"value": tasks[0].blocks.BlockSet[1].(*slack.ActionBlock).Elements.ElementSet[0].(*slack.ButtonBlockElement).Value}}})
 	require.Eventually(t, func() bool {
-		return slices.Contains(threadTexts(fs), "That was my last step, so I'm done.")
+		return strings.HasPrefix(last(threadTexts(fs)), "That was my last step, so I'm done.")
 	}, testutil.Scale(30*time.Second), 50*time.Millisecond, "the run ends in its old thread")
 
 	time.Sleep(5 * restarted.interval)
 	got := threadTexts(fs)
-	require.Equal(t, []string{ended("One?", "<@UALICE> approved."), "That was my last step, so I'm done."}, got)
+	require.Equal(t, []string{ended("One?", "<@UALICE> approved."),
+		"I'm waiting for a decision: *review*. A reply here doesn't decide it. Passed to the run. The next agent step will read it, if there is one.",
+		"That was my last step, so I'm done. 1 message never reached an agent step."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

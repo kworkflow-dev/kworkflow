@@ -2,7 +2,9 @@ package slackbridge
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -135,8 +137,7 @@ func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 	require.Empty(t, toldTo(fs, "UALICE"))
 
 	b.pollOnce(t.Context())
-	write(t, b, fs, "C1", thread, "UALICE", "skip the docs")
-	require.Contains(t, toldTo(fs, "UALICE")[0].text, "I couldn't take your message", "the run gets it once the bridge has the thread")
+	require.Equal(t, []string{"skip the docs"}, slices.Collect(maps.Values(runs.texts[stubRun])), "the run gets it once the bridge has the thread")
 	require.Empty(t, s.got())
 }
 

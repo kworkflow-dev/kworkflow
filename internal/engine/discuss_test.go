@@ -107,16 +107,7 @@ func TestAMessageSendsAnApprovalBackToItsAgent(t *testing.T) {
 	send(env, time.Minute, engine.Message{From: "alice", Text: "and use pkg/foo"})
 	stale := g.answer(2*time.Hour, 1, engine.Response{Responder: "alice", Approved: true})
 	g.answer(3*time.Hour, 2, engine.Response{Responder: "alice", Approved: true})
-	var moved engine.RunStatus
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if err == nil {
-			err = v.Get(&moved)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}, 90*time.Minute)
+	moved := statusAt(t, env, 90*time.Minute)
 	var audited []engine.Decision
 	var a *engine.Activities
 	env.OnActivity(a.Audit, mock.Anything, mock.Anything, mock.Anything).Return(func(_ context.Context, _ engine.TaskInput, d engine.Decision) error {
@@ -207,16 +198,7 @@ func TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens(t *testin
 	send(env, 4*time.Second, engine.Message{From: "carol", Text: "and the tests"})
 	send(env, time.Hour, engine.Message{From: "bob", Text: "why?"})
 	send(env, time.Hour+3*time.Second, engine.Message{From: "bob", Text: "quickly"})
-	var moved engine.RunStatus
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if err == nil {
-			err = v.Get(&moved)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	}, 90*time.Minute)
+	moved := statusAt(t, env, 90*time.Minute)
 	g.answer(2*time.Hour, 4, engine.Response{Responder: "alice", Approved: true})
 	if _, err := run(t, env, def, map[string]any{}); err != nil {
 		t.Fatal(err)
@@ -264,9 +246,11 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 		name  string
 		def   ir.Definition
 		visit int
+		// first is what the run's status says of a reply to its first approval.
+		first string
 	}{
-		{"without discussWith", plain, 1},
-		{"after the last reply", planned(1), ir.MaxReplies + 1},
+		{"without discussWith", plain, 1, ""},
+		{"after the last reply", planned(1), ir.MaxReplies + 1, "plan"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := planner()
@@ -290,11 +274,17 @@ func TestAMessageLeavesTheApprovalOpen(t *testing.T) {
 				return []fakea2a.Stage{{State: completed, Text: "a plan"}}
 			}
 			g.answer(20*time.Hour, tt.visit, engine.Response{Responder: "alice", Approved: true})
+			first, last := statusAt(t, env, 30*time.Minute), statusAt(t, env, 19*time.Hour)
 			if _, err := run(t, env, tt.def, map[string]any{}); err != nil {
 				t.Fatal(err)
 			}
+			if first.DiscussWith != tt.first || last.DiscussWith != "" {
+				t.Errorf("the status says a reply goes to %q, then %q, want %q, then none", first.DiscussWith, last.DiscussWith, tt.first)
+			}
 			want := make([]engine.MessageReceipt, tt.visit+1)
-			want[tt.visit-1].WaitsAt = "ok"
+			for i := range want {
+				want[i].Number = i + 1
+			}
 			if !slices.Equal(got, want) {
 				t.Errorf("receipts = %+v, want %+v", got, want)
 			}

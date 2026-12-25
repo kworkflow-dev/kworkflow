@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -777,6 +778,12 @@ func TestWebhookRejections(t *testing.T) {
 	big := `{"pad":"` + strings.Repeat("x", 5000) + `"}`
 	if w := webhook(h, "d", "new-key", big); w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized: status = %d", w.Code)
+	}
+	r = httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/github", io.MultiReader(strings.NewReader("{"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("a body that breaks off: status = %d", w.Code)
 	}
 
 	unknown := counted(t, "", "rejected")

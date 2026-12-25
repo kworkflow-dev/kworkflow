@@ -790,7 +790,7 @@ func TestRespond(t *testing.T) {
 	})
 	t.Run("requires an id", func(t *testing.T) {
 		f := &fakeTemporal{}
-		for _, b := range []string{`{}`, `nope`} {
+		for _, b := range []string{`{}`, `nope`, body + `{}`} {
 			if w := call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", b); w.Code != http.StatusBadRequest {
 				t.Errorf("%q: status = %d", b, w.Code)
 			}

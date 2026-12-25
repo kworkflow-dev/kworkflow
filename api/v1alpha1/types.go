@@ -494,7 +494,8 @@ type Starters struct {
 	// Requests are the phrases by which the people in policies, users and groups ask for a run
 	// in Slack, in the channel that shows this Workflow's runs. A message that is one of them
 	// and nothing more starts a run at once. A message that begins with one and says more, or that
-	// has a question mark, a strikethrough, quotes or parentheses, gets a card to confirm. No model reads them.
+	// has a question mark, a strikethrough, quotes, parentheses or a link in place of a number, gets a
+	// card to confirm. No model reads them.
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=10
@@ -502,9 +503,9 @@ type Starters struct {
 	Requests []StartRequest `json:"requests,omitempty"`
 	// ConcurrencyKey is a template over input, such as
 	// ${{ input.repo + '#' + string(input.issue) }}. While a run with the same key is running, a
-	// person or an agent who asks for another gets that run instead of a new one. A trigger whose
-	// concurrency group is this Workflow's name shares the keys, and a trigger with the
-	// Workflow's name has that group by default. A call from another Workflow has no key.
+	// person or an agent who asks for another gets that run instead of a new one. A trigger shares the
+	// keys only when its concurrency group is this Workflow's name, which is the default for a
+	// trigger with that name. A call from another Workflow has no key.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	ConcurrencyKey string `json:"concurrencyKey,omitempty"`

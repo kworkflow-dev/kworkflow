@@ -449,31 +449,39 @@ func TestAnAskIsOneTrace(t *testing.T) {
 	require.ElementsMatch(t, []string{"slack event", "slack interaction"}, starters)
 }
 
-// TestAnIssueLinkIsItsNumber starts a run for a link to an issue of the repository it would use.
-func TestAnIssueLinkIsItsNumber(t *testing.T) {
-	_, runs, b, fs := newAskStub(t)
-	write(t, b, fs, "C1", "", "UALICE", bot+"fix issue <https://github.com/A/b/issues/78|#78>")
-	began := runs.began()
-	require.Len(t, began, 1)
-	require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
+// TestAnIssueLinkGetsACard asks with links whose path fits the run's input. The Workflow doesn't say
+// which site its issues are on, so none starts a run by itself.
+func TestAnIssueLinkGetsACard(t *testing.T) {
+	for _, link := range []string{"https://github.com/A/b/issues/78|#78", "https://evil.example/a/b/issues/78", "https://gitlab.com/a/b/-/issues/78"} {
+		_, runs, b, fs := newAskStub(t)
+		write(t, b, fs, "C1", "", "UALICE", bot+"fix issue <"+link+">")
+		require.Empty(t, runs.began(), link)
+		press(t, b, fs, cards(fs)[0], "UALICE", startAction)
+		began := runs.began()
+		require.Len(t, began, 1, link)
+		require.Equal(t, map[string]any{"issue": 78.0, "repo": "a/b"}, began[0].Input)
+	}
 }
 
 // TestANearMissGoesToTheAgent sends what is almost a request. The agent knows the phrases, and its
-// reply says which one was meant and that nothing started, even if the agent claims a start.
+// reply says which one was meant and that nothing started, even if the agent claims a start and the
+// bridge restarted in between.
 func TestANearMissGoesToTheAgent(t *testing.T) {
 	const near = hintNear + "`fix issue &lt;issue&gt;`._"
 	talks, runs, b, fs := newAskStub(t)
+	const goOn = "\n\n_Reply in this thread to go on._"
 	for text, hint := range map[string]string{
-		"fix issus 78":                           near,
-		"fix <https://github.com/a/b/issues/78>": near,
-		"can you fix 78 please":                  near,
-		"why is the build red?":                  "",
+		"fix issus 78":                           near + goOn,
+		"fix <https://github.com/a/b/issues/78>": near + goOn,
+		"can you fix 78 please":                  near + goOn,
+		"why is the build red?":                  hintCalled,
 	} {
 		root := write(t, b, fs, "C1", "", "UALICE", bot+text)
 		require.Equal(t, []string{"fix issue <issue>", "audit <repo>"}, talks.around[len(talks.around)-1].Requests)
+		b = restart(b)
 		talks.end(says("I started a run."))
 		settle(t, b)
-		require.Equal(t, []string{"I started a run." + hint + hintCalled}, textsIn(fs, root), text)
+		require.Equal(t, []string{"I started a run." + hint}, textsIn(fs, root), text)
 	}
 	require.Empty(t, runs.began())
 	require.Empty(t, toldTo(fs, "UALICE"))
@@ -499,6 +507,26 @@ func TestOneThreadKeepsOneRunAfterALostAnswer(t *testing.T) {
 	b.pollOnce(t.Context())
 	require.Len(t, runs.began(), 1)
 	require.Equal(t, root, firstMessages(fs)[0].thread)
+	require.Len(t, toldTo(fs, "UBOB"), 2, "one note for each of bob's messages")
+	require.Empty(t, runs.texts, "bob was told that his requests went nowhere")
+}
+
+// TestOneMessageGetsOneNote writes in a run's thread before the bridge has read that thread, and has
+// Slack deliver a message again.
+func TestOneMessageGetsOneNote(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	root := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78")
+	for i, text := range []string{"fix issue 79", "status", "stop", "fix issue 79 has the same cause"} {
+		ts := write(t, b, fs, "C1", root, "UALICE", text)
+		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "text": text, "ts": ts, "thread_ts": root}))
+		require.Len(t, toldTo(fs, "UALICE"), i+1, text)
+	}
+	b.pollOnce(t.Context())
+	require.Len(t, toldTo(fs, "UALICE"), 4)
+	require.Contains(t, last(textsIn(fs, root)), "I'll pass your message to the next agent that starts.")
+	for _, texts := range runs.texts {
+		require.Len(t, texts, 1)
+	}
 }
 
 // TestAConversationKeepsOneRun asks for a second run after the first one is over and forgotten,
@@ -539,7 +567,9 @@ func TestASecondAskGetsTheOpenRun(t *testing.T) {
 	asked := write(t, b, fs, "C1", "", "UALICE", bot+"can you fix issue 78?")
 	press(t, b, fs, cards(fs)[0], "UALICE", startAction)
 	require.Empty(t, cards(fs))
-	require.Contains(t, textsIn(fs, asked), link)
+	require.Equal(t, link, lastTold(t, fs, "UALICE"))
+	require.Len(t, toldTo(fs, "UALICE"), 2)
+	require.Equal(t, []string{cardOver}, textsIn(fs, asked), "the link is only for alice")
 	b.pollOnce(t.Context())
 	require.Len(t, runs.began(), 1)
 	require.Len(t, firstMessages(fs), 1)
@@ -578,12 +608,14 @@ func TestARequestInARunsThread(t *testing.T) {
 		note string
 		pass bool
 	}{
-		"research the second option":      {askOther, true},
-		"fix issue 79":                    {askNotSent, false},
-		bot + "can you fix issue 79?":     {askNotSent, false},
-		"fix issue 79 has the same cause": {askOther, true},
-		"fix issues like this one too":    {"", true},
-		"fix issue":                       {"", true},
+		"research the second option":                  {askOther, true},
+		"fix issue 79":                                {askNotSent, false},
+		bot + "can you fix issue 79?":                 {askNotSent, false},
+		"fix issue 79 has the same cause":             {askOther, true},
+		"fix issue 78 again?":                         {"", true},
+		"fix issue 78 properly, the tests were flaky": {"", true},
+		"fix issues like this one too":                {"", true},
+		"fix issue":                                   {"", true},
 	} {
 		told, passed := len(toldTo(fs, "UALICE")), 0
 		for _, texts := range runs.texts {
@@ -612,4 +644,6 @@ func TestARequestInARunsThread(t *testing.T) {
 	b = restart(b)
 	b.pollOnce(t.Context())
 	require.Len(t, toldTo(fs, "UALICE"), told)
+	write(t, b, fs, "C1", root, "UALICE", "fix issue 78 with fewer changes")
+	require.Len(t, toldTo(fs, "UALICE"), told, "the bridge still knows what the run is about")
 }

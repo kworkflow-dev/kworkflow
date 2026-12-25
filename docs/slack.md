@@ -75,6 +75,7 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 | is a phrase and nothing more, and one Workflow takes it | The run starts at once |
 | begins with a phrase and says more, or has a file | A card in the thread shows the Workflow and all of its input, with Start and Cancel. Start starts exactly that. Only the person who asked can press them. The card says what it leaves out, such as `Left out: "in other/repo"` |
 | asks "can you", or has a question mark, a strikethrough, quotes or parentheses around its words | The same card, because its writer may not mean it |
+| has a link in place of a number | The same card, or a private note when the link is to somewhere else |
 | asks for work that is [already under way](#the-same-work-asked-for-twice) | A private note with a link to that run's thread |
 | is a phrase with a value missing or of the wrong kind | A private note: "I need a number for issue, so I started nothing. Write it like this: `fix issue <issue>`" |
 | is a phrase of several Workflows | A private note with the `/kw start` line for each |
@@ -82,14 +83,15 @@ The bridge compares the message with the phrases. No model reads it. Case, extra
 
 Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhatAnAskGets`.
 
-- **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78` counts as
-  `fix issue 78` when the link's path begins with a text of the run's input, here `acme/shop`. A link
-  to anywhere else starts nothing, and a private note names the link and the input. The bridge
-  doesn't compare the host. When the word before the number in the link doesn't begin with the value's name,
-  as in `/pull/78` for `<issue:number>`, the person gets a card (`TestAnIssueLinkIsItsNumber`).
+- **A link in place of a number.** `fix issue https://github.com/acme/shop/issues/78`
+  gets a card for issue 78 when the link's path begins with a text of the run's input, here
+  `acme/shop`. It never starts a run by itself, because the Workflow doesn't say which site its issues
+  are on (`TestAnIssueLinkGetsACard`). For a link to any other path, a private note names the link and
+  the input, and there is no card.
 - **Almost a phrase.** `fix issus 78` goes to the agent. Under its reply, the bridge adds "I
   started nothing for that message. To start a run, write `fix issue <issue>`", whatever the agent
-  says. The agent also gets the phrases that the person can use, unless its `context` is `none`, and is told
+  says. A restart of the bridge before the reply doesn't lose that line. The agent also gets the
+  phrases that the person can use, unless its `context` is `none`, and is told
   that it can't start a run (`TestANearMissGoesToTheAgent`).
 
 - **Where.** Asking works in the channel that `slack.channels` gives the Workflow's runs, and only
@@ -101,8 +103,13 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
   (`TestARunStartsInAConversation`). What was said before isn't sent to the run.
 - **One thread, one run.** In a run's thread, even one that is over, a request starts nothing, and
   a private note says so. Ask outside the thread to start another. A reply that is a phrase and nothing more
-  doesn't go to the run either. One that says more, or that ends in a `<name:text>` value, does, because it may be about the run's work
-  (`TestARequestInARunsThread`).
+  doesn't go to the run either. One that says more, or that ends in a `<name:text>` value, does, because it may be about the run's work.
+  When it names the work that the run was asked for, such as "fix issue 78 with fewer changes", its
+  writer gets no note (`TestARequestInARunsThread`). The bridge doesn't know what work a trigger or
+  `/kw start` gave a run, so in that run's thread the writer gets the note and the run gets the message.
+- **One note for each message.** In a run's thread, a message gets one private note, even when Slack
+  delivers it twice (`TestOneMessageGetsOneNote`). After a restart, the bridge can repeat a note if it
+  has posted nothing in the thread since.
 - **One request, one run.** A message that Slack delivers twice, a second press or a bridge that
   restarts starts no second run (`TestOneAskStartsOneRun`, `TestABridgeStopsAfterTheStart`).
 - **When nobody knows whether it started.** The inbox can start a run and its answer can get lost.
@@ -119,8 +126,9 @@ Tests: `TestAClearRequestStartsARun`, `TestACardStartsWhatItShows` and `TestWhat
 
 Without `concurrencyKey`, two messages that say "fix issue 78" start two runs, which can push to one
 branch. With it, the second person gets a private note, "This is already under way, so I started
-nothing new", with a link to the thread of the run that is open. A card and `/kw start` say the same
-(`TestASecondAskGetsTheOpenRun`), also when a trigger with the same key started that run.
+nothing new", with a link to the thread of the run that is open. Start on a card and `/kw start` give
+the same private answer, and the card loses its buttons (`TestASecondAskGetsTheOpenRun`). So does a
+request for work that a trigger with the same key started.
 [Concurrency keys](runtime.md#runs-that-people-and-agents-ask-for) says how to share a key with a
 trigger.
 

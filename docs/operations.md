@@ -1733,7 +1733,8 @@ The bridge's spans are:
   `stop` or [request for a run](slack.md#ask-for-a-run) that the person hasn't confirmed yet. A
   request that started nothing has `several_workflows`, `lacks_a_value`, `no_request`, `too_long` or
   `already_asked`, and a press on its card `not_the_asker`, `already_settled`, `thread_of_a_run` or
-  `not_shown_here`. On `slack reply`, the outcome
+  `not_shown_here`. A message in a run's thread that Slack delivers again is `ignored` with
+  `already_heard`. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its
   thread didn't start with a mention of the bot (`not_mentioned`) or lost its first message

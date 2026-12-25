@@ -52,9 +52,9 @@ type Bridge struct {
 	owed map[string][]reply
 	// begun are the runs that people here just asked for, by run ID, which the next poll takes up.
 	begun map[string]place
-	// asks holds the key of the request that started a run or may have, by the thread it asked in.
-	// Nothing else starts there (TestOneThreadKeepsOneRunAfterALostAnswer).
-	asks map[string]string
+	// asks are by thread. Nothing starts where another request did or may have
+	// (TestOneThreadKeepsOneRunAfterALostAnswer).
+	asks map[string]threadAsk
 	// answering counts the clicks on each task that wait on the inbox, by task ID.
 	answering map[string]int
 	// talks are the conversations with a turn, a task or a note the thread hasn't had yet,
@@ -150,7 +150,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]string{}, gone: map[string]bool{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, polls: make(wake, 1)}
 	b.checklists = newChecklists(b.update)
 	return b
 }
@@ -466,6 +466,11 @@ func (b *Bridge) find(run string, at place) {
 	b.found[run] = at
 	if key := at.channel + "/" + at.ts; b.runs[key] == "" {
 		b.runs[key] = run
+		if at.about != "" {
+			ask := b.asks[key]
+			ask.about = at.about
+			b.asks[key] = ask
+		}
 	}
 }
 
@@ -1267,6 +1272,10 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	if !ok {
 		conclude(ctx, unmapped, "")
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
+		return
+	}
+	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
+		conclude(ctx, ignored, "already_heard")
 		return
 	}
 	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, msg.Text, person)

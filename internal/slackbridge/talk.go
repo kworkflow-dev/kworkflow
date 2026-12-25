@@ -67,8 +67,6 @@ type talk struct {
 type ask struct {
 	ts   string
 	span trace.SpanContext
-	// near are the phrases that the message may have meant, which its reply names.
-	near []string
 }
 
 func newTalk(agent Agent, channel, ts string) *talk {
@@ -258,10 +256,10 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		}
 		thread = read.all
 	}
-	var heard heard
+	var phrases []string
 	if starts {
 		var done bool
-		if heard, done = b.asked(ctx, msg, person, request, answers); done {
+		if phrases, done = b.asked(ctx, msg, person, request, answers); done {
 			return
 		}
 	}
@@ -271,7 +269,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 	var around *engine.MessageContext
 	var elsewhere bool
 	if agent.Context != contextNone {
-		around, elsewhere = b.around(ctx, team, msg, thread, unread, heard.phrases)
+		around, elsewhere = b.around(ctx, team, msg, thread, unread, phrases)
 	}
 
 	b.mu.Lock()
@@ -297,7 +295,7 @@ func (b *Bridge) converse(ctx context.Context, team string, msg *slackevents.Mes
 		t.sent++
 		t.sender, t.slackUser = person, msg.User
 		if err == nil {
-			t.asked[turn] = ask{msg.TimeStamp, trace.SpanContextFromContext(ctx), heard.near}
+			t.asked[turn] = ask{msg.TimeStamp, trace.SpanContextFromContext(ctx)}
 			if turn <= t.after {
 				// A retry of an old message, or a new conversation that counts from 1.
 				t.after = 0
@@ -768,7 +766,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	b.mu.Lock()
 	asked := t.asked[turn.N]
 	b.mu.Unlock()
-	parts := b.replyPosts(ctx, t, turn, asked.near)
+	parts := b.replyPosts(ctx, t, turn)
 	if replyKey(turn, len(parts)-1) > t.last {
 		if asked.span.IsValid() {
 			ctx = trace.ContextWithSpanContext(ctx, asked.span)
@@ -776,6 +774,12 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 		var span trace.Span
 		ctx, span = start(ctx, "slack reply", append(t.attributes(), attribute.Int("kworkflow.turn", turn.N), attribute.Int("slack.posts", len(parts)))...)
 		defer span.End()
+		near, err := b.nearly(ctx, t, turn)
+		if err != nil {
+			fail(span, causeOf(err))
+			return err
+		}
+		parts[len(parts)-1].hint(t, turn, near)
 		title := ""
 		if strings.TrimSpace(turn.Reply) == "" {
 			title = noReply
@@ -809,11 +813,57 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 	return nil
 }
 
+// nearly are the phrases that turn's message may have meant. The bridge reads them when it posts the
+// reply, so a restart loses none (TestANearMissGoesToTheAgent).
+func (b *Bridge) nearly(ctx context.Context, t *talk, turn engine.Turn) ([]string, error) {
+	person, _, ok := b.config.named(turn.From)
+	if !ok {
+		return nil, nil
+	}
+	heard, err := b.match(ctx, t.channel, "", "", person, asTyped(turn.Text))
+	return heard.near, err
+}
+
 // replyPost is a post with a part of a reply. text is what the blocks say, for notifications
 // and for when Slack refuses the blocks.
 type replyPost struct {
 	text   string
 	blocks []slack.Block
+}
+
+func hintBlock(text string) slack.Block {
+	return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text)))
+}
+
+func (p *replyPost) add(text string) {
+	p.text += text
+	p.blocks = append(p.blocks, hintBlock(text))
+}
+
+// hint adds what the reader of turn's reply has to know. near are the phrases that the turn's
+// message may have meant.
+func (p *replyPost) hint(t *talk, turn engine.Turn, near []string) {
+	if len(near) > 0 {
+		p.add(hintNear + asCode(near, " or ") + "._")
+	}
+	alone := t.agent.Context == contextNone
+	switch {
+	case turn.N != 1:
+	case direct(t.channel):
+		p.add(hintDirect)
+	case t.called && len(near) > 0:
+		p.add(hintGoOn)
+	case t.called && alone:
+		p.add(hintCalledAlone)
+	case t.called:
+		p.add(hintCalled)
+	case len(near) > 0:
+		p.add(hintGoOnPartway)
+	case alone:
+		p.add(hintPartwayAlone)
+	default:
+		p.add(hintPartway)
+	}
 }
 
 // sendReply posts part of a reply. When Slack refuses the post, it posts the text alone, as
@@ -842,9 +892,9 @@ func (b *Bridge) sendReply(ctx context.Context, t *talk, key, title string, part
 // limit, so several at once could pass it.
 var rendering sync.Mutex
 
-// replyPosts is a finished turn as its thread shows it. What the bridge adds has a block of
-// its own. near are the phrases that the turn's message may have meant.
-func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn, near []string) []replyPost {
+// replyPosts is a finished turn as its thread shows it, without its hint. What the bridge adds has a
+// block of its own.
+func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn) []replyPost {
 	rendering.Lock()
 	defer rendering.Unlock()
 	text := cmp.Or(strings.TrimSpace(turn.Reply), "The agent finished without a reply.")
@@ -857,39 +907,16 @@ func (b *Bridge) replyPosts(ctx context.Context, t *talk, turn engine.Turn, near
 	for i, part := range parts {
 		posts[i] = replyPost{written(part), rendered(part)}
 	}
-	hint := func(text string) slack.Block { return slack.NewContextBlock("", mrkdwn(strings.TrimSpace(text))) }
-	alone := t.agent.Context == contextNone
 	if turn.NewSession {
 		note := noteReread
-		if alone {
+		if t.agent.Context == contextNone {
 			note = noteReset
 		}
 		posts[0].text = note + posts[0].text
-		posts[0].blocks = append([]slack.Block{hint(note)}, posts[0].blocks...)
-	}
-	last := &posts[len(posts)-1]
-	add := func(text string) {
-		last.text += text
-		last.blocks = append(last.blocks, hint(text))
+		posts[0].blocks = append([]slack.Block{hintBlock(note)}, posts[0].blocks...)
 	}
 	if !whole || read != text {
-		add(cutShort)
-	}
-	if len(near) > 0 {
-		add(hintNear + asCode(near, " or ") + "._")
-	}
-	switch {
-	case turn.N != 1:
-	case direct(t.channel):
-		add(hintDirect)
-	case t.called && alone:
-		add(hintCalledAlone)
-	case t.called:
-		add(hintCalled)
-	case alone:
-		add(hintPartwayAlone)
-	default:
-		add(hintPartway)
+		posts[len(posts)-1].add(cutShort)
 	}
 	return posts
 }
@@ -906,12 +933,15 @@ const (
 	// hintNear stands under the agent's reply whatever that says, because the agent can claim to
 	// have started a run.
 	hintNear = "\n\n_I started nothing for that message. To start a run, write "
-	cutShort = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
+	// hintGoOn and hintGoOnPartway follow hintNear, which says enough already.
+	hintGoOn        = "\n\n_Reply in this thread to go on._"
+	hintGoOnPartway = "\n\n_Mention me again in this thread to go on._"
+	cutShort        = "\n\n_The rest of this reply is too long for Slack. Ask the agent for a shorter one._"
 )
 
 // withoutHints is a reply the bridge posted without what the bridge added.
 func withoutHints(text string) string {
-	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone} {
+	for _, added := range []string{noteReset, noteReread, hintDirect, hintCalled, hintCalledAlone, hintPartway, hintPartwayAlone, hintGoOn, hintGoOnPartway} {
 		text = strings.TrimSuffix(strings.TrimPrefix(text, added), added)
 	}
 	if i := strings.LastIndex(text, hintNear); i >= 0 {

@@ -19,24 +19,51 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/phrase"
 )
 
 // place is where a person asked for a run. The thread is the run's from the message or the click
-// at after on, and what was said before isn't for the run. after is "" for a thread that the
-// bridge opened.
-type place struct{ channel, ts, after string }
+// at after on, and what was said before isn't for the run. about is the request's. after and about
+// are "" for a thread that the bridge opened.
+type place struct{ channel, ts, after, about string }
 
 // String names p for the inbox, which gives it back with the run.
-func (p place) String() string { return p.channel + ":" + p.ts + ":" + p.after }
+func (p place) String() string { return strings.Join([]string{p.channel, p.ts, p.after, p.about}, ":") }
 
 func placeOf(thread string) (place, bool) {
 	parts := strings.Split(thread, ":")
-	if len(parts) != 3 || slices.Contains(parts, "") {
+	if len(parts) != 4 || slices.Contains(parts, "") {
 		return place{}, false
 	}
-	return place{parts[0], parts[1], parts[2]}, true
+	return place{parts[0], parts[1], parts[2], parts[3]}, true
+}
+
+// threadAsk is what the bridge knows about a thread that has a run, or a start that nobody
+// confirmed. key is the request's that made the start, and about its work. heard holds the messages,
+// as channel/ts, that the bridge has dealt with.
+type threadAsk struct {
+	key, about string
+	heard      map[string]bool
+}
+
+// firstHeard says whether the bridge has yet to deal with message in thread, and counts it as dealt
+// with from then on. An event and catchUp can each bring a message first (TestOneMessageGetsOneNote).
+func (b *Bridge) firstHeard(thread, message string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ask := b.asks[thread]
+	if b.runs[thread] == "" && ask.key == "" {
+		return true
+	}
+	first := !ask.heard[message]
+	if ask.heard == nil {
+		ask.heard = map[string]bool{}
+		b.asks[thread] = ask
+	}
+	ask.heard[message] = true
+	return first
 }
 
 // request is a run that a person asked for, and what the Start button of its card holds. Key names
@@ -48,6 +75,12 @@ type request struct {
 	Version   string         `json:"version,omitempty"`
 	Input     map[string]any `json:"input,omitempty"`
 	Key       string         `json:"key,omitempty"`
+}
+
+// about names the work that r asks for, whoever asks.
+func (r request) about() string {
+	input, _ := json.Marshal(r.Input)
+	return ids.Short(r.Namespace + "/" + r.Workflow + " " + string(input))
 }
 
 const (
@@ -85,18 +118,22 @@ func (c Config) shows(channel, namespace, name string) bool {
 }
 
 // asked starts or proposes the run that text asks for. done is false for a message that asks for
-// none, when an agent can answer it instead, and heard is then what the bridge read in it.
-func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string, agent bool) (heard heard, done bool) {
-	at := place{msg.Channel, cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp), msg.TimeStamp}
+// none, when an agent can answer it instead, and phrases are then what the person can ask for.
+func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, person Person, text string, agent bool) (phrases []string, done bool) {
+	at := place{channel: msg.Channel, ts: cmp.Or(msg.ThreadTimeStamp, msg.TimeStamp), after: msg.TimeStamp}
 	// Slack hides a private note in a thread that has no replies, so an ask outside a thread gets
 	// its note in the channel.
-	note := func(why string) { b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why) }
+	note := func(why string) {
+		if b.firstHeard(at.channel+"/"+at.ts, msg.Channel+"/"+msg.TimeStamp) {
+			b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, why)
+		}
+	}
 	heard, err := b.match(ctx, msg.Channel, msg.TimeStamp, msg.User, person, text)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "list requests", "channel", msg.Channel, "error", err)
 		conclude(ctx, failed, causeOf(err))
 		note(askUnread)
-		return heard, true
+		return nil, true
 	}
 	refuse := func(reason, why string) {
 		conclude(ctx, refused, reason)
@@ -123,13 +160,13 @@ func (b *Bridge) asked(ctx context.Context, msg *slackevents.MessageEvent, perso
 	case heard.lacks != "":
 		refuse("lacks_a_value", heard.lacks)
 	case agent:
-		return heard, false
+		return heard.phrases, false
 	case len(heard.phrases) == 0:
 		conclude(ctx, ignored, "no_agent")
 	default:
 		refuse("no_request", "I don't know what to start for that. You can ask me one of these:\n"+asCode(heard.phrases, "\n"))
 	}
-	return heard, true
+	return nil, true
 }
 
 // startAsked starts r for a message that is a clear request, and says what the person must know.
@@ -154,7 +191,7 @@ func (b *Bridge) startAsked(ctx context.Context, r request, at place, person Per
 func (b *Bridge) taken(ctx context.Context, at place, key string, read threadRead, err error) (reason, why string) {
 	thread := at.channel + "/" + at.ts
 	b.mu.Lock()
-	run, other := b.runs[thread], b.asks[thread]
+	run, other := b.runs[thread], b.asks[thread].key
 	b.mu.Unlock()
 	if run != "" {
 		return "thread_of_a_run", askTaken
@@ -305,15 +342,18 @@ func startRefusal(err error) string {
 // and open says which one it is.
 func (b *Bridge) start(ctx context.Context, r request, at place, person Person) (open string, err error) {
 	thread := at.channel + "/" + at.ts
+	at.about = r.about()
 	var started inbox.Started
 	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
 	path := "/v1/runs/" + url.PathEscape(r.Namespace) + "/" + url.PathEscape(r.Workflow)
 	err = b.untilConfirmed(ctx, func() error { return b.inbox.call(ctx, http.MethodPost, path, person, body, &started) })
 	b.mu.Lock()
 	began := err == nil && !started.AlreadyOpen
+	ask := b.asks[thread]
 	if began || err != nil && unconfirmedBy(err) {
-		b.asks[thread] = r.Key
-	} else if b.asks[thread] == r.Key {
+		ask.key, ask.about = r.Key, at.about
+		b.asks[thread] = ask
+	} else if ask.key == r.Key {
 		delete(b.asks, thread)
 	}
 	if began {
@@ -323,6 +363,9 @@ func (b *Bridge) start(ctx context.Context, r request, at place, person Person) 
 		b.begun[started.ID] = at
 	}
 	b.mu.Unlock()
+	if began {
+		b.firstHeard(thread, r.Key)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -413,7 +456,7 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		conclude(ctx, outcome, reason)
 		b.tell(ctx, channel, root, user, why)
 	}
-	at := place{channel, root, cmp.Or(button.ActionTs, ts)}
+	at := place{channel: channel, ts: root, after: cmp.Or(button.ActionTs, ts)}
 	var r request
 	if err := json.Unmarshal([]byte(button.Value), &r); err != nil {
 		conclude(ctx, ignored, "no_request_in_button")
@@ -474,9 +517,8 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 	}
 	switch open, err := b.start(ctx, r, at, person); {
 	case open != "":
-		if err := settle(open); err != nil {
-			b.tell(ctx, channel, root, user, open)
-		}
+		_ = settle(cardOver)
+		b.tell(ctx, channel, root, user, open)
 	case err == nil:
 		_ = settle("<@" + user + "> started this.")
 	case unconfirmedBy(err):

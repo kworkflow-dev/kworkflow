@@ -94,7 +94,8 @@ const (
 	// Lacks means the message is the phrase with a value missing or of the wrong kind.
 	Lacks
 	// Begins means the message begins with the phrase and says more, or leaves a doubt whether its
-	// writer asks for a run, as "can you", a question mark, a strikethrough, quotes and parentheses do.
+	// writer asks for a run, as "can you", a question mark, a strikethrough, quotes, parentheses and a
+	// link in place of a number do.
 	Begins
 	// Whole means the message is the phrase and nothing else but "please".
 	Whole
@@ -117,7 +118,7 @@ type Match struct {
 	Links []Link
 }
 
-// Link is a link to a numbered page, such as an issue. In is the path that holds it, such as a/b/.
+// Link is a link to a numbered page, such as an issue. In is the path that holds it, such as a/b/issues/.
 type Link struct{ URL, In string }
 
 const (
@@ -132,8 +133,8 @@ var (
 	// spaced finds the words of a message. Slack sends some spaces as U+00A0.
 	spaced = regexp.MustCompile(`[^\s\p{Z}]+`)
 	digits = regexp.MustCompile(`^#?[0-9]{1,15}$`)
-	// page finds the path, the kind and the number in a link such as https://github.com/a/b/issues/78.
-	page = regexp.MustCompile(`^https?://[^/?#]+/((?:[^/?#]+/)*)([^/?#]+)/([0-9]{1,15})/?(?:[?#].*)?$`)
+	// page finds the path and the number in a link such as https://github.com/a/b/issues/78.
+	page = regexp.MustCompile(`^https?://[^/?#]+/((?:[^/?#]+/)+)([0-9]{1,15})/?(?:[?#].*)?$`)
 )
 
 // isPolite says whether w stands before a request without changing it.
@@ -218,9 +219,9 @@ func (p Phrase) Match(message string) Match {
 		case part.kind == number && (digits.MatchString(bare) || link != nil):
 			if link != nil {
 				m.Links = append(m.Links, Link{URL: bare, In: link[1]})
-				// A link to another kind of page can have another meaning for its number.
-				clearly = clearly && strings.HasPrefix(strings.ToLower(link[2]), strings.ToLower(part.name))
-				bare = link[3]
+				// The phrase doesn't say which site or which kind of page has its numbers.
+				clearly = false
+				bare = link[2]
 			}
 			// digits and page bound the number, so it fits.
 			m.Values[part.name], _ = strconv.ParseInt(strings.TrimPrefix(bare, "#"), 10, 64)

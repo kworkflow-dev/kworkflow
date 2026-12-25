@@ -101,8 +101,8 @@ func (b *Bridge) hear(ctx context.Context, run, channel, root string, r reply, t
 }
 
 // otherWork answers a reply that asks for a run of its own, and says whether the reply is still for
-// the run. It is unless it is such a request and nothing more. A read of the phrases that fails
-// leaves it to the run.
+// the run. It is unless it is such a request and nothing more. The writer gets no note about a reply
+// that is for the run and about its own work. A read of the phrases that fails leaves it to the run.
 func (b *Bridge) otherWork(ctx context.Context, channel, root string, r reply, text string, person Person) (pass bool) {
 	heard, err := b.match(ctx, channel, r.ts, r.user, person, asTyped(b.unmentioned(text)))
 	if err != nil {
@@ -112,20 +112,17 @@ func (b *Bridge) otherWork(ctx context.Context, channel, root string, r reply, t
 		return true
 	}
 	b.mu.Lock()
-	again := b.asks[channel+"/"+root] == heard.fits[0].Key
+	about := b.asks[channel+"/"+root].about
 	b.mu.Unlock()
-	if again {
-		conclude(ctx, ignored, "already_asked")
-		return false
-	}
 	why := askNotSent
 	if pass = heard.fits[0].Rest != "" || heard.fits[0].Text; pass {
 		why = askOther
 	} else {
 		conclude(ctx, refused, "request_in_a_runs_thread")
 	}
+	own := slices.ContainsFunc(heard.fits, func(f fit) bool { return f.about() == about })
 	// The bridge before a restart has told the writer of an old reply (TestOldRefusalsStayPrivate).
-	if !r.old {
+	if !r.old && (!pass || !own) {
 		b.tell(ctx, channel, root, r.user, why)
 	}
 	return pass
@@ -283,7 +280,7 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 	for _, msg := range thread {
 		person, mapped := b.config.person(cmp.Or(msg.Team, me.TeamID), msg.User)
 		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || msg.Timestamp <= t.after || t.posted[heardKey+msg.Timestamp] ||
-			msg.Timestamp < last && b.command(msg.Text) != "" {
+			msg.Timestamp < last && b.command(msg.Text) != "" || !b.firstHeard(t.channel+"/"+t.ts, t.channel+"/"+msg.Timestamp) {
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)

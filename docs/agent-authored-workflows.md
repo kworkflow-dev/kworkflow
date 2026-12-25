@@ -49,6 +49,16 @@ inject a credential into a `RemoteMCPServer` call that the agent's runtime never
 - A static per-agent token in a Secret named in `headersFrom`, where there is no Substrate.
   It needs one `RemoteMCPServer` and one Secret per agent. The e2e test runs this way.
 
+## Concurrency groups
+
+An agent's trigger may set `concurrency`. Its group belongs to the agent. The runs share lanes
+only with those of the agent's other triggers and Workflows, even when `concurrency.group` or the
+trigger's name is also the group of a person's trigger. So the runs neither wait for nor cancel a
+person's or another agent's. This holds in both modes and needs no setting. The approval and the
+pull request show the group as the agent wrote it, without the agent's name in front. To let an
+agent's trigger take turns with a person's, take the trigger and its Workflow over by removing
+their `kworkflow.dev/authored-by` label. [Concurrency keys](runtime.md#concurrency-keys) says how lanes work.
+
 ## The gate in direct mode
 
 `applyWorkflow` takes one Workflow and one WorkflowTrigger that share a name. The server
@@ -233,10 +243,12 @@ both refuse a change past either limit, and the message says what to change.
   several at once to one pod. The chart runs one authoring pod. In a rollout the old pod finishes its calls while
   the new one serves, and two applies, one to each pod, can then pass the limit.
 - `authoring.minScheduleInterval`, 5 minutes by default, is the shortest time allowed
-  between two fires of a schedule. A cron fires at the same times on every day it fires, so
-  the server measures the gaps between those times and the gap across midnight. It assumes
-  the cron fires on consecutive days, so `30 0,23 * * MON` counts as an hour apart, although
-  its fires are at least 23 hours apart.
+  between two fires of one trigger. The server measures all the trigger's schedules together,
+  in their time zones, so five crons that each fire every 5 minutes, a minute apart, count as
+  one a minute. It checks every fire in the coming year, and around
+  each later `at` (`TestCheckInterval`). It counts an hour that a time zone repeats once. A lone `at`
+  passes. The server refuses an `at` that is closer than the limit to another `at` or to a
+  cron's fire, and ignores one that has passed.
 
 Each change that lands this way writes a log line with `audit=true`, the agent, the
 workflow, the generations of both objects, the digest and the reason. The receipt reports

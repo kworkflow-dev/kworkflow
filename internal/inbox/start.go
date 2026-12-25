@@ -185,7 +185,7 @@ func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error
 		if keyErr != nil {
 			return Started{}, httpx.Error(http.StatusBadRequest, "allowedStarters.concurrencyKey: "+keyErr.Error())
 		}
-		t.Lane = &engine.Lane{Namespace: s.Namespace, Group: compiler.DefaultGroup(s.Workflow), Key: key, Policy: ir.Skip}
+		t.Lane = &engine.Lane{Namespace: s.Namespace, Group: compiler.LaneGroup(&wf, ""), Key: key, Policy: ir.Skip}
 		ctx, cancel := context.WithTimeout(ctx, startWait)
 		defer cancel()
 		var open string

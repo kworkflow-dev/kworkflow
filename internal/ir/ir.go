@@ -321,7 +321,7 @@ const (
 )
 
 // Concurrency keys a trigger's runs. Key is a template over event. Group is the key
-// space, the trigger's name when the spec names none (TestCompileTriggerConcurrency).
+// space, as compiler.LaneGroup names it.
 type Concurrency struct {
 	Key    string
 	Group  string

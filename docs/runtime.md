@@ -483,7 +483,10 @@ digits of the name's SHA-256, such as `pr-review-86a8a738` for `pr.review`. Trig
 namespace that name the same group share lanes, so two triggers that act on one pull
 request take turns, as long as their keys render the same string for it. One event that
 matches two triggers in a group sends two runs to one lane, and the second queues or skips
-behind the first. A trigger with a `schedule` source can't have `concurrency`, because a
+behind the first. An object with the `kworkflow.dev/authored-by` label shares lanes only with
+objects of the same author. Its group is `<agent>/<group>` in the lane's ID, logs and metrics,
+so an agent's trigger can't cancel, queue or skip the runs of a person's trigger or of another
+agent's (`TestAnAgentsGroupIsItsOwn`). A trigger with a `schedule` source can't have `concurrency`, because a
 tick has no event to key on and a schedule has `overlap`. The lane logs each event's
 outcome and counts it under `kw_lane_events_total`.
 
@@ -506,7 +509,8 @@ A Workflow's `allowedStarters.concurrencyKey` is a template over `input`. It put
 people start through the inbox and agents through `startRun` in lanes too. The lane's group is the
 Workflow's name, or the label a trigger of that name would get. The runs share keys with a trigger
 only when the trigger's `group` is the Workflow's name, which is the default for a trigger of that
-name, and both keys render the same text. Nothing checks that. With another group, a person's run and
+name, and both keys render the same text. The trigger and the Workflow must also both carry the same
+`kworkflow.dev/authored-by` label, or neither. Nothing checks that. With another group, a person's run and
 a trigger's run about the same thing can overlap:
 
 ```yaml

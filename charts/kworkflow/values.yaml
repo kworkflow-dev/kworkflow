@@ -361,9 +361,9 @@ authoring:
   # -- With autoApprove, the most live triggers one agent may author. The server refuses a
   # change past it, in compileWorkflow and applyWorkflow.
   maxTriggersPerAgent: 20
-  # -- With autoApprove, the shortest time between two fires of an authored schedule, as a Go
-  # duration up to 24h. The server refuses a change past it, in compileWorkflow and
-  # applyWorkflow.
+  # -- With autoApprove, the shortest time between two fires of an authored trigger, with all
+  # its schedules measured together, as a Go duration up to 24h. The server refuses a change
+  # past it, in compileWorkflow and applyWorkflow.
   minScheduleInterval: 5m
   # -- GitOps mode: proposeWorkflow writes the objects to <directory>/<name>.yaml, and
   # proposeTool a RemoteMCPServer to <directory>/tools/<name>.yaml, on a branch of

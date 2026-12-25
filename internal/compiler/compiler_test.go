@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
@@ -543,22 +544,119 @@ func TestTwoSchedulesThatFireTogetherDoNotCompile(t *testing.T) {
 	}
 }
 
-func TestMinInterval(t *testing.T) {
-	for cron, want := range map[string]time.Duration{
-		"* * * * *":         time.Minute,
-		"*/10 * * * *":      10 * time.Minute,
-		"0,50 * * * *":      10 * time.Minute, // 00:50 to 01:00
-		"5,55 9-17/4 * * *": 50 * time.Minute,
-		"0 9,17 * * *":      8 * time.Hour,
-		"0 9 * * MON-FRI":   24 * time.Hour,
-		"0 0,23 * * *":      time.Hour,      // 23:00 to 00:00 the next day
-		"0 12 1 * *":        24 * time.Hour, // monthly, counted as daily
-		"not a cron":        0,
+func TestAnAgentsGroupIsItsOwn(t *testing.T) {
+	group := func(author, name, group string) string {
+		t.Helper()
+		tr := &v1alpha1.WorkflowTrigger{Name: name, Spec: v1alpha1.WorkflowTriggerSpec{
+			WorkflowRef: v1alpha1.LocalRef{Name: name},
+			Sources:     []v1alpha1.TriggerSource{{EventSourceRef: &v1alpha1.LocalRef{Name: "github"}}},
+			Concurrency: &v1alpha1.TriggerConcurrency{Key: "all", Group: group},
+		}}
+		if author != "" {
+			tr.Labels = map[string]string{v1alpha1.AuthoredByLabel: author}
+		}
+		trig, err := CompileTrigger(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return trig.Concurrency.Group
+	}
+	mine := group("assistant", "watch", "pr")
+	for name, theirs := range map[string]string{
+		"a person's group":                      group("", "review", "pr"),
+		"the name of a person's trigger":        group("", "pr", ""),
+		"another agent's group":                 group("helper", "review", "pr"),
+		"a person's group with the agent in it": group("", "review", "assistant-pr"),
 	} {
-		if got := MinInterval(cron); got != want {
-			t.Errorf("MinInterval(%q) = %s, want %s", cron, got, want)
+		if mine == theirs {
+			t.Errorf("%s: the agent's trigger shares %q", name, theirs)
 		}
 	}
+	// The trigger's own name can be a group that a person chose, or the one derived from a
+	// person's trigger with a dot in its name.
+	if a, b := group("assistant", "pr", ""), group("", "review", "pr"); a == b {
+		t.Errorf("a trigger named after a person's group shares %q", b)
+	}
+	derived := group("", "pr.review", "")
+	if a := group("assistant", derived, ""); a == derived {
+		t.Errorf("a trigger named after a derived group shares %q", derived)
+	}
+	if a := group("assistant", "reply", "pr"); a != mine {
+		t.Errorf("two triggers of one agent have groups %q and %q, want one", a, mine)
+	}
+}
+
+func TestCheckInterval(t *testing.T) {
+	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	// A source is a cron, a cron and a zone with a | between them, or an RFC 3339 time.
+	for _, tc := range []struct {
+		sources []string
+		want    time.Duration // the shortest time between two fires
+	}{
+		{[]string{"* * * * *"}, time.Minute},
+		{[]string{"*/10 * * * *"}, 10 * time.Minute},
+		{[]string{"0,50 * * * *"}, 10 * time.Minute}, // 00:50 to 01:00
+		{[]string{"5,55 9-17/4 * * *"}, 50 * time.Minute},
+		{[]string{"0 9,17 * * *"}, 8 * time.Hour},
+		{[]string{"0 9 * * MON-FRI"}, 24 * time.Hour},
+		{[]string{"0 9 * * *|America/New_York"}, 24 * time.Hour},
+		{[]string{"0 0,23 * * *"}, time.Hour}, // 23:00 to 00:00 the next day
+		{[]string{"0 12 1 * *"}, 28 * 24 * time.Hour},
+		{[]string{"30 0,23 * * MON"}, 23 * time.Hour},
+		{[]string{"0 9 * * MON", "0 9 * * THU"}, 3 * 24 * time.Hour},
+		{[]string{"0 * * * *|America/New_York"}, time.Hour},
+		{[]string{"0-59/5 * * * *", "1-59/5 * * * *", "2-59/5 * * * *", "3-59/5 * * * *", "4-59/5 * * * *"}, time.Minute},
+		{[]string{"0 9 * * *", "0 9 * * 0-6"}, 0},
+		{[]string{"50 23 * * *", "10 0 * * *"}, 20 * time.Minute},
+		{[]string{"0 9 * * *", "30 15 * * *|Asia/Kolkata"}, time.Hour}, // 10:00 UTC
+		{[]string{"0 8 * * *", "0 9 * * *|Europe/London"}, 0},          // the same time in summer only
+		{[]string{"2026-02-01T09:00:00Z", "2026-02-01T09:03:00Z"}, 3 * time.Minute},
+		{[]string{"2026-02-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute},
+		{[]string{"2026-02-01T08:57:00Z", "0 9 * * *"}, 3 * time.Minute},
+		{[]string{"2026-07-01T08:02:00Z", "0 9 * * *|Europe/London"}, 2 * time.Minute},
+		{[]string{"55,0 1,3 8 3 *|America/New_York"}, 5 * time.Minute},   // 02:00 to 03:00 is skipped
+		{[]string{"51 1,3,5 * * *|Pacific/Chatham"}, time.Hour},          // 02:45 to 03:45 is skipped
+		{[]string{"*/50 2,3 * * *|Pacific/Chatham"}, 10 * time.Minute},   // spec.Next goes back from 02:50
+		{[]string{"0 19 * * *|Australia/Lord_Howe"}, 24 * time.Hour},     // moves by 30 minutes
+		{[]string{"2027-01-09T23:58:00Z", "2 0 * * *"}, 4 * time.Minute}, // on both sides of the year's end
+		{[]string{"2028-06-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute}, // after the year
+		{[]string{"2028-06-01T09:00:00Z", "2028-06-01T09:00:10Z"}, 10 * time.Second},
+	} {
+		sources := schedules(t, tc.sources)
+		if err := CheckInterval(sources, tc.want, now); err != nil {
+			t.Errorf("%q refused at a limit of %s: %v", tc.sources, tc.want, err)
+		}
+		err := CheckInterval(sources, tc.want+time.Second, now)
+		if want := fmt.Sprintf("can fire %s apart", tc.want); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", tc.sources, err, want)
+		}
+	}
+	for name, sources := range map[string][]string{
+		"one time":                          {"2026-02-01T09:00:00Z"},
+		"one time a day":                    {"2026-02-01T09:00:00Z", "2026-02-02T09:00:00Z"},
+		"a time that has passed":            {"2026-01-09T09:00:00Z", "2026-01-09T09:01:00Z"},
+		"a time on a day the cron skips":    {"2026-02-01T09:00:00Z", "0 9 * * MON"},
+		"a time beside a cron with no days": {"2026-02-01T09:00:00Z", "0 9 30 2 *"},
+	} {
+		if err := CheckInterval(schedules(t, sources), time.Hour, now); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func schedules(t *testing.T, specs []string) []v1alpha1.TriggerSource {
+	t.Helper()
+	var sources []v1alpha1.TriggerSource
+	for _, s := range specs {
+		var source v1alpha1.ScheduleSource
+		if at, err := time.Parse(time.RFC3339, s); err == nil {
+			source.At = &metav1.Time{Time: at}
+		} else {
+			source.Cron, source.TimeZone, _ = strings.Cut(s, "|")
+		}
+		sources = append(sources, v1alpha1.TriggerSource{Schedule: &source})
+	}
+	return sources
 }
 
 func waitStep(name, value string) v1alpha1.Step {

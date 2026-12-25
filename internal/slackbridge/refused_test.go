@@ -52,7 +52,7 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 					}
 				}
 				asking := runs(issueToPR(), "approve_plan", clock(9, 0))
-				asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I <go> ahead?")}
+				asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall *I* <go> ahead?")}
 				step(asking)
 				first := bridgeThreads(fs)
 				require.Len(t, first, 1)
@@ -61,7 +61,10 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 				require.Contains(t, first[0].text, "\nWaiting for a decision: Approve the plan, until Jan 2 12:00 UTC. Answer here: https://team.slack.com/")
 				require.Contains(t, first[0].text, "To stop this run, write stop in this thread.")
 				require.NotContains(t, first[0].text, "<!date")
-				require.Equal(t, []string{"Shall I &lt;go&gt; ahead?\nAnswer this in the inbox."}, visible(fs))
+				require.Equal(t, []string{"Shall *I* &lt;go&gt; ahead?\nAnswer this in the inbox."}, visible(fs))
+				for _, p := range fs.sent(func(p post) bool { return p.thread != "" }) {
+					require.True(t, p.plain, "Slack formats nothing in %q", p.text)
+				}
 				require.Equal(t, 1, strings.Count(logs.String(), "key=task/"), "one refusal of the task: %s", logs)
 
 				going := runs(issueToPR(), "implement", clock(9, 5))
@@ -69,7 +72,7 @@ func TestARunWhoseBlocksSlackRefuses(t *testing.T) {
 				step(going)
 				require.Len(t, bridgeThreads(fs), 1)
 				require.Contains(t, bridgeThreads(fs)[0].text, "\nNow: Write the fix, since ")
-				require.Equal(t, []string{ended("Shall I &lt;go&gt; ahead?", "Approved in the inbox.")}, visible(fs))
+				require.Equal(t, []string{ended("Shall *I* &lt;go&gt; ahead?", "Approved in the inbox.")}, visible(fs))
 
 				require.InDelta(t, *refused, metricstest.Value(t, "kw_slack_posts_total", map[string]string{"outcome": "refused"})-before, 0)
 				seen := *refused
@@ -101,6 +104,9 @@ func TestATaskWhoseNoteSlackRefuses(t *testing.T) {
 	fs.refuseWith("invalid_blocks", hasBlocks)
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved.")}, visible(fs))
+	for _, p := range fs.sent(func(p post) bool { return p.method == "chat.update" }) {
+		require.True(t, p.plain, "Slack formats nothing in %q", p.text)
+	}
 }
 
 // Slack refuses only a task's buttons, and returns the text with blocks of its own making. The task

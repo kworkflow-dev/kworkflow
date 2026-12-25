@@ -925,7 +925,7 @@ const answerInInbox = "Answer this in the inbox."
 
 func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 	title := cmp.Or(task.Title, task.Step)
-	return threadPost{key: "task/" + task.ID, text: escape(task.Title), alone: escape(truncate(title, maxText)) + "\n" + answerInInbox, title: title, blocks: blocks}
+	return threadPost{key: "task/" + task.ID, text: escape(task.Title), alone: escape(truncate(title, maxText)) + "\n" + answerInInbox, title: title, asTyped: true, blocks: blocks}
 }
 
 // options are p for Slack, with blocks or with its text alone.
@@ -1127,10 +1127,9 @@ func gone(t *thread, task, text string) {
 	}
 }
 
-// splitNote splits the text of a post that says how a task ended into the task's title, which a
-// post from 0.32.0 lacks, and the note.
+// splitNote splits the text of a post that says how a task ended into the task's title and the note.
 func splitNote(text string) (title, note string) {
-	if title, note, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(title, "*") {
+	if title, note, ok := strings.Cut(text, "\n"); ok {
 		return title, note
 	}
 	return "", text
@@ -1168,11 +1167,13 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	p.ending, t.posted[key] = true, true
 	at, tries, noted, limited := slices.Clone(p.ts), p.tries, p.noted, false
 	b.mu.Unlock()
-	full := bold(firstLine(strings.TrimLeft(p.title, "# \n"))) + "\n" + text
+	full := escape(firstLine(strings.TrimLeft(p.title, "# \n"))) + "\n" + text
+	note := styledPost(key, full, p.body, slack.NewContextBlock("", mrkdwn(text)))
+	note.title = p.title
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {
-			refused := b.update(ctx, t, ts, threadPost{key: key, title: p.title, text: full, blocks: []slack.Block{p.body, slack.NewContextBlock("", mrkdwn(text))}})
+			refused := b.update(ctx, t, ts, note)
 			noted = noted || refused == nil
 			err = errors.Join(err, refused)
 		}
@@ -1185,7 +1186,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 			mark(ctx, giveUp, "task_not_updated", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 			err = nil
 		} else {
-			_, err = b.send(ctx, t, linePost(key, full))
+			_, err = b.send(ctx, t, styledPost(key, full))
 		}
 	}
 	b.mu.Lock()

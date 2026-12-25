@@ -22,7 +22,7 @@ import (
 )
 
 // ended is the text of a task's message once the thread says how the task ended.
-func ended(title, note string) string { return "*" + title + "*\n" + note }
+func ended(title, note string) string { return title + "\n" + note }
 
 // visible is the run threads as a person sees them. A message with blocks shows those and not
 // its text, and a button shows in brackets.

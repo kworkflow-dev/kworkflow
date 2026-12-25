@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/slack-go/slack"
@@ -472,10 +473,23 @@ func (b *Bridge) withdraw(ctx context.Context, at place) {
 	if i < 0 {
 		return
 	}
+	b.takeBack(ctx, at, key, read.ours[i].Timestamp)
+}
+
+// takeBack replaces the card at ts for the request key with a line that says why it went.
+func (b *Bridge) takeBack(ctx context.Context, at place, key, ts string) {
 	p := threadPost{key: overKey + key, text: cardGone, blocks: []slack.Block{slack.NewSectionBlock(plainText(cardGone), nil, nil)}}
-	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), read.ours[i].Timestamp, p); err != nil {
+	if err := b.update(ctx, newThread(talkKey(at.channel, at.ts), at.channel, at.ts), ts, p); err != nil {
 		b.logger.ErrorContext(ctx, "take back a card", "channel", at.channel, "thread", at.ts, "error", err)
 	}
+}
+
+// asks says whether the message at ts is unchanged since the bridge posted the card at card, which
+// quotes it. Slack gives an edit's time in whole seconds.
+func (r threadRead) asks(ts, card string) bool {
+	return slices.ContainsFunc(r.all, func(m slack.Message) bool {
+		return m.Timestamp == ts && m.SubType != "tombstone" && (m.Edited == nil || when(m.Edited.Timestamp).Before(when(card).Truncate(time.Second)))
+	})
 }
 
 // cardClicked starts or cancels what the card at ts proposes. Slack's copy of the card says
@@ -515,6 +529,11 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 	name, open := strings.CutPrefix(key, cardKey)
 	if !open {
 		tell(refused, "already_settled", askOver)
+		return
+	}
+	if !read.asks(strings.TrimPrefix(name, channel+"/"), ts) {
+		b.takeBack(ctx, at, name, ts)
+		tell(refused, "message_changed", cardGone)
 		return
 	}
 	settle := func(note string) error {

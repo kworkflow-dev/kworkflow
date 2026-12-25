@@ -9,9 +9,9 @@ What the bridge does:
 
 - **Threads.** It opens one thread per run in the run's channel. The first message says what
   the run is about, and has the run's ID. The next ones say what the run works on, such as
-  "Working on *plan*" or "Working on *plan* again (2nd time)", which steps it skipped, and how
-  it ended. While an agent works, the thread also shows Slack's own status line, such as
-  "kworkflow is working on plan...". The bridge reads runs by polling the inbox every
+  "Now: *Write the plan*." or "Now: *Write the plan* again (2nd time).", which steps it skipped,
+  and how it ended. While an agent works, the thread also shows Slack's own status line, such as
+  "kworkflow is working: Write the plan". The bridge reads runs by polling the inbox every
   `slack.pollInterval`, 5 seconds by default. It misses a stage that starts and ends between
   two reads. See [what a run's thread says](#what-a-runs-thread-says) and
   [the status line](#the-status-line).
@@ -26,8 +26,8 @@ What the bridge does:
   person that an agent can read it once someone has decided. Test: `TestAMessageToAWaitingApproval`.
 - **Discussions.** An approval with
   [`discussWith`](stages.md#discuss-an-approval-with-an-agent) says that a reply in the
-  thread asks the agent a question or requests changes. A reply takes the buttons away, even
-  one that says "approved", and a line in their place says which agent got it. When the run
+  thread can ask a question or request a change. A reply takes the buttons away, even
+  one that says "approved", and a line in their place says which stage got it. When the run
   comes back to the approval, the thread shows it as a new task with its own buttons. The
   agent's answer shows there if the Workflow puts it in the approval's `title`. Test:
   `TestADiscussionInTheThread`.
@@ -54,13 +54,20 @@ and the second one in Slack. The thread reads:
 ```text
 I've started on issue #12: Fix the login page.
 Run ID: run/payments/release-review/github-7f3a
-Skipped triage.
-Working on plan.
+Skipped Read the issue.
+Now: Write the plan.
 Plan A                    Rejected in the inbox.
-Working on plan again (2nd time).
+Now: Write the plan again (2nd time).
 Plan B                    @alice rejected.
-@alice rejected approve_plan, so I've stopped.
+@alice said no to Approve the plan, so I've stopped.
 ```
+
+The thread shows a step or stage by its [`description`](stages.md#describe-each-stage), here
+`Write the plan` for the stage `plan`. One without a description shows its name, as in
+"Now: *plan*." That holds for every line on this page that names a step, for the status line, and
+for the heading of a task without a title, such as an agent's question. A run keeps the
+descriptions it started with. The bridge marks its messages with the step's name, so it posts
+nothing twice after a restart. Test: `TestAThreadShowsDescriptions`.
 
 The first line shows the Workflow's
 [`conversation.title`](runtime.md#a-runs-title), here
@@ -77,10 +84,10 @@ Workflow's name, or its trigger's name when an event started it. Test:
 
 While an approval is open, its buttons are where that line goes later. The thread says
 nothing more about the approval's stage, unless the channel's reader can't see the task. Then
-it says "Waiting for a decision at *approve_plan*". Tests: `TestAThreadTellsARunsStory` and
+it says "Waiting for a decision: *Approve the plan*." Tests: `TestAThreadTellsARunsStory` and
 `TestAnApprovalStageHasOneMessage`.
 
-"Skipped *triage*." says that the `if` of a step or a stage was false, so it didn't run. One
+"Skipped *Read the issue*." says that the `if` of a step or a stage was false, so it didn't run. One
 line names all that the run skipped since the bridge last read it, up to five and then "and
 others". A stage that the run skips at one visit after another is named once. A step skipped
 inside a `parallel` or a `forEach` has no line. Test: `TestSkippedSteps`.
@@ -93,7 +100,7 @@ How a task ended is one of these lines (`TestHowATaskEnded`):
 | "Approved in the inbox." or "Rejected in the inbox." | Someone decided an approval step in the inbox. The line doesn't say who or why, as [who the bridge acts as](#who-the-bridge-acts-as) explains |
 | "Approved." or "Rejected." | Someone decided it through a bridge, but this one never got the inbox's confirmation of the click |
 | "Nobody answered in time." | The approval's deadline passed |
-| "Sent to the *plan* agent to answer." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
+| "A message sent this back to *Write the plan*." | Someone replied in the thread, or sent the run a message another way, while an approval with `discussWith` was open. The line promises no answer, because the agent can fail or the run can end first |
 | "This is over, so it can't be answered any more." | The run closed before the bridge learned how the task ended. The inbox doesn't say how the approvals of a cancelled, terminated or timed-out run ended, and for any other closed run it lists the latest 20 |
 | "This can't be answered here any more. It may have been answered in the inbox." | Two polls in a row didn't list the task, and the run doesn't say how it ended. Someone answered an agent's question or its tool approval in the inbox, or the task is no longer assigned to the channel's reader |
 
@@ -102,11 +109,11 @@ The last message says how the run ended (`TestHowARunEnded`):
 | Line | When |
 |---|---|
 | "That was my last step, so I'm done." | The run reached its end. A step before it can still have failed, such as every item of a `forEach` with `onFailure: continue` |
-| "@alice rejected *review*, so I've stopped." or "*review* was rejected, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
-| "Nobody answered *review* in time, so I've stopped." | The same, for an approval whose deadline passed |
+| "@alice said no to *Approve the plan*, so I've stopped." or "The answer to *Approve the plan* was no, so I've stopped." | Someone rejected an approval, and the run failed or did nothing after it. The line names only a person who clicked in the thread. For a `forEach` item it names nobody, because the inbox doesn't say which item failed the run |
+| "Nobody answered *Approve the plan* in time, so I've stopped." | The same, for an approval whose deadline passed |
 | "This wasn't approved, so I've stopped." | The run ended at an approval that nobody approved, and doesn't say which one |
-| "I couldn't finish *build*: I didn't get the agent's full reply, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
-| "I've tried *fix* as many times as I'm allowed, so I've stopped. The run ID at the top has the details." | The run would have gone back to a stage that had used its `maxVisits` |
+| "I couldn't finish *Write the fix*: I didn't get the agent's full reply, and some of the work may already be done. I've stopped. The run ID at the top has the details." | The run failed. The reason is a fixed sentence for the [failure's type](#when-a-run-fails). The line leaves out the step when the inbox names none |
+| "I've tried *Write the fix* as many times as I'm allowed, so I've stopped. The run ID at the top has the details." | The run would have gone back to a stage that had used its `maxVisits` |
 | "This was canceled, so I've stopped." | Someone or something canceled the run |
 | "This was shut down before I could finish." | The run was terminated |
 | "I ran out of time before I could finish." | The run timed out as a whole |
@@ -217,11 +224,14 @@ ones close. Its tasks are in the inbox all along. To keep every run in reach, ke
 
 ### The status line
 
-While an agent works, Slack shows a line such as "kworkflow is working on implement..." at the
-bottom of the run's thread. It starts with the app's name and names the stage or step that the
-run is in, cut so that the text after the app's name fits 50 characters. While the agents of a
-`parallel` or a `forEach` work, it names that step. In a conversation it says "kworkflow is
-working on a reply...", from the message to the reply.
+While an agent works, Slack shows a line such as "kworkflow is working: Write the fix" at the
+bottom of the run's thread. It starts with the app's name and has the description of the stage or
+step that the run is in, or its name. The text after the app's name is at most 50 characters, so
+the bridge cuts a description over 38 characters and ends it with "…". The thread's own line has
+all of it.
+While the agents of a `parallel` or a `forEach` work, the line describes that step and not the
+steps inside it. In a conversation it says "kworkflow is working on a reply...", from the message
+to the reply.
 
 The line goes away when no agent works: the agent asks a person something, or the run reaches
 an approval, waits for an event or ends. An agent that waits for a person takes the line away

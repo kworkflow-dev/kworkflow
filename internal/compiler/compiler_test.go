@@ -646,6 +646,28 @@ func TestCompileCorrelation(t *testing.T) {
 	}
 }
 
+// TestADescriptionIsInTheDigest wants a new revision for a changed description, and the old
+// digest for a Workflow without one, as exampleDigests pins too.
+func TestADescriptionIsInTheDigest(t *testing.T) {
+	digest := func(description string) string {
+		wf := loop(t)
+		ci := wf.Spec.Stages["ci"]
+		ci.Description = description
+		wf.Spec.Stages["ci"] = ci
+		def, err := Compile(wf, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := def.Descriptions()["ci"]; got != description {
+			t.Errorf("the definition describes ci as %q, want %q", got, description)
+		}
+		return def.Digest
+	}
+	if none, one, other := digest(""), digest("Wait for CI"), digest("Wait for the checks"); none == one || one == other {
+		t.Errorf("the digests are %s, %s and %s, want three", none, one, other)
+	}
+}
+
 func TestCompileErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -659,6 +681,8 @@ func TestCompileErrors(t *testing.T) {
 		}, `step "analyze": data.diff: `},
 		{"blank message", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = " \n" }, `step "analyze": message is blank`},
 		{"bad message expression", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Agent.Message = "${{ input. }}" }, "analyze"},
+		{"an expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue }}" }, `step "analyze": description: it is plain text`},
+		{"an unclosed expression in a description", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].Description = "Fix ${{ input.issue" }, `step "analyze": description: it is plain text`},
 		{"bad if", func(w *v1alpha1.Workflow) { w.Spec.Steps[1].If = "((" }, "if"},
 		{"bad output", func(w *v1alpha1.Workflow) { w.Spec.Output["x"] = "${{ nope.a }}" }, "output"},
 		{"if reads a later step", func(w *v1alpha1.Workflow) { w.Spec.Steps[0].If = "steps.approve.output.approved" }, "steps.approve is not an earlier step"},

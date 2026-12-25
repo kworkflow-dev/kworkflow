@@ -225,6 +225,13 @@ type LeafStep struct {
 // LeafBody is a LeafStep without its name. A Stage embeds it, because a stage's name is
 // its key in stages.
 type LeafBody struct {
+	// Description says what the step does, such as "Write the fix". A run's Slack thread shows
+	// it wherever it would show the step's name. It is one line of plain text and can't hold a
+	// ${{ }} expression. A run keeps the descriptions it started with.
+	// +kubebuilder:validation:MaxLength=80
+	// +kubebuilder:validation:Pattern=`^\S([^\r\n]*\S)?$`
+	// +optional
+	Description string `json:"description,omitempty"`
 	// If is a CEL condition. The step is skipped when it is false.
 	// +optional
 	If string `json:"if,omitempty"`

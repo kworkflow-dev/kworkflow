@@ -34,7 +34,8 @@ While a run is open, a maintainer can read which stage it is in, each stage's vi
 its approvals ended and the open tasks assigned to them with `GET /v1/runs/kagent/<id>`, as
 [where a run is](../../docs/runtime.md#where-a-run-is) describes. `<id>` is the run's ID
 without `run/kagent/`. `conversation.title` names the issue in that answer and in the first
-line of the run's Slack thread. A maintainer can also send the run a message, such as a hint for the
+line of the run's Slack thread. Each stage's `description` is what that thread says the run does,
+such as "Now: *Write the fix*." A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
 run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
 start receives the messages in its data, as

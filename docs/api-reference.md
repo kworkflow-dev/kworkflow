@@ -308,6 +308,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -335,6 +336,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -669,6 +671,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |
@@ -721,6 +724,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ |  |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Required: \{\} <br /> |
+| `description` _string_ | Description says what the step does, such as "Write the fix". A run's Slack thread shows<br />it wherever it would show the step's name. It is one line of plain text and can't hold a<br />$\{\{ \}\} expression. A run keeps the descriptions it started with. |  | MaxLength: 80 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Optional: \{\} <br /> |
 | `if` _string_ | If is a CEL condition. The step is skipped when it is false. |  | Optional: \{\} <br /> |
 | `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | Timeout bounds the whole step attempt, as a Go duration. |  | Optional: \{\} <br /> |
 | `retry` _[RetryPolicy](#retrypolicy)_ |  |  | Optional: \{\} <br /> |

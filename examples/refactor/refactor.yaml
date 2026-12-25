@@ -16,6 +16,7 @@ spec:
   start: wave
   stages:
     wave:
+      description: Run the next wave
       timeout: 1368h
       maxVisits: 8
       workflow:
@@ -27,6 +28,7 @@ spec:
       next:
         - to: gate
     gate:
+      description: Decide whether to go on
       timeout: 336h
       maxVisits: 8
       approval:

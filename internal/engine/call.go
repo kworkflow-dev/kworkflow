@@ -128,16 +128,18 @@ type CallEnd struct {
 	Status StepStatus `json:"status"`
 }
 
-// withRecord adds the calls that ended, the latest decisions and the latest skips to a run's
-// failure, because a failed run returns no result (TestARunStopsBeforeItsHistoryIsFull,
-// TestAFailedRunKeepsItsDecisions). A called run's failure goes into its caller's history, so
-// what passes the caller's bound stays out, the last of these first.
+// withRecord adds the calls that ended, the latest decisions, the latest skips and the
+// descriptions to a run's failure, because a failed run returns no result
+// (TestARunStopsBeforeItsHistoryIsFull, TestAFailedRunKeepsItsDecisions). A called run's failure
+// goes into its caller's history, so what passes the caller's bound stays out, the last of these
+// first.
 func (r *runner) withRecord(err error) error {
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
-	if !ok || len(r.ended)+len(r.decisions)+len(r.skipped) == 0 {
+	descriptions := r.in.Definition.Descriptions()
+	if !ok || len(r.ended)+len(r.decisions)+len(r.skipped)+len(descriptions) == 0 {
 		return err
 	}
-	details := []any{r.ended, r.decisions, r.skipped}
+	details := []any{r.ended, r.decisions, r.skipped, descriptions}
 	for r.in.Call != nil && len(details) > 0 && encodedSize(details) > r.in.Call.MaxOutput {
 		details = details[:len(details)-1]
 	}

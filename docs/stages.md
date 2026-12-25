@@ -50,12 +50,14 @@ spec:
   start: implement
   stages:
     implement:
+      description: Write the fix
       agent:
         agentRef: {name: coder}
         message: 'Fix issue ${{ input.issue }}. Reply with JSON: {"sha": "<commit>"}.'
       next:
         - to: review
     review:
+      description: Review the fix
       agent:
         agentRef: {name: reviewer}
         message: 'Review commit ${{ steps.implement.output.data.sha }}. Reply with JSON: {"verdict": "approve" or "changes", "findings": [...]}.'
@@ -66,12 +68,14 @@ spec:
           to: approve
         - to: stuck
     approve:
+      description: Approve the merge
       approval:
         policy: maintainers
         title: Merge ${{ steps.implement.output.data.sha }}?
       next:
         - to: end
     stuck:
+      description: Decide whether to take the issue over
       approval:
         policy: maintainers
         title: The review of ${{ steps.implement.output.data.sha }} couldn't be read. Take it over?
@@ -91,6 +95,42 @@ A stage reads `steps.<stage>` of itself and of every stage with a path to it. In
 example, `implement` can read `review` and `approve`, because both lead back to it. A
 stage that hasn't run yet reads as `pending`, with an empty `output`. Each stage keeps
 only the result of its latest visit.
+
+## Describe each stage
+
+A run's Slack thread says what the run does now, what it skipped and where it stopped. Give each
+stage a `description`, so the thread says it in words that a reader knows:
+
+```yaml
+pushed:
+  description: Wait for the coder's new commit
+  waitEvent:
+    sourceRef: {name: github}
+    correlation: {key: commit, value: "${{ input.repo + '@' + steps.implement.output.data.sha }}"}
+  next: [{to: review}]
+```
+
+The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
+"Now: *pushed*."
+
+- Write a short instruction, such as "Write the fix". The same text also stands in "Skipped *Write
+  the fix*." and "I couldn't finish *Write the fix*".
+- Say what a wait waits for. The thread doesn't say that a stage is a wait.
+- Keep the description of a stage where an agent works to 38 characters, because
+  [Slack's status line](slack.md#the-status-line) cuts a longer one.
+- It is one line of at most 80 characters. The CRD refuses anything else.
+- It is plain text. The compiler refuses a `${{ }}` expression in it, because people may read it
+  before the stage runs, when an expression would have nothing to read. Put what differs between
+  runs in [`conversation.title`](runtime.md#a-runs-title).
+
+A step in `steps`, or inside a `parallel` or a `forEach`, takes a `description` too. While a
+`parallel` or a `forEach` runs, the thread shows its own description. It shows the description of a
+step inside one when that step fails the run, and as the heading of an agent's question there. The description of a
+`workflow` step shows in the calling run's thread. The called run's thread shows the descriptions
+in its own Workflow.
+
+A description is part of the compiled definition. Changing one changes the Workflow's digest, and
+an open run keeps the text it started with.
 
 ## Visits and loop caps
 

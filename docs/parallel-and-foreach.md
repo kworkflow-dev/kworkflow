@@ -139,7 +139,7 @@ Branches have no names, because step names are already unique across the workflo
 step name.
 
 **Nesting is one level.** The inner steps are a new type, `LeafStep`, which holds `name`,
-`if`, `timeout`, `retry` and exactly one of `agent`, `approval`, `waitEvent` or `workflow`.
+`description`, `if`, `timeout`, `retry` and exactly one of `agent`, `approval`, `waitEvent` or `workflow`.
 `Step` embeds `LeafStep` inline and adds the two fan-out bodies. A Kubernetes structural schema
 has no `$ref`, so the API server cannot validate a recursive `Step`. With controller-gen
 v0.23.0, the version the README pins, a `Step` with a field `[]Step` generated `items: {}`, an

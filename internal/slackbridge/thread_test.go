@@ -108,7 +108,7 @@ func TestAThreadTellsARunsStory(t *testing.T) {
 			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
 			step(atStage("plan", ir.KindAgent, 1))
 			step(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
-			require.Equal(t, []string{"Working on *plan*.", "*Plan A* [Approve] [Reject]"}, visible(fs))
+			require.Equal(t, []string{"Now: *plan*.", "*Plan A* [Approve] [Reject]"}, visible(fs))
 
 			first := engine.TaskDecision{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeRejected}
 			again := atStage("plan", ir.KindAgent, 2)
@@ -123,11 +123,11 @@ func TestAThreadTellsARunsStory(t *testing.T) {
 			step(end)
 
 			want := []string{
-				"Working on *plan*.",
+				"Now: *plan*.",
 				"*Plan A* Rejected in the inbox.",
-				"Working on *plan* again (2nd time).",
+				"Now: *plan* again (2nd time).",
 				"*Plan B* <@UALICE> rejected.",
-				"<@UALICE> rejected *approve_plan*, so I've stopped.",
+				"<@UALICE> said no to *approve_plan*, so I've stopped.",
 			}
 			require.Equal(t, want, visible(fs))
 			step(end)
@@ -205,7 +205,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		s.update(func() { s.details[stubRun] = atStage("ship", ir.KindAgent, 1) })
 		fs.refuse(nil)
 		b.pollOnce(t.Context())
-		require.Equal(t, []string{"Working on *review*.", "*One?* <@UALICE> approved.", "Working on *ship*."}, visible(fs))
+		require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
 	})
 	t.Run("always", func(t *testing.T) {
 		s, b, fs := open(t)
@@ -215,7 +215,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		for range maxUpdates + 2 {
 			b.pollOnce(t.Context())
 		}
-		want := []string{"Working on *review*.", "*One?* [Approve] [Reject]", "Working on *ship*.", ended("One?", "<@UALICE> approved.")}
+		want := []string{"Now: *review*.", "*One?* [Approve] [Reject]", "Now: *ship*.", ended("One?", "<@UALICE> approved.")}
 		require.Equal(t, want, visible(fs))
 		clickApprove(t, b, fs, "One?")
 		require.Equal(t, 1, toldAlice(fs, "This is already decided."), "a click on the old buttons")
@@ -270,12 +270,12 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 		require.Equal(t, 1, tries, "the bridge waits as long as Slack asks")
 		fs.limited = nil
 		fs.mu.Unlock()
-		require.Equal(t, []string{"Working on *review*.", "*One?* [Approve] [Reject]", "Working on *ship*."}, visible(fs))
+		require.Equal(t, []string{"Now: *review*.", "*One?* [Approve] [Reject]", "Now: *ship*."}, visible(fs))
 		b.mu.Lock()
 		b.updateWait = time.Time{}
 		b.mu.Unlock()
 		b.pollOnce(t.Context())
-		require.Equal(t, []string{"Working on *review*.", "*One?* <@UALICE> approved.", "Working on *ship*."}, visible(fs))
+		require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
 	})
 }
 
@@ -359,7 +359,7 @@ func TestADeletedCopyOfATask(t *testing.T) {
 	for range maxUpdates + 2 {
 		b.pollOnce(t.Context())
 	}
-	require.Equal(t, []string{"Working on *review*.", "*One?* <@UALICE> approved.", "Working on *ship*."}, visible(fs))
+	require.Equal(t, []string{"Now: *review*.", "*One?* <@UALICE> approved.", "Now: *ship*."}, visible(fs))
 	require.Empty(t, b.threads[stubRun].notes)
 }
 
@@ -428,7 +428,7 @@ func TestHowATaskEnded(t *testing.T) {
 		"Approved.":                           by(engine.OutcomeApproved, true),
 		"Rejected.":                           by(engine.OutcomeRejected, true),
 		"Nobody answered in time.":            by(engine.OutcomeTimedOut, false),
-		"Sent to the *plan* agent to answer.": replied,
+		"A message sent this back to *plan*.": replied,
 		"This can't be answered here any more. It may have been answered in the inbox.": atStage("next", ir.KindAgent, 1),
 		"This is over, so it can't be answered any more.":                               cancelled,
 	} {
@@ -620,20 +620,29 @@ func TestHowARunEnded(t *testing.T) {
 	undecided := run("Completed", "", "")
 	undecided.Declined = true
 	alice := map[string]string{task: "<@UALICE>"}
+	described := func(d inbox.RunDetail) inbox.RunDetail {
+		d.Descriptions = map[string]string{"ok": "Approve the plan"}
+		return d
+	}
 	for _, tt := range []struct {
 		run       inbox.RunDetail
 		rejecters map[string]string
 		want      string
 	}{
 		{run("Completed", "", ""), alice, "That was my last step, so I'm done."},
-		{declined(engine.OutcomeRejected, true), alice, "<@UALICE> rejected *ok*, so I've stopped."},
-		{declined(engine.OutcomeRejected, true), map[string]string{"other": "<@UBOB>"}, "*ok* was rejected, so I've stopped."},
+		{declined(engine.OutcomeRejected, true), alice, "<@UALICE> said no to *ok*, so I've stopped."},
+		{declined(engine.OutcomeRejected, true), map[string]string{"other": "<@UBOB>"}, "The answer to *ok* was no, so I've stopped."},
 		{declined(engine.OutcomeTimedOut, true), nil, "Nobody answered *ok* in time, so I've stopped."},
 		{declined(engine.OutcomeRejected, false), alice, "That was my last step, so I'm done."},
-		{run("Failed", engine.ErrRejected, "ok"), alice, "<@UALICE> rejected *ok*, so I've stopped."},
-		{run("Failed", engine.ErrRejected, "ok"), map[string]string{task: "<@UALICE>", stubRun + "/s/ok/v1/h": "<@UBOB>"}, "*ok* was rejected, so I've stopped."},
-		{run("Failed", engine.ErrRejected, "review"), alice, "*review* was rejected, so I've stopped."},
+		{run("Failed", engine.ErrRejected, "ok"), alice, "<@UALICE> said no to *ok*, so I've stopped."},
+		{run("Failed", engine.ErrRejected, "ok"), map[string]string{task: "<@UALICE>", stubRun + "/s/ok/v1/h": "<@UBOB>"}, "The answer to *ok* was no, so I've stopped."},
+		{run("Failed", engine.ErrRejected, "review"), alice, "The answer to *review* was no, so I've stopped."},
 		{run("Failed", engine.ErrHumanDeadline, "ok"), alice, "Nobody answered *ok* in time, so I've stopped."},
+		{described(declined(engine.OutcomeRejected, true)), alice, "<@UALICE> said no to *Approve the plan*, so I've stopped."},
+		{described(run("Failed", engine.ErrRejected, "ok")), nil, "The answer to *Approve the plan* was no, so I've stopped."},
+		{described(run("Failed", engine.ErrHumanDeadline, "ok")), nil, "Nobody answered *Approve the plan* in time, so I've stopped."},
+		{described(run("Failed", engine.ErrMaxVisits, "ok")), nil, "I've tried *Approve the plan* as many times as I'm allowed, so I've stopped. The run ID at the top has the details."},
+		{described(run("Failed", engine.ErrExpression, "")), nil, "I couldn't finish: a value I needed was missing or unusable, and an earlier step may have left it out." + stopped},
 		{undecided, alice, "This wasn't approved, so I've stopped."},
 		{run("Failed", engine.ErrExpression, ""), nil, "I couldn't finish: a value I needed was missing or unusable, and an earlier step may have left it out." + stopped},
 		{run("Failed", engine.ErrStepFailed, "ok"), nil, "I couldn't finish *ok*: something went wrong that I can't explain here." + stopped},
@@ -653,12 +662,12 @@ func TestStageLines(t *testing.T) {
 		run  inbox.RunDetail
 		want string
 	}{
-		{atStage("plan", ir.KindAgent, 1), "Working on *plan*."},
-		{atStage("implement", ir.KindAgent, 2), "Working on *implement* again (2nd time)."},
-		{atStage("ci", ir.KindWaitEvent, 1), "Waiting for *ci*."},
-		{atStage("ci", ir.KindWaitEvent, 3), "Waiting for *ci* again (3rd time)."},
-		{atStage("approve_plan", ir.KindApproval, 1), "Waiting for a decision at *approve_plan*."},
-		{linear, "Working on *build*."},
+		{atStage("plan", ir.KindAgent, 1), "Now: *plan*."},
+		{atStage("implement", ir.KindAgent, 2), "Now: *implement* again (2nd time)."},
+		{atStage("ci", ir.KindWaitEvent, 1), "Now: *ci*."},
+		{atStage("ci", ir.KindWaitEvent, 3), "Now: *ci* again (3rd time)."},
+		{atStage("approve_plan", ir.KindApproval, 1), "Waiting for a decision: *approve_plan*."},
+		{linear, "Now: *build*."},
 		{closedAt(time.Now()), ""},
 	} {
 		_, line := where(tt.run)
@@ -666,6 +675,69 @@ func TestStageLines(t *testing.T) {
 	}
 	for n, want := range map[int]string{4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 22: "22nd", 23: "23rd", 50: "50th", 112: "112th"} {
 		require.Equal(t, want, ordinal(n))
+	}
+}
+
+// described are the descriptions of a run that takes an issue to a pull request.
+var described = map[string]string{
+	"triage": "Read the issue", "plan": "Write the plan", "approve_plan": "Approve the plan", "implement": "Write the fix",
+	"pushed": "Wait for the coder's new commit", "review": "Review the fix",
+}
+
+// TestAThreadShowsDescriptions follows a run whose steps have descriptions, with one bridge and
+// with a new bridge at each step. No line has a step's name, and each key has it.
+func TestAThreadShowsDescriptions(t *testing.T) {
+	for _, restarts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarts=%t", restarts), func(t *testing.T) {
+			s, b, fs, _ := newStub(t)
+			clocked(b)
+			step := func(d inbox.RunDetail) {
+				d.Descriptions = described
+				s.update(func() { s.details[stubRun] = d })
+				if restarts {
+					b = restart(b)
+				}
+				b.pollOnce(t.Context())
+				b.pollOnce(t.Context())
+				b.statuses.settle(t.Context())
+			}
+			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
+			step(atWork("plan", 1, engine.Skip{Step: "triage", Visit: 1}))
+			require.Equal(t, []string{"is working: Write the plan"}, fs.shownStatuses())
+			gate := approval(gateTask(1), "Plan A")
+			gate.Step, gate.DiscussWith = "approve_plan", "plan"
+			step(atStage("approve_plan", ir.KindApproval, 1, gate))
+			hint := taskMessage(t, fs, "Plan A").blocks.BlockSet[2].(*slack.ContextBlock).ContextElements.Elements[0].(*slack.TextBlockObject)
+			require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *Write the plan*.", hint.Text)
+			again := atWork("plan", 2)
+			again.Transitions = []engine.Transition{{From: "approve_plan", To: "plan", RepliedTask: gateTask(1)}}
+			step(again)
+			step(atStage("approve_plan", ir.KindApproval, 2))
+			question := inbox.TaskItem{ID: stubRun + "/s/implement/v1/a1/h1", Kind: engine.KindToolApproval, Step: "implement"}
+			step(atStage("implement", ir.KindAgent, 1, question))
+			clickOn(b, t, taskMessage(t, fs, "Write the fix"), "UALICE", 0)
+			step(atStage("pushed", ir.KindWaitEvent, 1))
+			end := closedAt(time.Now())
+			end.Status, end.FailureType, end.FailedStep = statusFailed, engine.ErrTimedOut, "pushed"
+			step(end)
+			require.Equal(t, []string{
+				"Skipped *Read the issue*.",
+				"Now: *Write the plan*.",
+				"*Plan A* A message sent this back to *Write the plan*.",
+				"Now: *Write the plan* again (2nd time).",
+				"Waiting for a decision: *Approve the plan* again (2nd time).",
+				"Now: *Write the fix*.",
+				"*Write the fix* <@UALICE> approved.",
+				"Now: *Wait for the coder's new commit*.",
+				"I couldn't finish *Wait for the coder's new commit*: I ran out of time, and some of the work may already be done." + stopped,
+			}, visible(fs))
+			var keys []string
+			for _, p := range fs.sent(func(p post) bool { return p.method == "chat.postMessage" }) {
+				keys = append(keys, p.metadata.EventPayload["key"].(string))
+			}
+			require.Equal(t, []string{openKey, "skip/triage/1", "stage/plan/1", "answer/" + gateTask(1), "stage/plan/2", "stage/approve_plan/2",
+				"stage/implement/1", "answer/" + question.ID, "stage/pushed/1", closedKey}, keys)
+		})
 	}
 }
 
@@ -696,7 +768,7 @@ func TestAnApprovalStageHasOneMessage(t *testing.T) {
 	see(hidden)
 	see(hidden)
 	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "*Plan B* This can't be answered here any more. It may have been answered in the inbox.",
-		"Working on *plan* again (2nd time).", "Waiting for a decision at *approve_ship*."}, visible(fs))
+		"Now: *plan* again (2nd time).", "Waiting for a decision: *approve_ship*."}, visible(fs))
 }
 
 // bobIsLate refuses every answer after the first, except a repeat of it by the same person, as
@@ -764,7 +836,7 @@ func TestATaskKeepsItsTextWhenItEnds(t *testing.T) {
 	b = restart(b)
 	b.pollOnce(t.Context())
 	clickOn(b, t, old, "UALICE", 0)
-	want := []string{"Working on *review*.", "*" + title + "* <@UALICE> approved."}
+	want := []string{"Now: *review*.", "*" + title + "* <@UALICE> approved."}
 	require.Equal(t, want, visible(fs))
 
 	b = restart(b)
@@ -831,7 +903,7 @@ func TestAnApproverIsNoRejecter(t *testing.T) {
 	end.Status, end.FailureType, end.FailedStep = "Failed", engine.ErrRejected, "approve_plan"
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "*approve_plan* was rejected, so I've stopped."}, visible(fs))
+	require.Equal(t, []string{"*Plan A* <@UALICE> approved.", "The answer to *approve_plan* was no, so I've stopped."}, visible(fs))
 }
 
 // TestAFailedItemNamesNobody has alice reject one item of a forEach and the run fail on a
@@ -849,6 +921,6 @@ func TestAFailedItemNamesNobody(t *testing.T) {
 	end.Status, end.FailureType, end.FailedStep = "Failed", engine.ErrRejected, "ok"
 	s.update(func() { s.details[stubRun] = end })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Working on *each*.", "*One?* <@UALICE> rejected.",
-		"*Two?* This is over, so it can't be answered any more.", "*ok* was rejected, so I've stopped."}, visible(fs))
+	require.Equal(t, []string{"Now: *each*.", "*One?* <@UALICE> rejected.",
+		"*Two?* This is over, so it can't be answered any more.", "The answer to *ok* was no, so I've stopped."}, visible(fs))
 }

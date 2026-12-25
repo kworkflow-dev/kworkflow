@@ -1155,7 +1155,7 @@ func TestAnAppWithTheOldScopes(t *testing.T) {
 		runs.details[stubRun] = running("review")
 	})
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Working on *review*."}, threadTexts(fs))
+	require.Equal(t, []string{"Now: *review*."}, threadTexts(fs))
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"hello")
 	s.end(says("Hi."))
 	settle(t, b)

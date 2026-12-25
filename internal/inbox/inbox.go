@@ -462,6 +462,11 @@ func (b *Inbox) tasks(ctx context.Context, id Identity, query string) ([]TaskIte
 		b.Logger.ErrorContext(ctx, "list tasks", "error", err)
 		return nil, errUnavailable
 	}
+	return b.items(ctx, id, running)
+}
+
+// items reads the tasks, less any that excludes id as the initiator.
+func (b *Inbox) items(ctx context.Context, id Identity, running []*workflowpb.WorkflowExecutionInfo) ([]TaskItem, error) {
 	items := []TaskItem{}
 	for _, exec := range running {
 		var m engine.TaskMemo
@@ -684,13 +689,14 @@ const maxRunTasks = 20
 
 // RunDetail is one run as GET /v1/runs/{namespace}/{id} shows it. An open run lists the
 // tasks GET /v1/tasks would list the caller, and Truncated says more matched than it lists.
-// Working says that an agent works on a step of the run now. An agent that waits for a
-// person's answer doesn't, whoever the task is assigned to.
+// The current step's Agents leaves out an agent that waits for a person's answer, whoever the
+// task is assigned to.
 type RunDetail struct {
 	engine.RunView
-	Working   bool       `json:"working,omitempty"`
 	Tasks     []TaskItem `json:"tasks,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
+	// Elsewhere says that the current step waits for a person on a task the caller may not answer.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 }
 
 // getRun shows one run in a namespace the caller may read. A run that doesn't exist and one
@@ -715,10 +721,7 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 	v.Failure = ""
 	run := RunDetail{RunView: v}
 	if v.Close == nil {
-		if run.Tasks, run.Truncated, err = b.tasksUnder(ctx, id, runID); err != nil {
-			return err
-		}
-		if run.Working, err = b.working(ctx, v); err != nil {
+		if err := b.readTasks(ctx, id, &run); err != nil {
 			return err
 		}
 	}
@@ -726,33 +729,54 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, _ st
 	return nil
 }
 
-// working says whether run has an open agent step that waits for no human task. A task's ID
-// starts with its agent step's. Visibility can still list the last stage's agent for a moment, so
-// a stage that can't have an agent of its own has none.
-func (b *Inbox) working(ctx context.Context, run engine.RunView) (bool, error) {
-	if !slices.Contains([]ir.StepKind{ir.KindAgent, ir.KindParallel, ir.KindForEach}, run.Kind) {
-		return false, nil
-	}
-	open, err := b.executions(ctx, fmt.Sprintf("WorkflowType IN ('%s', '%s') AND ExecutionStatus = 'Running' AND WorkflowId STARTS_WITH %s",
-		engine.AgentStepWorkflowName, engine.HumanTaskWorkflowName, engine.Quote(run.ID+"/")))
+// readTasks sets run's first maxRunTasks tasks that GET /v1/tasks would list id, whether there are
+// more, and which of its agents wait for a person. One query answers all of it, because each
+// poll of a Slack thread reads its run (TestGetRun).
+func (b *Inbox) readTasks(ctx context.Context, id Identity, run *RunDetail) error {
+	open, err := b.executions(ctx, openTasks+" AND WorkflowId STARTS_WITH "+engine.Quote(run.ID+"/"))
 	if err != nil {
-		b.Logger.ErrorContext(ctx, "list agent steps", "run", run.ID, "error", err)
-		return false, errUnavailable
+		b.Logger.ErrorContext(ctx, "list the tasks of a run", "run", run.ID, "error", err)
+		return errUnavailable
 	}
-	return slices.ContainsFunc(open, func(agent *workflowpb.WorkflowExecutionInfo) bool {
-		return agent.GetType().GetName() == engine.AgentStepWorkflowName && !slices.ContainsFunc(open, func(task *workflowpb.WorkflowExecutionInfo) bool {
-			return strings.HasPrefix(task.Execution.WorkflowId, agent.Execution.WorkflowId+"/")
-		})
-	}), nil
+	// Visibility can still list a task of the last step for a moment.
+	var current []string
+	if now := run.Current(); now != nil {
+		for _, e := range open {
+			if !e.GetStartTime().AsTime().Before(*now.Since) {
+				current = append(current, e.GetExecution().GetWorkflowId())
+				run.Asked(e.GetExecution().GetWorkflowId())
+			}
+		}
+	}
+	terms := engine.Assignees([]string{id.User}, id.Groups)
+	assigned := slices.DeleteFunc(open, func(e *workflowpb.WorkflowExecutionInfo) bool {
+		var assignees []string
+		_ = converter.GetDefaultDataConverter().FromPayload(e.GetSearchAttributes().GetIndexedFields()[engine.AssigneesKey.GetName()], &assignees)
+		return !slices.ContainsFunc(assignees, func(a string) bool { return slices.Contains(terms, a) })
+	})
+	tasks, err := b.items(ctx, id, assigned)
+	if err != nil {
+		return err
+	}
+	run.Elsewhere = slices.ContainsFunc(current, func(id string) bool {
+		return !slices.ContainsFunc(tasks, func(t TaskItem) bool { return t.ID == id })
+	})
+	run.Tasks, run.Truncated = firstTasks(tasks)
+	return nil
 }
 
-// tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a run or a
+func firstTasks(tasks []TaskItem) (first []TaskItem, more bool) {
+	slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
+	return tasks[:min(len(tasks), maxRunTasks)], len(tasks) > maxRunTasks
+}
+
+// tasksUnder lists the first maxRunTasks tasks GET /v1/tasks would list id under a
 // conversation, and says whether there are more.
 func (b *Inbox) tasksUnder(ctx context.Context, id Identity, workflowID string) (tasks []TaskItem, more bool, err error) {
 	tasks, err = b.tasks(ctx, id, tasksQuery(id)+" AND WorkflowId STARTS_WITH "+engine.Quote(workflowID+"/"))
 	if err != nil {
 		return nil, false, err
 	}
-	slices.SortFunc(tasks, func(a, b TaskItem) int { return strings.Compare(a.ID, b.ID) })
-	return tasks[:min(len(tasks), maxRunTasks)], len(tasks) > maxRunTasks, nil
+	tasks, more = firstTasks(tasks)
+	return tasks, more, nil
 }

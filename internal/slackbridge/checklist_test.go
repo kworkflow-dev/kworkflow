@@ -1,0 +1,411 @@
+package slackbridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/slack-go/slack"
+	"github.com/stretchr/testify/require"
+
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
+)
+
+// clock is the time of day at which something in a test's run happens.
+func clock(hour, minute int) *time.Time {
+	return new(time.Date(2030, 1, 2, hour, minute, 0, 0, time.UTC))
+}
+
+// issueToPR is a run that turns an issue into a pull request, on no step yet.
+func issueToPR() inbox.RunDetail {
+	var d inbox.RunDetail
+	d.ID, d.Status, d.Title = stubRun, string(engine.ExecutionRunning), "issue #12: Fix the flaky test"
+	d.Descriptions = map[string]string{
+		"plan": "Write a plan", "approve_plan": "Approve the plan", "implement": "Write the fix",
+		"ci": "Wait for the tests", "review": "Review the fix", "newer": "Check for a newer commit",
+	}
+	for _, s := range []engine.StepState{
+		{Name: "plan", Kind: ir.KindAgent}, {Name: "approve_plan", Kind: ir.KindApproval}, {Name: "implement", Kind: ir.KindAgent},
+		{Name: "ci", Kind: ir.KindWaitEvent}, {Name: "review", Kind: ir.KindAgent}, {Name: "newer", Kind: ir.KindWaitEvent, Unlisted: true},
+	} {
+		s.Status = engine.StatusPending
+		d.Steps = append(d.Steps, s)
+	}
+	return d
+}
+
+// with is run after change to the step called name.
+func with(run inbox.RunDetail, name string, change func(*engine.StepState)) inbox.RunDetail {
+	run.Steps = slices.Clone(run.Steps)
+	change(&run.Steps[slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == name })])
+	return run
+}
+
+// runs is run on the step called name since the time of day.
+func runs(run inbox.RunDetail, name string, since *time.Time) inbox.RunDetail {
+	return with(run, name, func(s *engine.StepState) {
+		s.Status, s.Since, s.Times = engine.StatusRunning, since, s.Times+1
+		switch s.Kind {
+		case ir.KindAgent:
+			s.Agents = 1
+		default:
+			s.Until = new(since.Add(3 * time.Hour))
+		}
+	})
+}
+
+func ends(run inbox.RunDetail, name string, status engine.StepStatus) inbox.RunDetail {
+	run.Tasks = nil
+	return with(run, name, func(s *engine.StepState) { s.Status, s.Until, s.Agents = status, nil, 0 })
+}
+
+// opening is a first message as Slack shows it, with [Stop] for its button.
+func opening(p post) string {
+	out := strings.TrimPrefix(drawn(p.blocks.BlockSet[:1]), "text ")
+	if stopOn(p) != nil {
+		out += "\n[Stop]"
+	}
+	return out
+}
+
+// TestTheFirstMessageOfAnIssueToPRRun pins the whole first message at each point of a run whose
+// tests fail once, and every post, with one bridge and with a new bridge at each point.
+func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
+	const head, foot = "{b:issue #12: Fix the flaky test}\n", "\n\nRun ID: {c:" + stubRun + "}"
+	planning := runs(issueToPR(), "plan", clock(9, 0))
+	approving := runs(ends(planning, "plan", engine.StatusSucceeded), "approve_plan", clock(9, 5))
+	approving.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	fixing := runs(ends(approving, "approve_plan", engine.StatusSucceeded), "implement", clock(9, 30))
+	fixing.Decisions = []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved}}
+	tests := runs(ends(fixing, "implement", engine.StatusSucceeded), "ci", clock(10, 0))
+	checking := runs(ends(tests, "ci", engine.StatusSucceeded), "newer", clock(10, 15))
+	between := ends(checking, "newer", engine.StatusTimedOut)
+	refixing := with(runs(between, "implement", clock(10, 16)), "ci", func(s *engine.StepState) { s.Status = engine.StatusPending })
+	refixing = with(refixing, "newer", func(s *engine.StepState) { s.Status = engine.StatusPending })
+	refixing = with(refixing, "implement", func(s *engine.StepState) { s.Back = &engine.Return{From: "ci", Status: engine.StatusSucceeded} })
+	retesting := runs(ends(refixing, "implement", engine.StatusSucceeded), "ci", clock(10, 40))
+	reviewing := runs(ends(retesting, "ci", engine.StatusSucceeded), "review", clock(11, 0))
+	asking := with(reviewing, "review", func(s *engine.StepState) { s.Agents = 0 })
+	asking.Tasks = []inbox.TaskItem{approval("task/ask", "Which style?")}
+	asking.Tasks[0].DeadlineAt = clock(12, 0)
+	finished := ends(reviewing, "review", engine.StatusSucceeded)
+	finished.Status, finished.Close = string(completed), new(time.Now())
+
+	points := []struct {
+		name string
+		run  inbox.RunDetail
+		want string
+	}{
+		{"no step yet", issueToPR(), "Starting.\n\n○ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
+		{"the plan", planning, "Now: {b:Write a plan}, since <09:00, or Jan 2 09:00 UTC>.\n\n▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
+		{"the approval", approving, "Waiting for a decision: {b:Approve the plan}, until <12:05, or Jan 2 12:05 UTC>.\n\n✓ Write a plan\n◷ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix"},
+		{"the fix", fixing, "Now: {b:Write the fix}, since <09:30, or Jan 2 09:30 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n▸ Write the fix\n○ Wait for the tests\n○ Review the fix"},
+		{"the tests", tests, "Now: {b:Wait for the tests}, until <13:00, or Jan 2 13:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n◷ Wait for the tests\n○ Review the fix"},
+		{"an unlisted step", checking, "Now: {b:Check for a newer commit}, until <13:15, or Jan 2 13:15 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n✓ Wait for the tests\n○ Review the fix"},
+		{"between two steps", between, "Now: choosing what to do next.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix\n✓ Wait for the tests\n○ Review the fix"},
+		{"the second fix", refixing, "Now: {b:Write the fix} (2nd time), since <10:16, or Jan 2 10:16 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n▸ Write the fix · 2nd time\n○ Wait for the tests · to do again\n○ Review the fix"},
+		{"the second tests", retesting, "Now: {b:Wait for the tests} (2nd time), until <13:40, or Jan 2 13:40 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n◷ Wait for the tests · 2nd time\n○ Review the fix"},
+		{"the review", reviewing, "Now: {b:Review the fix}, since <11:00, or Jan 2 11:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n▸ Review the fix"},
+		{"a question", asking, "Waiting for an answer: {b:Review the fix}, until <12:00, or Jan 2 12:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n◷ Review the fix"},
+		{"the end", finished, fmt.Sprintf("Done, <%s, or %s>.", finished.Close.UTC().Format("15:04"), bit{at: *finished.Close}.fallback()) +
+			"\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests · ran 2 times\n✓ Review the fix"},
+	}
+	for _, restarts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarts=%t", restarts), func(t *testing.T) {
+			s, b, fs, _ := newStub(t)
+			s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
+			for _, point := range points {
+				s.update(func() { s.details[stubRun] = point.run })
+				for range 2 {
+					if restarts {
+						b = restart(b)
+					}
+					b.pollOnce(t.Context())
+					b.settleChecklists(t)
+				}
+				want := head + point.want + foot
+				if point.run.Close == nil {
+					want += "\n[Stop]"
+				}
+				require.Equal(t, want, opening(bridgeThreads(fs)[0]), point.name)
+			}
+			require.Equal(t, []string{
+				ended("Shall I go ahead?", "Approved in the inbox."),
+				"After *Wait for the tests*, I've gone back to *Write the fix* (2nd time).",
+				ended("Which style?", endedWithRun),
+				"That was my last step, so I'm done.",
+			}, threadTexts(fs))
+			require.Equal(t, len(points)-1+2, fs.updated(), "one change for each point after the first, and one for each task")
+		})
+	}
+}
+
+// TestTheFirstMessageAsText has what a notification and a screen reader get.
+func TestTheFirstMessageAsText(t *testing.T) {
+	_, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
+	require.Equal(t, "*issue #12: Fix the flaky test*\nNow: *Write a plan*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>.\n\n"+
+		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
+}
+
+// threadFor is a bridge that opened a thread for run.
+func threadFor(t *testing.T, run inbox.RunDetail) (*Bridge, *fakeSlack) {
+	s, b, fs, _ := newStub(t)
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = run
+	})
+	b.pollOnce(t.Context())
+	return b, fs
+}
+
+func TestARowOfTheChecklist(t *testing.T) {
+	run := inbox.RunDetail{}
+	run.Decisions = []engine.TaskDecision{{Step: "late", Outcome: engine.OutcomeTimedOut}}
+	for want, step := range map[string]engine.StepState{
+		"▸ x · 3 of 5 done, 1 failed": {Status: engine.StatusRunning, Kind: ir.KindForEach, Agents: 1, Times: 1, Of: 5, Done: 3, Failed: 1},
+		"▸ x · 2nd time, 0 of 2 done": {Status: engine.StatusRunning, Kind: ir.KindParallel, Times: 2, Of: 2},
+		"▸ x":                         {Status: engine.StatusRunning, Kind: ir.KindWorkflow, Times: 1},
+		"✓ x":                         {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 5},
+		"✗ x · 4 of 5 done, 1 failed": {Status: engine.StatusSucceeded, Times: 1, Of: 5, Done: 4, Failed: 1},
+		"– x · skipped":               {Status: engine.StatusSkipped},
+		"– x · stopped":               {Status: engine.StatusCanceled, Times: 1},
+		"– x · nothing came":          {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1},
+		"✗ x · ran out of time":       {Status: engine.StatusTimedOut, Kind: ir.KindAgent, Times: 1},
+		"✗ x · the answer was no":     {Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
+		"✗ late · nobody answered":    {Name: "late", Status: engine.StatusRejected, Kind: ir.KindApproval, Times: 1},
+		"✗ x · failed":                {Status: engine.StatusFailed, Times: 3},
+		"○ x · to do again":           {Status: engine.StatusPending, Times: 1},
+		"○ &lt;!here&gt;":             {Name: "<!here>", Status: engine.StatusPending},
+	} {
+		if step.Name == "" {
+			step.Name = "x"
+		}
+		run.Steps = []engine.StepState{step}
+		require.Equal(t, want, checklist(run)[0].mrkdwn())
+	}
+}
+
+// TestALongChecklist shows a window of a run's steps, with a failure from before it.
+func TestALongChecklist(t *testing.T) {
+	var run inbox.RunDetail
+	for i := range 50 {
+		s := engine.StepState{Name: fmt.Sprintf("s%d", i), Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 1}
+		switch {
+		case i == 5:
+			s.Status = engine.StatusFailed
+		case i == 7:
+			s.Status = engine.StatusSkipped
+		case i == 30:
+			s.Status, s.Agents = engine.StatusRunning, 1
+		case i > 30:
+			s.Status, s.Times = engine.StatusPending, 0
+		}
+		run.Steps = append(run.Steps, s)
+	}
+	var rows []string
+	for _, l := range checklist(run) {
+		rows = append(rows, l.mrkdwn())
+	}
+	require.Len(t, rows, 24)
+	require.Equal(t, []string{"✓ 5 more done", "✗ s5 · failed", "✓ 13 more done, – 1 more passed by", "✓ s20"}, rows[:4])
+	require.Equal(t, "▸ s30", rows[13])
+	require.Equal(t, []string{"○ s39", "○ 10 more to do"}, rows[22:])
+}
+
+// TestSetbacks has the post for each way a run went back or went on after a failure.
+func TestSetbacks(t *testing.T) {
+	for want, back := range map[string]engine.Return{
+		"After *Review the fix*, I've gone back to *Write the fix*.":                     {From: "review", Status: engine.StatusSucceeded},
+		"*Review the fix* failed, so I've gone back to *Write the fix*.":                 {From: "review", Status: engine.StatusFailed},
+		"*Review the fix* ran out of time, so I've gone back to *Write the fix*.":        {From: "review", Status: engine.StatusTimedOut},
+		"Nothing came for *Wait for the tests*, so I've gone back to *Write the fix*.":   {From: "ci", Status: engine.StatusTimedOut},
+		"The answer to *Approve the plan* was no, so I've gone back to *Write the fix*.": {From: "approve_plan", Status: engine.StatusRejected},
+		"": {From: "approve_plan", Status: engine.StatusReplied},
+	} {
+		run := with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) { s.Back = &back })
+		_, fs := threadFor(t, run)
+		require.Equal(t, want, strings.Join(threadTexts(fs), "\n"))
+	}
+
+	failedAt := func(step string, current string) inbox.RunDetail {
+		return runs(ends(runs(issueToPR(), step, clock(9, 0)), step, engine.StatusFailed), current, clock(9, 30))
+	}
+	for name, tt := range map[string]struct {
+		run  inbox.RunDetail
+		want []string
+	}{
+		"a failure the run goes on from":  {failedAt("review", "newer"), []string{"*Review the fix* failed, and I went on."}},
+		"a failure of an unlisted step":   {failedAt("newer", "review"), []string{"*Check for a newer commit* failed, and I went on."}},
+		"a failure the end tells":         {ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), nil},
+		"nothing came, which is no error": {runs(ends(runs(issueToPR(), "ci", clock(9, 0)), "ci", engine.StatusTimedOut), "review", clock(9, 30)), nil},
+		"items that failed": {
+			with(runs(issueToPR(), "review", clock(9, 30)), "ci", func(s *engine.StepState) {
+				s.Kind, s.Status, s.Times, s.Of, s.Done, s.Failed = ir.KindForEach, engine.StatusSucceeded, 1, 5, 3, 2
+			}),
+			[]string{"*Wait for the tests* had 2 of 5 fail, and I went on."},
+		},
+	} {
+		b, fs := threadFor(t, tt.run)
+		restart(b).pollOnce(t.Context())
+		require.Equal(t, tt.want, threadTexts(fs), name)
+	}
+}
+
+// TestTheEndWaitsForARefusedLine ends a run in the poll that shows a failure, and Slack refuses
+// the line about the failure. The end comes after the line, or alone at the last try.
+func TestTheEndWaitsForARefusedLine(t *testing.T) {
+	end := ends(runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "review", clock(9, 5)), "review", engine.StatusSucceeded)
+	end.Status, end.Close = string(completed), new(time.Now())
+	const line, last = "*Write a plan* failed, and I went on.", "That was my last step, so I'm done."
+	for polls, want := range map[int][]string{1: {line, last}, maxCloseTries: {last}} {
+		s, b, fs, _ := newStub(t)
+		s.update(func() {
+			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+			s.details[stubRun] = end
+		})
+		fs.refuse(func(p post) bool { return p.text == line })
+		for range polls {
+			require.Empty(t, threadTexts(fs))
+			b.pollOnce(t.Context())
+		}
+		fs.refuse(nil)
+		b.pollOnce(t.Context())
+		require.Equal(t, want, threadTexts(fs))
+	}
+}
+
+// TestADecisionTheThreadCannotTake posts where the decision is, since the thread shows no task.
+func TestADecisionTheThreadCannotTake(t *testing.T) {
+	run := runs(issueToPR(), "approve_plan", clock(9, 0))
+	run.Elsewhere = true
+	b, fs := threadFor(t, run)
+	restart(b).pollOnce(t.Context())
+	require.Equal(t, []string{"I'm waiting for a decision: *Approve the plan*. Nobody can give it in this channel, so give it in the inbox."}, threadTexts(fs))
+}
+
+// TestAStuckUpdateHoldsUpNothing holds Slack's answer to a change of the first message while the
+// run fails a step and asks a person. Both posts come, and so does the latest state once Slack
+// answers.
+func TestAStuckUpdateHoldsUpNothing(t *testing.T) {
+	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
+	begun, release, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	update := b.checklists.update
+	calls := 0
+	b.checklists.update = func(ctx context.Context, th *thread, ts string, p threadPost) error {
+		if calls++; calls == 1 {
+			close(begun)
+			<-release
+		}
+		return update(ctx, th, ts, p)
+	}
+	next := func(run inbox.RunDetail) {
+		b.checklists.mu.Lock()
+		b.checklists.wait = time.Time{}
+		b.checklists.mu.Unlock()
+		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
+	}
+	next(runs(ends(issueToPR(), "plan", engine.StatusSucceeded), "implement", clock(9, 5)))
+	go func() { defer close(over); b.checklists.settle(t.Context()) }()
+	<-begun
+	asking := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "approve_plan", clock(9, 5))
+	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	next(asking)
+	require.Equal(t, []string{"*Write a plan* failed, and I went on.", "Shall I go ahead?"}, threadTexts(fs))
+	close(release)
+	<-over
+	b.settleChecklists(t)
+	require.Contains(t, bridgeThreads(fs)[0].text, "Waiting for a decision: *Approve the plan*")
+	require.Equal(t, 2, fs.updated())
+}
+
+// TestAChangeSlackRefuses is refused for ten minutes, while the run fails a step, asks and ends.
+// The thread gets each post, the tries thin out, and the last state shows at the end.
+func TestAChangeSlackRefuses(t *testing.T) {
+	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
+	now := time.Now()
+	b.checklists.now = func() time.Time { return now }
+	tries := 0
+	update := b.checklists.update
+	b.checklists.update = func(context.Context, *thread, string, threadPost) error { tries++; return errors.New("internal_error") }
+	see := func(run inbox.RunDetail) {
+		b.sync(t.Context(), "C1", stubRun, b.threads[stubRun], run)
+		b.checklists.settle(t.Context())
+	}
+	after := runs(ends(runs(issueToPR(), "plan", clock(9, 0)), "plan", engine.StatusFailed), "implement", clock(9, 5))
+	for range 600 {
+		see(after)
+		now = now.Add(time.Second)
+	}
+	require.Equal(t, 6, tries, "10, 20, 40, 80, 160 and 320 seconds apart")
+	require.Equal(t, []string{"*Write a plan* failed, and I went on."}, threadTexts(fs))
+	end := ends(after, "implement", engine.StatusSucceeded)
+	end.Status, end.Close = string(completed), new(time.Now())
+	see(end)
+	require.Equal(t, "That was my last step, so I'm done.", last(threadTexts(fs)))
+	b.checklists.update = update
+	now = now.Add(time.Hour)
+	b.checklists.settle(t.Context())
+	require.Contains(t, bridgeThreads(fs)[0].text, "\nDone, ")
+	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
+}
+
+// TestALimitedChangeWaits gets 429 for a change. No other change goes out before Slack's second
+// is over, and changes are two seconds apart.
+func TestALimitedChangeWaits(t *testing.T) {
+	var at []time.Duration
+	var out error = &slack.RateLimitedError{RetryAfter: 5 * time.Second}
+	c := newChecklists(nil)
+	begin := time.Now()
+	now := begin
+	c.now = func() time.Time { return now }
+	c.update = func(context.Context, *thread, string, threadPost) error {
+		at = append(at, now.Sub(begin))
+		err := out
+		out = nil
+		return err
+	}
+	one, two := newThread("run/team-a/w/1", "C1", "1.1"), newThread("run/team-a/w/2", "C1", "1.2")
+	c.want(t.Context(), one, threadPost{shown: "a"})
+	c.want(t.Context(), two, threadPost{shown: "a"})
+	for range 20 {
+		c.settle(t.Context())
+		now = now.Add(time.Second)
+	}
+	require.Equal(t, []time.Duration{0, 5 * time.Second, 7 * time.Second}, at)
+	c.want(t.Context(), one, threadPost{shown: "a"})
+	c.settle(t.Context())
+	require.Len(t, at, 3, "the same message is no change")
+	c.want(t.Context(), one, threadPost{shown: "b"})
+	require.True(t, c.forget(one))
+	require.False(t, c.forget(two))
+}
+
+// TestTheFirstMessageOfAnOlderBridge has other words and no digest. The new bridge changes it
+// once.
+func TestTheFirstMessageOfAnOlderBridge(t *testing.T) {
+	b, fs := threadFor(t, runs(issueToPR(), "plan", clock(9, 0)))
+	fs.mu.Lock()
+	fs.posts[0].text = "I've started on issue #12."
+	delete(fs.posts[0].metadata.EventPayload, "shown")
+	fs.mu.Unlock()
+	for range 2 {
+		b = restart(b)
+		b.pollOnce(t.Context())
+		b.settleChecklists(t)
+	}
+	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *Write a plan*")
+	require.Equal(t, 1, fs.updated())
+	require.Empty(t, threadTexts(fs))
+}
+
+func TestOrdinal(t *testing.T) {
+	for n, want := range map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 112: "112th"} {
+		require.Equal(t, want, ordinal(n))
+	}
+}

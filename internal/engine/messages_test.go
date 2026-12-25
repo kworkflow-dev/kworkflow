@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 	"sigs.k8s.io/yaml"
@@ -154,15 +152,11 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 				}, at)
 			}
 			def := definition(named("first", approvalStep(false)), agentStep("a", "go"), named("last", approvalStep(false)))
-			res, err := run(t, env, def, map[string]any{"v": "1"})
-			unread := 0
-			if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-				err = app.Details(new([]engine.CallEnd), new([]engine.TaskDecision), new([]engine.Skip), &unread)
-			} else if err == nil {
-				unread = res.Unread
+			if _, err := run(t, env, def, map[string]any{"v": "1"}); (err == nil) != approved {
+				t.Errorf("the run ended with %v", err)
 			}
-			if err != nil || unread != 1 {
-				t.Errorf("the run ended with %d unread messages and %v, want 1", unread, err)
+			if got := queryStatus(t, env); got.Unread != 1 {
+				t.Errorf("the run ended with %d unread messages, want 1", got.Unread)
 			}
 			if want := map[time.Duration][2]int{2 * time.Minute: {1, 1}, 80 * time.Minute: {1, 0}, 100 * time.Minute: {2, 1}}; !maps.Equal(seen, want) {
 				t.Errorf("messages and unread ones = %v, want %v", seen, want)

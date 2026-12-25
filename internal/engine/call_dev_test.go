@@ -1325,9 +1325,10 @@ func TestACalledRunsVisitsAndEmptyOutput(t *testing.T) {
 		t.Errorf("change = %v, want an empty result", out)
 	}
 	v, err := engine.ReadRun(t.Context(), l.Client, l.calls(run.GetID())[0], time.Time{})
-	if err != nil || v.Visits["work"] != 2 {
-		t.Errorf("visits = %v, %v, want 2", v.Visits, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	wantRows(t, v.RunStatus, "work succeeded x2")
 }
 
 func TestCallsGoAheadWhenTheCountFails(t *testing.T) {

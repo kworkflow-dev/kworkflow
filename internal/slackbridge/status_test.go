@@ -25,12 +25,8 @@ func clocked(b *Bridge) (pass func(time.Duration)) {
 	return func(d time.Duration) { now = now.Add(d) }
 }
 
-// atWork is an open graph run whose agent works in its nth visit of stage.
-func atWork(stage string, visit int, skipped ...engine.Skip) inbox.RunDetail {
-	d := atStage(stage, ir.KindAgent, visit)
-	d.Working, d.Skipped = true, skipped
-	return d
-}
+// atWork is an open run whose agent works on stage for the nth time.
+func atWork(stage string, times int) inbox.RunDetail { return atStage(stage, ir.KindAgent, times) }
 
 // statusStub is newStub with one run, and see, which polls while the run is as d and makes the
 // status calls that are due.
@@ -46,38 +42,34 @@ func statusStub(t *testing.T) (b *Bridge, fs *fakeSlack, pass func(time.Duration
 
 const implementing = "is working: implement"
 
-// TestAThreadSaysWhatItWorksOn starts a run whose plan is skipped, follows it to its end, and
-// wants a status exactly while an agent works.
+// TestAThreadSaysWhatItWorksOn follows a run to its end, and wants a status exactly while an agent works.
 func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 	_, fs, _, see := statusStub(t)
-	skip := engine.Skip{Step: "plan", Visit: 1}
 	end := closedAt(time.Now())
-	paused := atWork("implement", 1, skip)
-	paused.Working, paused.Tasks = false, []inbox.TaskItem{approval("task/1", "Which one?")}
-	hidden := atWork("implement", 1, skip)
-	hidden.Working = false
+	paused := atStage("implement", ir.KindAgent, 1, approval("task/1", "Which one?"))
+	hidden := atWork("implement", 1)
+	hidden.Steps[0].Agents = 0
 	fanOut := atStage("checks", ir.KindParallel, 1)
-	fanOut.Working = true
+	fanOut.Steps[0].Agents = 2
 	for _, step := range []struct {
 		name string
 		run  inbox.RunDetail
 		want []string
 	}{
-		{"an agent works", atWork("implement", 1, skip), []string{implementing}},
+		{"an agent works", atWork("implement", 1), []string{implementing}},
 		{"it asks a person", paused, nil},
-		{"it works on", atWork("implement", 1, skip), []string{implementing}},
+		{"it works on", atWork("implement", 1), []string{implementing}},
 		{"it asks someone the channel can't see", hidden, nil},
 		{"agents work in a parallel", fanOut, []string{"is working: checks"}},
 		{"the run waits for an event", atStage("ci", ir.KindWaitEvent, 1), nil},
-		{"it works again", atWork("implement", 2, skip), []string{implementing}},
+		{"it works again", atWork("implement", 2), []string{implementing}},
 		{"it waits for a decision", atStage("approve", ir.KindApproval, 1, approval("task/2", "Ship?")), nil},
-		{"it works a third time", atWork("implement", 3, skip), []string{implementing}},
+		{"it works a third time", atWork("implement", 3), []string{implementing}},
 		{"it ends", end, nil},
 	} {
 		see(step.run)
 		require.ElementsMatch(t, step.want, fs.shownStatuses(), step.name)
 	}
-	require.Equal(t, []string{"Skipped *plan*.", "Now: *implement*."}, visible(fs)[:2])
 }
 
 // TestAStatusOutlastsSlacksTimeout polls for ten minutes of an agent's work, and wants no two
@@ -110,7 +102,6 @@ func TestAPostKeepsTheStatus(t *testing.T) {
 	see(atWork("implement", 1))
 	see(atWork("review", 1))
 	require.Equal(t, []string{"is working: review"}, fs.shownStatuses())
-	require.Contains(t, visible(fs), "Now: *review*.")
 }
 
 // TestAStatusEndsWhenTheInboxIsGone fails each read of the run while its agent works. The
@@ -158,7 +149,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "Plan A")
-	require.Equal(t, []string{"Now: *implement*.", "*Plan A* <@UALICE> approved."}, visible(fs))
+	require.Equal(t, []string{"*Plan A* <@UALICE> approved."}, visible(fs))
 	close(release)
 	require.Eventually(t, func() bool { return fs.calledStatus() == 2 && len(fs.shownStatuses()) == 0 }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
@@ -207,7 +198,7 @@ func TestARefusedStatus(t *testing.T) {
 		pass(5 * time.Second)
 	}
 	see(closedAt(time.Now()))
-	require.Equal(t, []string{"Now: *implement*.", "That was my last step, so I'm done."}, visible(fs))
+	require.Equal(t, []string{"That was my last step, so I'm done."}, visible(fs))
 	require.LessOrEqual(t, tries, 12, "in an hour")
 }
 
@@ -281,7 +272,7 @@ func TestAConversationsStatus(t *testing.T) {
 }
 
 // TestAStatusRefreshLeavesNoTrace sets a status, refreshes it and fails a refresh. The first is
-// in the trace of the post before it, the second nowhere, and the third says why.
+// in the trace of the poll before it, the second nowhere, and the third says why.
 func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 	e := newTraced(t)
 	pass := clocked(e.Bridge)
@@ -299,7 +290,7 @@ func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 		return out
 	}
 	e.pollOnce(t.Context())
-	require.Equal(t, []string{"POST in slack status", "slack status in slack post"}, spans())
+	require.Equal(t, []string{"POST in slack status", "slack status in slack poll"}, spans())
 	require.True(t, slices.ContainsFunc(e.facts(), func(f []string) bool {
 		return f[0] == "slack status" && slices.Contains(f, "slack.status="+implementing) && slices.Contains(f, "kworkflow.run="+stubRun)
 	}))
@@ -309,7 +300,7 @@ func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 	e.refuse(setStatus)
 	pass(statusRefresh)
 	e.pollOnce(t.Context())
-	require.Equal(t, []string{"slack status in slack post"}, spans())
+	require.Equal(t, []string{"slack status in slack poll"}, spans())
 }
 
 func TestTheStatusText(t *testing.T) {
@@ -339,77 +330,7 @@ func TestALostAnswerToAStatus(t *testing.T) {
 	b.statuses.slack = client
 	pass(statusRetry)
 	hidden := atWork("implement", 1)
-	hidden.Working = false
+	hidden.Steps[0].Agents = 0
 	see(hidden)
 	require.Empty(t, fs.shownStatuses())
-}
-
-// TestSkippedSteps says once that the run skipped its steps, in one line for each poll, also
-// after a restart.
-func TestSkippedSteps(t *testing.T) {
-	skip := func(name string, visit int) engine.Skip { return engine.Skip{Step: name, Visit: visit} }
-	many := []engine.Skip{skip("a", 0), skip("b", 0), skip("c", 0), skip("d", 0), skip("e", 0), skip("f", 0)}
-	closed := closedAt(time.Now())
-	closed.Skipped = []engine.Skip{skip("plan", 1), skip("notify", 1)}
-	last := inbox.RunDetail{Skipped: []engine.Skip{skip("build", 0)}}
-	last.Status, last.Step, last.Kind = string(engine.ExecutionRunning), "build", ir.KindAgent
-	linear := inbox.RunDetail{Skipped: many}
-	linear.Status, linear.Step, linear.Kind = string(engine.ExecutionRunning), "build", ir.KindAgent
-	full := slices.Repeat([]engine.Skip{skip("lint", 1)}, engine.MaxSkipped)
-	var loop []inbox.RunDetail
-	var kept []engine.Skip
-	for visit := range engine.MaxSkipped + 5 {
-		kept = append(kept, skip("design", visit+1), skip("plan", visit+1))
-		kept = kept[max(0, len(kept)-engine.MaxSkipped):]
-		loop = append(loop, atWork("implement", 1, slices.Clone(kept)...))
-	}
-	for name, tt := range map[string]struct {
-		runs []inbox.RunDetail
-		want []string
-	}{
-		"more visits than the inbox lists": {loop, []string{"Skipped *design* and *plan*.", "Now: *implement*."}},
-		"one":                              {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1))}, []string{"Skipped *plan*.", "Now: *implement*."}},
-		"several":                          {[]inbox.RunDetail{atWork("implement", 1, skip("triage", 1), skip("design", 1), skip("plan", 1))}, []string{"Skipped *triage*, *design* and *plan*.", "Now: *implement*."}},
-		"one more after several": {
-			[]inbox.RunDetail{atWork("implement", 1, skip("design", 1), skip("plan", 1)), atWork("review", 1, skip("design", 1), skip("plan", 1), skip("lint", 1))},
-			[]string{"Skipped *design* and *plan*.", "Now: *implement*.", "Skipped *lint*.", "Now: *review*."},
-		},
-		"many": {[]inbox.RunDetail{linear}, []string{"Skipped *a*, *b*, *c*, *d*, *e* and others.", "Now: *build*."}},
-		"each time the run comes back": {
-			[]inbox.RunDetail{
-				atWork("implement", 1, skip("plan", 1)),
-				atWork("implement", 2, skip("plan", 1), skip("plan", 2)),
-				atWork("implement", 3, skip("plan", 1), skip("plan", 2), skip("plan", 3), skip("lint", 1)),
-			},
-			[]string{"Skipped *plan*.", "Now: *implement*.", "Now: *implement* again (2nd time).", "Skipped *lint*.", "Now: *implement* again (3rd time)."},
-		},
-		"after a visit that ran": {
-			[]inbox.RunDetail{atWork("plan", 1), atWork("implement", 1, skip("plan", 2))},
-			[]string{"Now: *plan*.", "Skipped *plan*.", "Now: *implement*."},
-		},
-		"a skipped visit is no time the run worked on it": {
-			[]inbox.RunDetail{atWork("plan", 2, skip("plan", 1)), atWork("plan", 3, skip("plan", 1))},
-			[]string{"Skipped *plan*.", "Now: *plan*.", "Now: *plan* again (2nd time)."},
-		},
-		"more skips than the inbox lists":    {[]inbox.RunDetail{atWork("plan", 30, full...)}, []string{"Skipped *lint*.", "Now: *plan*."}},
-		"the last steps":                     {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1)), closed}, []string{"Skipped *plan*.", "Now: *implement*.", "Skipped *notify*.", "That was my last step, so I'm done."}},
-		"the step the run is about to leave": {[]inbox.RunDetail{last}, []string{"Skipped *build*."}},
-	} {
-		for _, restarts := range []bool{false, true} {
-			t.Run(name, func(t *testing.T) {
-				s, b, fs, _ := newStub(t)
-				s.update(func() { s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}} })
-				for _, run := range tt.runs {
-					s.update(func() { s.details[stubRun] = run })
-					for range 2 {
-						b.pollOnce(t.Context())
-						if restarts {
-							b = restart(b)
-						}
-					}
-				}
-				require.Equal(t, tt.want, visible(fs))
-			})
-		}
-	}
 }

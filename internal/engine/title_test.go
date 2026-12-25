@@ -67,7 +67,7 @@ func TestReadRunReadsTheTitle(t *testing.T) {
 	}
 	titled := func(id, title string) {
 		var v engine.RunView
-		eventually(t, "the first step of "+id, func() bool { v = read(id); return v.Step+v.Stage != "" })
+		eventually(t, "the first step of "+id, func() bool { v = read(id); return v.Current() != nil })
 		require.Equal(t, title, v.Title)
 	}
 	titled(run.GetID(), "wave")

@@ -154,13 +154,34 @@ func (b *Bridge) tracked() int {
 
 func running(stage string, tasks ...inbox.TaskItem) inbox.RunDetail {
 	var d inbox.RunDetail
-	d.Status, d.Stage, d.Visits, d.Tasks = string(engine.ExecutionRunning), stage, map[string]int{stage: 1}, tasks
+	d.ID, d.Status, d.Tasks = stubRun, string(engine.ExecutionRunning), tasks
+	d.Steps = []engine.StepState{{Name: stage, Status: engine.StatusRunning, Times: 1}}
 	return d
+}
+
+// settleChecklists makes the changes to first messages that are due, and those that wait for a
+// rate limit or a retry.
+func (b *Bridge) settleChecklists(t *testing.T) {
+	c := b.checklists
+	c.mu.Lock()
+	n := len(c.threads)
+	c.mu.Unlock()
+	for range n {
+		c.mu.Lock()
+		c.wait = time.Time{}
+		for _, st := range c.threads {
+			st.next = time.Time{}
+		}
+		c.mu.Unlock()
+		if th, _ := c.first(); th != nil {
+			c.change(t.Context(), th)
+		}
+	}
 }
 
 func closedAt(at time.Time) inbox.RunDetail {
 	var d inbox.RunDetail
-	d.Status, d.Close = string(completed), &at
+	d.ID, d.Status, d.Close = stubRun, string(completed), &at
 	return d
 }
 
@@ -238,7 +259,8 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 	for range maxMisses - 1 {
 		b.pollOnce(t.Context())
 	}
-	require.Contains(t, threadTexts(fs), "Now: *test*.", "a run past the end of the page is read on its own")
+	b.settleChecklists(t)
+	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.", "a run past the end of the page is read on its own")
 	require.Equal(t, 2, b.tracked(), "a run the reader can't read for a poll or two keeps its thread")
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, b.tracked(), "a run the inbox no longer has is forgotten")
@@ -374,7 +396,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	})
 	clickApprove(t, b, fs, "Two?")
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *review*.", inboxNote, ended("Two?", "<@UALICE> approved.")}, threadTexts(fs))
+	require.Equal(t, []string{inboxNote, ended("Two?", "<@UALICE> approved.")}, threadTexts(fs))
 
 	s.update(func() {
 		s.responding = nil
@@ -390,7 +412,7 @@ func TestTaskDecidedInTheInbox(t *testing.T) {
 	s.update(func() { s.details[stubRun] = closedAt(time.Now()) })
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, []string{"Now: *ship*.", ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-3:],
+	require.Equal(t, []string{ended("Three?", endedWithRun), "That was my last step, so I'm done."}, texts[len(texts)-2:],
 		"a task past the end of a cut-short list waits, and a closed run's open task is noted")
 }
 
@@ -407,15 +429,15 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	b.pollOnce(t.Context())
 	s.update(func() { s.details[stubRun] = running("ok") })
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"Now: *ok*.", "Plan 1?"}, threadTexts(fs))
+	require.Equal(t, []string{"Plan 1?"}, threadTexts(fs))
 
 	d := running("plan")
-	d.Transitions = []engine.Transition{{From: "plan", To: "ok"}, {From: "ok", To: "plan", RepliedTask: item.ID}}
+	d.Decisions = []engine.TaskDecision{{Task: item.ID, Step: "ok", Outcome: engine.OutcomeReplied}}
 	s.update(func() { s.details[stubRun] = d })
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	texts := threadTexts(fs)
-	require.Equal(t, 1, count(texts, ended("Plan 1?", "A message sent this back to *plan*.")), "%q", texts)
+	require.Equal(t, 1, count(texts, ended("Plan 1?", "A message here sent this back to the agent.")), "%q", texts)
 	require.Zero(t, count(texts, ended("Plan 1?", noLongerOpen)))
 }
 
@@ -450,7 +472,6 @@ func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	d := closedAt(time.Now())
-	d.Stage, d.Visits = "ok", map[string]int{"ok": 1}
 	s.update(func() { s.details[stubRun] = d })
 	b.pollOnce(t.Context())
 	require.Equal(t, 1, count(threadTexts(fs), ended("One?", endedWithRun)))
@@ -586,7 +607,8 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 		s.details[stubRun] = running("test")
 	})
 	b.pollOnce(t.Context())
-	require.Contains(t, threadTexts(fs), "Now: *test*.")
+	b.settleChecklists(t)
+	require.Contains(t, bridgeThreads(fs)[0].text, "Now: *test*.")
 }
 
 // TestPollOpensARunThatStartedBeforeTheBridge lists a running run as the inbox does, which

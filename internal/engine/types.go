@@ -53,6 +53,9 @@ const (
 	StatusCanceled StepStatus = "canceled"
 	// StatusPending is a stage that hasn't run yet in a graph run.
 	StatusPending StepStatus = "pending"
+	// StatusRunning is a StepState's while its step runs. Expressions never read it, because a
+	// step that runs has no result yet.
+	StatusRunning StepStatus = "running"
 )
 
 // Human task kinds.
@@ -271,17 +274,6 @@ type RunResult struct {
 	OutputDropped bool `json:"outputDropped,omitempty"`
 	// Calls lists the calls that ended, when Steps was too large to keep their outputs.
 	Calls []CallEnd `json:"calls,omitempty"`
-	// Decisions are how the latest MaxDecisions of the run's approvals ended, oldest first, when
-	// they fit. Declined says that nobody approved the last one and that the run did nothing
-	// after it.
-	Decisions []TaskDecision `json:"decisions,omitempty"`
-	Declined  bool           `json:"declined,omitempty"`
-	// Unread is how many messages the run accepted that no agent step took.
-	Unread int `json:"unread,omitempty"`
-	// Skipped are the run's latest MaxSkipped skips, oldest first, when they fit.
-	Skipped []Skip `json:"skipped,omitempty"`
-	// Descriptions are the definition's, when they fit.
-	Descriptions map[string]string `json:"descriptions,omitempty"`
 }
 
 // AgentStepInput runs one attempt of an agent step. Policy is nil when the agent may

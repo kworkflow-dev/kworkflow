@@ -98,7 +98,7 @@ only the result of its latest visit.
 
 ## Describe each stage
 
-A run's Slack thread says what the run does now, what it skipped and where it stopped. Give each
+A run's Slack thread lists what is done, what the run does now and what is left. Give each
 stage a `description`, so the thread says it in words that a reader knows:
 
 ```yaml
@@ -113,8 +113,8 @@ pushed:
 The thread then says "Now: *Wait for the coder's new commit*." Without the description it says
 "Waiting for *pushed*."
 
-- Write a short instruction, such as "Write the fix". The same text also stands in "Skipped *Write
-  the fix*." and "I couldn't finish *Write the fix*".
+- Write a short instruction, such as "Write the fix". The same text is a row of the checklist, and
+  also stands in "I couldn't finish *Write the fix*".
 - Say in a wait's description that it waits, and for what. The thread doesn't add "Waiting for".
 - Keep the description of a stage where an agent works to 38 characters, because
   [Slack's status line](slack.md#the-status-line) cuts a longer one.
@@ -127,6 +127,29 @@ A step in `steps`, or inside a `parallel` or a `forEach`, takes a `description` 
 `parallel` or a `forEach` runs, the thread shows its own description. It shows the description of a
 step inside one when that step fails the run. The description of a `workflow` step shows in the
 calling run's thread. The called run's thread shows the descriptions in its own Workflow.
+
+## Choose the checklist
+
+The first message of a run's Slack thread [lists the run's stages](slack.md#the-first-message).
+Set `conversation.checklist` to choose which stages it lists, and in what order:
+
+```yaml
+conversation:
+  checklist: [plan, approve_plan, implement, ci, review]
+```
+
+- List the stages in the order a run without trouble takes them. When the run goes back to a
+  stage, the rows after it are to do again.
+- Leave out a stage that most runs never need, such as one that asks a person what to do next, or
+  one that is a detail, such as a check for a newer commit. While the run is on it, the message
+  still says so in its second line, and its questions and failures are still posted.
+- Each name is a top-level step or a stage. The compiler refuses any other name, such as one inside
+  a `parallel`. A checklist has 1 to 50 names, each once.
+
+Without a checklist, the message lists every stage. A graph has no order of its own, so the engine
+puts each stage after the stages that lead to it, leaving out the transitions that loop back. It can still put
+a side stage before the end of the main path (test `TestStageOrder`). Steps in `steps` are in the
+order you wrote them.
 
 A description is part of the compiled definition. Changing one changes the Workflow's digest, and
 an open run keeps the text it started with.

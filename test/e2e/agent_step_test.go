@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -172,7 +171,7 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 		}
 	})
 
-	t.Run("the inbox says whether an agent works, and which step was skipped", func(t *testing.T) {
+	t.Run("the inbox says how many agents work, and which step was skipped", func(t *testing.T) {
 		alice := inboxClient{t, serverURL, aliceToken}
 		agent := &ir.AgentStep{Agent: "agent", Message: "busy", Policy: &ir.Policy{Users: []string{"alice"}}}
 		def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "busy", Digest: "sha256:busy", Steps: []ir.Step{
@@ -184,27 +183,25 @@ func TestAgentStepOutcomesThroughTheBinaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got inbox.RunDetail
-		reads := func(what, step string, working bool, tasks int) {
+		reads := func(what string, status engine.StepStatus, agents, tasks int) {
 			t.Helper()
 			waitFor(t, 30*time.Second, what, func() bool {
-				var status int
-				got, status = alice.Run(run.GetID())
-				return status == http.StatusOK && got.Step == step && got.Working == working && len(got.Tasks) == tasks
+				var code int
+				got, code = alice.Run(run.GetID())
+				return code == http.StatusOK && len(got.Steps) == 2 && got.Steps[0].Status == engine.StatusSkipped &&
+					got.Steps[1].Status == status && got.Steps[1].Agents == agents && len(got.Tasks) == tasks
 			})
-			if want := []engine.Skip{{Step: "plan"}}; !slices.Equal(got.Skipped, want) {
-				t.Errorf("%s: skipped = %+v, want %+v", what, got.Skipped, want)
-			}
 		}
-		reads("the agent to work", "a", true, 0)
+		reads("the agent to work", engine.StatusRunning, 1, 0)
 		released.Store("busy", true)
-		reads("the agent to wait for alice", "a", false, 1)
+		reads("the agent to wait for alice", engine.StatusRunning, 0, 1)
 		if status, body := alice.Respond(got.Tasks[0].ID, map[string]any{"approved": true}); status != http.StatusOK {
 			t.Fatalf("respond: %d %s", status, body)
 		}
 		if err := run.Get(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
-		reads("the run to end", "", false, 0)
+		reads("the run to end", engine.StatusSucceeded, 0, 0)
 	})
 
 	t.Run("a failed attempt opens a new task", func(t *testing.T) {

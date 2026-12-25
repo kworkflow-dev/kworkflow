@@ -25,7 +25,6 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
-	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // Bridge keeps one Slack thread per run and acts on the inbox for the people who reply or
@@ -39,6 +38,8 @@ type Bridge struct {
 	logger   *slog.Logger
 	started  time.Time
 	statuses *statuses
+	// checklists keeps the first messages.
+	checklists *checklists
 
 	mu sync.Mutex
 	// threads are the runs with a thread, by run ID, and runs the run ID of each thread, by
@@ -99,13 +100,8 @@ type thread struct {
 	rejecters map[string]string
 	// stopper is the Slack ID of who stopped the run from the thread.
 	stopper string
-	// opening is the first message. button says that it has a Stop button, and buttonTries counts
-	// the failed tries to take that away. Only the poll goroutine uses these.
-	opening     firstMessage
-	button      bool
-	buttonTries int
-	// held is the key of the line about an approval stage that waits for the next poll.
-	held string
+	// shown is the first message's threadPost.shown when the bridge posted or found it.
+	shown string
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
 	// misses counts the reads in a row that the reader wasn't allowed or found no run.
 	closed             time.Time
@@ -134,9 +130,11 @@ func (p *taskPosts) at(ts string) {
 
 // New returns a bridge that polls the inbox every interval.
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
-	return &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
+	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
 		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]string{}}
+	b.checklists = newChecklists(b.update)
+	return b
 }
 
 func newThread(run, channel, ts string) *thread {
@@ -351,6 +349,10 @@ func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	delete(b.threads, run)
 	delete(b.runs, t.channel+"/"+t.ts)
 	b.statuses.want(ctx, t, "")
+	if b.checklists.forget(t) {
+		b.logger.ErrorContext(ctx, "gave up on a checklist", "run", run)
+		mark(ctx, giveUp, "checklist_not_updated", t.attributes()...)
+	}
 }
 
 // owns says whether ch is the channel item that takes run.
@@ -447,6 +449,9 @@ func meta(run string, p threadPost) slack.MsgOption {
 	if p.title != "" {
 		payload["title"] = truncate(p.title, maxTitle)
 	}
+	if p.shown != "" {
+		payload["shown"] = p.shown
+	}
 	if len(p.replies) > 0 {
 		var ts []string
 		for _, r := range p.replies {
@@ -538,11 +543,11 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 		for _, ts := range answers {
 			t.posted[fmt.Sprint(heardKey, ts)] = true
 		}
-		switch blocks := msg.Blocks.BlockSet; {
-		case key == stopKey:
+		switch key {
+		case stopKey:
 			t.stopper = title
-		case key == openKey && len(blocks) > 1:
-			t.opening, t.button = firstMessage{msg.Text, blocks[0]}, true
+		case openKey:
+			t.shown, _ = msg.Metadata.EventPayload["shown"].(string)
 		}
 		if task, ok := strings.CutPrefix(key, "task/"); ok {
 			p := t.tasks[task]
@@ -598,21 +603,14 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			}
 			delete(b.found, run)
 		} else {
-			if b.titlePending(detail) {
-				return
-			}
 			t = newThread(run, channel, "")
-			t.opening, t.button = opening(run, detail), detail.Close == nil
-			stop := ""
-			if t.button {
-				stop = run
-			}
-			ts, err := b.send(ctx, t, threadPost{key: openKey, opts: t.opening.options(stop)})
+			first := firstMessage(detail)
+			ts, err := b.send(ctx, t, first)
 			if err != nil {
 				b.logger.ErrorContext(ctx, "open thread", "run", run, "channel", channel, "error", err)
 				return
 			}
-			t.ts = ts
+			t.ts, t.shown = ts, first.shown
 		}
 		b.mu.Lock()
 		b.threads[run], b.runs[channel+"/"+t.ts] = t, run
@@ -622,28 +620,17 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		}
 	}
 	status := ""
-	if name, _ := place(detail); detail.Working {
-		status = workingOn(named(detail.Descriptions, name))
+	if step := detail.Current(); step != nil && step.Agents > 0 {
+		status = workingOn(named(detail.Descriptions, step.Name))
 	}
 	b.statuses.want(ctx, t, status)
+	b.checklists.want(ctx, t, firstMessage(detail))
 	var posts []threadPost
 	b.mu.Lock()
-	key, text := skips(detail, t.posted)
+	over := t.posted[closedKey]
 	b.mu.Unlock()
-	if key != "" {
-		posts = append(posts, linePost(key, text))
-	}
-	if key, text := where(detail); key != "" {
-		b.mu.Lock()
-		// An approval's task says where the run is. It can reach the inbox's list a moment
-		// after the run enters the stage, so a line without one waits a poll.
-		own := currentTask(detail)
-		skip := detail.Kind == ir.KindApproval && (hasTask(detail, own) || t.posted["task/"+own] || t.posted["answer/"+own] || t.held != key)
-		t.held = key
-		b.mu.Unlock()
-		if !skip {
-			posts = append(posts, linePost(key, text))
-		}
+	if !over {
+		posts = append(setbacks(detail), askedElsewhere(detail)...)
 	}
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
@@ -668,102 +655,6 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	_ = b.post(ctx, t, posts)
 }
 
-// titleWait is how long a run's thread waits for its title. A called run can take an hour to
-// read its Workflow, which has the title.
-const titleWait = time.Minute
-
-// titlePending says that run hasn't reached a step, before which it has no title yet. A run from
-// before the bridge started doesn't wait, because it gets no thread once it closes.
-func (b *Bridge) titlePending(run inbox.RunDetail) bool {
-	key, _ := where(run)
-	return key == "" && run.Close == nil && run.Start.After(b.started) && time.Since(run.Start) < titleWait
-}
-
-// where is the line that says what an open run works on, and its key in thread.posted.
-func where(run inbox.RunDetail) (key, line string) {
-	name, visit := place(run)
-	// The run is about to leave a step it skipped.
-	if name == "" || slices.Contains(run.Skipped, engine.Skip{Step: name, Visit: visit}) {
-		return "", ""
-	}
-	key = "step/" + name
-	if visit > 0 {
-		key = fmt.Sprintf("stage/%s/%d", name, visit)
-	}
-	line = "Now: "
-	switch {
-	case run.Kind == ir.KindApproval:
-		line = "Waiting for a decision: "
-	case run.Kind == ir.KindWaitEvent && run.Descriptions[name] == "":
-		line = "Waiting for "
-	}
-	return key, line + again(run) + "."
-}
-
-// again is the step run is in, with how many times it has worked on it when that is over one. A
-// skipped visit isn't such a time. A full list may lack some, so then it doesn't count.
-func again(run inbox.RunDetail) string {
-	name, times := place(run)
-	step := bold(named(run.Descriptions, name))
-	for _, s := range run.Skipped {
-		if s.Step == name {
-			times--
-		}
-	}
-	if times > 1 && len(run.Skipped) < engine.MaxSkipped {
-		step += fmt.Sprintf(" again (%s time)", ordinal(times))
-	}
-	return step
-}
-
-// named is what people read for a step: its description, or its name when it has none.
-func named(descriptions map[string]string, step string) string {
-	return cmp.Or(descriptions[step], step)
-}
-
-func bold(text string) string { return "*" + escape(text) + "*" }
-
-// place is the stage run is in and its visit, or the step of a linear run and 0.
-func place(run inbox.RunDetail) (name string, visit int) {
-	if run.Stage != "" {
-		return run.Stage, run.Visits[run.Stage]
-	}
-	return run.Step, 0
-}
-
-// maxSkipNames is how many steps one line about skipped steps names.
-const maxSkipNames = 5
-
-// skips is one line for the steps run skipped since the last such line in posted, and its key,
-// which names the last of them. A stage that the run skips each time it comes back gets no
-// second line, as TestSkippedSteps shows. A full list may have dropped the visit before, so
-// then only a stage's first visit gets one.
-func skips(run inbox.RunDetail, posted map[string]bool) (key, line string) {
-	var names []string
-	for _, s := range run.Skipped {
-		key = fmt.Sprintf("skip/%s/%d", s.Step, s.Visit)
-		name := bold(named(run.Descriptions, s.Step))
-		switch {
-		case posted[key]:
-			names = nil
-		case s.Visit > 1 && (len(run.Skipped) == engine.MaxSkipped || slices.Contains(run.Skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1})):
-		case !slices.Contains(names, name):
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return "", ""
-	}
-	if len(names) > maxSkipNames {
-		names = append(names[:maxSkipNames], "others")
-	}
-	line = strings.Join(names, ", ")
-	if last := len(names) - 1; last > 0 {
-		line = strings.Join(names[:last], ", ") + " and " + names[last]
-	}
-	return key, "Skipped " + line + "."
-}
-
 func ordinal(n int) string {
 	suffix := "th"
 	if n%100 < 11 || n%100 > 13 {
@@ -779,13 +670,7 @@ func ordinal(n int) string {
 	return strconv.Itoa(n) + suffix
 }
 
-// currentTask is the ID of the task that the approval run is in opens.
-func currentTask(run inbox.RunDetail) string {
-	if run.Stage == "" {
-		return fmt.Sprintf("%s/s/%s/h", run.ID, run.Step)
-	}
-	return fmt.Sprintf("%s/s/%s/v%d/h", run.ID, run.Stage, run.Visits[run.Stage])
-}
+func bold(text string) string { return "*" + escape(text) + "*" }
 
 func hasTask(run inbox.RunDetail, id string) bool {
 	return slices.ContainsFunc(run.Tasks, func(item inbox.TaskItem) bool { return item.ID == id })
@@ -854,13 +739,15 @@ func mrkdwn(text string) *slack.TextBlockObject {
 }
 
 // threadPost is a message for a thread, under its key in thread.posted. A task's has its
-// title. replies are those it answers.
+// title. replies are those it answers. shown is a digest of the first message, which its metadata
+// holds, so a restarted bridge knows whether Slack has the latest one.
 type threadPost struct {
 	key     string
 	opts    []slack.MsgOption
 	title   string
 	body    slack.Block
 	replies []reply
+	shown   string
 }
 
 func linePost(key, text string) threadPost {
@@ -904,6 +791,13 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 		// again while a click on it waits or once it has a note, as
 		// TestNoTaskPostAfterItsDecision shows.
 		b.mu.Lock()
+		if p.key == closedKey && failed != nil && t.closeTries < maxCloseTries-1 {
+			// Nothing posts after the end, so it waits for the line Slack refused
+			// (TestTheEndWaitsForARefusedLine).
+			t.closeTries++
+			b.mu.Unlock()
+			continue
+		}
 		_, noted := t.notes[task]
 		skip := t.posted[p.key] || isTask && (noted || t.posted["answer/"+task] || b.answering[task] > 0)
 		if !skip {
@@ -973,13 +867,13 @@ const (
 
 // howItEnded is the note on a task that run says is over.
 func howItEnded(task string, run inbox.RunDetail) string {
-	if i := slices.IndexFunc(run.Transitions, func(m engine.Transition) bool { return m.RepliedTask == task }); i >= 0 {
-		return fmt.Sprintf("A message sent this back to %s.", bold(named(run.Descriptions, run.Transitions[i].To)))
-	}
 	if i := slices.IndexFunc(run.Decisions, func(d engine.TaskDecision) bool { return d.Task == task }); i >= 0 {
 		d := run.Decisions[i]
-		if d.Outcome == engine.OutcomeTimedOut {
+		switch d.Outcome {
+		case engine.OutcomeTimedOut:
 			return "Nobody answered in time."
+		case engine.OutcomeReplied:
+			return "A message here sent this back to the agent."
 		}
 		verb := "Rejected"
 		if d.Outcome == engine.OutcomeApproved {

@@ -137,7 +137,7 @@ func TestARestartShowsInTheTrace(t *testing.T) {
 	for name, want := range map[string][]attribute.KeyValue{
 		"slack scan": {attribute.String("slack.channel", "C1"), attribute.Int("slack.threads_found", 1)},
 		"slack reuse thread": {attribute.String("kworkflow.run", stubRun), attribute.String("slack.channel", "C1"),
-			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 3)},
+			attribute.String("slack.thread", thread), attribute.Int("slack.posts", 2)},
 	} {
 		span, ok := spans[name]
 		require.True(t, ok, "no %s span", name)

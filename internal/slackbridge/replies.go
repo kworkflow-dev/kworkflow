@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
@@ -301,8 +300,7 @@ func answerPost(run inbox.RunDetail, stopper string, posted map[string]bool, rep
 
 // standing is a sentence or two on where a run is.
 func standing(run inbox.RunDetail, stopper string) string {
-	name, visit := place(run)
-	on := "I'm on " + again(run)
+	step := run.Current()
 	switch {
 	case run.Close != nil:
 		return "This is over."
@@ -310,22 +308,23 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return "<@" + stopper + "> asked me to stop, so I'm stopping. " + keepsOn
 	case run.Stopping:
 		return "I'm stopping. " + keepsOn
-	case name == "":
-		return "I haven't started on a step yet."
-	case slices.Contains(run.Skipped, engine.Skip{Step: name, Visit: visit}):
+	case step == nil:
 		return "I'm between two steps."
-	case run.Kind == ir.KindApproval:
-		line := "I'm waiting for a decision: " + again(run) + "."
+	}
+	on := bold(named(run.Descriptions, step.Name)) + again(*step)
+	switch {
+	case step.Kind == ir.KindApproval:
+		line := "I'm waiting for a decision: " + on + "."
 		if slices.ContainsFunc(run.Tasks, func(task inbox.TaskItem) bool { return task.DiscussWith != "" }) {
 			return line
 		}
 		return line + " A reply here doesn't decide it."
-	case run.Kind == ir.KindWaitEvent:
-		return "I'm waiting for an event: " + again(run) + "."
-	case len(run.Tasks) > 0:
-		return on + ", and I'm waiting for an answer. A reply here doesn't give it."
+	case step.Kind == ir.KindWaitEvent:
+		return "I'm waiting for an event: " + on + "."
+	case asks(*step) || len(run.Tasks) > 0:
+		return "I'm on " + on + ", and I'm waiting for an answer. A reply here doesn't give it."
 	}
-	return on + "."
+	return "I'm on " + on + "."
 }
 
 // became says what became of replies, after run's standing.
@@ -386,13 +385,11 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	return p
 }
 
-// afterClose answers what people wrote once t said how its run ended, and takes the Stop button
-// off its first message. The bridge no longer reads the run.
+// afterClose answers what people wrote once t said how its run ended. The bridge no longer reads the run.
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()
 	p := answerPost(run, "", t.posted, b.answerable(t, run))
-	button, tries := t.button, t.buttonTries
 	b.mu.Unlock()
 	if p.key != "" {
 		b.statuses.want(ctx, t, "")
@@ -405,53 +402,6 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 			b.mu.Unlock()
 		}
 	}
-	if !button {
-		return
-	}
-	err := b.update(ctx, t, t.ts, threadPost{key: openKey, opts: t.opening.options("")})
-	if _, limited := errors.AsType[*slack.RateLimitedError](err); limited {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	t.buttonTries = tries + 1
-	t.button = err != nil && t.buttonTries < maxUpdates
-	if err != nil {
-		b.logger.WarnContext(ctx, "take the Stop button off a thread", "run", t.run, "error", err)
-		if !t.button {
-			mark(ctx, giveUp, "button_not_removed", t.attributes()...)
-		}
-	}
-}
-
-// firstMessage is a thread's first message without its Stop button.
-type firstMessage struct {
-	text string
-	body slack.Block
-}
-
-// opening is the first message of a run's thread. The title goes in a rich text element, which
-// Slack shows as typed. Notifications show the text instead. A closed run doesn't say its
-// Workflow, so its ID does, by the name of its trigger or Workflow.
-func opening(id string, run inbox.RunDetail) firstMessage {
-	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(id)))
-	return firstMessage{fmt.Sprintf("I've started on %s.\nRun ID: %s", escape(about), escape(id)),
-		slack.NewRichTextBlock("", slack.NewRichTextSection(
-			slack.NewRichTextSectionTextElement("I've started on ", nil),
-			slack.NewRichTextSectionTextElement(about, &slack.RichTextSectionTextStyle{Bold: true}),
-			slack.NewRichTextSectionTextElement(".\nRun ID: ", nil),
-			slack.NewRichTextSectionTextElement(id, &slack.RichTextSectionTextStyle{Code: true}),
-		))}
-}
-
-// options is the message, with a button that stops the run stop unless stop is "".
-func (o firstMessage) options(stop string) []slack.MsgOption {
-	blocks := []slack.Block{o.body}
-	if stop != "" {
-		blocks = append(blocks, slack.NewActionBlock(stopKey, stopButton(stop).
-			WithConfirm(slack.NewConfirmationBlockObject(plainText("Stop this run?"), plainText("It can't be resumed. "+keepsOn), plainText("Stop"), plainText("Keep running")))))
-	}
-	return []slack.MsgOption{slack.MsgOptionText(o.text, false), slack.MsgOptionDisableMarkdown(), slack.MsgOptionBlocks(blocks...)}
 }
 
 func stopButton(run string) *slack.ButtonBlockElement {

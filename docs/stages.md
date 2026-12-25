@@ -222,7 +222,8 @@ conversation:
   succeeded and why it failed, so don't repeat that.
 - Write it for each way the run can end. It is evaluated for a failed, rejected or cancelled run too.
   A stage that the run never reached reads as `pending` with an empty `output`, and a failed agent
-  has an empty `output` too. So read a field with `.?`, as in
+  has an empty `output` too. An agent that was stopped has one unless it had replied and was
+  [answering a message](runtime.md#a-message-while-an-agent-works). So read a field with `.?`, as in
   `steps.implement.output.?data.?sha.hasValue()`.
 - `links` are up to five buttons. A link whose `url` comes out empty gets no button. When a page may
   not exist, test for it, as in
@@ -401,12 +402,14 @@ review:
 
 A message can make the reviewer answer "X is broken" after it approved, and `output.data` keeps the
 verdict then. So the second transition reads the
-[last reply](runtime.md#a-message-while-an-agent-works) alone.
+[last reply](runtime.md#a-message-while-an-agent-works) alone. When the reviewer gave a message no
+answer, such as a blank reply, the last reply is blank, so an approval from before the message doesn't
+count either (test `TestAnApprovalDoesNotOutliveAnUnansweredMessage`).
 
 The last transition catches a reply without a verdict, so a reply in the wrong shape sends
 the run to a person instead of on to the merge approval. The review loop asks the reviewer once more
 first, with `steps.review.visits < 2 * steps.implement.visits`, because an agent also answers a message
-with "You're welcome!". Reading a missing key is an error
+with "You're welcome!". That visit also gives the reviewer the messages it left unanswered. Reading a missing key is an error
 in CEL, so test the key with `has()` first. The review loop's `stuck` title says which of
 its three causes sent the run there: the loop cap, a CI conclusion, or a review reply
 without a verdict.
@@ -502,6 +505,12 @@ opens again as a new task with the new plan.
   before it opens, and the run goes back to the planner. So no one is asked about a plan that is about to
   change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
+- **A message that got no answer.** A message closes at most one approval. When the planner's stage was
+  skipped, or the planner gave only blank replies, the message stays unread, and the next approval opens
+  beside it. The next agent step gets it, and the run's status counts it. A new message closes that
+  approval, and the planner gets both. While unread messages fill the
+  [run's queue](runtime.md#messages-to-a-run), the run refuses a new one, and only a decision, the
+  deadline or a stop ends the approval. Test: `TestAMessageClosesOneApproval`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
   sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
 - **Visits.** After a message closes an approval, the first visit to each stage doesn't count

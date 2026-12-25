@@ -1151,6 +1151,13 @@ attempt of an agent step failed, `retry` had already started the next attempt, a
 the next agent step starts. The run then counts the message as read, but no agent got it. Send it
 again.
 
+The first release after 0.38.1 changes what a run does with a message that no agent answered. An open
+run that took a message before the upgrade can stay `Running` with `[TMPRL1100]`. Let such runs finish or
+cancel them first. Runs that took no message replay. `output.replies` now ends with a blank entry when
+messages to an agent step got no answer. A Workflow that reads a key of the last reply without `.?`, such as
+`steps.review.output.replies.last().value().data.verdict`, fails the run then. Read it as
+`steps.review.output.replies.last().?data.?verdict.orValue('')`.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

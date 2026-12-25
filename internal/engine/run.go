@@ -430,6 +430,8 @@ type runner struct {
 	makesCalls bool
 	ended      []CallEnd
 	messages   queue
+	// stopping says that the run was canceled, and not only a fan-out in it.
+	stopping func() bool
 	// replies counts the messages that closed an approval. visited holds the stages visited
 	// since the last, and free how many of a stage's visits don't count toward its maxVisits.
 	replies int
@@ -470,6 +472,7 @@ func newRunner(ctx workflow.Context, in RunInput, externalStorage bool) *runner 
 		r.run["scheduledTime"] = at
 	}
 	r.top = &scope{steps: map[string]StepResult{}}
+	r.stopping = func() bool { return ctx.Err() != nil }
 	return r
 }
 
@@ -885,20 +888,33 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if step.Agent.ContinueFrom != "" {
 				output["continued"] = input.ContextID != "" && res.ContextID == input.ContextID
 			}
-			// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
-			if sc.item != nil {
-				delete(output, "replies")
-			}
 			r.sessions[step.Name] = session{contextID: res.ContextID, tenant: res.Tenant}
-			if sc == r.top {
+			var stopped error
+			if input.Data[ir.MessagesKey] != nil && strings.TrimSpace(res.Text) == "" {
+				// An agent that only acts would act twice if it got its messages again
+				// (TestABlankFirstReplyLeavesTheMessagesForTheNextAgent).
+				r.returnMessages(input.Data)
+			} else if sc == r.top {
 				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
-				if err := r.messageTurns(ctx, sc, step, id, input, output); err != nil {
-					return StepResult{}, err
-				}
+				stopped = r.messageTurns(ctx, sc, step, id, input, output)
+			}
+			if sc.item != nil {
+				// No message comes in here, and a Workflow often gives a forEach's items to an agent whole.
+				delete(output, "replies")
+			} else if stopped != nil || len(r.messages.queued) > 0 {
+				// A verdict from before a message that got no answer isn't the last one
+				// (TestAnApprovalDoesNotOutliveAnUnansweredMessage).
+				output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})
+			}
+			if stopped != nil {
+				return StepResult{Output: output}, stopped
 			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
+			if !r.stopping() {
+				r.returnMessages(input.Data)
+			}
 			return StepResult{}, err
 		}
 		r.countStep(ctx, step, "retried", failureType(err))
@@ -915,9 +931,10 @@ func agentOutput(res AgentStepResult) map[string]any {
 
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
-// step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails changes nothing there and
-// leaves its messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the
-// run's own cancel returns an error.
+// step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
+// messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). Only the run's own
+// cancel returns an error, and output still holds what the agent said before it
+// (TestAStopDuringATurnForMessagesKeepsTheReply).
 func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
@@ -932,17 +949,21 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 			return err
 		}
 		text, alone := output["text"].(string), agentOutput(res)
-		if reply := strings.TrimSpace(res.Text); err == nil && reply != "" && reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
+		reply := strings.TrimSpace(res.Text)
+		if err == nil && reply == "" {
+			err = finalError(ErrAgentFailed, "the agent sent a blank reply")
+		}
+		if err == nil && reply != strings.TrimSpace(replies[len(replies)-1]["text"].(string)) {
 			replies = append(replies, alone["replies"].([]map[string]any)...)
 			text = strings.TrimSpace(text + "\n\n" + res.Text)
 			err = r.keeps(step.Name, text)
 		}
 		if err != nil {
-			r.messages.queued = slices.Concat(taken, r.messages.queued)
+			r.returnMessages(in.Data)
 			r.traceFailure(ctx, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
-			return nil
+			break
 		}
 		if report := r.answer(ctx, sc, step, output, res); report != "" {
 			r.messageReports = latest(r.messageReports, MessageReport{Step: step.Name, Number: number, At: workflow.Now(ctx), Report: report}, maxMessageReports)
@@ -959,7 +980,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 // conversation.checklist leaves the step out, and when the report says the same of a blank reply, so
 // it isn't about what the agent said (TestTheReportOnAReplyToAMessage).
 func (r *runner) answer(ctx workflow.Context, sc *scope, step ir.Step, output map[string]any, res AgentStepResult) string {
-	if r.row(step.Name).Unlisted || strings.TrimSpace(res.Text) == "" {
+	if r.row(step.Name).Unlisted {
 		return ""
 	}
 	report := func() string {
@@ -1038,7 +1059,7 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 	status := StatusSucceeded
 	switch {
 	case d.Replied:
-		status = StatusReplied
+		status, r.messages.discussed = StatusReplied, r.messages.accepted
 	case !d.Approved:
 		if !step.Approval.ContinueOnReject {
 			return StepResult{}, finalError(ErrRejected, "rejected by %s", d.Responder)
@@ -1054,21 +1075,19 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 }
 
 // discuss runs an approval that a message to the run ends, so an agent can answer it. A
-// message that already waits ends it before a task opens, because no agent has read it. The
-// task picks between a decision and a message that arrive together, and its answer stands
+// message that already waits, and ended no other, ends it before a task opens, because no agent has
+// read it. The task picks between a decision and a message that arrive together, and its answer stands
 // (TestAMessageRacesADecision).
 func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOptions, in TaskInput) (Decision, error) {
-	waiting := func() bool { return len(r.messages.queued) > 0 }
-	if waiting() {
-		m := r.messages.queued[0]
+	if m := r.messages.undiscussed(); m != nil {
 		return Decision{Responder: m.From, Replied: true}, nil
 	}
 	task, err := startHumanTask(ctx, opts, in)
 	if err != nil {
 		return Decision{}, err
 	}
-	if workflow.Await(ctx, func() bool { return task.IsReady() || waiting() }) == nil && !task.IsReady() {
-		m := r.messages.queued[0]
+	if workflow.Await(ctx, func() bool { return task.IsReady() || r.messages.undiscussed() != nil }) == nil && !task.IsReady() {
+		m := r.messages.undiscussed()
 		if err := task.SignalChildWorkflow(ctx, RepliedSignal, Message{From: m.From, Via: m.Via}).Get(ctx, nil); err != nil {
 			workflow.GetLogger(ctx).Info("a reply did not reach its approval", "task", opts.WorkflowID, "error", err)
 		}

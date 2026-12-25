@@ -497,8 +497,8 @@ type ResultLink struct {
 	Text string `json:"text"`
 	// URL is the page's address. May contain ${{ }} expressions over input, run and steps. The
 	// button is left out when the URL is empty or over 1,000 characters, is no http or https
-	// address, or has a user name or a host with other characters than letters, digits, dots and
-	// hyphens.
+	// address, has a user name or a host with other characters than letters, digits, dots and
+	// hyphens, or has a space, a * or another character that an address must escape.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	URL string `json:"url"`

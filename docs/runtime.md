@@ -1046,11 +1046,12 @@ leaves out, which have `unlisted: true`. Each has:
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
-| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue`, or an `unlisted` one that ended well |
+| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue` and has no `report`, or an `unlisted` one that ended well |
 
-A round ends when the run returns to a stage that already ended. Every step after that stage in
-the list is then `pending` again and keeps its `times`, so a client doesn't have to work out which
-results are old (test `TestAReturnMakesTheLaterStepsPending`). A run that calls another shows the
+A round ends when the run returns to a stage that already ended. Every step that ran since that
+stage is then `pending` again and keeps its `times`, so a client doesn't have to work out which
+results are old (tests `TestAReturnMakesTheLaterStepsPending` and
+`TestANewRoundDropsOldReportsInAnyOrder`). A run that calls another shows the
 call as one step. The called run has its own list.
 
 ### A run's title
@@ -1083,11 +1084,13 @@ on a top-level step or a stage [says what came out of it](stages.md#report-what-
   `TestEveryEndHasItsResult`).
 - It cleans both as it cleans a [title](#a-runs-title), and cuts each to 500 characters (test
   `TestAStepsReport`).
-- One that fails to evaluate is left out and never fails the run (test
-  `TestABadReportDoesNotFailTheRun`). The engine logs a warning with the field's name. The reason is in
-  the run's history, in the result of the `evalPublic` local activity, because it can quote step data.
+- One that fails to evaluate is left out, and never fails the run or takes another with it (tests
+  `TestABadReportDoesNotFailTheRun` and `TestACostlyTextKeepsTheLinks`). The engine logs a warning with the field's name. The
+  reason is in the run's history, in the result of the `evalPublic` local activity, because it can
+  quote step data.
 - A link stays only when its address is `http` or `https`, has no user name, has a host of letters,
-  digits, dots and hyphens, and is at most 1,000 characters (test `TestALinksAddress`).
+  digits, dots and hyphens, is at most 1,000 characters, and has no space, `*` or other character that
+  could pass for text after the address (test `TestALinksAddress`).
 
 `GET /v1/runs/{namespace}/{id}` returns the texts, such as:
 

@@ -139,7 +139,7 @@ conversation:
 ```
 
 - List the stages in the order a run without trouble takes them. When the run goes back to a
-  stage, the rows after it are to do again.
+  stage, the stages that ran since are to do again, in any order of the list.
 - Leave out a stage that most runs never need, such as one that asks a person what to do next, or
   one that is a detail, such as a check for a newer commit. While the run is on it, the message
   still says so in its second line, and its questions and failures are still posted.
@@ -162,10 +162,12 @@ The checklist says that the review is done. To say what the reviewer found, give
 ```yaml
 review:
   description: Review the fix
-  agent: {agentRef: {name: reviewer}, message: "Review the fix. Reply with JSON: {\"findings\": [\"<what to change>\"]}."}
+  agent: {agentRef: {name: reviewer}, message: "Review the fix. Reply with JSON: {\"verdict\": \"approve\" or \"changes\", \"findings\": [\"<what to change, in a full sentence>\"]}."}
   report: >-
     ${{ steps.review.output.data.findings.size() > 0 ?
-    steps.review.output.data.findings.join('; ') : 'Nothing to change.' }}
+    steps.review.output.data.findings.join(' ') :
+    steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
+    "The reviewer asked for changes and didn't say which." }}
   next: [{to: end}]
 ```
 
@@ -174,12 +176,20 @@ review:
 - Put the result first. The checklist shows about the first 60 characters, and a post about a step back
   shows all of it, up to 500.
 - Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
-- Leave it empty when there is nothing to say, with an expression that gives `''`.
+- Write it for a poor reply too. An agent can ask for changes and list none, or send nothing. Then
+  say that, as above, or show its whole reply. A field that is missing makes the report fail, and the
+  thread shows none.
+- For a step that needs a look, put the page's address at the end, such as "The tests failed:
+  https://github.com/acme/shop/actions/runs/1".
+- To say nothing in some runs, let the expression give an empty string, as in
+  `${{ steps.ci.status == 'timed_out' ? 'The tests never finished.' : '' }}`.
+- A reason that someone types when they reject in the inbox is private. A report that reads
+  `steps.<name>.output.reason` shows it to the whole channel.
 - Everyone in the run's Slack channel reads it, and Temporal stores it, so never report a secret.
   [Who sees it](runtime.md#reports-and-a-runs-result) has the details.
 
-A top-level step in `steps` takes a `report` too. A step inside a `parallel` or a `forEach` doesn't,
-and the outer step's report can read what they did.
+A top-level step in `steps` takes a `report` too. A step inside a `parallel` or a `forEach` can't
+have one, and the outer step's report can read what they did.
 
 ## Say what a run leaves
 
@@ -200,13 +210,15 @@ conversation:
 - `text` says what there is now and what the person can do next. Slack already says whether the run
   succeeded and why it failed, so don't repeat that.
 - Write it for each way the run can end. It is evaluated for a failed, rejected or cancelled run too.
-  A stage that the run never reached reads as `pending` with an empty `output`, so test a field with
-  `has()`.
-- `links` are up to five buttons. A link whose `url` is empty has none, so give `''` when there is
-  nothing to open. Build the address from the input or an event, because an agent can reply with any
+  A stage that the run never reached reads as `pending` with an empty `output`, and a failed agent
+  has an empty `output` too. So read a field with `.?`, as in
+  `steps.implement.output.?data.?sha.hasValue()`.
+- `links` are up to five buttons. A link whose `url` comes out empty gets no button. When a page may
+  not exist, test for it, as in
+  `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. Build the address from the input or an event, because an agent can reply with any
   address.
 - `quote` names a stage with a `report`. Put an agent's words there and not in `text`, because the
-  quote says that an agent wrote them, and the text reads as the Workflow's own.
+  quote names the step they came from, and the text reads as the Workflow's own.
 
 [`review-loop`](../examples/review-loop/) uses both.
 

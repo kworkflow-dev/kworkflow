@@ -558,7 +558,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `text` _string_ | Text is what the button says, such as "View the pull request". It is plain text and can't<br />hold a $\{\{ \}\} expression. The button also shows the host that the link goes to. |  | MaxLength: 40 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Required: \{\} <br /> |
-| `url` _string_ | URL is the page's address. May contain $\{\{ \}\} expressions over input, run and steps. The<br />button is left out when the URL is empty or over 1,000 characters, is no http or https<br />address, or has a user name or a host with other characters than letters, digits, dots and<br />hyphens. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `url` _string_ | URL is the page's address. May contain $\{\{ \}\} expressions over input, run and steps. The<br />button is left out when the URL is empty or over 1,000 characters, is no http or https<br />address, has a user name or a host with other characters than letters, digits, dots and<br />hyphens, or has a space, a * or another character that an address must escape. |  | MinLength: 1 <br />Required: \{\} <br /> |
 
 
 #### RetryPolicy

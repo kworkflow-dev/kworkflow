@@ -278,11 +278,11 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if want := []string{"implement succeeded 4", "ci succeeded 4", "review succeeded 3", "approve succeeded 2", "stuck pending 0 unlisted"}; status != http.StatusOK || v.Status != "Completed" || !slices.Equal(checklist(v), want) {
 			t.Errorf("the inbox shows the finished run as %d %+v, want its steps %v", status, v, want)
 		}
-		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected, Report: reason}) {
-			t.Errorf("implement ran again after %+v, want the rejected approve with its reason", back)
+		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected}) {
+			t.Errorf("implement ran again after %+v, want the rejected approve without its reason", back)
 		}
 		reports := []string{v.Steps[0].Report, v.Steps[1].Report, v.Steps[2].Report}
-		if want := []string{"Commit " + sha(1, 4)[:7], "The CI run concluded success", "Nothing to change."}; !slices.Equal(reports, want) {
+		if want := []string{"Commit " + sha(1, 4)[:7], "CI passed.", "Nothing to change."}; !slices.Equal(reports, want) {
 			t.Errorf("the stages report %q, want %q", reports, want)
 		}
 		if want := (ir.Result{Text: "Issue #1: the fix is approved. Merge its pull request to finish.", Quote: "review", Links: []ir.Link{

@@ -1,13 +1,17 @@
 package engine_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
@@ -48,6 +52,116 @@ func TestABadReportDoesNotFailTheRun(t *testing.T) {
 	got := queryStatus(t, env)
 	require.Empty(t, got.Steps[0].Report)
 	require.Equal(t, &ir.Result{Links: []ir.Link{{Text: "View", URL: "https://example.com/"}}}, got.Result, "one bad template takes nothing else away")
+}
+
+func TestACostlyTextKeepsTheLinks(t *testing.T) {
+	env := newEnv(t, okAgent())
+	def := definition(agentStep("a", "Go."))
+	def.Result = &ir.Result{
+		Text:  strings.Repeat("${{ lists.range(90000).all(i, i >= 0) }} ", 12),
+		Links: []ir.Link{{Text: "View", URL: "https://github.com/${{ input.repo }}"}},
+	}
+	_, err := run(t, env, def, map[string]any{"repo": "o/r"})
+	require.NoError(t, err)
+	require.Equal(t, &ir.Result{Links: []ir.Link{{Text: "View", URL: "https://github.com/o/r"}}}, queryStatus(t, env).Result)
+}
+
+// The checklist can list a stage before one that leads to it. A new round still drops its report,
+// and keeps the one of a stage from before the round.
+func TestANewRoundDropsOldReportsInAnyOrder(t *testing.T) {
+	def := graph("plan",
+		stage(reporting(agentStep("plan", "Go."), "a plan"), 1, to("implement")),
+		stage(agentStep("implement", "Go."), 2, to("review")),
+		stage(reporting(agentStep("review", "Go."), "needs work"), 2, when("steps.review.visits < 2", "implement"), to(ir.End)),
+	)
+	def.Checklist = []string{"review", "implement", "plan"}
+	calls := 0
+	env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+		if calls++; calls == 4 {
+			return []fakea2a.Stage{{State: working, Polls: 1000}}
+		}
+		return []fakea2a.Stage{{State: completed, Text: "ok"}}
+	}))
+	var second engine.RunStatus
+	env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, 20*time.Second)
+	env.RegisterDelayedCallback(env.CancelWorkflow, 30*time.Second)
+	_, _ = run(t, env, def, map[string]any{})
+	wantRows(t, second, "review pending x1", "implement running x2 after review succeeded", "plan succeeded x1")
+	require.Equal(t, []string{"", "", "a plan"}, []string{second.Steps[0].Report, second.Steps[1].Report, second.Steps[2].Report})
+	require.Equal(t, "needs work", second.Steps[1].Back.Report)
+}
+
+// A wait that gave up sent the run back when its author reports on that.
+func TestAWaitThatGaveUpAndReports(t *testing.T) {
+	for report, want := range map[string]string{"": "go running x2", "nothing came": "go running x2 after ci timed_out"} {
+		wait := reporting(ir.Step{Name: "ci", Kind: ir.KindWaitEvent, MaxAttempts: 1, Timeout: time.Minute, WaitEvent: &ir.WaitEventStep{Source: "github", Key: "k", Value: "v", ContinueOnTimeout: true}}, report)
+		def := graph("go", stage(agentStep("go", "Go."), 2, to("ci")), stage(wait, 2, to("go")))
+		calls := 0
+		env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+			if calls++; calls == 2 {
+				return []fakea2a.Stage{{State: working, Polls: 1000}}
+			}
+			return []fakea2a.Stage{{State: completed, Text: "ok"}}
+		}))
+		newMailbox(env)
+		var second engine.RunStatus
+		env.RegisterDelayedCallback(func() { second = queryStatus(t, env) }, 80*time.Second)
+		env.RegisterDelayedCallback(env.CancelWorkflow, 90*time.Second)
+		_, _ = run(t, env, def, map[string]any{})
+		wantRows(t, second, want, "ci pending x1")
+	}
+}
+
+// The review-loop example says what sent it back and what it leaves, also after a poor reply.
+func TestReviewLoopSaysWhatCameOut(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/review-loop/workflow.yaml")
+	require.NoError(t, err)
+	var wf v1alpha1.Workflow
+	for doc := range strings.SplitSeq(string(raw), "\n---\n") {
+		if strings.Contains(doc, "\nkind: Workflow\n") {
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &wf))
+		}
+	}
+	def, err := compiler.Compile(&wf, 0)
+	require.NoError(t, err)
+	const sha, run1 = "abcdef0123456789abcdef0123456789abcdef01", "https://github.com/o/r/actions/runs/1"
+	branch := ir.Link{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-12"}
+	pr := ir.Link{Text: "View the pull request", URL: "https://github.com/o/r/pull/34"}
+	pushed := `{"sha": "` + sha + `"}`
+	const none, left = "Issue #12: I saw no commit. Label the issue again for a new try.",
+		"Issue #12: the work so far is on its branch. Take it from there, or label the issue again for a new try."
+	for name, tt := range map[string]struct {
+		replies    []string
+		conclusion string
+		back       string
+		want       ir.Result
+	}{
+		"the coder never answers": {nil, "", "", ir.Result{Text: none, Quote: "review"}},
+		"the coder sends no JSON": {[]string{"I could not do it."}, "", "", ir.Result{Text: none, Quote: "review"}},
+		"CI fails":                {[]string{pushed}, "failure", "CI failed on commit abcdef0. See " + run1, ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+		"changes, and names none": {[]string{pushed, `{"verdict": "changes", "findings": []}`}, "success", "The reviewer asked for changes and didn't say which.", ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+		"changes, and names some": {[]string{pushed, `{"verdict": "changes", "findings": ["Handle an empty token.", "Add a test."]}`}, "success", "Handle an empty token. Add a test.", ir.Result{Text: left, Quote: "review", Links: []ir.Link{pr, branch}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			env := newEnv(t, fakea2a.New(func(int) []fakea2a.Stage {
+				if calls++; calls > len(tt.replies) {
+					return []fakea2a.Stage{{State: working, Polls: 1000}}
+				}
+				return []fakea2a.Stage{{State: completed, Text: tt.replies[calls-1]}}
+			}))
+			watchGates(env)
+			newMailbox(env).buffer["o/r@"+sha] = []map[string]any{{"id": "1", "type": "workflow_run.completed", "data": map[string]any{"workflow_run": map[string]any{
+				"name": "YOUR-CI-WORKFLOW", "conclusion": tt.conclusion, "html_url": run1, "pull_requests": []any{map[string]any{"number": 34}}}}}}
+			_, _ = run(t, env, *def, map[string]any{"issue": 12, "repo": "o/r", "title": "Fix it"})
+			back := ""
+			if from := queryStatus(t, env).Steps[0].Back; from != nil {
+				back = from.Report
+			}
+			require.Equal(t, tt.back, back)
+			require.Equal(t, &tt.want, queryStatus(t, env).Result)
+		})
+	}
 }
 
 // A run that goes back has the report of the step it came from, and no other from the last round.
@@ -115,6 +229,10 @@ func TestALinksAddress(t *testing.T) {
 		"https://github.com/o/r/pull/4?a=b#c":            "https://github.com/o/r/pull/4?a=b#c",
 		" HTTP://ci.example:8080/x y\n":                  "http://ci.example:8080/x%20y",
 		"https://example.com/é\u202e":                    "https://example.com/%C3%A9",
+		"https://github.com/o/r?q=a%20b&x=~%7C":          "https://github.com/o/r?q=a%20b&x=~%7C",
+		"https://github.com/o/r?x= I'm done. <!here>":    "",
+		"https://github.com/o/r?x=*bold*":                "",
+		"https://github.com/o/r?q=é":                     "",
 		"":                                               "",
 		"javascript:alert(1)":                            "",
 		"slack://channel?id=C1":                          "",

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -22,50 +21,43 @@ const (
 	maxAddress = 1000
 )
 
-// public is a template that the Workflow's author shares with everyone who may read the run.
-type public struct {
-	Field    string
-	Template string
-	Address  bool `json:",omitempty"`
-}
-
+// publicInput is a template that the Workflow's author shares with everyone who may read the run.
 type publicInput struct {
-	Templates []public
-	Vars      map[string]any
+	Template string
+	Address  bool
+	Vars     map[string]any
 }
 
-// publicTexts has what each template gave, or "", and by field why one gave nothing. A reason can
-// quote step data, and with encryption on, history hides an activity's result and not its error.
-type publicTexts struct {
-	Texts  []string
-	Failed map[string]string `json:",omitempty"`
+// publicText is what a template gave, or why it gave nothing. The reason can quote step data, and
+// with encryption on, history hides an activity's result and not its error.
+type publicText struct {
+	Text   string `json:",omitempty"`
+	Failed string `json:",omitempty"`
 }
 
-// evalPublic cleans each text here, so history holds no more than what people read.
-func evalPublic(ctx context.Context, in publicInput) (publicTexts, error) {
-	out := publicTexts{Texts: make([]string, len(in.Templates)), Failed: map[string]string{}}
-	b := expr.NewBudget(ctx)
-	for i, t := range in.Templates {
-		v, err := b.Value(t.Template, in.Vars)
-		if errors.Is(err, context.DeadlineExceeded) {
-			return out, fmt.Errorf("%s: %w", t.Field, context.DeadlineExceeded)
-		}
-		text := expr.Format(v)
-		if err == nil && t.Address {
-			text, err = address(text)
-		} else {
-			text = oneLine(text, maxReport)
-		}
-		if err != nil {
-			out.Failed[t.Field] = err.Error()
-			continue
-		}
-		out.Texts[i] = text
+// evalPublic cleans the text here, so history holds no more than what people read.
+func evalPublic(ctx context.Context, in publicInput) (publicText, error) {
+	v, err := expr.NewBudget(ctx).Value(in.Template, in.Vars)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return publicText{}, context.DeadlineExceeded
 	}
-	return out, nil
+	text := expr.Format(v)
+	if err == nil && in.Address {
+		text, err = address(text)
+	} else {
+		text = oneLine(text, maxReport)
+	}
+	if err != nil {
+		return publicText{Failed: err.Error()}, nil
+	}
+	return publicText{Text: text}, nil
 }
 
-var hostPort = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`)
+var (
+	hostPort = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`)
+	// urlText has the characters of RFC 3986 but for *, which Slack can read as bold.
+	urlText = regexp.MustCompile(`^[a-zA-Z0-9._~:/?#\[\]@!$&'()+,;=%-]+$`)
+)
 
 // address is text as a web address, or an error for one that a reader could take for another
 // (TestALinksAddress).
@@ -82,25 +74,26 @@ func address(text string) (string, error) {
 	case u.User != nil || !hostPort.MatchString(u.Host):
 		return "", errors.New("its host is not a plain name")
 	}
-	if text = u.String(); len(text) > maxAddress {
+	switch text = u.String(); {
+	case len(text) > maxAddress:
 		return "", fmt.Errorf("it is over %d characters", maxAddress)
+	case !urlText.MatchString(text):
+		return "", errors.New("it has a character that an address must escape")
 	}
 	return text, nil
 }
 
-// public evaluates templates. One that fails gives "" and doesn't fail the run
+// public evaluates the template of field. One that fails gives "" and doesn't fail the run
 // (TestABadReportDoesNotFailTheRun).
-func (r *runner) public(ctx workflow.Context, vars map[string]any, templates ...public) []string {
-	out, err := evaluate(ctx, evalPublic, publicInput{Templates: templates, Vars: vars})
-	if err != nil {
-		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "error", err)
-		return make([]string, len(templates))
+func (r *runner) public(ctx workflow.Context, field string, in publicInput) string {
+	out, err := evaluate(ctx, evalPublic, in)
+	switch {
+	case err != nil:
+		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out", "field", field, "error", err)
+	case out.Failed != "":
+		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out, and the evalPublic activity's result says why", "field", field)
 	}
-	if len(out.Failed) > 0 {
-		workflow.GetLogger(ctx).Warn("a report or a part of the result is left out, and the evalPublic activity's result says why",
-			"fields", slices.Sorted(maps.Keys(out.Failed)))
-	}
-	return out.Texts
+	return out.Text
 }
 
 // report evaluates what a top-level step that ended says came out of it.
@@ -108,8 +101,7 @@ func (r *runner) report(ctx workflow.Context, step ir.Step) {
 	if step.Report == "" || r.top.steps[step.Name].Status == StatusSkipped {
 		return
 	}
-	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step.Name })
-	r.rows[i].Report = r.public(ctx, r.vars(r.top), public{Field: "step " + step.Name + ": report", Template: step.Report})[0]
+	r.row(step.Name).Report = r.public(ctx, "step "+step.Name+": report", publicInput{Template: step.Report, Vars: r.vars(r.top)})
 }
 
 // conclude evaluates the definition's Result, also for a run that failed or was cancelled
@@ -127,19 +119,15 @@ func (r *runner) conclude(ctx workflow.Context) {
 			steps[s.Name] = map[string]any{"status": string(StatusPending), "output": emptyOutput(s)}
 		}
 	}
-	templates := []public{{Field: "conversation.result.text", Template: want.Text}}
-	for i, l := range want.Links {
-		templates = append(templates, public{Field: fmt.Sprintf("conversation.result.links[%d].url", i), Template: l.URL, Address: true})
-	}
 	dctx, cancel := workflow.NewDisconnectedContext(ctx)
 	defer cancel()
-	texts := r.public(dctx, vars, templates...)
-	r.result = &ir.Result{Text: texts[0], Quote: want.Quote}
+	result := &ir.Result{Text: r.public(dctx, "conversation.result.text", publicInput{Template: want.Text, Vars: vars}), Quote: want.Quote}
 	for i, l := range want.Links {
-		if texts[i+1] != "" {
-			r.result.Links = append(r.result.Links, ir.Link{Text: l.Text, URL: texts[i+1]})
+		if to := r.public(dctx, fmt.Sprintf("conversation.result.links[%d].url", i), publicInput{Template: l.URL, Address: true, Vars: vars}); to != "" {
+			result.Links = append(result.Links, ir.Link{Text: l.Text, URL: to})
 		}
 	}
+	r.result = result
 }
 
 // WithoutQuotes is s without the texts that can quote a run's input or output.

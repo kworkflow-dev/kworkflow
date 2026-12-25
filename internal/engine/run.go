@@ -416,6 +416,8 @@ type runner struct {
 	rows []StepState
 	now  *StepState
 	last *Return
+	// round has the steps that started or were skipped in the current round, in that order.
+	round []string
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level

@@ -12,7 +12,7 @@ import (
 )
 
 // StepState is where one top-level step or stage of a run is, in the run's current round. When
-// a run returns to a stage, the rows after it are pending again and keep Times.
+// a run returns to a stage, the steps that ran since are pending again and keep Times.
 type StepState struct {
 	Name string      `json:"name"`
 	Kind ir.StepKind `json:"kind"`
@@ -46,7 +46,7 @@ type StepState struct {
 
 // Return is the step that ended before a run returned to an earlier one, and how it ended. A
 // step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
-// because its author let the run go on. Failed and Of are as in StepState.
+// unless its author reports on that. Failed and Of are as in StepState.
 type Return struct {
 	From   string     `json:"from"`
 	Status StepStatus `json:"status"`
@@ -123,22 +123,28 @@ func stageOrder(def *ir.Definition) []ir.Step {
 	return out
 }
 
+// row is the state of a top-level step.
+func (r *runner) row(step string) *StepState {
+	return &r.rows[slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })]
+}
+
 // begin marks a top-level step as running. A step that already ended in this round starts the
-// next one.
+// next one, whatever the order of the checklist (TestANewRoundDropsOldReportsInAnyOrder).
 func (r *runner) begin(ctx workflow.Context, step ir.Step) {
-	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step.Name })
-	row, now := &r.rows[i], workflow.Now(ctx)
-	again := row.Status != StatusPending
-	if again {
-		for j := range r.rows[i+1:] {
-			later := &r.rows[i+1+j]
+	row, now := r.row(step.Name), workflow.Now(ctx)
+	next := StepState{Name: row.Name, Kind: row.Kind, Status: StatusRunning, Times: row.Times + 1, Since: &now, Unlisted: row.Unlisted}
+	if i := slices.Index(r.round, step.Name); i >= 0 {
+		since := r.round[i+1:]
+		if r.last != nil && row.Times > 0 && slices.Contains(since, r.last.From) {
+			next.Back = r.last
+		}
+		for _, name := range since {
+			later := r.row(name)
 			*later = StepState{Name: later.Name, Kind: later.Kind, Status: StatusPending, Times: later.Times, Unlisted: later.Unlisted}
 		}
+		r.round = r.round[:i]
 	}
-	next := StepState{Name: row.Name, Kind: row.Kind, Status: StatusRunning, Times: row.Times + 1, Since: &now, Unlisted: row.Unlisted}
-	if from := r.last; from != nil && again && row.Times > 0 && slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == from.From }) > i {
-		next.Back = from
-	}
+	r.round = append(r.round, step.Name)
 	switch step.Kind {
 	case ir.KindApproval:
 		next.Until = new(now.Add(minPositive(step.Approval.Policy.Deadline, step.Timeout)))
@@ -151,10 +157,12 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 
 // end marks a top-level step with how it ended.
 func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
-	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })
-	row := &r.rows[i]
+	if !slices.Contains(r.round, step) {
+		r.round = append(r.round, step)
+	}
+	row := r.row(step)
 	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
-	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent
+	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent && row.Report == ""
 	endedWell := status == StatusSucceeded && row.Failed == 0
 	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {
 		r.last = &Return{From: step, Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}

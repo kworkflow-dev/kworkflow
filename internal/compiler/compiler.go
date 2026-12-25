@@ -444,9 +444,7 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 		if f.Concurrency < 0 || f.Concurrency > ir.MaxConcurrency {
 			errs = append(errs, fmt.Errorf("concurrency is %d, must be from 1 to %d", f.Concurrency, ir.MaxConcurrency))
 		}
-		if err := expr.CheckTemplate(f.Items, l.hide(expr.StepScope(seen))); err != nil {
-			errs = append(errs, fmt.Errorf("items: %w", err))
-		}
+		errs = append(errs, checkTemplate("items", f.Items, l.hide(expr.StepScope(seen))))
 		step.ForEach.ContinueOnFailure, err = switchSetting("onFailure", f.OnFailure, v1alpha1.OnFailureFail, v1alpha1.OnFailureContinue)
 		errs = append(errs, err)
 		step.ForEach.Steps, err = l.list(f.Steps, seen, true)
@@ -457,26 +455,24 @@ func (l *lowerer) step(s v1alpha1.Step, seen map[string]bool) (ir.Step, error) {
 
 // report checks a top-level step's report, which may read the steps in seen.
 func (l *lowerer) report(report string, seen map[string]bool) error {
-	if err := expr.CheckTemplate(report, l.hide(expr.StepScope(seen))); err != nil {
-		return fmt.Errorf("report: %w", err)
+	return checkTemplate("report", report, l.hide(expr.StepScope(seen)))
+}
+
+func checkTemplate(field, template string, scope expr.Scope) error {
+	if err := expr.CheckTemplate(template, scope); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
 	}
 	return nil
 }
 
 func lowerResult(r *v1alpha1.ConversationResult, top []ir.Step, scope expr.Scope) (*ir.Result, error) {
-	var errs []error
-	check := func(field, template string) {
-		if err := expr.CheckTemplate(template, scope); err != nil {
-			errs = append(errs, fmt.Errorf("conversation.result.%s: %w", field, err))
-		}
-	}
 	out := &ir.Result{Text: r.Text, Quote: r.Quote}
-	check("text", r.Text)
+	errs := []error{checkTemplate("conversation.result.text", r.Text, scope)}
 	for i, link := range r.Links {
 		if strings.Contains(link.Text, "${{") {
 			errs = append(errs, fmt.Errorf("conversation.result.links[%d].text: it is plain text, so it can't hold a ${{ }} expression; say what the link opens in every run", i))
 		}
-		check(fmt.Sprintf("links[%d].url", i), link.URL)
+		errs = append(errs, checkTemplate(fmt.Sprintf("conversation.result.links[%d].url", i), link.URL, scope))
 		out.Links = append(out.Links, ir.Link{Text: link.Text, URL: link.URL})
 	}
 	if r.Quote != "" && !slices.ContainsFunc(top, func(s ir.Step) bool { return s.Name == r.Quote && s.Report != "" }) {

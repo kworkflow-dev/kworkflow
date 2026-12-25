@@ -513,15 +513,19 @@ Each rule prevents a failure that the schema alone does not catch.
     - `report` on a stage or a top-level step is a template that says what came out of it, such as
       `report: ${{ steps.plan.output.data.summary }}`. It shows in the checklist, about the first
       60 characters, and in full, up to 500, when the run goes back from the stage. Put the result
-      first, and ask the agent for a short field to report. A step inside a `parallel` or a `forEach`
-      can't have one.
+      first, and ask the agent for a short field to report. Write it for a poor reply too, such as
+      changes asked for and none listed, or no summary. A report that reads a missing field is left
+      out. A step inside a `parallel` or a `forEach` can't have one, so put it on the outer step.
+    - Never report an approval's `output.reason`. The inbox keeps it private.
     - `conversation.result` ends the thread. `text` says what there is now and what the person can do
-      next. `links` are up to five buttons, and one whose `url` gives `''` is left out. `quote` names
+      next. `links` are up to five buttons, and one whose `url` comes out empty is left out, as in
+      `${{ has(input.pr) ? 'https://github.com/acme/shop/pull/' + string(input.pr) : '' }}`. `quote` names
       a stage with a `report`.
     - Write `text` for a run that failed or was cancelled too. It is evaluated for each of them. A stage the
-      run never reached is `pending` with an empty `output`, so use `has()`.
-    - Put an agent's words in a `report` and `quote`, never in `text`, because only the quote says who
-      wrote them. Build a `url` from the input or an event, never from an agent's reply.
+      run never reached is `pending` with an empty `output`, and a failed agent's `output` is empty
+      too, so read a field with `.?`, as in `steps.implement.output.?data.?sha.hasValue()`.
+    - Put an agent's words in a `report` and `quote`, never in `text`, because only the quote names the step they
+      came from. Build a `url` from the input or an event, never from an agent's reply.
     - Everyone in the channel and everyone who may read the run sees these texts, and Temporal stores
       them. Leave out secrets and private data. One that fails to evaluate is left out, and the run
       goes on.
@@ -1130,13 +1134,15 @@ spec:
           Review commit ${{ steps.implement.output.data.sha }} in ${{ input.repo }}, a fix
           for issue ${{ input.issue }}. Reply with JSON: {"verdict": "approve", "findings":
           []} when the change is ready to merge, or {"verdict": "changes", "findings":
-          ["<what to change>"]}. When the data has messages, a maintainer is discussing the
+          ["<what to change, in a full sentence>"]}. When the data has messages, a maintainer is discussing the
           change with you. Add "answer" to the JSON, a string under 2,000 characters that
           answers them all. When they ask for a change, use the verdict changes.
         continueFrom: review
       report: >-
         ${{ steps.review.output.data.findings.size() > 0 ?
-        steps.review.output.data.findings.join('; ') : 'Nothing to change.' }}
+        steps.review.output.data.findings.join(' ') :
+        steps.review.output.data.verdict == 'approve' ? 'Nothing to change.' :
+        "The reviewer asked for changes and didn't say which." }}
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement

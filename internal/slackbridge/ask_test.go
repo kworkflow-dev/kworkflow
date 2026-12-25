@@ -433,28 +433,24 @@ func TestACardGoesWithItsMessage(t *testing.T) {
 }
 
 // Slack refuses the read that would find the card, so the card stays until someone presses Start.
-func TestACardWhoseMessageChangedStartsNothing(t *testing.T) {
-	for _, now := range []string{"", bot + "fix issue 79"} {
-		t.Run(now, func(t *testing.T) {
-			_, runs, b, fs := newAskStub(t)
-			ask := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78, the key is hunter2")
-			card := cards(fs)[0]
-			limit := func(f func(post) bool) {
-				fs.mu.Lock()
-				defer fs.mu.Unlock()
-				fs.limited = f
-			}
-			limit(func(p post) bool { return p.method == "conversations.replies" })
-			fs.change(t, b, ask, now)
-			require.Len(t, cards(fs), 1)
-			limit(nil)
-			press(t, b, fs, card, "UALICE", startAction)
-			require.Equal(t, cardGone, lastTold(t, fs, "UALICE"))
-			require.Empty(t, runs.began())
-			require.Empty(t, cards(fs))
-			require.False(t, fs.has(t, "hunter2"))
-		})
+func TestACardWhoseMessageIsGoneStartsNothing(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	ask := write(t, b, fs, "C1", "", "UALICE", bot+"fix issue 78, the key is hunter2")
+	card := cards(fs)[0]
+	limit := func(f func(post) bool) {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		fs.limited = f
 	}
+	limit(func(p post) bool { return p.method == "conversations.replies" })
+	fs.change(t, b, ask, "")
+	require.Len(t, cards(fs), 1)
+	limit(nil)
+	press(t, b, fs, card, "UALICE", startAction)
+	require.Equal(t, cardGone, lastTold(t, fs, "UALICE"))
+	require.Empty(t, runs.began())
+	require.Empty(t, cards(fs))
+	require.False(t, fs.has(t, "hunter2"))
 }
 
 // In a conversation, a message needs no mention to get a card.

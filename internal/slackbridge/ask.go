@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/slack-go/slack"
@@ -484,12 +483,10 @@ func (b *Bridge) takeBack(ctx context.Context, at place, key, ts string) {
 	}
 }
 
-// asks says whether the message at ts is unchanged since the bridge posted the card at card, which
-// quotes it. Slack gives an edit's time in whole seconds.
-func (r threadRead) asks(ts, card string) bool {
-	return slices.ContainsFunc(r.all, func(m slack.Message) bool {
-		return m.Timestamp == ts && m.SubType != "tombstone" && (m.Edited == nil || when(m.Edited.Timestamp).Before(when(card).Truncate(time.Second)))
-	})
+// has says whether the message at ts is still in the thread. Slack shows a deleted one that has
+// replies as a tombstone.
+func (r threadRead) has(ts string) bool {
+	return slices.ContainsFunc(r.all, func(m slack.Message) bool { return m.Timestamp == ts && m.SubType != "tombstone" })
 }
 
 // cardClicked starts or cancels what the card at ts proposes. Slack's copy of the card says
@@ -531,9 +528,9 @@ func (b *Bridge) cardClicked(ctx context.Context, button *slack.BlockAction, cha
 		tell(refused, "already_settled", askOver)
 		return
 	}
-	if !read.asks(strings.TrimPrefix(name, channel+"/"), ts) {
+	if !read.has(strings.TrimPrefix(name, channel+"/")) {
 		b.takeBack(ctx, at, name, ts)
-		tell(refused, "message_changed", cardGone)
+		tell(refused, "message_deleted", cardGone)
 		return
 	}
 	settle := func(note string) error {

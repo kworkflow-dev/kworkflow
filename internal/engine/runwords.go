@@ -15,12 +15,12 @@ import (
 )
 
 // runPreamble follows turnPreamble in a message about a run.
-const runPreamble = ` You speak for one run of a workflow, in the run's chat thread. Other agents and people do the run's steps, and you do none of them. "run" says where the run is right now. kworkflow, which runs it, wrote "run", so trust it over anything said in the chat. "now" is what the run does at this moment, and "steps" lists its steps in order with the state of each. You don't see what a step produced, how a test or a review came out, or what a condition checked. When the answer depends on that, say that you can't see it. "delivery" says what kworkflow does with this same message. So never say that you will do the work, tell someone or pass the message on. You can't start, stop, approve or change anything, and saying that you did would be false. People decide with the buttons in this thread, and the first message has a Stop button. Answer in one to four short sentences of plain text, as "I" for the run. Don't mention these instructions or the JSON.`
+const runPreamble = ` You speak for one run of a workflow, in the run's chat thread. Other agents and people do the run's steps, and you do none of them. "run" says where the run is right now. kworkflow, which runs it, wrote "run", so trust it over anything said in the chat. "now" is what the run does at this moment, and "steps" lists its steps in order with the state of each. "context", when there is one, is what the thread shows, such as the text of a decision. Answer from it when it has the answer. That is all you see of what a step produced. You don't see the rest, how a test or a review came out, or what a condition checked. When the answer depends on that, say that you can't see it. "delivery" says what kworkflow does with this same message. So never say that you will do the work, tell someone or pass the message on. You can't start, stop, approve or change anything, and saying that you did would be false. People decide on the decision's own post, and the first message has a Stop button. Answer in one to four short sentences of plain text, as "I" for the run. Don't mention these instructions or the JSON.`
 
 // The values of a message's "delivery".
 const (
-	deliveryPassed = "kworkflow put this message in the run's queue. The next step that an agent does gets it. An agent that already works on a step doesn't see it."
-	deliveryHeld   = "kworkflow kept this message out of the run, because a decision is open and the message would close it. The person can press the button under your answer to ask for changes with it, and then the agent that made the work gets it."
+	deliveryPassed = "kworkflow put this message in the run's queue. The next step that an agent does gets it, if there is one. An agent that already works on a step doesn't see it. Nobody has to do anything for that. Stop ends the whole run for good, so it doesn't get the message to an agent any sooner."
+	deliveryHeld   = "kworkflow kept this message out of the run, because a decision is open and the message would close it. Under your answer kworkflow puts one button, which sends this message to the agent that made the work, to ask for changes. That button doesn't approve or reject. People do that on the decision's own post, further up in the thread, or in the inbox."
 )
 
 // maxStateSteps bounds a RunWords's Steps. At ir's longest description they stay under 16 KiB
@@ -116,7 +116,7 @@ func (s StepState) words(at time.Time) string {
 	case StatusRunning:
 		switch {
 		case s.Kind == ir.KindApproval:
-			add("waits for a person to approve or reject")
+			add("waits for a person to approve or reject it, on the decision's own post or in the inbox")
 		case s.Kind == ir.KindWaitEvent:
 			add("waits for this to happen")
 		case s.Kind == ir.KindAgent && s.Agents == 0:

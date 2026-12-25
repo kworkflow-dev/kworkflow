@@ -71,7 +71,8 @@ func TestARunsTurnsShareNoSession(t *testing.T) {
 			t.Errorf("turn %d got the run %+v", i+1, got)
 		}
 	}
-	if a, b := toldRun(t, opens[0]).Delivery, toldRun(t, opens[1]).Delivery; !strings.Contains(a, "put this message in the run's queue") || !strings.Contains(b, "kept this message out of the run") {
+	if a, b := toldRun(t, opens[0]).Delivery, toldRun(t, opens[1]).Delivery; !strings.Contains(a, "put this message in the run's queue") || !strings.Contains(a, "Stop ends the whole run for good") ||
+		!strings.Contains(b, "kept this message out of the run") || !strings.Contains(b, "That button doesn't approve or reject") {
 		t.Errorf("deliveries = %q and %q", a, b)
 	}
 }
@@ -192,9 +193,9 @@ func TestDescribeARun(t *testing.T) {
 	}
 	for want, s := range map[string]engine.StepState{
 		"not started": {Status: engine.StatusPending},
-		"waits for a person to approve or reject, started 4 minutes ago":                    {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
-		"an agent works on it, started 4 minutes ago":                                       {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
-		"an agent asked a person something and waits for the answer, started 4 minutes ago": {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"waits for a person to approve or reject it, on the decision's own post or in the inbox, started 4 minutes ago": {Kind: ir.KindApproval, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
+		"an agent works on it, started 4 minutes ago":                                                                   {Kind: ir.KindAgent, Status: engine.StatusRunning, Agents: 1, Since: ago(4 * time.Minute)},
+		"an agent asked a person something and waits for the answer, started 4 minutes ago":                             {Kind: ir.KindAgent, Status: engine.StatusRunning, Since: ago(4 * time.Minute)},
 		"approved": {Kind: ir.KindApproval, Status: engine.StatusSucceeded},
 		"it happened, and you can't see how it came out": {Kind: ir.KindWaitEvent, Status: engine.StatusSucceeded},
 		"not approved":                       {Kind: ir.KindApproval, Status: engine.StatusRejected},

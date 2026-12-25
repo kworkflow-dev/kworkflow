@@ -571,10 +571,7 @@ func (b *Bridge) reuse(ctx context.Context, channel, run, ts string) (*thread, [
 			}
 		}
 		if task, ok := strings.CutPrefix(key, "answer/"); ok {
-			note := msg.Text
-			if title, rest, ok := strings.Cut(note, "\n"); ok && strings.HasPrefix(title, "*") {
-				note = rest
-			}
+			_, note := splitNote(msg.Text)
 			if who, ok := strings.CutSuffix(note, rejected); ok && strings.HasPrefix(who, "<@") {
 				t.rejecters[task] = who
 			}
@@ -951,6 +948,15 @@ func gone(t *thread, task, text string) {
 	if t.notes[task] == "" {
 		t.notes[task] = text
 	}
+}
+
+// splitNote splits the text of a post that says how a task ended into the task's title, which a
+// post from 0.32.0 lacks, and the note.
+func splitNote(text string) (title, note string) {
+	if title, note, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(title, "*") {
+		return title, note
+	}
+	return "", text
 }
 
 // oneLine is title's first line, without a heading's marks and cut to 80 characters.

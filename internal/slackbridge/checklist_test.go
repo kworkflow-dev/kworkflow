@@ -286,7 +286,7 @@ func TestADecisionTheThreadCannotTake(t *testing.T) {
 	require.Equal(t, []string{line}, threadTexts(fs))
 
 	_, fs = threadFor(t, with(run, "approve_plan", func(s *engine.StepState) { s.DiscussWith = "plan" }))
-	require.Equal(t, []string{line + " Not ready to decide? Reply here with a question or a change, and I'll go back to *Write a plan*."}, threadTexts(fs))
+	require.Equal(t, []string{line + "\n\nNot ready to decide? Reply here with a question or a change, and I'll go back to *Write a plan*."}, threadTexts(fs))
 }
 
 // TestNothingOldShowsUpAsNew has a run that went back and failed a step long before the bridge

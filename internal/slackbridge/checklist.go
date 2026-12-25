@@ -374,7 +374,7 @@ func askedElsewhere(run inbox.RunDetail) []threadPost {
 	}
 	text := fmt.Sprintf("I'm waiting for %s: %s%s. Nobody can give it in this channel, so give it in the inbox.", what, bold(named(run.Descriptions, step.Name)), again(*step))
 	if step.DiscussWith != "" {
-		text += " " + discussHint(run, step.DiscussWith)
+		text += "\n\n" + discussHint(run, step.DiscussWith)
 	}
 	return []threadPost{linePost(fmt.Sprintf("elsewhere/%s/%d", step.Name, step.Times), text)}
 }

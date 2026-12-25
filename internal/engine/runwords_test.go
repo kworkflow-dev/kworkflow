@@ -250,7 +250,7 @@ func TestDescribeARun(t *testing.T) {
 			{Name: "ci", Kind: ir.KindWaitEvent, Status: engine.StatusRunning, Times: 1, Since: ago(30 * time.Second), Until: ago(-90 * time.Minute)},
 			{Name: "merge", Kind: ir.KindApproval, Status: engine.StatusPending, Times: 1},
 			{Name: "tidy", Kind: ir.KindAgent, Status: engine.StatusPending, Unlisted: true},
-			{Name: "stuck", Kind: ir.KindApproval, Status: engine.StatusTimedOut, Times: 1, Unlisted: true},
+			{Name: "stuck", Kind: ir.KindApproval, Status: engine.StatusTimedOut, Times: 1, Unlisted: true, Report: "Nobody saw this."},
 		}}
 	got := engine.Describe(view, now)
 	want := engine.RunWords{

@@ -108,6 +108,10 @@ func (v RunView) words(at time.Time) RunWords {
 	}
 	inWords := func(s StepState, state string) StepWords {
 		w := StepWords{Step: cmp.Or(v.Descriptions[s.Name], s.Name), State: state, Report: s.Report}
+		if s.Unlisted {
+			// The thread shows no row for it.
+			w.Report = ""
+		}
 		if s.Back != nil {
 			w.BackFrom, w.BackReport = cmp.Or(v.Descriptions[s.Back.From], s.Back.From), s.Back.Report
 		}

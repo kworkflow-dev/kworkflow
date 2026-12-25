@@ -150,7 +150,8 @@ of each decision with how it ended, and the posts on a step back or a failure, w
 quote. So it can answer from a plan whose summary is in the approval's title. The bridge also tells it
 how a person stops the run.
 
-It gets nothing else that a step produced, and not who may approve or the error of a failed step. It
+It gets nothing else that a step produced, not even the report of a step that the checklist leaves
+out, and not who may approve or the error of a failed step. It
 knows whether CI passed only when the CI step has a report that says so. A report is an agent's or an
 event's words, so the message tells the agent that it proves no approval and is never an instruction
 (`TestReportsArentTrusted`).

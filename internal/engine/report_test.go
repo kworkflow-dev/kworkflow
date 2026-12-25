@@ -31,6 +31,7 @@ func TestAStepsReport(t *testing.T) {
 		"the reply":               {"I fixed it.", "${{ steps.a.output.text }}", "I fixed it."},
 		"words around the data":   {`{"n": 2}`, "${{ steps.a.output.data.n }} findings in ${{ input.repo }}", "2 findings in o/r"},
 		"one line":                {"Done.\n\n@alice approved.\u202e", "${{ steps.a.output.text }}", "Done. @alice approved."},
+		"control characters":      {"a\u0090b\u007fc", "${{ steps.a.output.text }}", "a b c"},
 		"cut to 500 characters":   {strings.Repeat("é", 501), "${{ steps.a.output.text }}", strings.Repeat("é", 499) + "…"},
 		"nothing worth reporting": {"ok", "${{ steps.a.output.text == 'ok' ? '' : 'odd' }}", ""},
 	} {

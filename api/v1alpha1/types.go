@@ -399,8 +399,9 @@ type WorkflowSpec struct {
 	// Output maps result names to expressions.
 	// +optional
 	Output map[string]string `json:"output,omitempty"`
-	// Conversation says what a run is about and who may send it messages, which its next agent
-	// step receives in its data.
+	// Conversation says what a run is about and who may send it messages. The agent of a running
+	// agent step receives them in the data of another turn when it finishes its own. Otherwise
+	// the next agent step to start receives them in its data.
 	// +optional
 	Conversation *Conversation `json:"conversation,omitempty"`
 	// AllowedStarters says who may start a run. People start one through the inbox, with

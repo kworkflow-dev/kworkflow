@@ -37,8 +37,10 @@ without `run/kagent/`. `conversation.title` names the issue in that answer and i
 line of the run's Slack thread. `conversation.checklist` is the list of stages under it, and each
 stage's `description` is its row there and in lines such as "Now: *Write the fix*." A maintainer can also send the run a message, such as a hint for the
 coder, with `POST /v1/runs/kagent/<id>/messages`. `conversation.allowedSenders` lets the
-run's verified initiator, through `starter`, and the `maintainers` send. The next agent stage to
-start receives the messages in its data, as
+run's verified initiator, through `starter`, and the `maintainers` send. While the coder works, it
+gets the message as [another turn](../../docs/runtime.md#a-message-while-an-agent-works) when it
+finishes, and `ci` waits for the commit that this turn's reply names. Otherwise the next agent
+stage to start receives the messages in its data, as
 [messages to a run](../../docs/runtime.md#messages-to-a-run) describes. While the run waits
 for CI, that is `review` when CI passes and `implement` when it fails. `implement`'s
 `message` tells the coder to follow them.

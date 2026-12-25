@@ -1136,6 +1136,11 @@ drops the thread of each message it takes, and the agent doesn't get that part l
 rollback to 0.31.0 or older, a conversation whose agent lost its session under the newer
 release is stuck with `[TMPRL1100]` until you terminate it.
 
+The first release after 0.34.0 gives an agent the messages sent while it works. It can't replay
+an open run in which a message was waiting when a top-level agent step ended. Such a run stays `Running`
+with `[TMPRL1100]` until you terminate it. After a rollback, the older release can't replay a run
+that gave an agent such a turn. Other open runs replay on both.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1634,7 +1639,9 @@ kagent      the agent's spans
   opened it.
 - `RunWorkflow:WorkflowRun_v1` carries `kworkflow.namespace`, `kworkflow.workflow` and
   `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
-  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. When the run or the
+  `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
+  agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
+  own, with `kworkflow.turn` from 2. Test: `TestAMessageWhileTheAgentWorksOnTheDevServer`. When the run or the
   attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left

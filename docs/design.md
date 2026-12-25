@@ -161,8 +161,8 @@ and who may answer, and the agent decides who to message and how to escalate. Pe
 in with OIDC.
 
 The inbox also starts runs and serves open ones. It starts a run for a person whom the
-Workflow's `allowedStarters` names, takes messages that the run's next agent step receives
-in its data, and reports which stage or step a run is in and the open tasks assigned to
+Workflow's `allowedStarters` names, takes messages that the run's working agent or its next
+agent step receives in its data, and reports which stage or step a run is in and the open tasks assigned to
 the reader. It also carries a conversation between people and one agent, for a person whom
 RBAC lets talk to that agent. The [Slack bridge](slack.md) carries both to Slack threads.
 

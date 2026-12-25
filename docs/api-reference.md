@@ -927,7 +927,7 @@ _Appears in:_
 | `start` _string_ | Start names the first stage. |  | Pattern: `^[a-zA-Z][a-zA-Z0-9_]*$` <br />Optional: \{\} <br /> |
 | `stages` _object (keys:string, values:[Stage](#stage))_ | Stages are the workflow's steps as a graph, keyed by name. A run starts at start and<br />runs one stage at a time, then follows the stage's next. |  | MaxProperties: 200 <br />MinProperties: 1 <br />Optional: \{\} <br /> |
 | `output` _object (keys:string, values:string)_ | Output maps result names to expressions. |  | Optional: \{\} <br /> |
-| `conversation` _[Conversation](#conversation)_ | Conversation says what a run is about and who may send it messages, which its next agent<br />step receives in its data. |  | Optional: \{\} <br /> |
+| `conversation` _[Conversation](#conversation)_ | Conversation says what a run is about and who may send it messages. The agent of a running<br />agent step receives them in the data of another turn when it finishes its own. Otherwise<br />the next agent step to start receives them in its data. |  | Optional: \{\} <br /> |
 | `allowedStarters` _[Starters](#starters)_ | AllowedStarters says who may start a run. People start one through the inbox, with<br />POST /v1/runs/\{namespace\}/\{workflow\}, and agents through the authoring server's<br />startRun tool. Another Workflow starts one with a workflow step. When it is unset, nobody<br />may. Such a run has no event, so with this set, expressions may read event only in a<br />waitEvent's filter. |  | Optional: \{\} <br /> |
 
 

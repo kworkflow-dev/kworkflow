@@ -66,8 +66,9 @@ the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
 
 | What became of the reply | When |
 |---|---|
-| "Passed to the run. The next agent step will read it, if there is one." | The run has the message. An agent step that is already running doesn't get it, and the run can end before another starts |
-| "Passed to the run, and an agent step has it." | An agent step started with the message since |
+| "Passed to the run. The agent reads it when it finishes what it's doing, if there's time." | An agent works on a step, and gets the message as [another turn](runtime.md#a-message-while-an-agent-works). When the step's `timeout` is too close, the next agent step gets it |
+| "Passed to the run. The next agent step will read it, if there is one." | No agent can take the message now, because the run waits, is in a `parallel` or `forEach`, or its agent has had five turns for messages. The run can end before another agent step starts |
+| "Passed to the run, and an agent step has it." | An agent has got the message since |
 | "Passed to the run, but it starts no more agent steps to read it." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
 | "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |

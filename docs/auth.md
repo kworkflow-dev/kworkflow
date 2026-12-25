@@ -427,7 +427,7 @@ authoring server's `--approvers`, which never sets `excludeInitiator`
 ### Who may send a run a message
 
 `POST /v1/runs/{namespace}/{id}/messages` takes `{"text": "...", "id": "..."}` and queues the
-text for the run's next agent step (`internal/inbox/messages.go:Inbox.SendMessage`). See
+text for the run's agent, which gets it when it finishes its turn or when the next agent step starts (`internal/inbox/messages.go:Inbox.SendMessage`). See
 [messages to a run](runtime.md#messages-to-a-run) for what the agent receives. The checks
 run in this order. Test: `TestSendMessage`.
 

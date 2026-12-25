@@ -405,8 +405,11 @@ opens again as a new task with the new plan.
 - **Who.** Anyone who [may send the run a message](auth.md#who-may-send-a-run-a-message)
   can close the approval this way.
 - **Several messages.** The planner gets every message that arrived before its step starts,
-  in order. A message sent while it works closes the next approval before it opens, and
-  goes to the planner, so no one is asked about a plan that is about to change. Test:
+  in order. A message sent while it works goes to it
+  [when it finishes its turn](runtime.md#a-message-while-an-agent-works), and the approval opens
+  with the changed plan. A message that comes too late for a turn closes the approval before it
+  opens, and the run goes back to the planner. So no one is asked about a plan that is about to
+  change. Test:
   `TestAMessageSentWhileTheAgentWorksReachesItBeforeTheApprovalOpens`.
 - **Result.** The closed approval reads as `replied`, with `output.approved` false and the
   sender in `output.responder`. `onReject` doesn't apply, and its reminders stop.
@@ -416,8 +419,7 @@ opens again as a new task with the new plan.
   around a loop, a stage's second visit counts. `steps.<stage>.visits` counts every visit, so
   a transition on it still ends a loop. Test: `TestADiscussionTakesNoVisits`.
 - **The end of a discussion.** Messages can close approvals 10 times in one run. After that,
-  an approval stays open and a message waits for the next agent step. A message sent while
-  the agent writes its tenth answer waits too, and the sender isn't told. Test:
+  an approval stays open and a message waits for the next agent step. Test:
   `TestAMessageLeavesTheApprovalOpen`.
 - **Deadlines.** Each new approval has the whole `deadline`, so 10 messages can make the run
   wait for up to 10 more deadlines. Test: `TestADiscussedApprovalKeepsItsDeadline`.

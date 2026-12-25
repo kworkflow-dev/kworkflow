@@ -1040,6 +1040,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
+| `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `back` | On a stage that the run returned to: the later step it came `from`, and the `status` that step had |
 
@@ -1082,8 +1083,10 @@ whether an agent step has the message.
 [Who may send a run a message](auth.md#who-may-send-a-run-a-message)
 covers the other answers and who may send.
 
-The run holds the messages until an agent step starts, in a stage or in a list of steps.
-That step receives them in its `data`, and the run's queue empties:
+The run holds the messages until an agent can take them. That is when an agent step starts, in a
+stage or in a list of steps, or when the agent of a running step
+[finishes its turn](#a-message-while-an-agent-works). The agent receives them in its `data`, and
+the run's queue empties:
 
 ```json
 {
@@ -1101,11 +1104,12 @@ That step receives them in its `data`, and the run's queue empties:
   that a message closes an approval stage with `discussWith` and sends the run to the agent
   stage it names ([discuss an approval](stages.md#discuss-an-approval-with-an-agent)). When
   agent steps in a `parallel` or `forEach` start together, the first to start takes them.
+- When a step retries, the new session gets the task, every message that the step took before,
+  and those that wait. Test: `TestARetryGetsEveryMessage`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
-  message waits for its own next agent step, and an approval in the called run stays open.
+  message waits for its own next agent step, and the called run's agent doesn't get it. An
+  approval in the called run stays open.
   To reach the called run, send the message to its ID. Test: `TestAMessageDoesNotReachACalledRun`.
-- A message waits until an agent step starts. A step that is running when it arrives doesn't
-  receive it.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
 - A message is at most 4 KiB as the JSON in the example, with escapes counted.
@@ -1122,8 +1126,44 @@ step that receives it. Its update adds at most about 4.7 KB and five events. Wit
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
 32 KiB of messages. A
 run's 200 messages add about 1 MB and 1,000 events to its history
-(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
+(`TestAFloodCantEndTheRun` sends them). Each turn for messages adds about nine events more. Large
+text belongs in storage, sent as a link.
 Messages that no agent step takes stay out of the run's result, which only counts them.
+
+### A message while an agent works
+
+A message doesn't interrupt an agent. When the agent finishes its turn, the step gives it the
+messages that arrived meanwhile, as another turn in the same kagent session. The run moves on after
+that. So "use the helper instead" reaches the coder that is writing the code, and not only the
+reviewer after it. Test: `TestAMessageReachesTheAgentThatWorks`.
+
+The agent gets fixed text with the messages in its `data`. The text says that people sent them
+while it worked, that it should do what they ask if it fits the task, and that its work so far
+counts. It then asks for the complete final reply again, in the form the task asked for.
+
+- **Output.** The step's `output` is the last turn's reply, with its `taskId`. The first reply stays
+  in the kagent session, and no later step or condition sees it. When the last reply is blank, the
+  step keeps the text of the reply before it. Test: `TestABlankReplyToAMessageKeepsTheReplyBefore`.
+- **Side effects.** The first turn's work is done when the message arrives, such as a pushed commit
+  or a posted comment. The agent may change it, undo it or repeat it. Only the text asks it not to
+  repeat work, so make such work safe to repeat, or put it behind a tool approval.
+- **Limits.** Each attempt of a step gives its agent at most five such turns, all within the step's
+  `timeout`. No turn starts with less than five minutes of it left, or a tenth of a `timeout` under
+  50 minutes. A message that comes too late for a turn waits for the next agent step. Tests:
+  `TestAnAgentGetsFiveTurnsForMessages`, `TestATurnForMessagesKeepsTheStepsTimeout`.
+- **Failures.** When a turn for messages fails or times out, the attempt fails, although the agent
+  had replied before. `retry` then starts a new session, which does the task again. Without
+  `retry`, the step fails.
+- **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
+  with `continueFrom`, a later visit continues the same session, with these turns in it.
+- **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,
+  which can be one inside it. No agent in it gets another turn, because nothing says which of them the message is for. Test:
+  `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
+- **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
+  after the answer, and it doesn't answer the question. Test:
+  `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
+- **Stopping.** A run that is stopping gives its agents no more messages, and counts those that wait as
+  `unread`. Test: `TestACanceledTurnForMessages`.
 
 ## Conversations with an agent
 

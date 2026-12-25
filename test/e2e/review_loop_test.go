@@ -510,8 +510,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if status, again := viaBridge.Start(testNS, "review-loop", input, "alice"); status != http.StatusOK || again != id {
 			t.Errorf("start the issue's work again: %d %s, want 200 and the open run %s", status, again, id)
 		}
-		byLabel := labelled(t, 9).GetID()
-		if status, again := alice.Start(testNS, "review-loop", map[string]any{"issue": 9, "repo": "o/r"}, ""); status != http.StatusOK || again != byLabel {
+		byLabel := labelled(t, 11).GetID()
+		if status, again := alice.Start(testNS, "review-loop", map[string]any{"issue": 11, "repo": "o/r"}, ""); status != http.StatusOK || again != byLabel {
 			t.Errorf("start the work of a labelled issue: %d %s, want 200 and the trigger's run %s", status, again, byLabel)
 		}
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), byLabel, "", "test over") })

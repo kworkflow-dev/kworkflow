@@ -50,6 +50,9 @@ type RunStatus struct {
 	Step  string `json:"step,omitempty"`
 	// Kind is the kind of that stage or step.
 	Kind ir.StepKind `json:"kind,omitempty"`
+	// DiscussWith is the agent stage that a message sends the run back to from the approval it is
+	// in, or "" when a message leaves the approval open.
+	DiscussWith string `json:"discussWith,omitempty"`
 	// Visits counts each stage's visits. A stage not yet visited is left out.
 	Visits map[string]int `json:"visits,omitempty"`
 	// Transitions are the latest MaxTransitions transitions, oldest first.
@@ -113,7 +116,7 @@ func (r *runner) setStatusQuery(ctx workflow.Context) error {
 			Messages: r.messages.accepted, Unread: len(r.messages.queued), Stopping: ctx.Err() != nil}
 		steps := def.AllSteps()
 		if i := slices.IndexFunc(steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
-			s.Kind = steps[i].Kind
+			s.Kind, s.DiscussWith = steps[i].Kind, r.discussWith(steps[i])
 		}
 		if len(def.Stages) == 0 {
 			s.Step = r.at

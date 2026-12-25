@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,20 +141,7 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 			})
 			send(env, time.Minute, engine.Message{From: "alice", Text: "use pkg/foo"})
 			send(env, 90*time.Minute, engine.Message{From: "alice", Text: "too late"})
-			seen := map[time.Duration][2]int{}
-			for _, at := range []time.Duration{2 * time.Minute, 80 * time.Minute, 100 * time.Minute} {
-				env.RegisterDelayedCallback(func() {
-					var s engine.RunStatus
-					v, err := env.QueryWorkflow(engine.StatusQuery)
-					if err == nil {
-						err = v.Get(&s)
-					}
-					if err != nil {
-						t.Error(err)
-					}
-					seen[at] = [2]int{s.Messages, s.Unread}
-				}, at)
-			}
+			before, after, end := statusAt(t, env, 2*time.Minute), statusAt(t, env, 80*time.Minute), statusAt(t, env, 100*time.Minute)
 			def := definition(named("first", approvalStep(false)), agentStep("a", "go"), named("last", approvalStep(false)))
 			res, err := run(t, env, def, map[string]any{"v": "1"})
 			unread := 0
@@ -166,7 +153,8 @@ func TestAClosedRunCountsItsUnreadMessages(t *testing.T) {
 			if err != nil || unread != 1 {
 				t.Errorf("the run ended with %d unread messages and %v, want 1", unread, err)
 			}
-			if want := map[time.Duration][2]int{2 * time.Minute: {1, 1}, 80 * time.Minute: {1, 0}, 100 * time.Minute: {2, 1}}; !maps.Equal(seen, want) {
+			seen := [][2]int{{before.Messages, before.Unread}, {after.Messages, after.Unread}, {end.Messages, end.Unread}}
+			if want := [][2]int{{1, 1}, {1, 0}, {2, 1}}; !slices.Equal(seen, want) {
 				t.Errorf("messages and unread ones = %v, want %v", seen, want)
 			}
 		})

@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,6 +77,10 @@ func (u *updates) want(ctx context.Context, t *thread, ts string, p threadPost) 
 	if st.want.shown == p.shown {
 		return
 	}
+	if st.fails > 0 && onlyCalls(st.want.shown, st.shown) && !onlyCalls(p.shown, st.shown) {
+		// The wait is for refused tool calls.
+		st.next, st.fails = time.Time{}, 0
+	}
 	st.want, st.cause = p, trace.SpanContextFromContext(ctx)
 	u.wake.now()
 }
@@ -105,17 +110,38 @@ func (u *updates) settle(ctx context.Context) time.Duration {
 	return 0
 }
 
-// first is the message whose change is due first, and how long until then.
+// callsMark comes before the tool calls in a first message's threadPost.shown.
+const callsMark = " calls: "
+
+// onlyCalls says whether two threadPost.shown differ in nothing but the tool calls.
+func onlyCalls(a, b string) bool {
+	a, _, _ = strings.Cut(a, callsMark)
+	b, _, _ = strings.Cut(b, callsMark)
+	return a != "" && a == b
+}
+
+// first is the message whose change is due first, and how long until then. A change of nothing but
+// tool calls gives way to any other that is due (TestToolCallsGiveWay).
 func (u *updates) first() (postAt, time.Duration) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	now := u.now()
-	var first postAt
+	var first, calls postAt
 	at := now.Add(time.Hour)
+	callsAt := at
 	for m, st := range u.posts {
-		if st.want.shown != st.shown && st.next.Before(at) {
+		switch {
+		case st.want.shown == st.shown:
+		case onlyCalls(st.want.shown, st.shown):
+			if st.next.Before(callsAt) {
+				calls, callsAt = m, st.next
+			}
+		case st.next.Before(at):
 			first, at = m, st.next
 		}
+	}
+	if at.After(now) && callsAt.Before(at) {
+		first, at = calls, callsAt
 	}
 	if first.t != nil && u.wait.After(at) {
 		at = u.wait
@@ -157,7 +183,12 @@ func (u *updates) change(ctx context.Context, m postAt) {
 		u.wait = now.Add(max(limited.RetryAfter, updateSpacing))
 	case err != nil:
 		// Slack may have taken a change that got no answer.
-		st.shown = ""
+		if onlyCalls(p.shown, st.shown) {
+			st.shown, _, _ = strings.Cut(st.shown, callsMark)
+			st.shown += callsMark
+		} else {
+			st.shown = ""
+		}
 		st.next = now.Add(updateRetry << min(st.fails, maxUpdateRetries))
 		st.fails++
 	default:

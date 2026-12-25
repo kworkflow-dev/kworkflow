@@ -906,26 +906,35 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, r := range own {
 		b.answerReply(ctx, t, detail, r)
 	}
-	b.paceToolCalls(t, detail, time.Now())
+	b.paceToolCalls(t, detail)
 	b.updates.want(ctx, t, t.first, firstMessage(detail, t.since, b.askedAt(t, detail)))
 }
 
 // toolCallsEvery is how often new tool calls may change a run's first message.
 const toolCallsEvery = time.Minute
 
-// paceToolCalls gives run the tool calls that t shows, until they are toolCallsEvery old or the number
-// of agents at work changes (TestToolCallsChangeTheFirstMessageOnceAMinute).
-func (b *Bridge) paceToolCalls(t *thread, run inbox.RunDetail, now time.Time) {
+// paceToolCalls gives run the tool calls that t shows, while they are of the same agents and less than
+// toolCallsEvery old, or twice that when run has none, as after a failed read. A lower count
+// shows at once (TestToolCallsChangeTheFirstMessageOnceAMinute).
+func (b *Bridge) paceToolCalls(t *thread, run inbox.RunDetail) {
 	step := run.Current()
 	if step == nil {
 		return
 	}
-	atWork := fmt.Sprint(step.Visit(), " ", step.Agents)
+	atWork, now := fmt.Sprint(step.Visit(), " ", step.Agents), b.updates.now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if atWork == t.atWork && now.Sub(t.callsRead) < toolCallsEvery {
-		step.ToolCalls = t.calls
-		return
+	if atWork == t.atWork && t.calls != nil {
+		keep := toolCallsEvery
+		if step.ToolCalls == nil {
+			keep *= 2
+		} else if step.ToolCalls.Count < t.calls.Count {
+			keep = 0
+		}
+		if now.Sub(t.callsRead) < keep {
+			step.ToolCalls = t.calls
+			return
+		}
 	}
 	t.atWork, t.calls, t.callsRead = atWork, step.ToolCalls, now
 }

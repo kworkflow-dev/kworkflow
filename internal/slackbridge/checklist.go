@@ -115,7 +115,8 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	if asked != "" {
 		lines[1] = append(lines[1], raw(" "), bit{text: "Answer here", url: asked})
 	}
-	if calls := toolCalls(run); calls != nil {
+	calls := toolCalls(run)
+	if calls != nil {
 		lines = append(lines, calls)
 	}
 	if rows := checklist(run); len(rows) > 0 {
@@ -142,7 +143,13 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	}
 	// The digest has since too, so that a thread of an older bridge gets one.
 	content, _ := json.Marshal([]any{text, blocks, since.Unix()})
-	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, text: all, alone: strings.Join(typed, "\n"), asTyped: true, blocks: blocks}
+	shown := ids.Short(string(content))
+	if calls != nil {
+		run.Steps = slices.Clone(run.Steps)
+		run.Current().ToolCalls = nil
+		shown = firstMessage(run, since, asked).shown + callsMark + calls.mrkdwn()
+	}
+	return threadPost{key: openKey, shown: shown, since: since, text: all, alone: strings.Join(typed, "\n"), asTyped: true, blocks: blocks}
 }
 
 // named is what people read for a step: its description, or its name when it has none.

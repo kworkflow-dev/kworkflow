@@ -930,7 +930,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `profile` _[WebhookProfile](#webhookprofile)_ |  |  | Enum: [github genericHMAC alertmanager] <br />Required: \{\} <br /> |
 | `secretRef` _[SecretRef](#secretref)_ | SecretRef holds the signing keys, or for alertmanager the shared bearer tokens. The<br />Secret's kworkflow.dev/event-sources annotation must list this source. Without one,<br />an alertmanager source takes only Kubernetes identities. |  | Optional: \{\} <br /> |
-| `maxBodyBytes` _integer_ | MaxBodyBytes defaults to 1 MiB. |  | Optional: \{\} <br /> |
+| `maxBodyBytes` _integer_ | MaxBodyBytes defaults to 1 MiB. It is at most 25 MiB, as GitHub sends no payload over<br />25 MB. An event whose durable start is over 2 MiB needs external storage. |  | Maximum: 2.62144e+07 <br />Optional: \{\} <br /> |
 
 
 #### Workflow

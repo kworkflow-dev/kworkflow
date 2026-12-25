@@ -217,8 +217,11 @@ spec:
                   own format.
                 properties:
                   maxBodyBytes:
-                    description: MaxBodyBytes defaults to 1 MiB.
+                    description: |-
+                      MaxBodyBytes defaults to 1 MiB. It is at most 25 MiB, as GitHub sends no payload over
+                      25 MB. An event whose durable start is over 2 MiB needs external storage.
                     format: int64
+                    maximum: 26214400
                     type: integer
                   profile:
                     description: |-

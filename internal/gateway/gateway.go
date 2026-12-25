@@ -38,7 +38,11 @@ import (
 
 const (
 	defaultMaxBody = 1 << 20
-	acceptTimeout  = 8 * time.Second
+	// maxBodyLimit is the CRD's maximum of maxBodyBytes. A source stored before the CRD had
+	// one can ask for more, and any sender can make the server read a body before it is
+	// authenticated (TestMaxBodyBytesHasACeiling).
+	maxBodyLimit  = 25 << 20
+	acceptTimeout = 8 * time.Second
 	// evalTimeout is the time one event's expressions share: every trigger's filter and
 	// inputs, then the correlation keys. API reads and the durable start don't count
 	// against it, as TestSlowWorkflowReadsAreNotChargedToExpressions shows.
@@ -215,7 +219,7 @@ func (g *Gateway) accept(ctx context.Context, r *http.Request, src *v1alpha1.Eve
 	}
 	maxBody := int64(defaultMaxBody)
 	if src.Spec.Webhook != nil && src.Spec.Webhook.MaxBodyBytes > 0 {
-		maxBody = src.Spec.Webhook.MaxBodyBytes
+		maxBody = min(src.Spec.Webhook.MaxBodyBytes, maxBodyLimit)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBody))
 	if err != nil {

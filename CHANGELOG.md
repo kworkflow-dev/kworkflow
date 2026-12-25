@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.35.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.34.0...v0.35.0) (2026-12-25)
+
+
+### Features
+
+* **inbox:** say whether an agent works on a run and what the run skipped ([8bfe0e2](https://github.com/kworkflow-dev/kworkflow/commit/8bfe0e24f4fcad495ad62b1a8221e3da95fd23da))
+* **slackbridge:** show each step by a description its author writes ([16333f3](https://github.com/kworkflow-dev/kworkflow/commit/16333f3515ee52f943a7759c5a12080b83918b1c))
+* **slackbridge:** show in a thread that an agent works, and what was skipped ([b99a26a](https://github.com/kworkflow-dev/kworkflow/commit/b99a26abc886ebedee0e85645cd0a9bcbcff083b))
+* **slackbridge:** show that an agent works, and what a run skipped ([f50b04b](https://github.com/kworkflow-dev/kworkflow/commit/f50b04bcc8405625dcebb5bd9689ffdc9b75f4d7))
+* **slack:** name steps by a description their author writes ([7fff8f4](https://github.com/kworkflow-dev/kworkflow/commit/7fff8f452483c3f77e5dc4e94148570bb16e5758))
+
+
+### Bug Fixes
+
+* **slackbridge:** name a stage skipped at every visit once ([cdbf1b7](https://github.com/kworkflow-dev/kworkflow/commit/cdbf1b75ee03b7293217d6979e34382b9002b9c3))
+* **slackbridge:** say that a wait without a description is a wait ([4edee4e](https://github.com/kworkflow-dev/kworkflow/commit/4edee4ec59885b1c5be07afcc5fd2889c79011e7))
+
 ## [0.34.0](https://github.com/kworkflow-dev/kworkflow/compare/v0.33.0...v0.34.0) (2026-12-24)
 
 

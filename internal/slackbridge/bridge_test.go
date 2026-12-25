@@ -593,12 +593,6 @@ func TestTheThreadCountsToolCalls(t *testing.T) {
 	shows := func(what string, want bool) {
 		t.Helper()
 		require.Eventually(t, func() bool {
-			// The thread shows new calls once a minute.
-			b.mu.Lock()
-			for _, th := range b.threads {
-				th.callsRead = time.Time{}
-			}
-			b.mu.Unlock()
 			b.pollOnce(t.Context())
 			b.settleUpdates(t)
 			threads := bridgeThreads(fs)

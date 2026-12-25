@@ -897,8 +897,10 @@ attributes again and starts if they are all there.
 
 [release-please](https://github.com/googleapis/release-please) cuts releases from the
 Conventional Commits on `main`. It keeps a release PR open with the next version, a
-`CHANGELOG.md` entry, and the chart's `version` and `appVersion`. Before 1.0.0, a `feat` or a
-breaking change (`!`) bumps the minor version, and a `fix` bumps the patch. Merging the
+`CHANGELOG.md` entry, and the chart's `version` and `appVersion`. Every release is an alpha for
+now, such as `0.39.0-alpha.1`, and may break an API, a CRD field or open runs. Helm installs an
+alpha only when you name its version or pass `--devel`.
+[CONTRIBUTING.md](../CONTRIBUTING.md#versions) has the version rules. Merging the
 release PR publishes the image `ghcr.io/kworkflow-dev/kworkflow:<version>` and the chart
 at `<version>`, which installs that image, then tags `v<version>` and creates a GitHub
 Release. It does so only after the README's Quickstart passed twice for that commit: in CI,

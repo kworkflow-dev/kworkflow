@@ -2439,7 +2439,7 @@ generates the table from the code. After you change a flag, run
 | `--max-concurrent-activities` | `MAX_CONCURRENT_ACTIVITIES` | `0` | worker | Activities the worker runs at once, which bounds calls to kagent in flight across runs, not open sessions. 0 keeps the Temporal SDK's default |
 | `--max-triggers-per-agent` | `MAX_TRIGGERS_PER_AGENT` | `20` | authoring | With --auto-approve, the most live triggers one agent may author |
 | `--metrics-addr` | `METRICS_ADDR` | `:9090` | controller, worker, server, authoring, authoring-gitops, slack | Address for /metrics, /healthz and /readyz |
-| `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together. Over 24h refuses every cron |
+| `--min-schedule-interval` | `MIN_SCHEDULE_INTERVAL` | `5m0s` | authoring | With --auto-approve, the shortest time between two fires of an authored trigger, with all its schedules measured together |
 | `--n` | `COMPILE_NAMESPACE` |  | compile | Namespace of each object that names none, or default when unset. An object that names another fails, as kubectl create -n refuses it. The digest depends on it |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | authoring, authoring-gitops | Namespace every authored object lands in |
 | `--namespace` | `AUTHORING_NAMESPACE` |  | worker | Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox |

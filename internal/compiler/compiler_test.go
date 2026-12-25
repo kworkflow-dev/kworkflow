@@ -600,8 +600,11 @@ func TestCheckInterval(t *testing.T) {
 		{[]string{"0 9,17 * * *"}, 8 * time.Hour},
 		{[]string{"0 9 * * MON-FRI"}, 24 * time.Hour},
 		{[]string{"0 9 * * *|America/New_York"}, 24 * time.Hour},
-		{[]string{"0 0,23 * * *"}, time.Hour},    // 23:00 to 00:00 the next day
-		{[]string{"0 12 1 * *"}, 24 * time.Hour}, // monthly, counted as daily
+		{[]string{"0 0,23 * * *"}, time.Hour}, // 23:00 to 00:00 the next day
+		{[]string{"0 12 1 * *"}, 28 * 24 * time.Hour},
+		{[]string{"30 0,23 * * MON"}, 23 * time.Hour},
+		{[]string{"0 9 * * MON", "0 9 * * THU"}, 3 * 24 * time.Hour},
+		{[]string{"0 * * * *|America/New_York"}, time.Hour},
 		{[]string{"0-59/5 * * * *", "1-59/5 * * * *", "2-59/5 * * * *", "3-59/5 * * * *", "4-59/5 * * * *"}, time.Minute},
 		{[]string{"0 9 * * *", "0 9 * * 0-6"}, 0},
 		{[]string{"50 23 * * *", "10 0 * * *"}, 20 * time.Minute},

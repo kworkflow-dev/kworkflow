@@ -618,6 +618,7 @@ func TestCheckInterval(t *testing.T) {
 		{[]string{"51 1,3,5 * * *|Pacific/Chatham"}, time.Hour},          // 02:45 to 03:45 is skipped
 		{[]string{"*/50 2,3 * * *|Pacific/Chatham"}, 10 * time.Minute},   // spec.Next goes back from 02:50
 		{[]string{"0 19 * * *|Australia/Lord_Howe"}, 24 * time.Hour},     // moves by 30 minutes
+		{[]string{"2027-01-09T23:58:00Z", "2 0 * * *"}, 4 * time.Minute}, // on both sides of the year's end
 		{[]string{"2028-06-01T09:03:00Z", "0 9 * * *"}, 3 * time.Minute}, // after the year
 		{[]string{"2028-06-01T09:00:00Z", "2028-06-01T09:00:10Z"}, 10 * time.Second},
 	} {

@@ -378,7 +378,7 @@ func CheckInterval(sources []v1alpha1.TriggerSource, limit time.Duration, now ti
 			next[i] = func(after time.Time) time.Time { return nextInZone(spec, zone, after) }
 		}
 	}
-	if err := checkFires(sources, next, limit, now, year); err != nil {
+	if err := checkFires(sources, next, limit, now, year.Add(limit)); err != nil {
 		return err
 	}
 	for _, at := range late {

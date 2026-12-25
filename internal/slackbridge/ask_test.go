@@ -121,7 +121,7 @@ func TestAClearRequestStartsARun(t *testing.T) {
 	first = firstMessages(fs)
 	require.Len(t, first, 1)
 	require.Contains(t, first[0].text, "issue #78", "the bridge changes the checklist and not alice's message")
-	require.Contains(t, last(textsIn(fs, root)), "Passed to the run.")
+	require.Contains(t, last(textsIn(fs, root)), "I'll pass your message to the next agent that starts.")
 }
 
 func statusesNow(t *testing.T, b *Bridge, fs *fakeSlack) []string {

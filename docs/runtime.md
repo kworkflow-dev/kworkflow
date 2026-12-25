@@ -1076,8 +1076,7 @@ That step receives them in its `data`, and the run's queue empties:
   "messages": [
     {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
     {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
-  ],
-  "droppedMessages": 2
+  ]
 }
 ```
 
@@ -1095,20 +1094,20 @@ That step receives them in its `data`, and the run's queue empties:
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
 - A message is at most 4 KiB as the JSON in the example, with escapes counted.
-- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
-  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
-  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
-  `TestTheQueueDropsTheOldestMessages`.
+- At most 50 messages and 32 KiB wait, measured the same way. The run refuses a message that
+  doesn't fit, and the inbox answers 429. There is room again once the next agent step starts,
+  and a retry with the same `id` then works. So each message that the run takes reaches an agent
+  step, if one starts. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+  `TestAFullQueueRefusesAMessage`.
 - A run accepts 200 messages in its life, and refuses the rest. Test:
   `TestTheRunRefusesMessagesItCantTake`.
-- A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
+- A step can't set the data key `messages`. The compiler refuses it.
 
 Each message lands in the run's history twice: in its update, and in the input of the agent
 step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
 32 KiB of messages. A
-run's 200 messages add about 1 MB and 1,000 events to its history
-(`TestAFloodCantEndTheRun` sends them). Large text belongs in storage, sent as a link.
+run's 200 messages add about 1 MB and 1,000 events to its history. Large text belongs in storage, sent as a link.
 Messages that no agent step takes stay out of the run's result, which only counts them.
 
 ## Conversations with an agent

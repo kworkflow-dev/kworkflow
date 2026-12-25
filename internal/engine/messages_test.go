@@ -89,37 +89,39 @@ func TestTheNextAgentStepReceivesTheMessagesOnce(t *testing.T) {
 		got[1].From != "bob" || got[1].Via != "slack-bridge" || got[1].Text != "skip the docs" || got[0].At.IsZero() {
 		t.Errorf("a received %+v, want alice's message, then bob's through slack-bridge", got)
 	}
-	if _, ok := data["droppedMessages"]; ok {
-		t.Error("a was told messages were dropped")
-	}
 	if data := openingData(t, opens[1]); data != nil {
 		t.Errorf("b received %v, want no data", data)
 	}
 }
 
-func TestTheQueueDropsTheOldestMessages(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		n, size    int
-		kept, from int
-	}{
-		{"past 50 messages", 52, 1, 50, 2},
-		{"past 32 KiB", 9, engine.MaxMessageSize - 100, 8, 1},
+// A run refuses a message that doesn't fit beside those that wait, so every message it took
+// reaches the next agent step. After that step starts, there is room again.
+func TestAFullQueueRefusesAMessage(t *testing.T) {
+	for name, tt := range map[string]struct{ fit, size int }{
+		"50 messages": {50, 1},
+		"32 KiB":      {8, engine.MaxMessageSize - 100},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var messages []engine.Message
-			for i := range tt.n {
-				text := fmt.Sprintf("%d:", i)
-				messages = append(messages, engine.Message{From: "alice", Text: text + strings.Repeat("x", max(0, tt.size-len(text)))})
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"}))
+			env := newEnv(t, fake)
+			gate := approveAfter(env, time.Hour)
+			m := engine.Message{From: "alice", Text: strings.Repeat("x", tt.size)}
+			for i := range tt.fit {
+				send(env, time.Minute+time.Duration(i)*time.Second, m)
 			}
-			fake, _ := gated(t, nil, messages...)
-			data := openingData(t, fake.Opens()[0])
-			got := data["messages"].([]any)
-			if len(got) != tt.kept || !strings.HasPrefix(got[0].(map[string]any)["text"].(string), fmt.Sprintf("%d:", tt.from)) {
-				t.Errorf("a received %d messages starting with %.10v, want %d starting with message %d", len(got), got[0], tt.kept, tt.from)
+			full, later := send(env, 30*time.Minute, m), send(env, 90*time.Minute, m)
+			res, err := run(t, env, definition(gate, agentStep("a", "go"), named("last", gate)), map[string]any{"v": "1"})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if data["droppedMessages"] != float64(tt.n-tt.kept) {
-				t.Errorf("droppedMessages = %v, want %d", data["droppedMessages"], tt.n-tt.kept)
+			if got := rejectionType(t, full); got != engine.ErrQueueFull {
+				t.Errorf("message %d: rejection = %s, want %s", tt.fit+1, got, engine.ErrQueueFull)
+			}
+			if got := len(openingData(t, fake.Opens()[0])["messages"].([]any)); got != tt.fit {
+				t.Errorf("a received %d messages, want %d", got, tt.fit)
+			}
+			if later.rejected != nil || res.Unread != 1 {
+				t.Errorf("after a started, a message got %v and %d are unread, want it taken and 1", later.rejected, res.Unread)
 			}
 		})
 	}
@@ -268,7 +270,7 @@ func TestAllowedSendersFollowTheRunsDefinition(t *testing.T) {
 }
 
 // The run refuses a message too large as JSON, and every message past MaxMessages, which
-// keeps a flood from growing its history (TestAFloodCantEndTheRun shows it on the dev server).
+// keeps a flood from growing its history.
 func TestTheRunRefusesMessagesItCantTake(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -289,19 +291,27 @@ func TestTheRunRefusesMessagesItCantTake(t *testing.T) {
 		})
 	}
 	t.Run("past MaxMessages", func(t *testing.T) {
-		messages := make([]engine.Message, engine.MaxMessages+1)
-		for i := range messages {
-			messages[i] = engine.Message{From: "alice", Text: fmt.Sprint(i)}
+		env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+		gate := approveAfter(env, time.Hour)
+		// Each hour, 50 messages wait for the agent step that starts at its end.
+		var steps []ir.Step
+		var outs []*outcome
+		for hour := range engine.MaxMessages/50 + 1 {
+			steps = append(steps, named(fmt.Sprint("gate-", hour), gate), agentStep(fmt.Sprint("a-", hour), "go"))
+			for i := range min(50, engine.MaxMessages+1-len(outs)) {
+				outs = append(outs, send(env, time.Duration(hour)*time.Hour+time.Minute+time.Duration(i)*time.Second, engine.Message{From: "alice", Text: "hi"}))
+			}
 		}
-		fake, outs := gated(t, nil, messages...)
-		if outs[engine.MaxMessages-1].rejected != nil {
-			t.Fatalf("message %d was refused: %v", engine.MaxMessages, outs[engine.MaxMessages-1].rejected)
+		if _, err := run(t, env, definition(steps...), map[string]any{"v": "1"}); err != nil {
+			t.Fatal(err)
+		}
+		for i, o := range outs[:engine.MaxMessages] {
+			if o.rejected != nil {
+				t.Fatalf("message %d was refused: %v", i+1, o.rejected)
+			}
 		}
 		if got := rejectionType(t, outs[engine.MaxMessages]); got != engine.ErrNoMoreMessages {
 			t.Errorf("message %d: rejection = %s, want %s", engine.MaxMessages+1, got, engine.ErrNoMoreMessages)
-		}
-		if data := openingData(t, fake.Opens()[0]); data["droppedMessages"] != float64(engine.MaxMessages-50) {
-			t.Errorf("droppedMessages = %v, want %d", data["droppedMessages"], engine.MaxMessages-50)
 		}
 	})
 }

@@ -67,6 +67,10 @@ type QueuedMessage struct {
 	Text string    `json:"text"`
 }
 
+func (m Message) queued(ctx workflow.Context) QueuedMessage {
+	return QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
+}
+
 // MessageReceipt is what a run says of a message it accepted.
 type MessageReceipt struct {
 	// Number counts the messages the run has accepted, this one included. RunStatus says how
@@ -83,13 +87,17 @@ func (m QueuedMessage) Size() int {
 // queue holds a run's messages until its next agent step takes them.
 type queue struct {
 	queued   []QueuedMessage
-	size     int
-	dropped  int
 	accepted int
 }
 
-// unread is how many accepted messages no agent step took, those the queue dropped included.
-func (q queue) unread() int { return len(q.queued) + q.dropped }
+// fits says whether q has room for m.
+func (q queue) fits(m QueuedMessage) bool {
+	size := m.Size()
+	for _, waiting := range q.queued {
+		size += waiting.Size()
+	}
+	return len(q.queued) < maxQueued && size <= maxQueuedSize
+}
 
 // setMessageHandlers answers MaySendQuery and accepts MessageUpdate. The inbox asks the
 // query before it sends the update. Registering a handler issues no command, so runs that
@@ -105,15 +113,8 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,
 		func(ctx workflow.Context, m Message) (MessageReceipt, error) {
-			q := QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}
-			r.messages.queued = append(r.messages.queued, q)
-			r.messages.size += q.Size()
+			r.messages.queued = append(r.messages.queued, m.queued(ctx))
 			r.messages.accepted++
-			for len(r.messages.queued) > maxQueued || r.messages.size > maxQueuedSize {
-				r.messages.size -= r.messages.queued[0].Size()
-				r.messages.queued = r.messages.queued[1:]
-				r.messages.dropped++
-			}
 			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
@@ -125,6 +126,9 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			}
 			if r.messages.accepted >= MaxMessages {
 				return rejection(ErrNoMoreMessages, "this can't take any more messages: it has accepted %d", MaxMessages)
+			}
+			if !r.messages.fits(m.queued(vctx)) {
+				return rejection(ErrQueueFull, "too many messages wait for the next agent step: try again once it has started")
 			}
 			return nil
 		}},
@@ -141,7 +145,7 @@ func checkMessage(ctx workflow.Context, m Message) error {
 		return rejection(ErrInvalidResponse, "the message has no text")
 	case !utf8.ValidString(m.Text):
 		return rejection(ErrInvalidResponse, "the text must be valid UTF-8")
-	case QueuedMessage{From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text}.Size() > MaxMessageSize:
+	case m.queued(ctx).Size() > MaxMessageSize:
 		return rejection(ErrInvalidResponse, "the message is over %d bytes as JSON", MaxMessageSize)
 	}
 	return nil
@@ -179,14 +183,11 @@ func (r *runner) maySend(s Sender) bool {
 
 // takeMessages adds the waiting messages to an agent step's data and empties the queue.
 func (r *runner) takeMessages(data map[string]any) map[string]any {
-	if len(r.messages.queued) == 0 && r.messages.dropped == 0 {
+	if len(r.messages.queued) == 0 {
 		return data
 	}
 	out := map[string]any{ir.MessagesKey: r.messages.queued}
 	maps.Copy(out, data)
-	if r.messages.dropped > 0 {
-		out[ir.DroppedMessagesKey] = r.messages.dropped
-	}
-	r.messages = queue{accepted: r.messages.accepted}
+	r.messages.queued = nil
 	return out
 }

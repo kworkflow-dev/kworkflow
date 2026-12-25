@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -720,6 +721,34 @@ func TestMaxBodyBytesHasACeiling(t *testing.T) {
 			t.Errorf("an unsigned body of %d bytes: status = %d, want %d", size, w.Code, want)
 		}
 	}
+}
+
+// slowBody arrives after d.
+type slowBody struct {
+	io.Reader
+	d time.Duration
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	time.Sleep(b.d)
+	b.d = 0
+	return b.Reader.Read(p)
+}
+
+// The unavailable outcome fires an alert, so a sender must not cause one with a body that
+// takes longer than acceptTimeout.
+func TestASlowBodyIsNotAnOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newServer(t, &fakeStarter{}, trigger("on-pr", "github", "review"))
+		r := httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/github", &slowBody{strings.NewReader(prBody), acceptTimeout + time.Second})
+		r.Header.Set("X-GitHub-Event", "pull_request")
+		r.Header.Set("X-Hub-Signature-256", sign("new-key", prBody))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusAccepted {
+			t.Errorf("status = %d, body = %s", w.Code, w.Body)
+		}
+	})
 }
 
 func TestWebhookRejections(t *testing.T) {

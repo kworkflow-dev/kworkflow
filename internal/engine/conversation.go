@@ -155,7 +155,7 @@ type Turn struct {
 	NewSession bool `json:"newSession,omitempty"`
 	// Number and Held are as in Message.
 	Number int    `json:"number,omitempty"`
-	Held   string `json:"held,omitempty"`
+	Held   string `json:"heldFor,omitempty"`
 	// Context is only on a turn that hasn't finished, and a read of the turns leaves it out
 	// (TestContextEndsWithItsTurn).
 	Context *MessageContext `json:"context,omitempty"`

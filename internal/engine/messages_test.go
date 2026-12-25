@@ -296,3 +296,16 @@ func TestTheRunRefusesMessagesItCantTake(t *testing.T) {
 		}
 	})
 }
+
+// A conversation that is open during an upgrade has messages from 0.37.0, whose held was a bool.
+func TestAMessageFrom0370Decodes(t *testing.T) {
+	const old = `{"from": "alice", "text": "wait", "held": true}`
+	var m engine.Message
+	if err := json.Unmarshal([]byte(old), &m); err != nil || m.Text != "wait" || m.Held != "" {
+		t.Errorf("the message = %+v, %v", m, err)
+	}
+	var turn engine.Turn
+	if err := json.Unmarshal([]byte(old), &turn); err != nil || turn.Text != "wait" || turn.Held != "" {
+		t.Errorf("the turn = %+v, %v", turn, err)
+	}
+}

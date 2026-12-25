@@ -251,6 +251,23 @@ func TestLaneFreesTheKeyAfterATermination(t *testing.T) {
 	d.finish(e3.WorkflowID)
 }
 
+// The lane would look for the terminated run 15 minutes later by itself.
+func TestLaneRechecksATerminatedRunOnTheDevServer(t *testing.T) {
+	c := devClient(t)
+	d := newDevLane(t, c, worker.Options{})
+	e1, e2 := d.target("k", "e1", ir.Skip), d.target("k", "e2", ir.Skip)
+	d.dispatch(e1)
+	d.awaitStart(e1.WorkflowID, 20*time.Second)
+	if err := c.TerminateWorkflow(t.Context(), e1.WorkflowID, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	d.dispatch(e2)
+	d.awaitStart(e2.WorkflowID, 20*time.Second)
+	d.awaitQuiet(d.laneID("k"), time.Second, 20*time.Second)
+	liveTemporal{t, c}.record(d.laneID("k"), "run_lane_recheck_v1")
+	d.finish(e2.WorkflowID)
+}
+
 func TestOneLaneTakesRacingEvents(t *testing.T) {
 	c := devClient(t)
 	t.Cleanup(engine.SetLaneLinger(time.Second))

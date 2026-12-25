@@ -397,15 +397,15 @@ func became(run inbox.RunDetail, replies []reply) string {
 	return had + next + out
 }
 
-// closingPost says how run ended, and answers replies. How many messages no agent step read is
-// all it says of those the run took.
+// closingPost says how run ended, and answers replies. How many messages still waited for an agent
+// is all it says of those the run took. An agent may have seen one, in a turn that failed.
 func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 	text := ending(run, t.rejecters, t.stopper)
 	switch {
 	case run.Unread == 1:
-		text += " 1 message never reached an agent."
+		text += " 1 message still waited for an agent."
 	case run.Unread > 1:
-		text += fmt.Sprintf(" %d messages never reached an agent.", run.Unread)
+		text += fmt.Sprintf(" %d messages still waited for an agent.", run.Unread)
 	}
 	p := linePost(closedKey, text+became(run, slices.DeleteFunc(slices.Clone(replies), func(r reply) bool { return r.number > 0 })))
 	p.replies = replies

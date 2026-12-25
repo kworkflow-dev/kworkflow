@@ -491,7 +491,7 @@ func TestBridgeRestart(t *testing.T) {
 	got := threadTexts(fs)
 	require.Equal(t, []string{ended("One?", "<@UALICE> approved."),
 		"I'm waiting for a decision: *review*. A reply here doesn't decide it. I'll pass your message to the next agent that starts.",
-		"That was my last step, so I'm done. 1 message never reached an agent."}, got)
+		"That was my last step, so I'm done. 1 message still waited for an agent."}, got)
 	require.Len(t, fs.sent(func(p post) bool { return p.method == "chat.postMessage" && p.thread == "" }), 1, "one thread per run")
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

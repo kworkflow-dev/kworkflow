@@ -204,7 +204,7 @@ func TestARunEndsWithRepliesToAnswer(t *testing.T) {
 	s.close(completed)
 	late := write(t, b, fs, "C1", root, "UALICE", "hello?")
 	b.pollOnce(t.Context())
-	require.Equal(t, "That was my last step, so I'm done. 1 message never reached an agent. I can't pass on messages any more.", last(said(fs)))
+	require.Equal(t, "That was my last step, so I'm done. 1 message still waited for an agent. I can't pass on messages any more.", last(said(fs)))
 	require.Equal(t, []string{first, late}, answered(fs))
 
 	write(t, b, fs, "C1", root, "UALICE", "are you sure?")
@@ -462,7 +462,7 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.pollOnce(t.Context())
 			require.Equal(t, []string{
 				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
-				"I've stopped, as <@UALICE> asked. 1 message never reached an agent. " + unsure}, said(fs))
+				"I've stopped, as <@UALICE> asked. 1 message still waited for an agent. " + unsure}, said(fs))
 			b.settleChecklists(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))

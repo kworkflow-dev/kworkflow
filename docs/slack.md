@@ -75,9 +75,10 @@ the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
 | "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
 | "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for an agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
-When the run ends with messages that no agent step read, its last line counts them, such as "2
-messages never reached an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run
-that completed, failed or was cancelled.
+When the run ends while messages wait, its last line counts them, such as "2 messages still waited
+for an agent." (`TestARunEndsWithRepliesToAnswer`). That holds for a run that completed, failed or
+was cancelled. It includes a message whose turn [failed](runtime.md#a-message-while-an-agent-works),
+because the next agent would have got it.
 
 A reply also sent to the channel counts, and so does the text of a reply with a file. After a
 restart, the bridge takes and answers the replies written while it was down
@@ -104,7 +105,7 @@ The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names w
 
 ```text
 @alice asked me to stop, so I'm stopping. An agent can keep working for a while.
-I've stopped, as @alice asked. 1 message never reached an agent.
+I've stopped, as @alice asked. 1 message still waited for an agent.
 ```
 
 An agent can keep working for a while, because kagent can refuse or delay the cancel. The first

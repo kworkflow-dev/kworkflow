@@ -734,15 +734,18 @@ func TestARequestWhereATriggerStartedTheRun(t *testing.T) {
 		run, workflow, title, text string
 		pass                       bool
 	}{
-		"more about its work":   {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78 with fewer changes", true},
-		"only the request":      {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78", false},
-		"another issue":         {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 79 has the same cause", false},
-		"a longer number":       {"run/team-a/fix/gh-78", "fix", "issue #780: login loops", "fix issue 78 with fewer changes", false},
-		"another Workflow":      {"run/team-a/fix/gh-78", "review", "issue #78: login loops", "fix issue 78 with fewer changes", false},
-		"a run without a title": {"run/team-a/fix/gh-78", "fix", "", "fix issue 78 with fewer changes", false},
+		"more about its work":                      {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78 with fewer changes", true},
+		"only the request":                         {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 78", false},
+		"another issue":                            {"run/team-a/fix/gh-78", "fix", "issue #78: login loops", "fix issue 79 has the same cause", false},
+		"a longer number":                          {"run/team-a/fix/gh-78", "fix", "issue #780: login loops", "fix issue 78 with fewer changes", false},
+		"another Workflow":                         {"run/team-a/fix/gh-78", "review", "issue #78: login loops", "fix issue 78 with fewer changes", false},
+		"a name with punctuation, in another case": {"run/team-a/fix/gh-78", "fix", "ENG-42 in org/name: login loops", "patch eng-42 in org/name with fewer changes", true},
+		"part of a name":                           {"run/team-a/fix/gh-78", "fix", "ENG-421 in org/name: login loops", "patch ENG-42 in org/name with fewer changes", false},
+		"a run without a title":                    {"run/team-a/fix/gh-78", "fix", "", "fix issue 78 with fewer changes", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, runs, b, fs := newAskStub(t)
+			runs.requests["alice"] = append(runs.requests["alice"], inbox.RequestItem{Workflow: "fix", Version: "v1", Text: "patch <ticket> in <repo>"})
 			runs.update(func() {
 				runs.list = []inbox.RunItem{{ID: tt.run, Status: engine.ExecutionRunning, Start: oldStart}}
 				d := atWork("implement", 1)
@@ -760,4 +763,18 @@ func TestARequestWhereATriggerStartedTheRun(t *testing.T) {
 			require.Equal(t, askOther, lastTold(t, fs, "UALICE"))
 		})
 	}
+}
+
+func TestAReplyGoesToTheRunWhenItCantBeRead(t *testing.T) {
+	_, runs, b, fs := newAskStub(t)
+	const run = "run/team-a/fix/gh-78"
+	runs.update(func() {
+		runs.list = []inbox.RunItem{{ID: run, Status: engine.ExecutionRunning, Start: oldStart}}
+		runs.details[run] = atWork("implement", 1)
+	})
+	b.pollOnce(t.Context())
+	runs.update(func() { runs.unreadable = true })
+	write(t, b, fs, "C1", bridgeThreads(fs)[0].ts, "UALICE", "fix issue 78 with fewer changes")
+	require.Len(t, runs.texts[run], 1)
+	require.Empty(t, toldTo(fs, "UALICE"))
 }

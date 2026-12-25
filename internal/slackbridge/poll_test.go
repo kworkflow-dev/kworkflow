@@ -57,6 +57,8 @@ type stubInbox struct {
 	starts   map[string]startBody
 	// keyed makes the input the concurrency key.
 	keyed bool
+	// unreadable makes each read of a run fail.
+	unreadable bool
 }
 
 type startBody struct {
@@ -145,6 +147,10 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		run, answers := strings.CutSuffix("run/"+r.PathValue("rest"), "/messages")
+		if s.unreadable {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		d, ok := s.details[run]
 		if ok && answers {
 			after, _ := strconv.Atoi(r.URL.Query().Get("after"))

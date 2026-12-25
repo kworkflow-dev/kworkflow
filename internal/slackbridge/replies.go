@@ -138,19 +138,26 @@ func (b *Bridge) otherWork(ctx context.Context, run, channel, root string, r rep
 }
 
 // titled says whether run, which nobody asked for in Slack, is of f's Workflow and names each value
-// of f's phrase in its title.
+// of f's phrase in its title. A read of the run that fails says yes, which leaves the reply to the run.
 func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
 	if !strings.HasPrefix(run, "run/"+f.Namespace+"/") {
 		return false
 	}
 	ch, _ := b.config.channel(run)
 	var detail inbox.RunDetail
-	if b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail) != nil || detail.Workflow != f.Workflow {
+	if err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail); err != nil {
+		b.logger.WarnContext(ctx, "read run", "run", run, "error", err)
+		return true
+	}
+	if detail.Workflow != f.Workflow {
 		return false
 	}
-	words := strings.FieldsFunc(detail.Title, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	words := func(s string) string {
+		return " " + strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), " ") + " "
+	}
+	title := words(detail.Title)
 	for _, v := range f.said {
-		if !slices.Contains(words, fmt.Sprint(v)) {
+		if !strings.Contains(title, words(fmt.Sprint(v))) {
 			return false
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const scope = "github.com/kworkflow-dev/kworkflow/internal/slackbridge"
@@ -65,6 +69,42 @@ func fail(span trace.Span, cause string) {
 	span.SetAttributes(attribute.String("error.type", cause))
 	span.SetStatus(codes.Error, cause)
 }
+
+var threadPosts, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_posts_total",
+	metric.WithDescription("Calls that post or change a message in a Slack thread, by outcome."))
+
+// called counts a call that posted or changed a message, and puts err on its span. It returns err
+// with the places in the message that Slack found fault with. Slack's own words can quote the message
+// (TestARefusalIsLoggedWithoutItsText).
+func called(ctx context.Context, span trace.Span, err error) error {
+	_, limited := errors.AsType[*slack.RateLimitedError](err)
+	outcome := failed
+	switch {
+	case err == nil:
+		outcome = "posted"
+	case limited:
+		outcome = "limited"
+	case refusesContent(err):
+		outcome = refused
+	}
+	countOutcome(ctx, threadPosts, outcome)
+	if err == nil {
+		return nil
+	}
+	fail(span, causeOf(err))
+	var at []string
+	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
+		for _, m := range jsonPointer.FindAllStringSubmatch(strings.Join(e.ResponseMetadata.Messages, "\n"), -1) {
+			at = append(at, m[1])
+		}
+	}
+	if len(at) > 0 {
+		return fmt.Errorf("%w at %s", err, strings.Join(at, ", "))
+	}
+	return err
+}
+
+var jsonPointer = regexp.MustCompile(`\[json-pointer:([\w/]+)\]`)
 
 // mark is a span for a failure that no other span covers.
 func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) {

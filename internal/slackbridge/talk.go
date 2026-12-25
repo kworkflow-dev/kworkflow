@@ -807,7 +807,7 @@ func (b *Bridge) reply(ctx context.Context, t *talk, turn engine.Turn) error {
 				continue
 			}
 			p := linePost(key, part.text)
-			p.title, p.styled = title, part.blocks
+			p.title, p.blocks = title, part.blocks
 			if _, err := b.send(ctx, t.thread, p); err != nil {
 				fail(span, causeOf(err))
 				return err

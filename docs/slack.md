@@ -737,7 +737,7 @@ never writes a mention (`FuzzAgentTextStaysHarmless`). What people see:
   inside one only when it doesn't fit a post by itself. The rest of a code block is a code block in
   the next post, and a table has its header again (`TestSplit`).
 - **When Slack refuses a post,** the bridge posts the same text without formatting
-  (`TestAReplySlackWontRender`). When Slack asks it to wait, or may have stored the post, the
+  (`TestAReplySlackWontRender`). [That holds for runs too](#when-slack-refuses-what-a-message-holds). When Slack asks it to wait, or may have stored the post, the
   bridge tries again with the formatting (`TestAReplyKeepsItsBlocks`).
 - **Emoji codes.** A code such as `:tada:` shows as typed.
 - **Extreme replies.** A reply with hundreds of lists or quotes in one another shows as typed. So
@@ -783,6 +783,30 @@ both from Slack's event. A person can't choose it by typing. Each message has it
 timestamp as its `id`, so a message that Slack delivers twice reaches the agent once.
 [Conversations with an agent](runtime.md#conversations-with-an-agent) says how long a
 conversation lasts and what the agent gets.
+
+#### When Slack refuses what a message holds
+
+Slack can refuse a message because of its buttons, its formatting or its length. The bridge then posts
+the message without blocks. When Slack refuses a change to a message, the bridge does the same.
+
+| Message | What people see |
+|---|---|
+| A run's first message | What the run is about, what it does, its checklist and its ID. Times are in UTC. In place of the button, a line says to write `stop` |
+| A task | Its title, and "Answer this in the inbox." It has no buttons, because it doesn't show all that a person would approve |
+| How a task ended | The task's title and how it ended |
+| A card for a [request](#ask-for-a-run) | No card. The person who asked gets a private note with the `/kw start` line that starts the same |
+| An agent's reply, or how a run ended | The same text without formatting. An answer to a reply in a run's thread keeps its button if Slack takes it |
+
+Tests: `TestARunWhoseBlocksSlackRefuses`, `TestARefusedChangeOfTheFirstMessage`,
+`TestATaskWhoseNoteSlackRefuses`, `TestACardSlackWontRender` and `TestAHeldReplyKeepsItsButton`.
+
+For each message or change that people see this way, the bridge logs `post without formatting` once. The
+line has Slack's error and the places in the message that Slack names, such as
+`invalid_blocks at /1/elements/0/text/text`, and none of the message's text
+(`TestARefusalIsLoggedWithoutItsText`). `kw_slack_posts_total` counts the refusals.
+
+After any other error, such as for an archived channel or a missing scope, the bridge tries the message
+again as it was (`TestOtherRefusalsKeepTheBlocks`).
 
 ## What the agent knows of a thread
 
@@ -940,7 +964,7 @@ timestamp.
 | A task's buttons stay after it ended | `{ name =~ "slack update\|slack give up" && span.kworkflow.task = "<task ID>" }` |
 | A click worked, but the run didn't move | `{ span.temporalWorkflowID = "<kworkflow.task of the click>" }` |
 | No reply from the agent | `{ name =~ "slack reply\|slack retry\|slack give up" && span.slack.thread = "<timestamp>" }` |
-| A reply has no formatting | `{ name = "slack reply" && span.slack.plain_text != nil }`. `slack.plain_text` says why |
+| A message has no formatting or buttons | `{ span.slack.plain_text != nil }`. `slack.plain_text` says why. For a change to a message, `{ name = "slack update" && span.error.type = "invalid_blocks" }` |
 | A late reaction or refusal | `{ name = "slack wait" && duration > 5s }` |
 | A run failed | `{ span.kworkflow.run = "<run ID>" && span.kworkflow.failure.type != nil }`. `kworkflow.failure.type` says why. [Traces](operations.md#traces) says how to open what the agent did |
 | Asking for a run started nothing, or a card's button did nothing | `{ name =~ "slack event\|slack interaction" && span.slack.message = "<timestamp>" }`. `slack.reason` says why |
@@ -1095,7 +1119,8 @@ trace of their own:
   [button](#an-agent-that-answers) goes, are at least 2 seconds apart in all its threads together, so
   with many busy runs they can be some seconds late.
   - A first message changes only when its text does. No post, answer or poll waits for that
-    change (`TestAStuckUpdateHoldsUpNothing`). While Slack refuses it, the bridge tries again
+    change (`TestAStuckUpdateHoldsUpNothing`). When Slack refuses only the blocks, the message
+    changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses that too, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts
     (`TestAChangeSlackRefuses`). `kw_slack_checklist_updates_total` counts the changes.
   - A restarted bridge knows from the message's metadata whether it is up to date, and changes

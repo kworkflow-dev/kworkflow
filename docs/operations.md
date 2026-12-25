@@ -1137,8 +1137,8 @@ rollback to 0.31.0 or older, a conversation whose agent lost its session under t
 release is stuck with `[TMPRL1100]` until you terminate it.
 
 The first release after 0.34.0 gives an agent the messages sent while it works. It can't replay
-an open run in which a message was waiting when a top-level agent step ended. Such a run stays `Running`
-with `[TMPRL1100]` until you terminate it. After a rollback, the older release can't replay a run
+an open run in which a message waited when an agent step outside a `parallel` or `forEach` ended.
+Such a run stays `Running` with `[TMPRL1100]` until you terminate it. After a rollback, the older release can't replay a run
 that gave an agent such a turn. Other open runs replay on both.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
@@ -1641,8 +1641,8 @@ kagent      the agent's spans
   `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
   `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
   agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
-  own, with `kworkflow.turn` from 2. Test: `TestAMessageWhileTheAgentWorksOnTheDevServer`. When the run or the
-  attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
+  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). When the run
+  or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
   out. It lasts from the step's start to its failure, and carries the same attributes without
@@ -1736,7 +1736,7 @@ The bridge's spans are:
 - `slack.outcome` on an event, a click or a command is `accepted`, `ignored`, `refused`,
   `unmapped` (the person isn't in `slack.people`), `unconfirmed` (the inbox failed before it
   confirmed) or `failed`. The last two have error status. `slack.reason` says why, such as
-  `not_mentioned`, `no_text`, `already_decided`, `inbox_403`, or `asked_to_confirm` on an accepted
+  `not_mentioned`, `no_text`, `already_decided`, `already_stopping`, `inbox_403`, or `asked_to_confirm` on an accepted
   `stop` that the person hasn't confirmed yet. On `slack reply`, the outcome
   is `replied` or `failed_turn`.
 - A reply in an agent's channel that doesn't mention the bot can be `ignored` because its

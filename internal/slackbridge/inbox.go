@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,14 @@ type inboxError struct {
 }
 
 func (e *inboxError) Error() string { return fmt.Sprintf("inbox: %d %s", e.status, e.message) }
+
+// statusOf is the status the inbox refused a call with, or 0 when err is no answer from it.
+func statusOf(err error) int {
+	if ie, ok := errors.AsType[*inboxError](err); ok {
+		return ie.status
+	}
+	return 0
+}
 
 // call sends body as JSON to path, acting for as, and decodes the answer into out.
 func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) error {

@@ -525,7 +525,7 @@ func TestADiscussionInTheThread(t *testing.T) {
 	require.Equal(t, "Not ready to decide? Reply here with a question or a change, and I'll go back to *plan*.", hint.Text)
 
 	write(t, b, fs, "C1", root, "UALICE", "why?")
-	seen(ended("plan 1", "A message sent this back to *plan*."))
+	seen(ended("plan 1", "A message sent this back to the agent."))
 	seen("plan 2")
 	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 

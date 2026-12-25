@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,10 +34,13 @@ const (
 // answering is the status in a conversation's thread while the agent has a message.
 const answering = "is working on a reply..."
 
+// unbracket keeps a status from mentioning anyone. Slack doesn't say whether it reads a status as
+// mrkdwn or shows it as it is, and an escape would show in the second case.
+var unbracket = strings.NewReplacer("<", "‹", ">", "›").Replace
+
 // workingOn is the status in a run's thread. Slack puts the app's name before it.
 func workingOn(name string) string {
-	const before = "is working: "
-	return before + escape(truncate(name, maxStatus-len(before)))
+	return truncate("is working: "+unbracket(name), maxStatus)
 }
 
 // statuses keeps the status line that Slack shows in a thread while an agent works. The bridge

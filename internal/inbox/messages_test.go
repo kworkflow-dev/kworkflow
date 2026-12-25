@@ -483,8 +483,9 @@ func (limitedUpdates) UpdateWorkflow(context.Context, client.UpdateWorkflowOptio
 }
 
 // TestAFloodCantEndTheRun sends a run waiting on an approval as many of the largest
-// messages as it takes, on the Temporal dev server. Past engine.MaxMessages the run refuses
-// them with 409, and it still runs to the end.
+// messages as it takes, on the Temporal dev server. The run refuses the first one that doesn't
+// fit with 429, and still answers a retry of one it took. It runs to the end, and its agent gets
+// every message it took.
 func TestAFloodCantEndTheRun(t *testing.T) {
 	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
 	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
@@ -522,15 +523,23 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 	}, testutil.Scale(30*time.Second), 100*time.Millisecond)
 
 	// Control characters are six bytes each as JSON, so this text is just under the limit.
-	body, err := json.Marshal(map[string]string{"text": strings.Repeat("\x01", (engine.MaxMessageSize-100)/6)})
-	require.NoError(t, err)
-	for i := range engine.MaxMessages {
-		r := call(mux, http.MethodPost, path, "alice-token", string(body))
-		require.Equal(t, http.StatusAccepted, r.Code, "message %d: %s", i+1, r.Body.String())
+	text := strings.Repeat("\x01", (engine.MaxMessageSize-100)/6)
+	flood := func(id int) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]string{"text": text, "id": fmt.Sprint(id)})
+		require.NoError(t, err)
+		return call(mux, http.MethodPost, path, "alice-token", string(body))
 	}
-	r := call(mux, http.MethodPost, path, "alice-token", string(body))
-	require.Equal(t, http.StatusConflict, r.Code, r.Body.String())
-	require.Contains(t, r.Body.String(), "this can't take any more messages")
+	taken := 0
+	for flood(taken).Code == http.StatusAccepted {
+		taken++
+	}
+	require.Positive(t, taken)
+	r := flood(taken)
+	require.Equal(t, http.StatusTooManyRequests, r.Code, r.Body.String())
+	require.Contains(t, r.Body.String(), "too many messages wait for an agent")
+	r = flood(0)
+	require.Equal(t, http.StatusAccepted, r.Code, r.Body.String())
+	require.Contains(t, r.Body.String(), `"number":1`)
 
 	limited := http.NewServeMux()
 	(&Inbox{Temporal: limitedUpdates{tc}, Tokens: inbox.Tokens, SigningKey: inboxkey.Key, Logger: inbox.Logger}).Routes(limited)
@@ -541,9 +550,7 @@ func TestAFloodCantEndTheRun(t *testing.T) {
 	r = call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task))
 	require.Equal(t, http.StatusOK, r.Code, r.Body.String())
 	require.NoError(t, run.Get(t.Context(), nil))
-	data := openingData(t, fake.Opens()[0])
-	kept := len(data["messages"].([]any))
-	require.Equal(t, float64(engine.MaxMessages-kept), data["droppedMessages"])
+	require.Len(t, openingData(t, fake.Opens()[0])["messages"], taken)
 }
 
 // TestRespondForAPerson answers approvals through a bridge, on the Temporal dev server.

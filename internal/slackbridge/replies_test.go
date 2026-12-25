@@ -228,9 +228,11 @@ func TestTheBridgeGivesUpOnAnAnswerAfterTheEnd(t *testing.T) {
 }
 
 // While no bridge runs, people reply. The bridge that starts next answers each reply once, but
-// not one that the old bridge answered or whose writer isn't mapped.
+// not one that the old bridge answered or whose writer isn't mapped, and it refuses none from before
+// the old bridge's last post.
 func TestRepliesWhileNoBridgeRan(t *testing.T) {
 	s, old, fs, root := replied(t)
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "me too", bot: human})
 	answeredBefore := write(t, old, fs, "C1", root, "UALICE", "skip the docs")
 	old.pollOnce(t.Context())
 	fs.add(post{channel: "C1", thread: root, user: "UEVE", text: "let me in", bot: human})
@@ -248,6 +250,8 @@ func TestRepliesWhileNoBridgeRan(t *testing.T) {
 	require.Len(t, answered(fs), 2)
 }
 
+// The run can have the reply, because the old bridge can stop after it sent the reply and before it
+// answered.
 func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	s, old, fs, root := replied(t)
 	s.close(completed)
@@ -255,7 +259,7 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	b := restart(old)
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"That was my last step, so I'm done. I can't pass on messages any more."}, said(fs))
+	require.Equal(t, []string{"That was my last step, so I'm done. " + unsure}, said(fs))
 	require.Equal(t, []string{missed}, answered(fs))
 
 	fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "thanks!", bot: human})
@@ -264,6 +268,38 @@ func TestARepliedRunEndsWhileNoBridgeRuns(t *testing.T) {
 	b.settleChecklists(t)
 	require.Equal(t, []string{missed}, answered(fs), "a finished thread gets no more posts at a restart")
 	require.Nil(t, stopOn(bridgeThreads(fs)[0]))
+}
+
+// An older bridge refused three replies in private, and stopped before it sent another. The bridge
+// after it refuses none of them in the thread, and passes that one on.
+func TestOldRefusalsStayPrivate(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
+	wrapInbox(t, b, func(r *http.Request) int {
+		if r.Header.Get("Impersonate-User") == "bob" {
+			return http.StatusForbidden
+		}
+		return 0
+	})
+	posted := func(key, thread, text string) string {
+		return fs.add(post{channel: "C1", thread: thread, text: text,
+			metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": key}}})
+	}
+	root := posted(openKey, "", "I've started on w.")
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "also do X", bot: human})
+	fs.add(post{channel: "C1", thread: root, user: "UALICE", bot: human})
+	posted("stage/implement/1", root, "Now: *implement*.")
+	lost := fs.add(post{channel: "C1", thread: root, user: "UALICE", text: "use the helper", bot: human})
+	fs.add(post{channel: "C1", thread: root, user: "UBOB", text: "and Y", bot: human})
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = atWork("implement", 1)
+	})
+	b.pollOnce(t.Context())
+	b.pollOnce(t.Context())
+	require.Equal(t, []string{"Now: *implement*.", "I'm on *implement*. Passed to the run. The next agent step will read it, if there is one."}, said(fs))
+	require.Equal(t, []string{lost}, answered(fs))
+	require.Empty(t, fs.sent(func(p post) bool { return p.method == "chat.postEphemeral" }))
 }
 
 func TestAReplyThatAnOlderBridgeSentGetsNoAnswer(t *testing.T) {
@@ -285,7 +321,7 @@ func TestAStopAfterTheEndLeavesNoStatus(t *testing.T) {
 	clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
 	b.statuses.settle(t.Context())
 	require.Empty(t, fs.shownStatuses())
-	require.Equal(t, 1, toldAlice(fs, "This is already over."))
+	require.Equal(t, 1, toldAlice(fs, "That was my last step, so I'm done."))
 }
 
 // TestAStopBeforeTheThreadIsRead stops a run whose thread a restarted bridge hasn't read yet.
@@ -334,10 +370,13 @@ func TestTheWordStatus(t *testing.T) {
 	require.Contains(t, toldTo(fs, "UEVE")[0].text, "can't match your Slack account")
 
 	fs.refuse(func(p post) bool { return p.method == "chat.postEphemeral" })
-	ts := write(t, b, fs, "C1", root, "UALICE", "status")
+	sent := []string{write(t, b, fs, "C1", root, "UALICE", "status"), write(t, b, fs, "C1", root, "UALICE", "stop")}
 	b.pollOnce(t.Context())
-	require.Equal(t, []string{"I'm on *implement*."}, said(fs))
-	require.Equal(t, []string{ts}, answered(fs))
+	require.Equal(t, "I'm on *implement*. <@UALICE>, "+noNote+" <@UALICE>, "+noAsk, last(said(fs)))
+	require.Equal(t, sent, answered(fs))
+	for _, p := range fs.sent(func(p post) bool { return p.thread == root }) {
+		require.Nil(t, stopOn(p), "a button in the thread would stay after the run")
+	}
 	fs.refuse(nil)
 
 	s.update(func() { delete(s.details, stubRun) })
@@ -377,15 +416,6 @@ func TestAPersonStopsARun(t *testing.T) {
 			write(t, b, fs, "C1", root, "UALICE", "Stop.")
 			clickStop(t, b, toldTo(fs, "UALICE")[0], "UALICE")
 		},
-		"the word, when Slack takes no private note": func(b *Bridge, fs *fakeSlack, root string) {
-			fs.refuse(func(p post) bool { return p.method == "chat.postEphemeral" })
-			write(t, b, fs, "C1", root, "UALICE", mention+"stop")
-			fs.refuse(nil)
-			posts := fs.sent(func(p post) bool { return p.text == askStop })
-			require.Len(t, posts, 1)
-			clickStop(t, b, posts[0], "UALICE")
-			fs.remove(posts[0].ts)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, fs, root := replied(t)
@@ -404,7 +434,8 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.pollOnce(t.Context())
 
 			clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
-			require.Equal(t, 1, toldAlice(fs, "I'm already stopping."))
+			require.Equal(t, 1, toldAlice(fs, "<@UALICE> asked me to stop, so I'm stopping. "+keepsOn))
+			require.Len(t, s.canceled, 1)
 			write(t, b, fs, "C1", root, "UALICE", "are you there?")
 			s.close(statusCanceled)
 			// The thread says who stopped the run after a restart too.
@@ -413,7 +444,7 @@ func TestAPersonStopsARun(t *testing.T) {
 			b.pollOnce(t.Context())
 			require.Equal(t, []string{
 				"<@UALICE> asked me to stop, so I'm stopping. An agent can keep working for a while.",
-				"I've stopped, as <@UALICE> asked. 1 message never reached an agent step. I can't pass on messages any more."}, said(fs))
+				"I've stopped, as <@UALICE> asked. 1 message never reached an agent step. " + unsure}, said(fs))
 			b.settleChecklists(t)
 			opening := bridgeThreads(fs)[0]
 			require.Nil(t, stopOn(opening))
@@ -421,6 +452,28 @@ func TestAPersonStopsARun(t *testing.T) {
 			require.Len(t, opening.blocks.BlockSet, 1)
 		})
 	}
+}
+
+// Alice presses Stop on a run that someone is stopping through the inbox's API.
+func TestSomeoneElseStoppedTheRun(t *testing.T) {
+	s, b, fs, _ := replied(t)
+	s.change(func(d *inbox.RunDetail) { d.Stopping = true })
+	clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
+	require.Equal(t, 1, toldAlice(fs, "I'm stopping. "+keepsOn))
+	require.Empty(t, s.canceled)
+	b.pollOnce(t.Context())
+	s.close(statusCanceled)
+	b.pollOnce(t.Context())
+	require.Equal(t, []string{"This was canceled, so I've stopped."}, said(fs))
+}
+
+// The poll after Alice's Stop reads the run from before it.
+func TestAStopAfterTheRunIsRead(t *testing.T) {
+	_, b, fs, root := replied(t)
+	write(t, b, fs, "C1", root, "UALICE", "use the helper")
+	clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
+	b.pollOnce(t.Context())
+	require.Equal(t, "<@UALICE> asked me to stop, so I'm stopping. "+keepsOn+" Passed to the run, but it starts no more agent steps to read it.", last(said(fs)))
 }
 
 func TestOnlyALoneWordIsForTheBridge(t *testing.T) {
@@ -445,7 +498,7 @@ func TestAPersonWhoMayNotStopARun(t *testing.T) {
 
 	s.close(completed)
 	clickStop(t, b, bridgeThreads(fs)[0], "UALICE")
-	require.Equal(t, 1, toldAlice(fs, "This is already over."))
+	require.Equal(t, 1, toldAlice(fs, "That was my last step, so I'm done."))
 	b.pollOnce(t.Context())
 	require.Equal(t, "That was my last step, so I'm done.", last(said(fs)))
 }
@@ -455,6 +508,7 @@ func TestARefusedReplyNamesNoAccount(t *testing.T) {
 		http.StatusServiceUnavailable:    "I don't know whether I got your message. If nothing comes of it, send it again.",
 		http.StatusNotFound:              "I couldn't take your message: this is long over, or you don't have access to it.",
 		http.StatusForbidden:             "I can't take messages from you here.",
+		http.StatusTooManyRequests:       "too many messages wait for an agent, so I didn't pass yours on. Send it again later.",
 		http.StatusRequestEntityTooLarge: "your message is over 4 KiB, so I didn't pass it on. Send it as shorter messages.",
 		http.StatusBadRequest:            "I couldn't take your message.",
 	} {

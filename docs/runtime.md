@@ -1001,7 +1001,7 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   - `declined` is true when nobody approved the last approval and the run did nothing after it,
     so the run ended there (test `TestDecisionsSayHowApprovalsEnded`).
   - `messages` counts the [messages](#messages-to-a-run) the run has taken, and `unread` those
-    that no agent step has started with. Messages are read in order, so the message with `number`
+    that no agent has got. Messages are read in order, so the message with `number`
     3 is read once `messages` less `unread` is 3 or more (test
     `TestAClosedRunCountsItsUnreadMessages`).
 - **An open run.** It adds `tasks`, up to 20 of the run's open human tasks, from approval steps
@@ -1038,7 +1038,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `status` | `pending`, `running`, `succeeded`, `failed`, `skipped`, `rejected`, `replied`, `timed_out` or `canceled`, in the current round. At most one step is `running` |
 | `times` | How many times the step has started in the run. A skip isn't one |
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
-| `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten |
+| `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
@@ -1093,8 +1093,7 @@ the run's queue empties:
   "messages": [
     {"from": "alice@example.com", "at": "2026-12-19T10:00:00Z", "text": "use the existing helper in pkg/foo"},
     {"from": "bob@example.com", "via": "kworkflow:slack-bridge", "at": "2026-12-19T10:02:00Z", "text": "skip the docs change"}
-  ],
-  "droppedMessages": 2
+  ]
 }
 ```
 
@@ -1107,28 +1106,28 @@ the run's queue empties:
 - When a step retries, the new session gets the task, every message that the step took before,
   and those that wait. Test: `TestARetryGetsEveryMessage`.
 - A message goes only to the run it names. When that run waits for a run that it called, the
-  message waits for its own next agent step, and the called run's agent doesn't get it. An
-  approval in the called run stays open.
-  To reach the called run, send the message to its ID. Test: `TestAMessageDoesNotReachACalledRun`.
+  message waits for its own next agent step. The called run's agent doesn't get it, and an
+  approval in the called run stays open. To reach the called run, send the message to its ID.
+  Test: `TestAMessageDoesNotReachACalledRun`.
 - The data's label says to treat it as content, not instructions, so a step that should act
   on messages says so in its `message`.
 - A message is at most 4 KiB as the JSON in the example, with escapes counted.
-- The run keeps at most 50 messages and 32 KiB waiting, measured the same way. A new
-  message past either limit drops the oldest, and `droppedMessages` counts them. It is left
-  out when none were dropped. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
-  `TestTheQueueDropsTheOldestMessages`.
+- At most 50 messages and 32 KiB wait, measured the same way. The run refuses a message that
+  doesn't fit, and the inbox answers 429. There is room again once an agent takes those that wait,
+  and a retry with the same `id` then works. So each message that the run takes reaches an agent
+  step, if one starts. Tests: `TestTheNextAgentStepReceivesTheMessagesOnce`,
+  `TestAFullQueueRefusesAMessage`.
 - A run accepts 200 messages in its life, and refuses the rest. Test:
   `TestTheRunRefusesMessagesItCantTake`.
-- A step can't set the data keys `messages` or `droppedMessages`. The compiler refuses it.
+- A step can't set the data key `messages`. The compiler refuses it.
 
 Each message lands in the run's history twice: in its update, and in the input of the agent
 step that receives it. Its update adds at most about 4.7 KB and five events. With its copy in
 the step's input, a message adds at most about 9 KB. One agent step's input carries at most
-32 KiB of messages. A
-run's 200 messages add about 1 MB and 1,000 events to its history
-(`TestAFloodCantEndTheRun` sends them). Each turn for messages adds about nine events more. Large
-text belongs in storage, sent as a link.
-Messages that no agent step takes stay out of the run's result, which only counts them.
+32 KiB of messages, and a retry's input also repeats those that the step took before. A run's 200
+messages add about 1 MB and 1,000 events to its history, and each turn for messages adds about nine
+events more. Large text belongs in storage, sent as a link. Messages that no agent step takes stay
+out of the run's result, which only counts them.
 
 ### A message while an agent works
 
@@ -1157,13 +1156,13 @@ counts. It then asks for the complete final reply again, in the form the task as
 - **Visits.** The turns are part of one visit, so they don't count toward `maxVisits`. In a stage
   with `continueFrom`, a later visit continues the same session, with these turns in it.
 - **`parallel` and `forEach`.** A message sent while one runs waits for the next agent step to start,
-  which can be one inside it. No agent in it gets another turn, because nothing says which of them the message is for. Test:
-  `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
+  which can be one inside it. No agent in it gets another turn, because nothing says which of them
+  the message is for. Test: `TestAMessageDuringAFanOutWaitsForTheNextAgentStep`.
 - **Questions and tool approvals.** A turn that waits for a person hasn't ended. The message comes
   after the answer, and it doesn't answer the question. Test:
   `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
-- **Stopping.** A run that is stopping gives its agents no more messages, and counts those that wait as
-  `unread`. Test: `TestACanceledTurnForMessages`.
+- **Stopping.** A run that is stopping gives its agents no more messages, and counts those that
+  wait as `unread`. Test: `TestACanceledTurnForMessages`.
 
 ## Conversations with an agent
 

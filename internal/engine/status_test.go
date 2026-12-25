@@ -22,13 +22,20 @@ import (
 func queryStatus(t *testing.T, env *testsuite.TestWorkflowEnvironment) engine.RunStatus {
 	t.Helper()
 	v, err := env.QueryWorkflow(engine.StatusQuery)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got engine.RunStatus
-	if err := v.Get(&got); err != nil {
-		t.Fatal(err)
+	if err == nil {
+		err = v.Get(&got)
 	}
+	if err != nil {
+		t.Error(err)
+	}
+	return got
+}
+
+// statusAt is what StatusQuery answers at d after the run starts.
+func statusAt(t *testing.T, env *testsuite.TestWorkflowEnvironment, d time.Duration) *engine.RunStatus {
+	got := new(engine.RunStatus)
+	env.RegisterDelayedCallback(func() { *got = queryStatus(t, env) }, d)
 	return got
 }
 
@@ -37,21 +44,11 @@ func queryStatus(t *testing.T, env *testsuite.TestWorkflowEnvironment) engine.Ru
 func statusWhileApproving(t *testing.T, env *testsuite.TestWorkflowEnvironment, def ir.Definition) engine.RunStatus {
 	t.Helper()
 	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(time.Hour).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
-	var got engine.RunStatus
-	var qerr error
-	env.RegisterDelayedCallback(func() {
-		v, err := env.QueryWorkflow(engine.StatusQuery)
-		if qerr = err; err == nil {
-			qerr = v.Get(&got)
-		}
-	}, time.Minute)
+	got := statusAt(t, env, time.Minute)
 	if _, err := run(t, env, def, map[string]any{"v": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	if qerr != nil {
-		t.Fatal(qerr)
-	}
-	return got
+	return *got
 }
 
 // TestAStatusHasTheDescriptions wants the text of steps the run hasn't reached and of steps

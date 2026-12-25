@@ -870,8 +870,8 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 // attempt gives the agent its task in a session, and then another turn there each time a turn
 // ends with messages waiting. Its result is the last turn's, with the reply before it when the
 // last is blank. In a parallel or a forEach the messages wait for the next agent step to start,
-// because nothing says which agent they are for. in.Data keeps every message taken, for a
-// retry's new session.
+// because nothing says which agent they are for. in.Data keeps every message taken, because a
+// retry opens a new session.
 func (r *runner) attempt(ctx workflow.Context, sc *scope, id string, in *AgentStepInput) (AgentStepResult, error) {
 	in.Data = r.takeMessages(ctx, in.Data)
 	deadline := workflow.Now(ctx).Add(in.Timeout)
@@ -889,9 +889,9 @@ func (r *runner) attempt(ctx workflow.Context, sc *scope, id string, in *AgentSt
 		res, err = r.turn(ctx, sc, fmt.Sprintf("%s/t%d", id, turn), next)
 		res.Text = cmp.Or(res.Text, before)
 		if err != nil && !temporal.IsCanceledError(err) {
-			// The attempt can be retried in a new session, unlike a step whose session to continue is gone.
 			kind := cmp.Or(ErrorType(err), ErrAgentFailed)
 			if kind == ErrConversationLost {
+				// Unlike ErrConversationLost, a retry in a new session can fix this.
 				kind = ErrSessionLost
 			}
 			err = finalError(kind, "the agent had replied, and its turn for new messages failed: %s", failureText(err))
@@ -941,13 +941,11 @@ func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendere
 		Item:              sc.index(),
 		DiscussWith:       r.discussWith(step),
 	}
-	var d Decision
-	var err error
+	execute := ExecuteHumanTask
 	if task.DiscussWith != "" {
-		d, err = r.discuss(ctx, opts, task)
-	} else {
-		d, err = ExecuteHumanTask(ctx, opts, task)
+		execute = r.discuss
 	}
+	d, err := execute(ctx, opts, task)
 	if err != nil {
 		return StepResult{}, err
 	}
@@ -996,6 +994,15 @@ func (r *runner) discuss(ctx workflow.Context, opts workflow.ChildWorkflowOption
 	var d Decision
 	err = task.Get(ctx, &d)
 	return d, err
+}
+
+// discussWith is the agent stage that a message to the run goes to while step's approval is open,
+// or "" when the message leaves it open.
+func (r *runner) discussWith(step ir.Step) string {
+	if step.Approval == nil || r.replies >= ir.MaxReplies {
+		return ""
+	}
+	return step.Approval.DiscussWith
 }
 
 func minPositive(values ...time.Duration) time.Duration {

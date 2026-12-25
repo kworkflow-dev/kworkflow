@@ -49,7 +49,7 @@ the replies since its last answer. Several quick replies get one answer:
 
 ```text
 @alice     What's the status?
-kworkflow  I'm on Write the plan (2nd time). Passed to the run. The next agent step will read it, if there is one.
+kworkflow  I'm on Write the plan (2nd time). Passed to the run. The agent reads it when it finishes what it's doing, if there's time.
 ```
 
 The bridge writes the answer from the run's state. No model reads the reply, so a question gets
@@ -71,7 +71,8 @@ the same answer as a request. Tests: `TestEveryReplyGetsAnAnswer` and
 | "Passed to the run, and an agent step has it." | An agent has got the message since |
 | "Passed to the run, but it starts no more agent steps to read it." | Someone stopped the run after it took the message |
 | "I can't pass on messages any more." | The run is stopping or over, or it has taken its 200 messages |
-| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
+| "I restarted, so I can't tell whether the last messages here reached the run." | The run ended while the bridge was down |
+| "@eve, I can't take messages from you here." | `allowedSenders` doesn't let Eve send. Other refusals say that [too many messages wait](runtime.md#messages-to-a-run) for an agent, that the message is over 4 KiB, that it has only a file, or that the bridge doesn't know whether the run got it |
 
 When the run ends with messages that no agent step read, its last line counts them, such as "2
 messages never reached an agent step." (`TestARunEndsWithRepliesToAnswer`). That holds for a run
@@ -82,8 +83,8 @@ restart, the bridge takes and answers the replies written while it was down
 (`TestRepliesWhileNoBridgeRan`).
 
 **The word `status`.** It gets where the run is at once, in a note that only the person who wrote
-it sees. The run doesn't get the word. When Slack refuses the note, the bridge posts the line
-in the thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
+it sees. The run doesn't get the word. When Slack refuses the note, the bridge answers in the
+thread. Test: `TestTheWordStatus`. Only the word alone counts, in any case, with or without
 a mention of the bot, a period or a question mark. "What's the status?" goes to the run
 (`TestOnlyALoneWordIsForTheBridge`).
 
@@ -94,7 +95,9 @@ ways, and each asks first, because a stopped run can't be resumed:
 
 - Press **Stop** on the thread's first message. Slack asks "Stop this run?".
 - Reply with `stop`, `stop it`, `please stop`, `stop please` or `cancel`, and nothing else. The
-  bridge asks in a note that only you see, with a Stop button. Test: `TestWaysToSayStop`.
+  bridge asks in a note that only you see, with a Stop button. When Slack refuses the note, the
+  bridge says so in the thread, and the run goes on. Tests: `TestWaysToSayStop` and
+  `TestTheWordStatus`.
 
 The run is then [cancelled](runtime.md#cancelling-a-run), and the thread names who stopped it:
 
@@ -107,7 +110,9 @@ An agent can keep working for a while, because kagent can refuse or delay the ca
 message loses its button once the run ends. A bridge that restarts still knows who
 stopped the run. Tests: `TestAPersonStopsARun`, `TestAPersonWhoMayNotStopARun` and
 `TestTheFirstMessageOfAnIssueToPRRun`. Someone who stops a run any other way, such as through the
-inbox's API, isn't named: "This was canceled, so I've stopped." Stopping a run that another
+inbox's API, isn't named: "This was canceled, so I've stopped." Pressing Stop on a run that is
+already stopping changes nothing, and the bridge says so in private
+(`TestSomeoneElseStoppedTheRun`). Stopping a run that another
 run called doesn't stop the caller.
 
 ### What a run's thread says
@@ -341,7 +346,8 @@ ones close. Its tasks are in the inbox all along. To keep every run in reach, ke
 While an agent works, Slack shows a line such as "kworkflow is working: Write the fix" at the
 bottom of the run's thread. It starts with the app's name and has the description of the stage or
 step that the run is in, or its name. The text after the app's name is at most 50 characters, so
-the bridge cuts a description over 38 characters and ends it with "…". The first message has all
+the bridge cuts a description over 38 characters and ends it with "…". It shows `<` and `>` as `‹`
+and `›`, so that no description can mention anyone (`TestTheStatusText`). The first message has all
 of it.
 While the agents of a `parallel` or a `forEach` work, the line describes that step and not the
 steps inside it. In a conversation it says "kworkflow is working on a reply...", from the message
@@ -693,7 +699,8 @@ trace of their own:
   - Once a thread says how its run ended, a restarted bridge answers none of the replies written
     while it was down (`TestARepliedRunEndsWhileNoBridgeRuns`).
   - A restarted bridge sends an open run each reply that no post answers. That includes a reply it
-    refused because it didn't know the person, if the configuration names them now.
+    refused because it didn't know the person, if the configuration names them now. When the run
+    refuses a reply from before the bridge's last post, the thread doesn't say so.
   - When someone presses Stop before a restarted bridge has read the thread, the thread doesn't
     say who stopped the run.
   - The bridge can't tell whether a person got a note. When it has posted nothing since they wrote
@@ -707,7 +714,9 @@ trace of their own:
     `TestAThreadFromAnOlderBridge`.
   - **Threads from 0.34.0 or older.** The bridge changes their first message to the checklist,
     with its Stop button (`TestTheFirstMessageOfAnOlderBridge`). It doesn't answer the replies
-    that the run already has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`).
+    that the run already has (`TestAReplyThatAnOlderBridgeSentGetsNoAnswer`), and says nothing of
+    those the run refuses, because the older bridge told their writers in private
+    (`TestOldRefusalsStayPrivate`).
   - **Threads with older wording.** The bridge knows its messages by their metadata, so it
     repeats none of them in new words. Test: `TestARestartInAThreadWithTheOldWords`.
   - An app made from the manifest of 0.27.0 or older lacks the `metadata.message:read` scope.

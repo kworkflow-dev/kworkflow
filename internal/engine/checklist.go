@@ -145,15 +145,6 @@ func (r *runner) begin(ctx workflow.Context, step ir.Step) {
 	*row, r.now = next, row
 }
 
-// discussWith is the stage that answers a message sent while the approval step waits, or "" when
-// it takes none or the run has used its replies.
-func (r *runner) discussWith(step ir.Step) string {
-	if r.replies >= ir.MaxReplies {
-		return ""
-	}
-	return step.Approval.DiscussWith
-}
-
 // end marks a top-level step with how it ended.
 func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })

@@ -708,6 +708,20 @@ func TestSignatures(t *testing.T) {
 	}
 }
 
+func TestMaxBodyBytesHasACeiling(t *testing.T) {
+	src := ciSource(0)
+	src.Spec.Webhook.MaxBodyBytes = 1 << 40
+	h := newServer(t, &fakeStarter{}, src)
+	for size, want := range map[int]int{25 << 20: http.StatusUnauthorized, 25<<20 + 1: http.StatusRequestEntityTooLarge} {
+		r := httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/ci", bytes.NewReader(make([]byte, size)))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("an unsigned body of %d bytes: status = %d, want %d", size, w.Code, want)
+		}
+	}
+}
+
 func TestWebhookRejections(t *testing.T) {
 	starter := &fakeStarter{}
 	h := newServer(t, starter, trigger("on-pr", "github", "review"))

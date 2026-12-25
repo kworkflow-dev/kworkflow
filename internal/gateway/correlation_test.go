@@ -107,7 +107,6 @@ func TestACorrelatedEventReachesOneMailboxPerKeyValue(t *testing.T) {
 // so the gateway can start it.
 func TestALongListKeyIsCapped(t *testing.T) {
 	src := ciSource(0)
-	src.Spec.Webhook.MaxBodyBytes = 4 << 20
 	src.Spec.Correlation.Keys = map[string]string{"label": "${{ event.data.labels }}"}
 	starter := &fakeStarter{}
 	h := newServer(t, starter, src)

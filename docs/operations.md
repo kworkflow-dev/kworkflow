@@ -2124,6 +2124,30 @@ External storage covers long agent replies, large events and task memos. It uses
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with
 the SDK's S3 driver, which Temporal calls Public Preview.
 
+A webhook source takes bodies up to its `maxBodyBytes`, 1 MiB by default and at most 25 MiB.
+GitHub [doesn't deliver a payload over 25 MB](https://docs.github.com/en/webhooks/webhook-events-and-payloads#payload-cap).
+Raise it only with external storage:
+
+- With external storage, a 5 MiB event starts its run
+  (`TestALargeEventStartsItsRunWithExternalStorage`). The gateway has 8 seconds to decode the
+  event, run the filters and upload the event. When the server or the bucket is too slow for
+  that, the sender gets a 503.
+- Without it, Temporal refuses the start of an event near or over 2 MiB, and the sender
+  gets a 503 on every try.
+- In both cases, the gateway answers 503 when a trigger with `concurrency` would send its lane
+  more than [2 MiB](#many-triggers-on-one-source). A correlation mailbox forwards an event over
+  1 MiB to the runs that already wait for it, but doesn't keep it for a later one.
+
+Large events also need memory. In a test on a laptop, a push event just under 25 MiB with many
+small commits started its run, and the gateway took it in under a second. The test process, which
+also held the bucket, reached a heap of about 500 MiB. A 5 MiB event took about 120 MiB. The
+chart limits the server and the worker to 512 MiB each, so raise both limits before you accept
+events near the maximum.
+
+The server holds a body in memory before it can check the signature over it, so anyone who can
+reach a source can make it hold `maxBodyBytes` for each request. Set the value no higher than
+the source needs.
+
 Every process that reads payloads needs the same settings. The chart's `externalStorage`
 values set them on the controller, worker, server and direct-mode authoring Deployments.
 The GitOps authoring server gets neither these settings nor the payload keys, because it

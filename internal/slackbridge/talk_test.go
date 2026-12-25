@@ -828,10 +828,7 @@ func TestAnAppWithoutTheMetadataScope(t *testing.T) {
 	}
 	require.Equal(t, []string{"Hi." + channelHint}, textsIn(fs, root), "nothing twice")
 
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	b = restart(b)
@@ -842,10 +839,7 @@ func TestAnAppWithoutTheMetadataScope(t *testing.T) {
 
 func TestAThreadWithoutItsFirstMessage(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	fs.remove(thread)
@@ -870,10 +864,7 @@ func TestAThreadWithoutItsFirstMessage(t *testing.T) {
 
 func TestARunsThreadIsNoConversation(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	write(t, b, fs, "C1", thread, "UALICE", mention+"skip the docs")
@@ -1149,10 +1140,7 @@ func TestAHostileTaskIsOnlyText(t *testing.T) {
 func TestAnAppWithTheOldScopes(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
 	fs.scopes = slices.DeleteFunc(fs.scopes, func(scope string) bool { return scope == "im:history" })
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	require.Empty(t, threadTexts(fs))
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"hello")

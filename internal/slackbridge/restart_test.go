@@ -83,10 +83,7 @@ func TestRestartReusesThreads(t *testing.T) {
 // both, then reuses the thread.
 func TestPollWaitsForTheScan(t *testing.T) {
 	s, old, fs, logs := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	old.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
 	before := threadTexts(fs)
@@ -119,10 +116,7 @@ func TestPollWaitsForTheScan(t *testing.T) {
 // run again, the bridge looks for its thread and reuses it.
 func TestRestartFindsARunListedLater(t *testing.T) {
 	s, old, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review")
-	})
+	s.open(running("review"))
 	old.pollOnce(t.Context())
 	s.update(func() {
 		s.hiddenFrom = "watcher"
@@ -203,10 +197,7 @@ func TestScanFailureSyncsThreadedRuns(t *testing.T) {
 // thread, and fails one read of the run. The bridge opens no second thread.
 func TestRestartKeepsAFoundThreadThroughAReadMiss(t *testing.T) {
 	s, old, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review")
-	})
+	s.open(running("review"))
 	old.pollOnce(t.Context())
 	require.Len(t, bridgeThreads(fs), 1)
 	b := restart(old)
@@ -223,10 +214,7 @@ func TestRestartKeepsAFoundThreadThroughAReadMiss(t *testing.T) {
 // the reader can read the run, reuses it.
 func TestPollFindsAForgottenThread(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review")
-	})
+	s.open(running("review"))
 	b.pollOnce(t.Context())
 	var detail inbox.RunDetail
 	s.update(func() { detail = s.details[stubRun]; delete(s.details, stubRun) })
@@ -248,10 +236,7 @@ func TestPollFindsAForgottenThread(t *testing.T) {
 // used.
 func TestRestartKeepsTheNewerThread(t *testing.T) {
 	s, old, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review")
-	})
+	s.open(running("review"))
 	stale := fs.add(post{channel: "C1", text: "Run `" + stubRun + "` started.",
 		metadata: slack.SlackMetadata{EventType: metaType, EventPayload: map[string]any{"run": stubRun, "key": openKey}}})
 	old.searched[stubRun] = true

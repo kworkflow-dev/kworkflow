@@ -253,10 +253,7 @@ func TestWhoseLinksTheBridgeOpens(t *testing.T) {
 // A linked run's thread has the bridge's posts, which aren't anyone's message, and people's.
 func TestALinkToARun(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	run := bridgeThreads(fs)[0].ts
 	adds(fs, run, "UBOB", "skip the docs")

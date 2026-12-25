@@ -159,10 +159,7 @@ func TestAThreadFromAnOlderBridge(t *testing.T) {
 	old(root, "stage/approve_plan/2", "", "Stage *approve_plan*, visit 2.")
 	old(root, "task/"+gateTask(2), "Plan B", "Plan B", taskBlocks(approval(gateTask(2), "Plan B"))...)
 
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 2, approval(gateTask(2), "Plan B"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 2, approval(gateTask(2), "Plan B")))
 	b.pollOnce(t.Context())
 	b.pollOnce(t.Context())
 	want := []string{
@@ -192,10 +189,7 @@ func TestAnUpdateSlackRefuses(t *testing.T) {
 	isUpdate := func(p post) bool { return p.method == "chat.update" }
 	open := func(t *testing.T) (*stubInbox, *Bridge, *fakeSlack) {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-		})
+		s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 		b.pollOnce(t.Context())
 		return s, b, fs
 	}
@@ -288,10 +282,7 @@ func TestTwoPeopleClick(t *testing.T) {
 	b.config.People["slack:T1/UBOB"] = Person{User: "bob"}
 	decided := false
 	wrapInbox(t, b, bobIsLate(&decided))
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
 	b.pollOnce(t.Context())
 	stale := taskMessage(t, fs, "Plan A")
 	clickOn(b, t, stale, "UALICE", 0)
@@ -307,10 +298,7 @@ func TestTwoPeopleClick(t *testing.T) {
 // TestALostAnswerToATaskPost has Slack store a task's message twice. Both lose their buttons.
 func TestALostAnswerToATaskPost(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	var lost *post
 	fs.refuse(func(p post) bool {
 		if lost != nil {
@@ -337,10 +325,7 @@ func TestALostAnswerToATaskPost(t *testing.T) {
 func TestADeletedCopyOfATask(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	d := atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = d
-	})
+	s.open(d)
 	stored := false
 	fs.refuse(func(p post) bool {
 		if stored || p.text != "One?" {
@@ -472,10 +457,7 @@ func TestEveryFailureTypeHasAReason(t *testing.T) {
 func TestAFailedRunHidesItsError(t *testing.T) {
 	for _, failure := range append(failureTypes(t), "*url.Error", "") {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
-		})
+		s.open(atStage("plan", ir.KindAgent, 1))
 		b.pollOnce(t.Context())
 		end := failedRun(failure)
 		end.Failure = "dial tcp 10.0.0.7: secret"
@@ -498,10 +480,7 @@ func TestAThreadSaysWhatItIsAbout(t *testing.T) {
 		s, b, fs, _ := newStub(t)
 		d := running("plan")
 		d.Title, d.Workflow = tt.title, tt.workflow
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = d
-		})
+		s.open(d)
 		b.pollOnce(t.Context())
 		restart(b).pollOnce(t.Context())
 		threads := bridgeThreads(fs)
@@ -555,10 +534,7 @@ func TestARestartInAThreadWithTheOldWords(t *testing.T) {
 			} else {
 				want = append(want, "I couldn't finish *plan*: "+failureReasons[engine.ErrAgentFailed]+"."+stopped)
 			}
-			s.update(func() {
-				s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-				s.details[stubRun] = atStage("plan", ir.KindAgent, 1)
-			})
+			s.open(atStage("plan", ir.KindAgent, 1))
 			b.pollOnce(t.Context())
 			require.Equal(t, want[:len(want)-1], visible(fs)[:len(want)-1])
 			end := closedAt(time.Now())
@@ -682,10 +658,7 @@ func TestAnOldNoteInAConversation(t *testing.T) {
 func TestATaskKeepsItsTextWhenItEnds(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	title := strings.Repeat("Ship it? ", 50) + "End"
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", title))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", title)))
 	b.pollOnce(t.Context())
 	old := taskMessage(t, fs, title)
 	b = restart(b)
@@ -705,10 +678,7 @@ func TestATaskKeepsItsTextWhenItEnds(t *testing.T) {
 // TestAPollDuringAnUpdate polls while Slack still works on the change a click asked for.
 func TestAPollDuringAnUpdate(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	polled := make(chan struct{})
 	first := true
@@ -731,10 +701,7 @@ func TestAPollDuringAnUpdate(t *testing.T) {
 // TestATaskSlackNeverShowed ends a task whose post Slack refused. The thread still says how.
 func TestATaskSlackNeverShowed(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("review", ir.KindAgent, 1, approval("task/1", "One?"))
-	})
+	s.open(atStage("review", ir.KindAgent, 1, approval("task/1", "One?")))
 	fs.refuse(func(p post) bool { return p.text == "One?" })
 	b.pollOnce(t.Context())
 	d := atStage("ship", ir.KindAgent, 1)
@@ -748,10 +715,7 @@ func TestATaskSlackNeverShowed(t *testing.T) {
 // rejects on the second.
 func TestAnApproverIsNoRejecter(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A"))
-	})
+	s.open(atStage("approve_plan", ir.KindApproval, 1, approval(gateTask(1), "Plan A")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "Plan A")
 	end := closedAt(time.Now())
@@ -766,10 +730,7 @@ func TestAnApproverIsNoRejecter(t *testing.T) {
 func TestAFailedItemNamesNobody(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	item := func(i int) string { return fmt.Sprintf("%s/s/each/%d/s/ok/h", stubRun, i) }
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atStage("each", ir.KindForEach, 1, approval(item(0), "One?"), approval(item(1), "Two?"))
-	})
+	s.open(atStage("each", ir.KindForEach, 1, approval(item(0), "One?"), approval(item(1), "Two?")))
 	b.pollOnce(t.Context())
 	clickOn(b, t, taskMessage(t, fs, "One?"), "UALICE", 1)
 	end := closedAt(time.Now())

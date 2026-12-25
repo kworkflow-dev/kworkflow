@@ -51,10 +51,7 @@ func TestAClickIsOneTrace(t *testing.T) {
 	srv := httptest.NewServer(otelhttp.NewHandler(httputil.NewSingleHostReverseProxy(target), "server"))
 	t.Cleanup(srv.Close)
 	b.inbox.URL, b.inbox.HTTP = srv.URL, &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 
@@ -118,10 +115,7 @@ func TestARestartShowsInTheTrace(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 
 	s, old, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	old.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	restart(old).pollOnce(t.Context())
@@ -189,10 +183,7 @@ func (e *traced) refuse(methods ...string) {
 func (e *traced) waiting() string {
 	task := approval("task/1", "hunter title")
 	task.Tools = []kagent.Tool{{Name: "shell", Args: map[string]any{"command": "hunter argument"}}}
-	e.runs.update(func() {
-		e.runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		e.runs.details[stubRun] = running("review", task)
-	})
+	e.runs.open(running("review", task))
 	e.pollOnce(e.Context())
 	return bridgeThreads(e.slack)[0].ts
 }
@@ -275,10 +266,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 		"Slack refuses a thread": {
 			do: func(e *traced) {
 				e.refuse("chat.postMessage")
-				e.runs.update(func() {
-					e.runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-					e.runs.details[stubRun] = running("review")
-				})
+				e.runs.open(running("review"))
 				e.pollOnce(e.Context())
 			},
 			want: [][]string{

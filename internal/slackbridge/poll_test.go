@@ -52,6 +52,14 @@ func (s *stubInbox) update(f func()) {
 	f()
 }
 
+// open lists stubRun, from before the bridge started, and answers with run for it.
+func (s *stubInbox) open(run inbox.RunDetail) {
+	s.update(func() {
+		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
+		s.details[stubRun] = run
+	})
+}
+
 const stubRun = "run/team-a/w/1"
 
 var completed = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED)
@@ -290,10 +298,7 @@ func TestPollForgetsClosedRuns(t *testing.T) {
 // TestPollGivesUpOnTheClosedNote forgets a run whose closed note Slack keeps refusing.
 func TestPollGivesUpOnTheClosedNote(t *testing.T) {
 	s, b, fs, logs := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("build")
-	})
+	s.open(running("build"))
 	b.pollOnce(t.Context())
 	fs.mu.Lock()
 	fs.fail = func(p post) bool { return p.thread != "" }
@@ -315,10 +320,7 @@ func TestPollGivesUpOnTheClosedNote(t *testing.T) {
 // or the next poll, and still once.
 func TestFailedNoteIsPostedLater(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"), approval("task/2", "Two?"))
-	})
+	s.open(running("review", approval("task/1", "One?"), approval("task/2", "Two?")))
 	b.pollOnce(t.Context())
 	failOnce := func() {
 		fs.mu.Lock()
@@ -356,10 +358,7 @@ func TestFailedNoteIsPostedLater(t *testing.T) {
 // TestConcurrentClicksPostOneNote is a redelivered click handled while the first is.
 func TestConcurrentClicksPostOneNote(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	var wg sync.WaitGroup
 	for range 8 {
@@ -373,10 +372,7 @@ func TestConcurrentClicksPostOneNote(t *testing.T) {
 // click in the thread decided it.
 func TestTaskDecidedInTheInbox(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"), approval("task/2", "Two?"))
-	})
+	s.open(running("review", approval("task/1", "One?"), approval("task/2", "Two?")))
 	b.pollOnce(t.Context())
 
 	s.update(func() { s.details[stubRun] = running("review", approval("task/2", "Two?")) })
@@ -422,10 +418,7 @@ func TestAReplyClosesATaskInTheThread(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	item := approval(stubRun+"/s/ok/v1/h", "Plan 1?")
 	item.DiscussWith = "plan"
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("ok", item)
-	})
+	s.open(running("ok", item))
 	b.pollOnce(t.Context())
 	s.update(func() { s.details[stubRun] = running("ok") })
 	b.pollOnce(t.Context())
@@ -451,10 +444,7 @@ func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 		long[:160]:                     ended(long[:160], noLongerOpen),
 	} {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-			s.details[stubRun] = running("review", approval("task/1", title))
-		})
+		s.open(running("review", approval("task/1", title)))
 		b.pollOnce(t.Context())
 		s.update(func() { s.details[stubRun] = running("review") })
 		b.pollOnce(t.Context())
@@ -466,10 +456,7 @@ func TestAClosedTasksNoteQuotesOneShortLine(t *testing.T) {
 // A run that ends in its approval's stage still notes that the approval closed.
 func TestARunThatClosesInItsApprovalNotesIt(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("ok", approval(stubRun+"/s/ok/v1/h", "One?"))
-	})
+	s.open(running("ok", approval(stubRun+"/s/ok/v1/h", "One?")))
 	b.pollOnce(t.Context())
 	d := closedAt(time.Now())
 	s.update(func() { s.details[stubRun] = d })
@@ -488,10 +475,7 @@ func TestTaskAnswerTheInboxDidNotConfirm(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	require.Equal(t, 1, toldAlice(fs, answerUnconfirmed))
@@ -511,10 +495,7 @@ func TestPollKeepsAThreadThroughAReadMiss(t *testing.T) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	blip.Store(true)
 	b.pollOnce(t.Context())
@@ -528,10 +509,7 @@ func TestPollKeepsAThreadThroughAReadMiss(t *testing.T) {
 // posts, after the run closed.
 func TestPollPostsANoteAfterTheRunCloses(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	fs.mu.Lock()
 	fs.fail = func(p post) bool { return p.method == "chat.update" }
@@ -597,10 +575,7 @@ func opened(fs *fakeSlack, run string) int {
 func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 	s, b, fs, _ := newStub(t)
 	b.config.Channels = append(b.config.Channels, Channel{Namespace: "team-a", Name: "w", Channel: "C2", Reader: Person{User: "w-reader"}})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("build")
-	})
+	s.open(running("build"))
 	b.pollOnce(t.Context())
 	s.update(func() {
 		s.hiddenFrom = "w-reader"
@@ -615,10 +590,7 @@ func TestPollReadsARunOnlyAnotherChannelListed(t *testing.T) {
 // started before the bridge. The bridge opens its thread and posts its task.
 func TestPollOpensARunThatStartedBeforeTheBridge(t *testing.T) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: "2020-01-01 00:00:00Z"}}
-		s.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	s.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	require.Contains(t, threadTexts(fs), "One?")
 }

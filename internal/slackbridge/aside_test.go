@@ -12,9 +12,6 @@ import (
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
-
-	"github.com/kworkflow-dev/kworkflow/internal/engine"
-	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // Each reply comes to the bridge that saw the thread start, and to one that started since.
@@ -125,10 +122,7 @@ func TestAThreadABotStarts(t *testing.T) {
 // A run's thread that the bridge doesn't follow yet, as after a restart.
 func TestAReplyInARunsThreadIsNotForTheAgent(t *testing.T) {
 	s, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review")
-	})
+	runs.open(running("review"))
 	b.pollOnce(t.Context())
 	thread := bridgeThreads(fs)[0].ts
 	b = restart(b)
@@ -300,10 +294,7 @@ func TestAReplyTheBridgeCantPlace(t *testing.T) {
 	require.Empty(t, toldTo(fs, "UBOB"))
 
 	set(false, false)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	require.Contains(t, threadTexts(fs), ended("One?", "<@UALICE> approved."))
@@ -336,10 +327,7 @@ func TestAStuckReadHoldsUpOnlyItsThread(t *testing.T) {
 	case <-done:
 		t.Fatal("the bridge didn't read the thread")
 	}
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = running("review", approval("task/1", "One?"))
-	})
+	runs.open(running("review", approval("task/1", "One?")))
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "One?")
 	require.Contains(t, threadTexts(fs), ended("One?", "<@UALICE> approved."))

@@ -134,10 +134,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 			<-release
 		}
 	}
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atWork("implement", 1)
-	})
+	s.open(atWork("implement", 1))
 	b.pollOnce(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -227,10 +224,7 @@ func TestALimitedStatusWaits(t *testing.T) {
 // agent work, after Slack dropped both statuses.
 func TestARestartBringsTheStatusBack(t *testing.T) {
 	_, runs, b, fs, _ := newTalkStub(t)
-	runs.update(func() {
-		runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		runs.details[stubRun] = atWork("implement", 1)
-	})
+	runs.open(atWork("implement", 1))
 	write(t, b, fs, "D1", "", "UALICE", "hello")
 	b.pollOnce(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
@@ -276,10 +270,7 @@ func TestAConversationsStatus(t *testing.T) {
 func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 	e := newTraced(t)
 	pass := clocked(e.Bridge)
-	e.runs.update(func() {
-		e.runs.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		e.runs.details[stubRun] = atWork("implement", 1)
-	})
+	e.runs.open(atWork("implement", 1))
 	spans := func() []string {
 		before := len(e.rec.Ended())
 		e.statuses.settle(t.Context())

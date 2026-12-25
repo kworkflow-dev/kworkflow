@@ -38,10 +38,7 @@ func replied(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, string) {
 		}
 		return 0
 	})
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = atWork("implement", 1)
-	})
+	s.open(atWork("implement", 1))
 	b.pollOnce(t.Context())
 	return s, b, fs, bridgeThreads(fs)[0].ts
 }

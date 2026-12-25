@@ -156,10 +156,7 @@ func TestTheFirstMessageAsText(t *testing.T) {
 // threadFor is a bridge that opened a thread for run.
 func threadFor(t *testing.T, run inbox.RunDetail) (*Bridge, *fakeSlack) {
 	s, b, fs, _ := newStub(t)
-	s.update(func() {
-		s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-		s.details[stubRun] = run
-	})
+	s.open(run)
 	b.pollOnce(t.Context())
 	return b, fs
 }
@@ -265,10 +262,7 @@ func TestTheEndWaitsForARefusedLine(t *testing.T) {
 	const line, last = "*Write a plan* failed, and I went on.", "That was my last step, so I'm done."
 	for polls, want := range map[int][]string{1: {line, last}, maxCloseTries: {last}} {
 		s, b, fs, _ := newStub(t)
-		s.update(func() {
-			s.list = []inbox.RunItem{{ID: stubRun, Status: engine.ExecutionRunning, Start: oldStart}}
-			s.details[stubRun] = end
-		})
+		s.open(end)
 		fs.refuse(func(p post) bool { return p.text == line })
 		for range polls {
 			require.Empty(t, threadTexts(fs))

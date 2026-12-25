@@ -173,6 +173,13 @@ around the current one and up to 5 earlier failures, and counts the others, as i
 done". Tests:
 `TestTheFirstMessageOfAnIssueToPRRun`, `TestARowOfTheChecklist` and `TestALongChecklist`.
 
+A step that is done also shows the start of its [`report`](stages.md#report-what-came-out), such as
+"✓ Review the fix · ran 2 times · “The new check covers both…”". The row shows at most 60 characters
+of it, so a row takes two or three lines on a phone. Quotation marks say that an agent step reported
+it. When the first message would pass the 4,000 characters that Slack lets the bridge change, it
+leaves out the reports. Tests: `TestAReportInTheChecklist` and
+`TestReportsMakeRoomInTheFirstMessage`.
+
 #### What the bridge posts
 
 Slack sends no notification for a changed message, so what a person should notice is a post.
@@ -201,6 +208,18 @@ post:
 - **A failure that the run goes on from**, such as "*Review the fix* failed, and I went on." or
   "*Check each file* had 2 of 5 fail, and I went on."
 - **The end**, and the answers to [replies](#what-a-reply-gets-back).
+
+A step back and a failure also quote the whole [`report`](stages.md#report-what-came-out) of the step
+they name, when it has one (`TestASetbackQuotesItsReport`). A step whose attempt failed has a report
+only when its template can read what the step left:
+
+```text
+After Review the fix, I've gone back to Write the fix (2nd time).
+The agent on Review the fix wrote:
+| The new check never runs, because the workflow filters out this path.
+```
+
+A report that goes with a step that ended well makes no post.
 
 The bridge marks its messages with what they are about, so it posts nothing twice after a
 restart.
@@ -235,6 +254,28 @@ The last message says how the run ended (`TestHowARunEnded`):
 | "This was canceled, so I've stopped." | Someone or something else canceled the run |
 | "This was shut down before I could finish." | The run was terminated |
 | "I ran out of time before I could finish." | The run timed out as a whole |
+
+Then comes what the Workflow's [`conversation.result`](stages.md#say-what-a-run-leaves) says the run
+leaves (`TestTheLastMessage`):
+
+```text
+I'm done.
+Issue #12: the fix is approved. Merge its pull request to finish.
+The agent on Review the fix wrote:
+| Nothing to change.
+[View the pull request · github.com]
+```
+
+- A run that failed or was canceled has it too, under the line that says how it ended. A run that was
+  terminated or timed out as a whole has only that line, because it can't evaluate anything any more.
+- With a text, a run that reached its end says "I'm done."
+- Each button shows the host it opens. A host too long for the button loses its start
+  (`TestAButtonShowsWhereItGoes`). Slack opens the page itself, so anyone in the channel can click it.
+- The bridge shows a report and the text as typed. A mention, a link or a `*` in them does nothing,
+  and what an agent wrote is in a quote under a line that names its step
+  (`TestAReportCannotPassForTheBridge`).
+- When Slack refuses the buttons or the quote, the bridge posts the same words as plain text, with
+  each address written out (`TestAResultSlackWontRender`).
 
 #### When a run fails
 

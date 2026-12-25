@@ -116,7 +116,30 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `title` _string_ | Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack<br />thread opens with it. May contain $\{\{ \}\} expressions over input, run and event, evaluated<br />once when the run starts. The engine drops invisible format characters, folds the title to<br />one line and cuts it to 200 characters. Everyone who may read the run sees it. When it<br />fails to evaluate, the run goes on without a title. |  | Optional: \{\} <br /> |
 | `checklist` _string array_ | Checklist names the top-level steps or stages that the checklist in the run's Slack thread<br />shows, in the order it shows them. Put a stage after the stages that lead to it, because<br />when the run returns to a stage, the ones listed after it are to do again. A step left out<br />has no row, and its questions and failures are still posted. When it is unset, the<br />checklist shows every step, each after the ones that lead to it. |  | MaxItems: 50 <br />MinItems: 1 <br />items:MaxLength: 63 <br />Optional: \{\} <br /> |
+| `result` _[ConversationResult](#conversationresult)_ | Result is what the last message in the run's Slack thread adds to how the run ended. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `allowedSenders` _[Senders](#senders)_ | AllowedSenders says who may send a run a message. When it is unset, the run's<br />initiator and the users and groups of every humanPolicy a step uses may. |  | Optional: \{\} <br /> |
+
+
+#### ConversationResult
+
+
+
+ConversationResult says what a run leaves for a person. The engine evaluates it once, after the
+last step, also when the run failed or was cancelled. A step that never ran has the status pending
+there. Everyone who may read the run and everyone in its Slack channel sees it, and Temporal
+stores it. A template that fails to evaluate is left out, and the run ends as it would have.
+
+_Validation:_
+- MinProperties: 1
+
+_Appears in:_
+- [Conversation](#conversation)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text says what there is now and what the person can do next, such as "Pull request 45 is<br />ready to merge." It follows a sentence from kworkflow that says how the run ended. May<br />contain $\{\{ \}\} expressions over input, run and steps. The engine cleans it as it cleans a<br />step's report. |  | Optional: \{\} <br /> |
+| `links` _[ResultLink](#resultlink) array_ | Links are buttons that open a page, such as the pull request. |  | MaxItems: 5 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `quote` _string_ | Quote names a top-level step or a stage whose latest report the message quotes, such as the<br />agent step that wrote the fix. |  | MaxLength: 63 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### Correlation
@@ -521,6 +544,23 @@ _Appears in:_
 | `agentRef` _[LocalRef](#localref)_ | AgentRef names an Agent in the workflow's namespace. Cross-namespace references are not allowed. |  | Required: \{\} <br /> |
 
 
+#### ResultLink
+
+
+
+ResultLink is a button that opens a page.
+
+
+
+_Appears in:_
+- [ConversationResult](#conversationresult)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `text` _string_ | Text is what the button says, such as "View the pull request". It is plain text and can't<br />hold a $\{\{ \}\} expression. The button also shows the host that the link goes to. |  | MaxLength: 40 <br />Pattern: `^\S([^\r\n]*\S)?$` <br />Required: \{\} <br /> |
+| `url` _string_ | URL is the page's address. May contain $\{\{ \}\} expressions over input, run and steps. The<br />button is left out when the URL is empty or over 1,000 characters, is no http or https<br />address, or has a user name or a host with other characters than letters, digits, dots and<br />hyphens. |  | MinLength: 1 <br />Required: \{\} <br /> |
+
+
 #### RetryPolicy
 
 
@@ -680,6 +720,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when<br />the run goes back a step or goes on after a failure. Everyone who may read the run and everyone<br />in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes<br />on without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 | `next` _[Transition](#transition) array_ | Next lists the transitions after the stage, tried in order. The last has no when. |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
@@ -733,6 +774,7 @@ _Appears in:_
 | `approval` _[ApprovalStep](#approvalstep)_ |  |  | Optional: \{\} <br /> |
 | `waitEvent` _[WaitEventStep](#waiteventstep)_ |  |  | Optional: \{\} <br /> |
 | `workflow` _[WorkflowStep](#workflowstep)_ |  |  | Optional: \{\} <br /> |
+| `report` _string_ | Report says what came out of the step, such as<br />$\{\{ steps.review.output.data.verdict \}\}. May contain $\{\{ \}\} expressions over input, run and<br />steps, evaluated each time the step ends, except when it was skipped or its failure ends the<br />run. The engine drops invisible format characters, folds the report to one line and cuts it<br />to 500 characters. The run's Slack thread shows its start in the checklist, and all of it when<br />the run goes back a step or goes on after a failure. Everyone who may read the run and everyone<br />in its Slack channel sees it, and Temporal stores it. When it fails to evaluate, the run goes<br />on without it. |  | Optional: \{\} <br /> |
 | `parallel` _[ParallelStep](#parallelstep)_ |  |  | Optional: \{\} <br /> |
 | `forEach` _[ForEachStep](#foreachstep)_ |  |  | Optional: \{\} <br /> |
 

@@ -42,6 +42,26 @@ spec:
     title: 'issue #${{ input.issue }}: ${{ input.title }}'
     # The rows of the thread's checklist. Few runs reach stuck, so it has none.
     checklist: [implement, ci, review, approve]
+    # The thread's last message, however the run ends. The agent's words go in the quote, which
+    # names their author, and the links come from the input and GitHub's event.
+    result:
+      text: >-
+        Issue #${{ input.issue }}: ${{
+        steps.approve.status == 'succeeded' ? 'the fix is approved. Merge its pull request to finish.' :
+        steps.implement.visits > 1 || has(steps.implement.output.data.sha) ?
+        'the work so far is on its branch. Take it from there, or label the issue again for a new try.' :
+        'no commit was pushed. Label the issue again for a new try.' }}
+      # A link whose url is empty has no button. GitHub names no pull request for a fork's commit.
+      links:
+        - text: View the pull request
+          url: >-
+            ${{ steps.ci.output.?event.data.workflow_run.pull_requests.orValue([])
+            .map(p, 'https://github.com/' + input.repo + '/pull/' + string(int(p.number)))[?0].orValue('') }}
+        - text: View the branch
+          url: >-
+            ${{ steps.implement.visits > 1 || has(steps.implement.output.data.sha) ?
+            'https://github.com/' + input.repo + '/tree/kw/issue-' + string(int(input.issue)) : '' }}
+      quote: review
     allowedSenders:
       starter: true
       policies: [maintainers]
@@ -74,6 +94,8 @@ spec:
             steps.review.output.data.verdict == 'changes' ? steps.review.output.text :
             'A maintainer rejected the change: ' + steps.approve.output.reason }}
         continueFrom: implement
+      # What came out of the stage, for the run's Slack thread. Everyone in the channel reads it.
+      report: Commit ${{ steps.implement.output.data.sha.substring(0, 7) }}
       maxVisits: 6
       next:
         - when: steps.implement.visits > 5
@@ -93,6 +115,7 @@ spec:
         filter: >-
           event.type == 'workflow_run.completed' &&
           event.data.workflow_run.name == 'YOUR-CI-WORKFLOW'
+      report: The CI run concluded ${{ steps.ci.output.event.data.workflow_run.conclusion }}
       # The coder can fix a failure or a timeout. A person has to look at any other conclusion.
       next:
         - when: steps.ci.output.event.data.workflow_run.conclusion in ['success', 'skipped', 'neutral']
@@ -113,6 +136,9 @@ spec:
           change with you. Add "answer" to the JSON, a string under 2,000 characters that
           answers them all. When they ask for a change, use the verdict changes.
         continueFrom: review
+      report: >-
+        ${{ steps.review.output.data.findings.size() > 0 ?
+        steps.review.output.data.findings.join('; ') : 'Nothing to change.' }}
       next:
         - when: has(steps.review.output.data.verdict) && steps.review.output.data.verdict == 'changes'
           to: implement
@@ -130,6 +156,7 @@ spec:
           steps.review.output.data.answer != '' ? ' ' + steps.review.output.data.answer : '' }}
         onReject: continue
         discussWith: review
+      report: ${{ steps.approve.output.reason }}
       next:
         - when: steps.approve.output.approved
           to: end

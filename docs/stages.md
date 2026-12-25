@@ -154,6 +154,62 @@ order you wrote them.
 A description is part of the compiled definition. Changing one changes the Workflow's digest, and
 an open run keeps the text it started with.
 
+## Report what came out
+
+A checklist says that the review is done, and not what the reviewer found. Give a stage a `report` to
+show that:
+
+```yaml
+review:
+  description: Review the fix
+  agent: {agentRef: {name: reviewer}, message: "Review the fix. Reply with JSON: {\"findings\": [\"<what to change>\"]}."}
+  report: >-
+    ${{ steps.review.output.data.findings.size() > 0 ?
+    steps.review.output.data.findings.join('; ') : 'Nothing to change.' }}
+  next: [{to: end}]
+```
+
+- A report is a template over `input`, `run` and `steps`, the stage's own output included. It reads
+  `event` where the stage's other templates may.
+- Put the news first. The checklist shows about the first 60 characters, and a post about a step back
+  shows all of it, up to 500.
+- Ask the agent for a short field to report, such as `summary`, rather than its whole reply.
+- Leave it empty when there is nothing to say, with an expression that gives `''`.
+- Everyone in the run's Slack channel reads it, and Temporal stores it, so never report a secret.
+  [Who sees it](runtime.md#reports-and-a-runs-result) has the details.
+
+A top-level step in `steps` takes a `report` too. A step inside a `parallel` or a `forEach` doesn't,
+and the outer step's report can read what they did.
+
+## Say what a run leaves
+
+`conversation.result` is what the last message in the run's Slack thread adds to how the run ended:
+
+```yaml
+conversation:
+  result:
+    text: >-
+      ${{ steps.approve.status == 'succeeded' ? 'The fix is approved. Merge its pull request to finish.' :
+      'The work so far is on its branch. Label the issue again for a new try.' }}
+    links:
+      - text: View the branch
+        url: https://github.com/${{ input.repo }}/tree/kw/issue-${{ input.issue }}
+    quote: review
+```
+
+- `text` says what there is now and what the person can do next. Slack already says whether the run
+  succeeded and why it failed, so don't repeat that.
+- Write it for each way the run can end. It is evaluated for a failed, rejected or cancelled run too.
+  A stage that the run never reached reads as `pending` with an empty `output`, so test a field with
+  `has()`.
+- `links` are up to five buttons. A link whose `url` is empty has none, so give `''` when there is
+  nothing to open. Build the address from the input or an event, because an agent can reply with any
+  address.
+- `quote` names a stage with a `report`. Put an agent's words there and not in `text`, because the
+  quote says that an agent wrote them, and the text reads as the Workflow's own.
+
+[`review-loop`](../examples/review-loop/) uses both.
+
 ## Visits and loop caps
 
 `steps.<stage>.visits` counts a stage's visits. In the stage's own `if`, templates and

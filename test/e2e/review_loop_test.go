@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -180,7 +182,7 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			"action":   action,
 			"workflow": map[string]any{"name": name},
 			"workflow_run": map[string]any{"name": name, "head_sha": commit, "conclusion": conclusion,
-				"html_url": runURL(commit)},
+				"html_url": runURL(commit), "pull_requests": []any{map[string]any{"number": 41}}},
 			"repository": map[string]any{"full_name": "o/r"},
 		})
 		deliver(t, "workflow_run", string(body))
@@ -276,8 +278,16 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		if want := []string{"implement succeeded 4", "ci succeeded 4", "review succeeded 3", "approve succeeded 2", "stuck pending 0 unlisted"}; status != http.StatusOK || v.Status != "Completed" || !slices.Equal(checklist(v), want) {
 			t.Errorf("the inbox shows the finished run as %d %+v, want its steps %v", status, v, want)
 		}
-		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected}) {
-			t.Errorf("implement ran again after %+v, want the rejected approve", back)
+		if back := v.Steps[0].Back; back == nil || *back != (engine.Return{From: "approve", Status: engine.StatusRejected, Report: reason}) {
+			t.Errorf("implement ran again after %+v, want the rejected approve with its reason", back)
+		}
+		reports := []string{v.Steps[0].Report, v.Steps[1].Report, v.Steps[2].Report}
+		if want := []string{"Commit " + sha(1, 4)[:7], "The CI run concluded success", "Nothing to change."}; !slices.Equal(reports, want) {
+			t.Errorf("the stages report %q, want %q", reports, want)
+		}
+		if want := (ir.Result{Text: "Issue #1: the fix is approved. Merge its pull request to finish.", Quote: "review", Links: []ir.Link{
+			{Text: "View the pull request", URL: "https://github.com/o/r/pull/41"}, {Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-1"}}}); !reflect.DeepEqual(v.Result, &want) {
+			t.Errorf("the run leaves %+v, want %+v", v.Result, want)
 		}
 		recordHistory(t, ctx, tc, run.GetID(), "workflow_run_review_loop_v1")
 	})
@@ -387,6 +397,10 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 		})
 		if v.Status != "Canceled" || v.Unread != 1 {
 			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, v.Unread)
+		}
+		if want := (ir.Result{Text: "Issue #8: the work so far is on its branch. Take it from there, or label the issue again for a new try.", Quote: "review",
+			Links: []ir.Link{{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-8"}}}); !reflect.DeepEqual(v.Result, &want) {
+			t.Errorf("the canceled run leaves %+v, want %+v", v.Result, want)
 		}
 		if status, body := alice.Cancel(run.GetID()); status != http.StatusConflict {
 			t.Errorf("cancel the closed run: %d %s, want 409", status, body)

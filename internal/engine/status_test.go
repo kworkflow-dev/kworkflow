@@ -223,19 +223,22 @@ func TestTheStatusQueryKeepsTheLatestDecisions(t *testing.T) {
 	}
 }
 
-// TestAFailedRunKeepsItsDecisions approves the first of two gates and rejects the second. A
-// caller with little room gets the failure without them.
+// TestAFailedRunKeepsItsDecisions approves the first of two gates, skips a step and rejects
+// the second gate. A caller with little room gets the failure without them.
 func TestAFailedRunKeepsItsDecisions(t *testing.T) {
-	def := definition(named("plan", approvalStep(false)), named("ship", approvalStep(false)))
+	skipped := agentStep("build", "Build.")
+	skipped.If = "false"
+	def := definition(named("plan", approvalStep(false)), skipped, named("ship", approvalStep(false)))
 	decision := func(step, outcome string) engine.TaskDecision {
 		return engine.TaskDecision{Task: "default-test-workflow-id/s/" + step + "/h", Step: step, Outcome: outcome}
 	}
 	for name, tt := range map[string]struct {
-		call *engine.Call
-		want []engine.TaskDecision
+		call  *engine.Call
+		want  []engine.TaskDecision
+		skips []engine.Skip
 	}{
-		"a run":        {nil, []engine.TaskDecision{decision("plan", engine.OutcomeApproved), decision("ship", engine.OutcomeRejected)}},
-		"a called run": {&engine.Call{Ancestors: []string{"above"}, Timeout: time.Hour, MaxOutput: 100}, nil},
+		"a run":        {nil, []engine.TaskDecision{decision("plan", engine.OutcomeApproved), decision("ship", engine.OutcomeRejected)}, []engine.Skip{{Step: "build"}}},
+		"a called run": {&engine.Call{Ancestors: []string{"above"}, Timeout: time.Hour, MaxOutput: 100}, nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := newEnv(t, nil)
@@ -250,21 +253,25 @@ func TestAFailedRunKeepsItsDecisions(t *testing.T) {
 			}
 			var calls []engine.CallEnd
 			var got []engine.TaskDecision
+			var skips []engine.Skip
 			if app.HasDetails() {
-				if err := app.Details(&calls, &got); err != nil {
+				if err := app.Details(&calls, &got, &skips); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("the failure lists %+v, want %+v", got, tt.want)
+			if !reflect.DeepEqual(got, tt.want) || !reflect.DeepEqual(skips, tt.skips) {
+				t.Errorf("the failure lists %+v and %+v, want %+v and %+v", got, skips, tt.want, tt.skips)
 			}
 		})
 	}
 }
 
-// TestDecisionsNeverFailARun fills a run's result, with room for its decision and without.
+// TestDecisionsNeverFailARun fills a run's result, with room for its decision and its skip,
+// for the decision alone, and for neither.
 func TestDecisionsNeverFailARun(t *testing.T) {
-	def := definition(approvalStep(false))
+	skipped := agentStep("build", "Build.")
+	skipped.If = "false"
+	def := definition(skipped, approvalStep(false))
 	def.Output = map[string]string{"pad": "${{ input.pad }}"}
 	padded := func(n int) *engine.RunResult {
 		env := newEnv(t, nil)
@@ -276,14 +283,54 @@ func TestDecisionsNeverFailARun(t *testing.T) {
 		return res
 	}
 	bare := padded(0)
-	bare.Decisions = nil
-	b, err := json.Marshal(bare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for room, want := range map[int]int{1000: 1, 0: 0} {
-		if got := padded(engine.MaxValueBytes - len(b) - room).Decisions; len(got) != want {
-			t.Errorf("with %d bytes left, the result has decisions %+v, want %d", room, got, want)
+	size := func() int {
+		b, err := json.Marshal(bare)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return len(b)
+	}
+	bare.Skipped = nil
+	withDecision := size()
+	bare.Decisions = nil
+	without := size()
+	for _, tt := range []struct{ size, decisions, skips int }{{without + 1000, 1, 1}, {withDecision, 1, 0}, {without, 0, 0}} {
+		if got := padded(engine.MaxValueBytes - tt.size); len(got.Decisions) != tt.decisions || len(got.Skipped) != tt.skips {
+			t.Errorf("with %d bytes for them, the result has decisions %+v and skips %+v, want %d and %d", tt.size-without, got.Decisions, got.Skipped, tt.decisions, tt.skips)
+		}
+	}
+}
+
+// TestTheStatusQueryListsSkippedSteps skips steps and stage visits, and wants them in the
+// query and in the result. A step skipped in a parallel isn't the run's.
+func TestTheStatusQueryListsSkippedSteps(t *testing.T) {
+	skipped := func(name string) ir.Step {
+		s := named(name, agentStep(name, "Go."))
+		s.If = "false"
+		return s
+	}
+	loops := engine.MaxSkipped + 5
+	var latest []engine.Skip
+	for visit := 6; visit <= loops; visit++ {
+		latest = append(latest, engine.Skip{Step: "plan", Visit: visit})
+	}
+	for name, tt := range map[string]struct {
+		def  ir.Definition
+		want []engine.Skip
+	}{
+		"steps":         {definition(skipped("plan"), agentStep("build", "Go."), skipped("notify")), []engine.Skip{{Step: "plan"}, {Step: "notify"}}},
+		"in a parallel": {definition(parallelStep(false, []ir.Step{skipped("lint")}, []ir.Step{agentStep("test", "Go.")})), nil},
+		"visits":        {graph("plan", stage(skipped("plan"), loops, when(fmt.Sprint("steps.plan.visits < ", loops), "plan"), to(ir.End))), latest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newEnv(t, fakea2a.New(always(fakea2a.Stage{State: completed, Text: "ok"})))
+			res, err := run(t, env, tt.def, map[string]any{"v": "1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := queryStatus(t, env).Skipped; !reflect.DeepEqual(got, tt.want) || !reflect.DeepEqual(res.Skipped, tt.want) {
+				t.Errorf("the query lists %+v and the result %+v, want %+v", got, res.Skipped, tt.want)
+			}
+		})
 	}
 }

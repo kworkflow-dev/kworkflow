@@ -981,7 +981,13 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   and `to`. One that a message to an open approval caused also has `repliedTask`, the ID of
   the task it closed. A linear run reports the top-level `step` it is in. `kind` is the kind
   of that stage or step: `agent`, `approval`, `wait_event`, `parallel`, `for_each` or
-  `workflow`. `decisions` lists how the run's latest 20 approvals ended, each with its
+  `workflow`. `working` is true while an agent works on a step of the run. It is absent while
+  every agent the run started waits for a person's answer, whoever the caller is, and while
+  the run waits at an approval, for an event or for a run it called (test
+  `TestGetRunSaysWhetherAnAgentWorks`). `skipped` lists the latest 20 top-level steps or stage
+  visits that the run skipped because their `if` was false, each with its `step` and, for a
+  stage, its `visit`. It leaves out steps skipped inside a `parallel` or a `forEach` (test
+  `TestTheStatusQueryListsSkippedSteps`). `decisions` lists how the run's latest 20 approvals ended, each with its
   `task` ID, `step` and `outcome`: `approved`, `rejected` or `timed_out`. `bridged` marks
   one that a bridge answered for a person. It leaves out who decided and why. `tasks` lists
   up to 20 of the run's open human tasks, from approval steps and agents' questions, in the
@@ -990,15 +996,16 @@ A run that [another run called](#calling-another-workflow) has that run's ID as 
   run's initiator. `truncated` is true when more than 20 match. The call returns 503 when
   reading the run and its tasks takes over 10 seconds, for example when no worker answers
   the query (test `TestGetRun`).
-- **A completed run.** It adds each stage's `visits` and the same `decisions` as an open run.
+- **A completed run.** It adds each stage's `visits` and the same `decisions` and `skipped` as
+  an open run.
   `declined` is true when nobody approved the last one and the run did nothing after it, so
   the run ended there (test `TestDecisionsSayHowApprovalsEnded`). A run whose result has no
-  room for `decisions` leaves them out (test `TestDecisionsNeverFailARun`).
-- **A failed run.** It adds `failedStep`, `failureType` and `decisions` (test
+  room for them leaves out `skipped`, and then `decisions` (test `TestDecisionsNeverFailARun`).
+- **A failed run.** It adds `failedStep`, `failureType`, `decisions` and `skipped` (test
   `TestAFailedRunKeepsItsDecisions`).
 
-A cancelled, terminated or timed-out run has no `decisions`, and neither has a run that
-closed on a worker older than that field.
+A cancelled, terminated or timed-out run has no `decisions` or `skipped`, and neither has a
+run that closed on a worker older than those fields.
 
 The response never holds a run's output, a step's input or output, or a failure message,
 because any of them can carry step data. Only the users in `server.codecAccess` read

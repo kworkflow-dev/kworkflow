@@ -415,6 +415,7 @@ type runner struct {
 	// step that ran is an approval that nobody approved.
 	decisions []TaskDecision
 	declined  bool
+	skipped   []Skip
 	// makesCalls says that the definition has a workflow step, and ended lists the calls that
 	// ended.
 	makesCalls bool
@@ -556,8 +557,11 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
 	}
-	// Decisions that don't fit stay out (TestDecisionsNeverFailARun).
-	result.Decisions = r.decisions
+	// Skips and decisions that don't fit stay out, the skips first (TestDecisionsNeverFailARun).
+	result.Decisions, result.Skipped = r.decisions, r.skipped
+	if _, over := tooLarge("", "", result, limit); over {
+		result.Skipped = nil
+	}
 	if _, over := tooLarge("", "", result, limit); over {
 		result.Decisions = nil
 	}
@@ -647,7 +651,11 @@ func (r *runner) runSteps(ctx workflow.Context, sc *scope, steps []ir.Step) erro
 			return err
 		}
 		sc.steps[step.Name] = sr
-		if sc == r.top && sr.Status != StatusSkipped {
+		switch {
+		case sc != r.top:
+		case sr.Status == StatusSkipped:
+			r.skipped = latest(r.skipped, Skip{Step: step.Name, Visit: sc.visit}, MaxSkipped)
+		default:
 			r.declined = sr.Status == StatusRejected
 		}
 		// A forEach keeps its own size as its items end.

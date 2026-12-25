@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
@@ -322,4 +325,76 @@ func TestRespondRefusesAResponseOverItsEncodedLimit(t *testing.T) {
 	require.NoError(t, run.Get(t.Context(), &d))
 	assert.Equal(t, "lgtm", d.Reason)
 	assert.Equal(t, "alice", d.Responder)
+}
+
+// TestGetRunSaysWhetherAnAgentWorks holds two agents, one of which asks bob for a tool. The
+// run is at work while either is, whoever reads it.
+func TestGetRunSaysWhetherAnAgentWorks(t *testing.T) {
+	tc := testutil.Temporal(t, client.Options{DataConverter: engine.DataConverter()})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), cmp.Or(os.Getenv("TEMPORAL_NAMESPACE"), "kworkflow")))
+	var released sync.Map
+	until := func(name string) fakea2a.Stage {
+		return fakea2a.Stage{State: "TASK_STATE_WORKING", Until: func() bool { _, ok := released.Load(name); return ok }}
+	}
+	done := fakea2a.Stage{State: string(kagent.StateCompleted), Text: "done"}
+	fake := fakea2a.New(nil)
+	t.Cleanup(fake.Close)
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if text == "ask" {
+			return []fakea2a.Stage{{State: string(kagent.StateInputRequired), Request: fakea2a.ToolApproval("tool-1", "delete_file")}, until("asked"), done}
+		}
+		return []fakea2a.Stage{until(text), done}
+	}
+	queue := testutil.Queue(t)
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, inboxkey.Keys)
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	mux := http.NewServeMux()
+	(&Inbox{
+		Temporal:   tc,
+		Tokens:     Tokens{"alice-token": {User: "alice"}, "bob-token": {User: "bob"}},
+		Access:     readableBy{"alice": {"team-a"}, "bob": {"team-a"}},
+		SigningKey: inboxkey.Key,
+		Logger:     slog.New(slog.DiscardHandler),
+	}).Routes(mux)
+
+	agent := func(name string) ir.Step {
+		return ir.Step{Name: name, Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour,
+			Agent: &ir.AgentStep{Agent: "agent", Message: name, Policy: &ir.Policy{Users: []string{"bob"}}}}
+	}
+	plan := agent("plan")
+	plan.If = "false"
+	def := ir.Definition{Version: ir.Version, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{
+		plan,
+		{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{Branches: [][]ir.Step{{agent("ask")}, {agent("build")}}}},
+		approve("ship").Step,
+	}}
+	name := strings.ToLower(queue)
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: engine.RunID("team-a", name, "1"), TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+	require.NoError(t, err)
+	reads := func(token, step string, working bool, tasks int) (v RunDetail) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			r := call(mux, http.MethodGet, "/v1/runs/team-a/"+name+"/1", token, "")
+			v = RunDetail{}
+			assert.NoError(c, json.Unmarshal(r.Body.Bytes(), &v))
+			assert.Equal(c, step, v.Step)
+			assert.Equal(c, working, v.Working)
+			assert.Len(c, v.Tasks, tasks)
+		}, testutil.Scale(30*time.Second), 100*time.Millisecond)
+		return v
+	}
+
+	task := reads("bob-token", "both", true, 1).Tasks[0]
+	require.Equal(t, []engine.Skip{{Step: "plan"}}, reads("alice-token", "both", true, 0).Skipped)
+	released.Store("build", true)
+	reads("alice-token", "both", false, 0)
+	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "bob-token", fmt.Sprintf(`{"id": %q, "approved": true}`, task.ID)).Code)
+	reads("bob-token", "both", true, 0)
+	released.Store("asked", true)
+	ship := reads("alice-token", "ship", false, 1).Tasks[0]
+	require.Equal(t, http.StatusOK, call(mux, http.MethodPost, "/v1/tasks/respond", "alice-token", fmt.Sprintf(`{"id": %q, "approved": true}`, ship.ID)).Code)
+	require.NoError(t, run.Get(t.Context(), nil))
+	require.Equal(t, []engine.Skip{{Step: "plan"}}, reads("alice-token", "", false, 0).Skipped)
 }

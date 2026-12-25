@@ -29,6 +29,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
@@ -407,10 +408,15 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			t.Fatalf("start the workflow: %d %s, want 201", status, id)
 		}
 		t.Cleanup(func() { _ = tc.TerminateWorkflow(context.Background(), id, "", "test over") })
+		var open inbox.RunDetail
 		waitFor(t, 30*time.Second, "the run to wait in ci", func() bool {
-			v, status := alice.Run(id)
-			return status == http.StatusOK && v.Stage == "ci"
+			var status int
+			open, status = alice.Run(id)
+			return status == http.StatusOK && open.Stage == "ci"
 		})
+		if got, want := open.Descriptions["ci"], "Wait for the CI run"; got != want || len(open.Descriptions) != 5 {
+			t.Errorf("the run describes its stages as %v, want all five, and ci as %q", open.Descriptions, want)
+		}
 		if n := len(opens("Fix issue 6 in o/r.")); n != 1 {
 			t.Errorf("implement opened %d tasks for the run's input, want 1", n)
 		}

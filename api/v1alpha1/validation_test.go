@@ -125,6 +125,28 @@ spec:
         items: "${{ input.prs }}"
         steps: [{name: a, agent: {agentRef: {name: a}, message: m}, workflow: {workflowRef: {name: child}}}]
 `, "set exactly one of agent, approval, waitEvent or workflow"},
+		{"a description of two lines", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {description: "Write\nthe fix", approval: {policy: p, title: t}, next: [{to: end}]}
+`, "spec.stages.b.description: Invalid value"},
+		{"an empty description", `
+kind: Workflow
+spec:
+  start: b
+  stages:
+    b: {description: "", approval: {policy: p, title: t}, next: [{to: end}]}
+`, "spec.stages.b.description: Invalid value"},
+		{"a description over 80 characters", `
+kind: Workflow
+spec:
+  steps:
+    - name: a
+      description: ` + strings.Repeat("é", 81) + `
+      approval: {policy: p, title: t}
+`, "spec.steps[0].description: Too long: may not be more than 80"},
 		{"a call names no workflow", `
 kind: Workflow
 spec:

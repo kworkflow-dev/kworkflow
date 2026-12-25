@@ -465,12 +465,15 @@ func (l *lowerer) list(steps []v1alpha1.LeafStep, before map[string]bool, forEac
 
 // common lowers the fields every step has.
 func (l *lowerer) common(s v1alpha1.LeafStep, scope expr.Scope) (ir.Step, []error) {
-	step := ir.Step{Name: s.Name, If: s.If, Timeout: cmp.Or(s.Timeout.Duration, defaultStepTimeout), MaxAttempts: 1}
+	step := ir.Step{Name: s.Name, Description: s.Description, If: s.If, Timeout: cmp.Or(s.Timeout.Duration, defaultStepTimeout), MaxAttempts: 1}
 	var errs []error
 	if l.names[s.Name] {
 		errs = append(errs, errors.New("the name is used by another step; step names are unique across the workflow"))
 	}
 	l.names[s.Name] = true
+	if strings.Contains(s.Description, "${{") {
+		errs = append(errs, errors.New("description: it is plain text, so it can't hold a ${{ }} expression; describe what the step does in every run"))
+	}
 	if s.If != "" {
 		if err := expr.Check(s.If, scope); err != nil {
 			errs = append(errs, fmt.Errorf("if: %w", err))

@@ -44,7 +44,7 @@ func statusStub(t *testing.T) (b *Bridge, fs *fakeSlack, pass func(time.Duration
 	}
 }
 
-const implementing = "is working on implement..."
+const implementing = "is working: implement"
 
 // TestAThreadSaysWhatItWorksOn starts a run whose plan is skipped, follows it to its end, and
 // wants a status exactly while an agent works.
@@ -67,7 +67,7 @@ func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 		{"it asks a person", paused, nil},
 		{"it works on", atWork("implement", 1, skip), []string{implementing}},
 		{"it asks someone the channel can't see", hidden, nil},
-		{"agents work in a parallel", fanOut, []string{"is working on checks..."}},
+		{"agents work in a parallel", fanOut, []string{"is working: checks"}},
 		{"the run waits for an event", atStage("ci", ir.KindWaitEvent, 1), nil},
 		{"it works again", atWork("implement", 2, skip), []string{implementing}},
 		{"it waits for a decision", atStage("approve", ir.KindApproval, 1, approval("task/2", "Ship?")), nil},
@@ -77,7 +77,7 @@ func TestAThreadSaysWhatItWorksOn(t *testing.T) {
 		see(step.run)
 		require.ElementsMatch(t, step.want, fs.shownStatuses(), step.name)
 	}
-	require.Equal(t, []string{"Skipped *plan*.", "Working on *implement*."}, visible(fs)[:2])
+	require.Equal(t, []string{"Skipped *plan*.", "Now: *implement*."}, visible(fs)[:2])
 }
 
 // TestAStatusOutlastsSlacksTimeout polls for ten minutes of an agent's work, and wants no two
@@ -109,8 +109,8 @@ func TestAPostKeepsTheStatus(t *testing.T) {
 	_, fs, _, see := statusStub(t)
 	see(atWork("implement", 1))
 	see(atWork("review", 1))
-	require.Equal(t, []string{"is working on review..."}, fs.shownStatuses())
-	require.Contains(t, visible(fs), "Working on *review*.")
+	require.Equal(t, []string{"is working: review"}, fs.shownStatuses())
+	require.Contains(t, visible(fs), "Now: *review*.")
 }
 
 // TestAStatusEndsWhenTheInboxIsGone fails each read of the run while its agent works. The
@@ -158,7 +158,7 @@ func TestAStuckStatusHoldsUpNothing(t *testing.T) {
 	})
 	b.pollOnce(t.Context())
 	clickApprove(t, b, fs, "Plan A")
-	require.Equal(t, []string{"Working on *implement*.", "*Plan A* <@UALICE> approved."}, visible(fs))
+	require.Equal(t, []string{"Now: *implement*.", "*Plan A* <@UALICE> approved."}, visible(fs))
 	close(release)
 	require.Eventually(t, func() bool { return fs.calledStatus() == 2 && len(fs.shownStatuses()) == 0 }, testutil.Scale(10*time.Second), time.Millisecond)
 	cancel()
@@ -207,7 +207,7 @@ func TestARefusedStatus(t *testing.T) {
 		pass(5 * time.Second)
 	}
 	see(closedAt(time.Now()))
-	require.Equal(t, []string{"Working on *implement*.", "That was my last step, so I'm done."}, visible(fs))
+	require.Equal(t, []string{"Now: *implement*.", "That was my last step, so I'm done."}, visible(fs))
 	require.LessOrEqual(t, tries, 12, "in an hour")
 }
 
@@ -229,7 +229,7 @@ func TestALimitedStatusWaits(t *testing.T) {
 	require.Equal(t, 1, limited)
 	pass(time.Second)
 	b.statuses.settle(t.Context())
-	require.Equal(t, []string{"is working on build...", implementing}, fs.shownStatuses())
+	require.Equal(t, []string{"is working: build", implementing}, fs.shownStatuses())
 }
 
 // TestARestartBringsTheStatusBack restarts the bridge while a run's agent and a conversation's
@@ -314,9 +314,11 @@ func TestAStatusRefreshLeavesNoTrace(t *testing.T) {
 
 func TestTheStatusText(t *testing.T) {
 	require.Equal(t, implementing, workingOn("implement"))
-	long := workingOn(strings.Repeat("x", 80))
-	require.Len(t, []rune(long), maxStatus)
-	require.Equal(t, "is working on &lt;!here&gt;...", workingOn("<!here>"))
+	require.Equal(t, "is working: Wait for the coder's new commit", workingOn("Wait for the coder's new commit"))
+	long := workingOn("Write the fix, run the tests and open the pull request")
+	require.Equal(t, "is working: Write the fix, run the tests and open…", long)
+	require.LessOrEqual(t, len([]rune(long)), maxStatus)
+	require.Equal(t, "is working: &lt;!here&gt;", workingOn("<!here>"))
 }
 
 // TestALostAnswerToAStatus loses Slack's answer to the status call. The status may show,
@@ -365,32 +367,32 @@ func TestSkippedSteps(t *testing.T) {
 		runs []inbox.RunDetail
 		want []string
 	}{
-		"more visits than the inbox lists": {loop, []string{"Skipped *design* and *plan*.", "Working on *implement*."}},
-		"one":                              {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1))}, []string{"Skipped *plan*.", "Working on *implement*."}},
-		"several":                          {[]inbox.RunDetail{atWork("implement", 1, skip("triage", 1), skip("design", 1), skip("plan", 1))}, []string{"Skipped *triage*, *design* and *plan*.", "Working on *implement*."}},
+		"more visits than the inbox lists": {loop, []string{"Skipped *design* and *plan*.", "Now: *implement*."}},
+		"one":                              {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1))}, []string{"Skipped *plan*.", "Now: *implement*."}},
+		"several":                          {[]inbox.RunDetail{atWork("implement", 1, skip("triage", 1), skip("design", 1), skip("plan", 1))}, []string{"Skipped *triage*, *design* and *plan*.", "Now: *implement*."}},
 		"one more after several": {
 			[]inbox.RunDetail{atWork("implement", 1, skip("design", 1), skip("plan", 1)), atWork("review", 1, skip("design", 1), skip("plan", 1), skip("lint", 1))},
-			[]string{"Skipped *design* and *plan*.", "Working on *implement*.", "Skipped *lint*.", "Working on *review*."},
+			[]string{"Skipped *design* and *plan*.", "Now: *implement*.", "Skipped *lint*.", "Now: *review*."},
 		},
-		"many": {[]inbox.RunDetail{linear}, []string{"Skipped *a*, *b*, *c*, *d*, *e* and others.", "Working on *build*."}},
+		"many": {[]inbox.RunDetail{linear}, []string{"Skipped *a*, *b*, *c*, *d*, *e* and others.", "Now: *build*."}},
 		"each time the run comes back": {
 			[]inbox.RunDetail{
 				atWork("implement", 1, skip("plan", 1)),
 				atWork("implement", 2, skip("plan", 1), skip("plan", 2)),
 				atWork("implement", 3, skip("plan", 1), skip("plan", 2), skip("plan", 3), skip("lint", 1)),
 			},
-			[]string{"Skipped *plan*.", "Working on *implement*.", "Working on *implement* again (2nd time).", "Skipped *lint*.", "Working on *implement* again (3rd time)."},
+			[]string{"Skipped *plan*.", "Now: *implement*.", "Now: *implement* again (2nd time).", "Skipped *lint*.", "Now: *implement* again (3rd time)."},
 		},
 		"after a visit that ran": {
 			[]inbox.RunDetail{atWork("plan", 1), atWork("implement", 1, skip("plan", 2))},
-			[]string{"Working on *plan*.", "Skipped *plan*.", "Working on *implement*."},
+			[]string{"Now: *plan*.", "Skipped *plan*.", "Now: *implement*."},
 		},
 		"a skipped visit is no time the run worked on it": {
 			[]inbox.RunDetail{atWork("plan", 2, skip("plan", 1)), atWork("plan", 3, skip("plan", 1))},
-			[]string{"Skipped *plan*.", "Working on *plan*.", "Working on *plan* again (2nd time)."},
+			[]string{"Skipped *plan*.", "Now: *plan*.", "Now: *plan* again (2nd time)."},
 		},
-		"more skips than the inbox lists":    {[]inbox.RunDetail{atWork("plan", 30, full...)}, []string{"Skipped *lint*.", "Working on *plan*."}},
-		"the last steps":                     {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1)), closed}, []string{"Skipped *plan*.", "Working on *implement*.", "Skipped *notify*.", "That was my last step, so I'm done."}},
+		"more skips than the inbox lists":    {[]inbox.RunDetail{atWork("plan", 30, full...)}, []string{"Skipped *lint*.", "Now: *plan*."}},
+		"the last steps":                     {[]inbox.RunDetail{atWork("implement", 1, skip("plan", 1)), closed}, []string{"Skipped *plan*.", "Now: *implement*.", "Skipped *notify*.", "That was my last step, so I'm done."}},
 		"the step the run is about to leave": {[]inbox.RunDetail{last}, []string{"Skipped *build*."}},
 	} {
 		for _, restarts := range []bool{false, true} {

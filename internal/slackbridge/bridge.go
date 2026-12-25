@@ -96,6 +96,8 @@ type thread struct {
 	notes map[string]string
 	// rejecters mention who rejected a task from the thread, by task ID.
 	rejecters map[string]string
+	// descriptions are the run's, as the last poll read them.
+	descriptions map[string]string
 	// held is the key of the line about an approval stage that waits for the next poll.
 	held string
 	// closed is when the run closed, closeTries counts the failed posts of its end, and
@@ -569,12 +571,13 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	}
 	status := ""
 	if name, _ := place(detail); detail.Working {
-		status = workingOn(name)
+		status = workingOn(named(detail.Descriptions, name))
 	}
 	b.statuses.want(ctx, t, status)
 	var posts []threadPost
 	b.mu.Lock()
-	key, text := skips(detail.Skipped, t.posted)
+	t.descriptions = detail.Descriptions
+	key, text := skips(detail, t.posted)
 	b.mu.Unlock()
 	if key != "" {
 		posts = append(posts, linePost(key, text))
@@ -594,7 +597,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	for _, task := range detail.Tasks {
 		blocks := taskBlocks(task)
 		if task.DiscussWith != "" {
-			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Not ready to decide? Reply here to ask the *%s* agent a question or request changes.", escape(task.DiscussWith)))))
+			blocks = append(blocks, slack.NewContextBlock("", mrkdwn(fmt.Sprintf("Not ready to decide? Reply here with a question or a change, and I'll go back to %s.", bold(named(detail.Descriptions, task.DiscussWith))))))
 		}
 		posts = append(posts, taskPost(task, blocks))
 	}
@@ -654,14 +657,14 @@ func where(run inbox.RunDetail) (key, line string) {
 	if visit > 0 {
 		key = fmt.Sprintf("stage/%s/%d", name, visit)
 	}
-	line = "Working on *%s*"
-	switch run.Kind {
-	case ir.KindApproval:
-		line = "Waiting for a decision at *%s*"
-	case ir.KindWaitEvent:
-		line = "Waiting for *%s*"
+	line = "Now: "
+	switch {
+	case run.Kind == ir.KindApproval:
+		line = "Waiting for a decision: "
+	case run.Kind == ir.KindWaitEvent && run.Descriptions[name] == "":
+		line = "Waiting for "
 	}
-	line = fmt.Sprintf(line, escape(name))
+	line += bold(named(run.Descriptions, name))
 	// A skipped visit isn't a time the run worked on the stage. A full list may lack some, so
 	// the line then doesn't count.
 	times := visit
@@ -676,6 +679,13 @@ func where(run inbox.RunDetail) (key, line string) {
 	return key, line + "."
 }
 
+// named is what people read for a step: its description, or its name when it has none.
+func named(descriptions map[string]string, step string) string {
+	return cmp.Or(descriptions[step], step)
+}
+
+func bold(text string) string { return "*" + escape(text) + "*" }
+
 // place is the stage run is in and its visit, or the step of a linear run and 0.
 func place(run inbox.RunDetail) (name string, visit int) {
 	if run.Stage != "" {
@@ -687,19 +697,19 @@ func place(run inbox.RunDetail) (name string, visit int) {
 // maxSkipNames is how many steps one line about skipped steps names.
 const maxSkipNames = 5
 
-// skips is one line for the steps skipped since the last such line in posted, and its key,
+// skips is one line for the steps run skipped since the last such line in posted, and its key,
 // which names the last of them. A stage that the run skips each time it comes back gets no
 // second line, as TestSkippedSteps shows. A full list may have dropped the visit before, so
 // then only a stage's first visit gets one.
-func skips(skipped []engine.Skip, posted map[string]bool) (key, line string) {
+func skips(run inbox.RunDetail, posted map[string]bool) (key, line string) {
 	var names []string
-	for _, s := range skipped {
+	for _, s := range run.Skipped {
 		key = fmt.Sprintf("skip/%s/%d", s.Step, s.Visit)
-		name := "*" + escape(s.Step) + "*"
+		name := bold(named(run.Descriptions, s.Step))
 		switch {
 		case posted[key]:
 			names = nil
-		case s.Visit > 1 && (len(skipped) == engine.MaxSkipped || slices.Contains(skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1})):
+		case s.Visit > 1 && (len(run.Skipped) == engine.MaxSkipped || slices.Contains(run.Skipped, engine.Skip{Step: s.Step, Visit: s.Visit - 1})):
 		case !slices.Contains(names, name):
 			names = append(names, name)
 		}
@@ -765,14 +775,14 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	case run.FailureType == engine.ErrHumanDeadline:
 		outcome = engine.OutcomeTimedOut
 	}
-	name := escape(step)
+	name := bold(named(run.Descriptions, step))
 	switch {
 	case outcome == engine.OutcomeTimedOut:
-		return fmt.Sprintf("Nobody answered *%s* in time, so I've stopped.", name)
+		return fmt.Sprintf("Nobody answered %s in time, so I've stopped.", name)
 	case outcome == engine.OutcomeRejected && who != "":
-		return fmt.Sprintf("%s rejected *%s*, so I've stopped.", who, name)
+		return fmt.Sprintf("%s said no to %s, so I've stopped.", who, name)
 	case outcome == engine.OutcomeRejected:
-		return fmt.Sprintf("*%s* was rejected, so I've stopped.", name)
+		return fmt.Sprintf("The answer to %s was no, so I've stopped.", name)
 	case run.Declined:
 		return "This wasn't approved, so I've stopped."
 	case run.Status != statusFailed:
@@ -780,11 +790,11 @@ func ending(run inbox.RunDetail, rejecters map[string]string) string {
 	}
 	const details = "The run ID at the top has the details."
 	if run.FailureType == engine.ErrMaxVisits {
-		return fmt.Sprintf("I've tried *%s* as many times as I'm allowed, so I've stopped. %s", name, details)
+		return fmt.Sprintf("I've tried %s as many times as I'm allowed, so I've stopped. %s", name, details)
 	}
 	what := "I couldn't finish"
-	if name != "" {
-		what += " *" + name + "*"
+	if step != "" {
+		what += " " + name
 	}
 	return fmt.Sprintf("%s: %s. I've stopped. %s", what, cmp.Or(failureReasons[run.FailureType], unknownFailure), details)
 }
@@ -923,7 +933,7 @@ const (
 // howItEnded is the note on a task that run says is over.
 func howItEnded(task string, run inbox.RunDetail) string {
 	if i := slices.IndexFunc(run.Transitions, func(m engine.Transition) bool { return m.RepliedTask == task }); i >= 0 {
-		return fmt.Sprintf("Sent to the *%s* agent to answer.", escape(run.Transitions[i].To))
+		return fmt.Sprintf("A message sent this back to %s.", bold(named(run.Descriptions, run.Transitions[i].To)))
 	}
 	if i := slices.IndexFunc(run.Decisions, func(d engine.TaskDecision) bool { return d.Task == task }); i >= 0 {
 		d := run.Decisions[i]
@@ -984,7 +994,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	p.ending, t.posted[key] = true, true
 	at, tries, noted, limited := slices.Clone(p.ts), p.tries, p.noted, false
 	b.mu.Unlock()
-	full := "*" + escape(oneLine(p.title)) + "*\n" + text
+	full := bold(oneLine(p.title)) + "\n" + text
 	var err error
 	if len(at) > 0 && tries < maxUpdates {
 		for _, ts := range at {
@@ -1069,14 +1079,14 @@ const (
 
 // titleBlock is a task's first block when Slack returns its message without blocks.
 func titleBlock(title string) slack.Block {
-	return slack.NewSectionBlock(mrkdwn("*"+escape(title)+"*"), nil, nil)
+	return slack.NewSectionBlock(mrkdwn(bold(title)), nil, nil)
 }
 
 // taskBlocks shows a task with a button for each answer it takes from one click: Approve
 // and Reject, or one question's choices. Any other task says to answer in the inbox, and so
 // does one that Slack can't show in full, because nobody should approve what they can't see.
 func taskBlocks(task inbox.TaskItem) []slack.Block {
-	lines := []string{"*" + escape(cmp.Or(task.Title, task.Step)) + "*"}
+	lines := []string{bold(cmp.Or(task.Title, task.Step))}
 	for _, q := range task.Questions {
 		lines = append(lines, escape(q.Question))
 	}
@@ -1194,6 +1204,10 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	b.mu.Lock()
 	run := b.runs[msg.Channel+"/"+msg.ThreadTimeStamp]
+	var descriptions map[string]string
+	if t := b.threads[run]; t != nil {
+		descriptions = t.descriptions
+	}
 	b.mu.Unlock()
 	if run == "" {
 		b.converse(ctx, team, msg)
@@ -1228,7 +1242,7 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	if sent.WaitsAt != "" {
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, fmt.Sprintf(
-			"I have your message. An agent can read it once someone has decided *%s*.", escape(sent.WaitsAt)))
+			"I have your message. An agent can read it once someone has decided %s.", bold(named(descriptions, sent.WaitsAt))))
 	}
 }
 

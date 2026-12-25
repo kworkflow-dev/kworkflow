@@ -3,7 +3,8 @@
 A platform lead starts one refactor of many repositories. It goes wave by wave. In each wave,
 every repository gets a run of its own, in which an agent opens a pull request and an owner
 approves the merge. After each wave, a lead reads which repositories it left open and decides
-whether to go on.
+whether to go on. Each step has a `description`, which the run's Slack thread shows in place of the
+step's name.
 
 ```mermaid
 flowchart LR

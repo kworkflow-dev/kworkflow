@@ -557,13 +557,17 @@ func (r *runner) interpret(ctx workflow.Context) (*RunResult, error) {
 	case over:
 		return nil, finalError(cmp.Or(f.ErrType, ErrExpression), "%s", f.Err)
 	}
-	// Skips and decisions that don't fit stay out, the skips first (TestDecisionsNeverFailARun).
-	result.Decisions, result.Skipped = r.decisions, r.skipped
-	if _, over := tooLarge("", "", result, limit); over {
-		result.Skipped = nil
-	}
-	if _, over := tooLarge("", "", result, limit); over {
-		result.Decisions = nil
+	// What doesn't fit stays out, in this order (TestDecisionsNeverFailARun).
+	result.Decisions, result.Skipped, result.Descriptions = r.decisions, r.skipped, def.Descriptions()
+	for _, leaveOut := range []func(){
+		func() { result.Descriptions = nil },
+		func() { result.Skipped = nil },
+		func() { result.Decisions = nil },
+	} {
+		if _, over := tooLarge("", "", result, limit); !over {
+			break
+		}
+		leaveOut()
 	}
 	if dropped != "" {
 		workflow.GetLogger(ctx).Warn("the run ended without outputs that are too large to keep", "run", r.id, "reason", dropped)

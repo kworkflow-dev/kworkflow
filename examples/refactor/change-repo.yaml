@@ -18,6 +18,7 @@ spec:
       policies: [owners]
   steps:
     - name: change
+      description: Make the change and open a pull request
       timeout: 24h
       agent:
         agentRef:
@@ -26,6 +27,7 @@ spec:
           Make the change that issue ${{ input.issue }} in ${{ input.repo }} asks for. Push it
           to a branch and open a pull request. Reply with JSON: {"pr": "<the pull request's URL>"}.
     - name: merge
+      description: Approve the merge
       timeout: 240h
       approval:
         policy: owners

@@ -59,6 +59,9 @@ type RunStatus struct {
 	// Skipped are the latest MaxSkipped top-level steps or stage visits whose if was false,
 	// oldest first. A step skipped inside a parallel or a forEach isn't one.
 	Skipped []Skip `json:"skipped,omitempty"`
+	// Descriptions are what the Workflow's author says its steps do, by step name. A step without
+	// one is left out.
+	Descriptions map[string]string `json:"descriptions,omitempty"`
 }
 
 // Skip is a top-level step, or one visit of a stage, that didn't run because its if was false.
@@ -99,17 +102,17 @@ type Transition struct {
 // (TestTheStatusQueryAddsNoHistoryEvents, TestReplayRecordedHistories).
 func (r *runner) setStatusQuery(ctx workflow.Context) error {
 	return workflow.SetQueryHandler(ctx, StatusQuery, func() (RunStatus, error) {
-		if len(r.in.Definition.Stages) == 0 {
-			s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Step: r.at, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped)}
-			if i := slices.IndexFunc(r.in.Definition.Steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
-				s.Kind = r.in.Definition.Steps[i].Kind
-			}
+		def := &r.in.Definition
+		s := RunStatus{Workflow: def.Name, Title: r.title, Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped), Descriptions: def.Descriptions()}
+		steps := def.AllSteps()
+		if i := slices.IndexFunc(steps, func(st ir.Step) bool { return st.Name == r.at }); i >= 0 {
+			s.Kind = steps[i].Kind
+		}
+		if len(def.Stages) == 0 {
+			s.Step = r.at
 			return s, nil
 		}
-		s := RunStatus{Workflow: r.in.Definition.Name, Title: r.title, Stage: r.at, Visits: map[string]int{}, Transitions: slices.Clone(r.transitions), Decisions: slices.Clone(r.decisions), Skipped: slices.Clone(r.skipped)}
-		if i := slices.IndexFunc(r.in.Definition.Stages, func(st ir.Stage) bool { return st.Name == r.at }); i >= 0 {
-			s.Kind = r.in.Definition.Stages[i].Kind
-		}
+		s.Stage, s.Visits, s.Transitions = r.at, map[string]int{}, slices.Clone(r.transitions)
 		for name, sr := range r.top.steps {
 			if sr.Visits > 0 {
 				s.Visits[name] = sr.Visits
@@ -167,8 +170,8 @@ func StatusOf(s enumspb.WorkflowExecutionStatus) ExecutionStatus {
 var ExecutionRunning = StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING)
 
 // RunView is where a run stands: an open run's RunStatus, a completed run's visits,
-// decisions and skips, or how a failed run failed, its decisions and its skips. It holds no
-// step input or output, except what the Workflow's author puts in Title.
+// decisions, skips and descriptions, or how a failed run failed and the same without the visits.
+// It holds no step input or output, except what the Workflow's author puts in Title.
 type RunView struct {
 	ID     string     `json:"id"`
 	Status string     `json:"status"`
@@ -226,7 +229,7 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 		if err := c.GetWorkflow(ctx, id, run).Get(ctx, &res); err != nil {
 			return RunView{}, err
 		}
-		v.Decisions, v.Declined, v.Skipped = res.Decisions, res.Declined, res.Skipped
+		v.Decisions, v.Declined, v.Skipped, v.Descriptions = res.Decisions, res.Declined, res.Skipped, res.Descriptions
 		v.Visits = map[string]int{}
 		for name, sr := range res.Steps {
 			if sr.Visits > 0 {
@@ -245,13 +248,10 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 			return RunView{}, err
 		}
 		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok && app.HasDetails() {
-			var calls []CallEnd
+			record := []any{new([]CallEnd), &v.Decisions, &v.Skipped, &v.Descriptions}
 			// A called run leaves out the last details that don't fit.
-			if app.Details(&calls, &v.Decisions, &v.Skipped) != nil {
-				v.Skipped = nil
-				if app.Details(&calls, &v.Decisions) != nil {
-					v.Decisions = nil
-				}
+			for len(record) > 0 && app.Details(record...) != nil {
+				record = record[:len(record)-1]
 			}
 		}
 	}

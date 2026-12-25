@@ -596,6 +596,11 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 				return
 			}
 			delete(b.found, run)
+			// The first message of a thread from 0.34.0 or older has no button, and no line in it
+			// tells of a skip.
+			if key, _ := skips(detail, t.posted); t.stopTries == 0 {
+				t.posted[key] = true
+			}
 		} else {
 			if b.titlePending(detail) {
 				return

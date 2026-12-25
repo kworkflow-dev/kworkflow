@@ -99,6 +99,7 @@ func TestTaskBlocks(t *testing.T) {
 	for _, q := range [][]kagent.Question{
 		{{Question: "Which?", Choices: []string{"a", "b"}, Multiple: true}},
 		{{Question: "Why?"}},
+		{{Question: "Which?", Choices: []string{"", "b"}}},
 		{{Question: "One?", Choices: []string{"a"}}, {Question: "Two?", Choices: []string{"b"}}},
 	} {
 		blocks := taskBlocks(task(engine.KindQuestion, q...))

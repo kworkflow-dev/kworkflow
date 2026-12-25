@@ -32,8 +32,8 @@ What the bridge does:
   inbox. Once the task is over, the bridge changes the task's message. The title stays, and
   one line replaces the buttons and says how the task ended. When the inbox fails before it
   confirms a click's answer, the bridge tells the person who clicked that it doesn't know
-  whether the answer went through. A task that one click can't answer, such as a free-text question or
-  several questions, says to answer it in the inbox.
+  whether the answer went through. A task that one click can't answer, such as a free-text question,
+  several questions or a question with an empty choice, says to answer it in the inbox.
 - **Agents.** A person mentions the bot in a channel, or writes to it directly, and an agent
   answers in the thread. See [Talk to an agent](#talk-to-an-agent).
 - **Requests.** A person asks the bot for a run, such as "@kworkflow fix issue 78", and the run

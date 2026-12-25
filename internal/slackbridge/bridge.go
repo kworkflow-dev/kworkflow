@@ -1252,7 +1252,7 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 	switch {
 	case task.Kind == engine.KindApproval || task.Kind == engine.KindToolApproval:
 		answers, labels = []answer{{ID: task.ID, Approved: true}, {ID: task.ID}}, []string{"Approve", "Reject"}
-	case len(task.Questions) == 1 && !task.Questions[0].Multiple && len(task.Questions[0].Choices) <= maxButtons:
+	case len(task.Questions) == 1 && !task.Questions[0].Multiple && len(task.Questions[0].Choices) <= maxButtons && !slices.Contains(task.Questions[0].Choices, ""):
 		for _, choice := range task.Questions[0].Choices {
 			answers, labels = append(answers, answer{ID: task.ID, Approved: true, Answers: [][]string{{choice}}}), append(labels, choice)
 		}

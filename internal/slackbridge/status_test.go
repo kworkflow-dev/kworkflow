@@ -374,7 +374,7 @@ func TestSkippedSteps(t *testing.T) {
 			[]inbox.RunDetail{atWork("implement", 1, skip("design", 1), skip("plan", 1)), atWork("review", 1, skip("design", 1), skip("plan", 1), skip("lint", 1))},
 			[]string{"Skipped *design* and *plan*.", "Now: *implement*.", "Skipped *lint*.", "Now: *review*."},
 		},
-		"many": {[]inbox.RunDetail{linear}, []string{"Skipped *a*, *b*, *c*, *d*, *e* and others.", "Now: *build*."}},
+		"many": {[]inbox.RunDetail{linear}, []string{"Skipped *a*, *b*, *c*, *d*, *e* and *f*.", "Now: *build*."}},
 		"each time the run comes back": {
 			[]inbox.RunDetail{
 				atWork("implement", 1, skip("plan", 1)),

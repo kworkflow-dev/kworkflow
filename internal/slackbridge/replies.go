@@ -220,13 +220,6 @@ func stopRefusal(err error) string {
 	return "I couldn't stop."
 }
 
-func statusOf(err error) int {
-	if ie, ok := errors.AsType[*inboxError](err); ok {
-		return ie.status
-	}
-	return 0
-}
-
 // catchUp takes the replies in t that no post answers. A note to one person leaves no trace in the
 // thread, so a word for the bridge counts as missed when the bridge has posted nothing since, and
 // its writer can get a second note (TestRepliesWhileNoBridgeRan, TestAWordWhileNoBridgeRan).
@@ -392,7 +385,6 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()
 	p := answerPost(run, "", t.posted, b.answerable(t, run))
-	button, tries := t.button, t.buttonTries
 	b.mu.Unlock()
 	if p.key != "" {
 		b.statuses.want(ctx, t, "")
@@ -405,22 +397,20 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 			b.mu.Unlock()
 		}
 	}
-	if !button {
+	if t.stopTries == 0 {
 		return
 	}
 	err := b.update(ctx, t, t.ts, threadPost{key: openKey, opts: t.opening.options("")})
 	if _, limited := errors.AsType[*slack.RateLimitedError](err); limited {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	t.buttonTries = tries + 1
-	t.button = err != nil && t.buttonTries < maxUpdates
-	if err != nil {
-		b.logger.WarnContext(ctx, "take the Stop button off a thread", "run", t.run, "error", err)
-		if !t.button {
-			mark(ctx, giveUp, "button_not_removed", t.attributes()...)
-		}
+	if err == nil {
+		t.stopTries = 0
+		return
+	}
+	b.logger.WarnContext(ctx, "take the Stop button off a thread", "run", t.run, "error", err)
+	if t.stopTries--; t.stopTries == 0 {
+		mark(ctx, giveUp, "button_not_removed", t.attributes()...)
 	}
 }
 

@@ -31,9 +31,9 @@ const (
 	idleTimeout = 2 * time.Minute
 )
 
-// Serve listens on addr until ctx ends, and then gives open requests 10 seconds to finish
-// (TestServeFinishesOpenRequests). A failure to listen is returned; a shutdown is not. Once
-// listening it logs the address, which names the port when addr asks for any free one with port 0.
+// Serve listens on addr until ctx ends, and returns once open requests finish
+// (TestServeFinishesOpenRequests) or 10 seconds pass. A failure to listen is returned; a shutdown
+// is not. Once listening it logs the address, which names the port when addr asks for any free one with port 0.
 func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler) error {
 	if addr == "" {
 		addr = ":http" // as http.Server.ListenAndServe does

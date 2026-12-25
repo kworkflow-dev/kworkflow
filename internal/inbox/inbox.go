@@ -747,7 +747,7 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 		if now := run.Current(); now != nil && now.Agents > 0 {
 			ctx, cancel := context.WithTimeout(ctx, toolCallsTimeout)
 			defer cancel()
-			if now.ToolCalls, err = engine.ReadToolCalls(ctx, b.Temporal, cmp.Or(b.DataConverter, converter.GetDefaultDataConverter()), v); err != nil {
+			if now.ToolCalls, err = engine.ReadToolCalls(ctx, b.Temporal, v); err != nil {
 				b.Logger.WarnContext(ctx, "read the tool calls of a run's agents", "run", run.ID, "error", err)
 			}
 		}

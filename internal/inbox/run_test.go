@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
@@ -458,7 +460,33 @@ func (c turnless) DescribeWorkflow(ctx context.Context, id, run string) (*client
 	return c.Client.DescribeWorkflow(ctx, id, run)
 }
 
-// TestGetRunCountsToolCalls reads a run while two agents work, with payloads encrypted.
+// together reads two agents' turns at the same time, or none. It lists the turns by ID, because
+// Temporal's order varies.
+type together struct {
+	client.Client
+	met chan struct{}
+}
+
+func (c together) DescribeWorkflow(ctx context.Context, id, run string) (*client.WorkflowExecutionDescription, error) {
+	if strings.Contains(id, "/s/") {
+		select {
+		case c.met <- struct{}{}:
+		case <-c.met:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	d, err := c.Client.DescribeWorkflow(ctx, id, run)
+	if err == nil {
+		slices.SortFunc(d.RawResponse.GetPendingChildren(), func(a, b *workflowpb.PendingChildExecutionInfo) int {
+			return strings.Compare(a.GetWorkflowId(), b.GetWorkflowId())
+		})
+	}
+	return d, err
+}
+
+// TestGetRunCountsToolCalls reads a run while two agents work, with payload encryption on. Temporal
+// holds the count and the time in plain text all the same.
 func TestGetRunCountsToolCalls(t *testing.T) {
 	keys := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(keys, "k1"), []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), 0o600))
@@ -474,14 +502,14 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	fake := fakea2a.New(nil)
 	t.Cleanup(fake.Close)
 	fake.PlanText = func(text string) []fakea2a.Stage {
-		first, second := fakea2a.Stage{State: "TASK_STATE_WORKING", Until: moved.Load}, fakea2a.Stage{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(at.Add(time.Hour))}
+		first, second := fakea2a.Stage{State: "TASK_STATE_WORKING", Until: moved.Load}, fakea2a.Stage{State: "TASK_STATE_WORKING", Artifacts: fakea2a.ToolCalls(at)}
 		if text == "one" {
-			first.Artifacts, second.Artifacts = fakea2a.ToolCalls(at, at.Add(time.Minute)), fakea2a.ToolCalls(at, at.Add(time.Minute), at.Add(2*time.Minute))
+			first.Artifacts, second.Artifacts = fakea2a.ToolCalls(at, at.Add(time.Minute)), fakea2a.ToolCalls(at, at.Add(time.Minute), at.Add(time.Hour))
 		}
 		return []fakea2a.Stage{first, second}
 	}
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if down.Load() {
+		if down.Load() && strings.HasSuffix(r.URL.Path, "/two") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -501,7 +529,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	ib.Routes(mux)
 
 	agent := func(name string) []ir.Step {
-		return []ir.Step{{Name: name, Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, Agent: &ir.AgentStep{Agent: "agent", Message: name}}}
+		return []ir.Step{{Name: name, Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Hour, Agent: &ir.AgentStep{Agent: name, Message: name}}}
 	}
 	def := ir.Definition{Version: ir.Version, Namespace: "team-a", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{
 		{Name: "both", Kind: ir.KindParallel, MaxAttempts: 1, Timeout: time.Hour, Parallel: &ir.ParallelStep{Branches: [][]ir.Step{agent("one"), agent("two")}}},
@@ -526,9 +554,11 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	moved.Store(true)
 	reads("both made calls", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
 	down.Store(true)
-	reads("kagent is down", nil)
+	reads("one agent can't be reached", nil)
 	down.Store(false)
-	reads("kagent is back", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	reads("both can", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
+	ib.Temporal = together{tc, make(chan struct{})}
+	reads("both read at the same time", &engine.ToolCalls{Count: 4, Latest: at.Add(time.Hour)})
 	ib.Temporal = turnless{tc}
 	reads("Temporal can't say", nil)
 }

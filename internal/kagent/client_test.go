@@ -646,6 +646,7 @@ func TestToolCalls(t *testing.T) {
 		"none":                    {nil, 0, ""},
 		"text and thoughts":       {[]string{artifact(late, `{"text":"Hm.","metadata":{"kagent.dev/a2a/thought":true}}`, `{"text":"Done."}`)}, 0, ""},
 		"a result isn't a call":   {[]string{artifact(early, call("a")), artifact(late, part("function_response", "a"))}, 1, early},
+		"a result alone":          {[]string{artifact(late, part("function_response", "a"))}, 0, ""},
 		"two calls in one event":  {[]string{artifact(late, `{"text":"Both."}`, call("a"), call("b"))}, 2, late},
 		"a call saved twice":      {[]string{artifact(early, call("a")), artifact(late, call("a"))}, 1, early},
 		"calls without an ID":     {[]string{artifact(early, call("")), artifact(late, call(""))}, 2, late},

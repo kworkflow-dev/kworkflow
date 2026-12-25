@@ -35,9 +35,10 @@ const (
 	wentWrong = "✗"
 )
 
-// bit is a piece of a line of the first message. Slack shows a time in the reader's time zone.
+// bit is a piece of a line of the first message: a text, which links to url if it has one, or a
+// time, which Slack shows in the reader's time zone.
 type bit struct {
-	text       string
+	text, url  string
 	bold, code bool
 	at         time.Time
 }
@@ -58,6 +59,8 @@ func (l bits) mrkdwn() string {
 		switch {
 		case !s.at.IsZero():
 			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.at.Unix(), dateFormat, s.fallback())
+		case s.url != "":
+			fmt.Fprintf(&out, "<%s|%s>", escape(s.url), escape(s.text))
 		case s.bold:
 			out.WriteString(bold(s.text))
 		default:
@@ -73,6 +76,8 @@ func (l bits) elements() []slack.RichTextSectionElement {
 		switch {
 		case !s.at.IsZero():
 			out = append(out, slack.NewRichTextSectionDateElement(s.at.Unix(), dateFormat, nil, new(s.fallback())))
+		case s.url != "":
+			out = append(out, slack.NewRichTextSectionLinkElement(s.url, s.text, nil))
 		case s.bold || s.code:
 			out = append(out, slack.NewRichTextSectionTextElement(s.text, &slack.RichTextSectionTextStyle{Bold: s.bold, Code: s.code}))
 		default:
@@ -84,12 +89,16 @@ func (l bits) elements() []slack.RichTextSectionElement {
 
 // firstMessage is the first message of a run's thread: what the run is about, what it does now,
 // its checklist and its ID, with a button that stops it while it is open. Rich text shows a name
-// as typed. Notifications and screen readers get the text instead.
-func firstMessage(run inbox.RunDetail, since time.Time) threadPost {
+// as typed. Notifications and screen readers get the text instead. asked is the link to the post
+// where a person can answer what run waits for, or "".
+func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost {
 	// A run whose Workflow isn't loaded yet has only its ID, which has the name of its trigger
 	// or its Workflow.
 	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
 	lines := []bits{{strong(about)}, append(now(run), raw("."))}
+	if asked != "" {
+		lines[1] = append(lines[1], raw(" "), bit{text: "Answer here", url: asked})
+	}
 	if rows := checklist(run); len(rows) > 0 {
 		lines = append(append(lines, bits{}), rows...)
 	}
@@ -109,7 +118,7 @@ func firstMessage(run inbox.RunDetail, since time.Time) threadPost {
 	}
 	all := strings.Join(text, "\n")
 	if short := withoutReports(run); len([]rune(all)) > maxUpdate && !slices.Equal(short.Steps, run.Steps) {
-		return firstMessage(short, since)
+		return firstMessage(short, since, asked)
 	}
 	content, _ := json.Marshal([]any{text, blocks})
 	return threadPost{key: openKey, shown: ids.Short(string(content)), since: since, opts: []slack.MsgOption{
@@ -177,12 +186,15 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 	return "Now: "
 }
 
+// finished says whether run reached its end, which a run that a no ended didn't.
+func finished(run inbox.RunDetail) bool { return run.Status == statusCompleted && !run.Declined }
+
 func howClosed(run inbox.RunDetail) bits {
 	out := bits{raw("Stopped")}
 	switch {
 	case run.Status == statusFailed && run.FailedStep != "":
 		out = bits{raw("Stopped at "), strong(named(run.Descriptions, run.FailedStep))}
-	case run.Status == statusCompleted && !run.Declined:
+	case finished(run):
 		out = bits{raw("Done")}
 	}
 	return append(out, raw(", "), bit{at: *run.Close})
@@ -230,8 +242,9 @@ func checklist(run inbox.RunDetail) []bits {
 			counts[mark]++
 		}
 		i--
+		_, unreached := left(run)
 		var parts []string
-		for _, m := range []struct{ mark, what string }{{done, "done"}, {passedBy, "passed by"}, {wentWrong, "went wrong"}, {toDo, "to do"}} {
+		for _, m := range []struct{ mark, what string }{{done, "done"}, {passedBy, "passed by"}, {wentWrong, "went wrong"}, {toDo, unreached}} {
 			if n := counts[m.mark]; n > 0 {
 				parts = append(parts, fmt.Sprintf("%s %d more %s", m.mark, n, m.what))
 			}
@@ -241,12 +254,19 @@ func checklist(run inbox.RunDetail) []bits {
 	return out
 }
 
+// left is the mark of the steps that run hasn't reached in this round, and what they are.
+func left(run inbox.RunDetail) (mark, what string) {
+	switch {
+	case finished(run):
+		return passedBy, "not needed"
+	case run.Close != nil:
+		return toDo, "not reached"
+	}
+	return toDo, "to do"
+}
+
 // state is the mark of a step's row, and what the row says after the name.
 func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
-	ran := ""
-	if step.Times > 1 {
-		ran = fmt.Sprintf("ran %d times", step.Times)
-	}
 	counts := ""
 	if step.Of > 0 {
 		counts = fmt.Sprintf("%d of %d done", step.Done, step.Of)
@@ -270,19 +290,25 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if step.Failed > 0 {
 			return wentWrong, counts
 		}
-		if step.Report == "" {
-			return done, ran
+		if step.Times > 1 && step.Kind != ir.KindApproval && step.Kind != ir.KindWaitEvent {
+			note = fmt.Sprintf("ran %d times", step.Times)
 		}
-		return done, strings.TrimPrefix(ran+" · "+gist(step), " · ")
+		if step.Report != "" {
+			note = strings.TrimPrefix(note+" · "+gist(step), " · ")
+		}
+		return done, note
 	case engine.StatusSkipped:
 		return passedBy, "skipped"
 	case engine.StatusCanceled:
 		return passedBy, "stopped"
 	case engine.StatusTimedOut:
-		if step.Kind == ir.KindWaitEvent {
-			return passedBy, "nothing came"
+		switch {
+		case step.Kind != ir.KindWaitEvent:
+			return wentWrong, "ran out of time"
+		case run.FailedStep == step.Name:
+			return wentWrong, "nothing came"
 		}
-		return wentWrong, "ran out of time"
+		return done, "nothing came"
 	case engine.StatusRejected:
 		if unanswered(run, step.Name) {
 			return wentWrong, "nobody answered"
@@ -291,10 +317,14 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 	case engine.StatusFailed:
 		return wentWrong, "failed"
 	}
-	if step.Times > 0 {
-		return toDo, "to do again"
+	mark, note = left(run)
+	switch {
+	case step.Times > 0:
+		note += " again"
+	case mark == toDo:
+		note = ""
 	}
-	return toDo, ""
+	return mark, note
 }
 
 // unanswered says whether the last approval of step ended with its deadline.
@@ -334,10 +364,11 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 		}
 		mark, note := state(run, s)
 		if mark == wentWrong && s.Status != engine.StatusRejected {
-			if s.Of > 0 && s.Failed > 0 {
-				note = fmt.Sprintf("had %d of %d fail", s.Failed, s.Of)
+			line := name + " " + note
+			if s.Failed > 0 {
+				line = partly(s.Failed, s.Of, name)
 			}
-			add("failed", s, s.Ended, fmt.Sprintf("%s %s, and I went on.", name, note), s.Name, s.Report)
+			add("failed", s, s.Ended, line+", and I went on.", s.Name, s.Report)
 		}
 	}
 	slices.SortStableFunc(all, func(a, b news) int { return a.at.Compare(b.at) })
@@ -348,14 +379,18 @@ func setbacks(run inbox.RunDetail, since time.Time) []threadPost {
 	return out
 }
 
+// partly says how many branches or items of the fan-out called name failed.
+func partly(failed, of int, name string) string {
+	return fmt.Sprintf("%d of %d failed in %s", failed, of, name)
+}
+
 // because says what happened in the step a run came back from. The run knows how that step
 // ended, and not what its author made of the output.
 func because(run inbox.RunDetail, back engine.Return) string {
 	name := bold(named(run.Descriptions, back.From))
-	i := slices.IndexFunc(run.Steps, func(s engine.StepState) bool { return s.Name == back.From })
 	switch {
-	case back.Status == engine.StatusTimedOut && i >= 0 && run.Steps[i].Kind == ir.KindWaitEvent:
-		return "Nothing came for " + name + ", so"
+	case back.Failed > 0:
+		return partly(back.Failed, back.Of, name) + ", so"
 	case back.Status == engine.StatusTimedOut:
 		return name + " ran out of time, so"
 	case back.Status == engine.StatusFailed:

@@ -44,11 +44,14 @@ type StepState struct {
 	Unlisted bool `json:"unlisted,omitempty"`
 }
 
-// Return is the last listed step that ended before a run returned to an earlier one, and how
-// it ended.
+// Return is the step that ended before a run returned to an earlier one, and how it ended. A
+// step that ended well counts only when it is listed. A waitEvent that gave up doesn't count,
+// because its author let the run go on. Failed and Of are as in StepState.
 type Return struct {
 	From   string     `json:"from"`
 	Status StepStatus `json:"status"`
+	Failed int        `json:"failed,omitempty"`
+	Of     int        `json:"of,omitempty"`
 	Report string     `json:"report,omitempty"`
 }
 
@@ -151,8 +154,10 @@ func (r *runner) end(ctx workflow.Context, step string, status StepStatus) {
 	i := slices.IndexFunc(r.rows, func(s StepState) bool { return s.Name == step })
 	row := &r.rows[i]
 	row.Status, row.Until, row.Ended, row.Agents, row.DiscussWith = status, nil, new(workflow.Now(ctx)), 0, ""
-	if !row.Unlisted && status != StatusSkipped {
-		r.last = &Return{From: step, Status: status, Report: row.Report}
+	gaveUp := status == StatusTimedOut && row.Kind == ir.KindWaitEvent
+	endedWell := status == StatusSucceeded && row.Failed == 0
+	if status != StatusSkipped && !gaveUp && (!row.Unlisted || !endedWell) {
+		r.last = &Return{From: step, Status: status, Failed: row.Failed, Of: row.Of, Report: row.Report}
 	}
 }
 

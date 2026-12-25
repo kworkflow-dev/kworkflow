@@ -149,7 +149,9 @@ func (s RunStatus) WithoutQuotes() RunStatus {
 		row := &s.Steps[i]
 		row.Report = ""
 		if row.Back != nil {
-			row.Back = &Return{From: row.Back.From, Status: row.Back.Status}
+			back := *row.Back
+			back.Report = ""
+			row.Back = &back
 		}
 	}
 	return s

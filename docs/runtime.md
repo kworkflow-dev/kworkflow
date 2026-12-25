@@ -1046,7 +1046,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |
 | `report` | What the Workflow says [came out of the step](#reports-and-a-runs-result), once it ended in the current round |
-| `back` | On a stage that the run returned to: the later step it came `from`, and the `status` and `report` that step had |
+| `back` | On a stage that the run returned to: the step it came `from`, and the `status`, `failed`, `of` and `report` that step had. The step is the last that ended, but not a `waitEvent` step that gave up with `onTimeout: continue`, or an `unlisted` one that ended well |
 
 A round ends when the run returns to a stage that already ended. Every step after that stage in
 the list is then `pending` again and keeps its `times`, so a client doesn't have to work out which

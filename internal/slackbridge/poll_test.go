@@ -111,9 +111,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 			d.Unread++
 		}
 		s.texts[run][m.ID], s.details[run] = m.Text, d
-		sent := inbox.SentMessage{ID: m.ID}
-		sent.Number = d.Messages
-		writeJSON(w, sent)
+		writeJSON(w, inbox.SentMessage{ID: m.ID, Number: d.Messages})
 	})
 	mux.HandleFunc("POST /v1/tasks/respond", func(w http.ResponseWriter, r *http.Request) {
 		var a answer

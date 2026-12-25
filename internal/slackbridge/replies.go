@@ -383,8 +383,7 @@ func closingPost(run inbox.RunDetail, t *thread, replies []reply) threadPost {
 // afterClose answers what people wrote once t said how its run ended, and takes the Stop button
 // off its first message. The bridge no longer reads the run.
 func (b *Bridge) afterClose(ctx context.Context, t *thread) {
-	run := inbox.RunDetail{}
-	run.Close = &t.closed
+	run := inbox.RunDetail{Close: &t.closed}
 	b.mu.Lock()
 	p := answerPost(run, "", t.posted, b.answerable(t, run))
 	button, tries := t.button, t.buttonTries

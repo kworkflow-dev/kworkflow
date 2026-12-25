@@ -220,7 +220,8 @@ conversation:
   succeeded and why it failed, so don't repeat that.
 - Write it for each way the run can end. It is evaluated for a failed, rejected or cancelled run too.
   A stage that the run never reached reads as `pending` with an empty `output`, and a failed agent
-  has an empty `output` too. So read a field with `.?`, as in
+  has an empty `output` too. An agent that was stopped has one unless it had replied and was
+  [answering a message](runtime.md#a-message-while-an-agent-works). So read a field with `.?`, as in
   `steps.implement.output.?data.?sha.hasValue()`.
 - `links` are up to five buttons. A link whose `url` comes out empty gets no button. When a page may
   not exist, test for it, as in

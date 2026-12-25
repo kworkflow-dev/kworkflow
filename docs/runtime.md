@@ -1288,10 +1288,9 @@ is an object with the changed keys.
   wrote. `data` is that reply alone, parsed as `output.data` is, and a `null` in it stays. It is
   `{}` when the reply isn't one JSON object, such as prose, broken JSON, or JSON with a sentence after
   it. `steps.x.output.replies.last().?data.?verdict.orValue('')` is the last reply's verdict, or `''`.
-  When messages still wait as the step ends, because their turn failed or none was left for them, the last
-  entry is `{text: "", data: {}}`. So a verdict from before those messages isn't the last one. Test:
-  `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A
-  step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
+  The last entry is `{text: "", data: {}}` when messages got no answer, because their turn failed, a stop
+  cut it off, or the agent had no turn left for them. So a verdict from before those messages isn't the
+  last one. Test: `TestAnApprovalDoesNotOutliveAnUnansweredMessage`. A step inside a `forEach` has no `replies`, because it gets no message while it works. The run's result
   has the text, so it leaves out `replies` as it does `data`.
 - **What the thread shows.** After each such turn, the engine evaluates the step's
   [`report`](stages.md#report-what-came-out) as if that reply were the agent's only one, and the run's
@@ -1336,7 +1335,10 @@ is an object with the changed keys.
   after the answer, and it doesn't answer the question. Test:
   `TestAMessageDuringAQuestionWaitsForTheTurnsEnd`.
 - **Stopping.** A run that is stopping gives its agents no more messages, and counts those that
-  wait as `unread`. Test: `TestACanceledTurnForMessages`.
+  wait as `unread`. Test: `TestACanceledTurnForMessages`. When the stop comes during a turn for messages,
+  the step reads as `canceled` and keeps the replies it had, with a blank entry last in `output.replies`.
+  So [`conversation.result`](stages.md#say-what-a-run-leaves) can say what the agent did. Test:
+  `TestAStopDuringATurnForMessagesKeepsTheReply`.
 
 ## Conversations with an agent
 

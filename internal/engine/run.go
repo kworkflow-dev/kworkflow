@@ -896,7 +896,7 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			if sc == r.top {
 				input.ContextID, input.Tenant, input.DeadlineAt = res.ContextID, res.Tenant, deadline
 				if err := r.messageTurns(ctx, sc, step, id, input, output); err != nil {
-					return StepResult{}, err
+					return StepResult{Output: output}, err
 				}
 			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
@@ -922,10 +922,11 @@ func agentOutput(res AgentStepResult) map[string]any {
 // messageTurns gives an agent that has replied the messages that wait, in a turn of the same
 // session, and does so again each time such a turn ends. It adds what the agent says to output, the
 // step's result (TestAReplyToAMessageAddsToTheResult). A turn that fails or says nothing leaves its
-// messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). While messages still
-// wait, the last of replies is blank, so a verdict from before them isn't the last one
-// (TestAnApprovalDoesNotOutliveAnUnansweredMessage). Only the run's own cancel returns an error.
-func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) error {
+// messages for the next agent step (TestAFailedTurnForMessagesKeepsTheResult). When messages got no
+// answer, the last of replies is blank, so a verdict from before them isn't the last one
+// (TestAnApprovalDoesNotOutliveAnUnansweredMessage). Only the run's own cancel returns an error, and
+// output still holds what the agent said before it (TestAStopDuringATurnForMessagesKeepsTheReply).
+func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id string, in AgentStepInput, output map[string]any) (stopped error) {
 	replies, data := output["replies"].([]map[string]any), output["data"].(map[string]any)
 	in.Message, in.FailOnMissing = messagesTurn, true
 	for in.Turn = 2; len(r.messages.queued) > 0 && !workflow.Now(ctx).After(r.now.messagesUntil) && ctx.Err() == nil; in.Turn++ {
@@ -936,7 +937,8 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		r.messages.queued, in.Data = nil, map[string]any{ir.MessagesKey: taken}
 		res, err := r.turn(ctx, fmt.Sprintf("%s/t%d", id, in.Turn), in)
 		if err != nil && ctx.Err() != nil {
-			return err
+			stopped = err
+			break
 		}
 		text, alone := output["text"].(string), agentOutput(res)
 		reply := strings.TrimSpace(res.Text)
@@ -963,10 +965,10 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		maps.Copy(data, changed)
 		output["text"], output["replies"], output["taskId"] = text, replies, res.TaskID
 	}
-	if len(r.messages.queued) > 0 {
+	if stopped != nil || len(r.messages.queued) > 0 {
 		output["replies"] = append(output["replies"].([]map[string]any), map[string]any{"text": "", "data": map[string]any{}})
 	}
-	return nil
+	return stopped
 }
 
 // answer is step's report on res alone, for the people whose messages res replies to. It is "" when

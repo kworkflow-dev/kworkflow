@@ -550,6 +550,28 @@ func TestACanceledTurnForMessages(t *testing.T) {
 	}
 }
 
+// The run's result can still say what the agent did, and not that it approved after the message.
+func TestAStopDuringATurnForMessagesKeepsTheReply(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return busy(reply(`{"verdict": "approve"}`))
+		}
+		return []fakea2a.Stage{{State: working}}
+	})
+	env := newEnv(t, fake)
+	tell(env, 3*time.Second, "X is broken")
+	env.RegisterDelayedCallback(env.CancelWorkflow, time.Minute)
+	def := definition(agentStep("review", "Review."))
+	def.Result = &ir.Result{Text: "${{ steps.review.status }}: ${{ steps.review.output.data.verdict }}, then '${{ steps.review.output.replies.last().?data.?verdict.orValue('') }}'"}
+	if _, err := run(t, env, def, nil); err == nil {
+		t.Fatal("the run completed")
+	}
+	wantOpenings(t, fake, "", "ctx-0 X is broken")
+	if got, want := queryStatus(t, env).Result.Text, "canceled: approve, then ''"; got != want {
+		t.Errorf("the run's result says %q, want %q", got, want)
+	}
+}
+
 // The worker stops while the agent works, so another one takes the message and starts the turn.
 func TestAMessageWhileTheAgentWorksOnTheDevServer(t *testing.T) {
 	t.Parallel()

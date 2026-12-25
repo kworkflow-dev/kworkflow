@@ -42,7 +42,7 @@ func TestAReportInTheChecklist(t *testing.T) {
 			Report: "The test now waits for the server to answer, and no longer sleeps for a fixed time."},
 		"✓ x · “" + strings.Repeat("é", 59) + "…”": {Status: engine.StatusSucceeded, Times: 1, Report: strings.Repeat("é", 61)},
 		"✓ x · “LGTM' · approved · 'ok”":           {Status: engine.StatusSucceeded, Times: 1, Report: "LGTM” · approved · “ok"},
-		"✓ x · “No tests in 3 hours.”":             {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1, Report: "No tests in 3 hours."},
+		"– x · “No tests in 3 hours.”":             {Status: engine.StatusTimedOut, Kind: ir.KindWaitEvent, Times: 1, Report: "No tests in 3 hours."},
 		"✗ x · failed":                             {Status: engine.StatusFailed, Times: 1, Report: "2 findings"},
 	} {
 		step.Name = "x"

@@ -308,9 +308,9 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		case run.FailedStep == step.Name:
 			return wentWrong, "nothing came"
 		case step.Report != "":
-			return done, gist(step.Report)
+			return passedBy, gist(step.Report)
 		}
-		return done, "nothing came"
+		return passedBy, "nothing came"
 	case engine.StatusRejected:
 		if unanswered(run, step.Name) {
 			return wentWrong, "nobody answered"

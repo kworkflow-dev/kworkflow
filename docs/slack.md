@@ -164,8 +164,8 @@ rows and their order.
 | `○` | is still to do. "to do again" says that it ran in an earlier round |
 | `▸` | runs. A `parallel` or a `forEach` counts its branches or items, such as "3 of 5 done, 1 failed" |
 | `◷` | waits for a decision, an answer or an event |
-| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait. A `waitEvent` step that gave up with `onTimeout: continue` reads "nothing came", unless it has a [`report`](stages.md#report-what-came-out) |
-| `–` | was skipped, was stopped, or wasn't needed |
+| `✓` | is done. "ran 2 times" counts every round, except for a decision or a wait |
+| `–` | was skipped, was stopped, or wasn't needed. A `waitEvent` step that gave up with `onTimeout: continue` also gets it, and reads "nothing came" unless it has a [`report`](stages.md#report-what-came-out) |
 | `✗` | failed, ran out of time or got a no, or some of its items failed |
 
 Under "Done", a step that the run didn't reach reads "– Review the fix · not needed". Under

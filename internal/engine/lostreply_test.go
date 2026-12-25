@@ -177,9 +177,11 @@ func TestLaterStepsContinueARecoveredSession(t *testing.T) {
 }
 
 func TestParallelStepsEachRecoverTheirOwnReply(t *testing.T) {
+	var opened atomic.Int32
 	fake := fakea2a.New(func(n int) []fakea2a.Stage {
+		opened.Add(1)
 		if n < 2 {
-			return []fakea2a.Stage{lost}
+			return []fakea2a.Stage{{State: working, Until: func() bool { return opened.Load() >= 2 }}, lost}
 		}
 		return []fakea2a.Stage{{State: completed, Text: "ok"}}
 	})

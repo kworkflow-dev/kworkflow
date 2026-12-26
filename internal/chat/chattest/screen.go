@@ -18,6 +18,8 @@ func (f *Fake) Pings(person string) []string {
 	return []string{"<@" + person + ">", "<@" + everyone + ">"}
 }
 
+func (f *Fake) Mention() string { return Bot }
+
 func (f *Fake) Mentioned(id string) []string {
 	var out []string
 	for _, m := range ping.FindAllStringSubmatch(f.Shown(id), -1) {
@@ -31,10 +33,30 @@ func (f *Fake) Shown(id string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settle()
-	m := f.find(id)
-	if m == nil {
-		return ""
+	if m := f.find(id); m != nil {
+		return m.shown()
 	}
+	return ""
+}
+
+func (f *Fake) Notes(person string) []string {
+	var out []string
+	for _, m := range f.Posts() {
+		if m.To == person {
+			out = append(out, m.shown())
+		}
+	}
+	return out
+}
+
+func (f *Fake) Press(id string, person chat.Person, label string) chat.Event {
+	f.mu.Lock()
+	on := *f.find(id)
+	f.mu.Unlock()
+	return f.Click(on, person, label)
+}
+
+func (m *Message) shown() string {
 	if m.Person != nil {
 		return m.Text
 	}

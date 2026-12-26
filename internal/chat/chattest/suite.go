@@ -3,6 +3,7 @@ package chattest
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,8 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 )
 
-// Room is a chat.Bridge with the people and the screen of its chat service, such as a fake of that service.
+// Room is a chat.Bridge with the people and the screen of its chat service, such as a fake of that service,
+// and an inbox behind it.
 type Room interface {
 	chat.Bridge
 	// Channel is a channel that the bot can read and post in.
@@ -27,7 +29,21 @@ type Room interface {
 	// channel.
 	Mentioned(id string) []string
 	// Pings are the texts that mention the person with the ID person, or everyone, when somebody types them.
+	// The person's own is first.
 	Pings(person string) []string
+	// Mention is what somebody types to mention the bot.
+	Mention() string
+	// Notes are what the chat service showed to the person with the ID person and to nobody else.
+	Notes(person string) []string
+	// Press has person press the button that says label under the message with id, and answer yes when the
+	// service asks. It returns the event that the bridge makes of it.
+	Press(id string, person chat.Person, label string) chat.Event
+	// Offer has the inbox list requests in Channel, and AgentAnswers has an agent answer there.
+	Offer(requests ...chat.Request)
+	AgentAnswers()
+	// Started are the runs that the inbox started, and Sent the texts of the messages that run took.
+	Started() []string
+	Sent(run string) []string
 }
 
 // Suite checks what a thread's workflow needs of every bridge. newRoom returns a room without messages.
@@ -81,6 +97,8 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 			require.NotEqual(t, chat.Done, r.Change(over, chat.ChangeCall{Place: place, Message: id, Post: post}).Outcome)
 			require.Len(t, r.read(place), 2)
 			require.NotContains(t, r.Shown(id), "too late")
+			require.NotEqual(t, chat.Done, r.Tell(over, chat.TellCall{Place: place, Person: alice.ID, Post: post}).Outcome)
+			require.Empty(t, r.Notes(alice.ID))
 		},
 		"a changed post": func(t *testing.T, r *room) {
 			place := r.Say(r.Channel(), alice, "hello").Place
@@ -125,6 +143,71 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 			note := chat.Post{Parts: []chat.Part{line(chat.Piece{Text: "psst"})}}
 			require.Equal(t, chat.Done, r.Tell(t.Context(), chat.TellCall{Place: place, Person: alice.ID, Post: note}).Outcome)
 			require.Len(t, r.read(place), 1)
+			require.Len(t, r.Notes(alice.ID), 1)
+			require.Contains(t, r.Notes(alice.ID)[0], "psst")
+			require.Empty(t, r.Notes(bob.ID))
+		},
+		"a try takes a while to show": func(t *testing.T, r *room) {
+			require.Positive(t, r.Settle(), "a second try at a post waits for this long and then looks for the first")
+		},
+		"a click has what the button is for": func(t *testing.T, r *room) {
+			place := r.Say(r.Channel(), alice, "hello").Place
+			run := r.start(place, "m1")
+			answer := &chat.TaskAnswer{Task: "t/1", Approved: true, Choice: "blue"}
+			for _, b := range []chat.Button{
+				{Action: chat.Answer, Label: "Blue", Answer: answer},
+				{Action: chat.Stop, Label: "Stop", Value: run},
+				{Action: chat.Start, Label: "Start", Value: "m2"},
+				{Action: chat.Cancel, Label: "Cancel", Value: "m2"},
+				{Action: chat.PassOn, Label: "Send it", Value: "m3"},
+			} {
+				id := r.post(place, chat.Post{Key: "key/" + b.Label, Run: run, Parts: []chat.Part{line(chat.Piece{Text: "Well?"})}, Buttons: []chat.Button{b}})[0]
+				e := r.Press(id, alice, b.Label)
+				require.Equal(t, chat.Clicked, e.Kind)
+				require.Equal(t, place, e.Place)
+				require.Equal(t, id, e.Message.ID)
+				require.False(t, e.Click.At.IsZero(), "it tells two clicks of a person apart")
+				require.Equal(t, chat.Click{Person: alice, At: e.Click.At, Action: b.Action, Value: b.Value, Answer: b.Answer}, *e.Click)
+			}
+		},
+		"a mention of the bot": func(t *testing.T, r *room) {
+			first := r.Say(r.Channel(), alice, r.Mention()+" fix issue 78")
+			other := r.Say(first.Place, alice, r.Pings(bob.ID)[0]+" look")
+			require.Equal(t, []chat.Message{first.Message, other.Message}, r.read(first.Place))
+			require.Equal(t, "fix issue 78", first.Message.Text, "a phrase has no mention")
+			require.Equal(t, []bool{true, false}, []bool{first.Message.Mention, first.Message.Others})
+			require.Equal(t, []bool{false, true}, []bool{other.Message.Mention, other.Message.Others})
+		},
+		"a read of what is new": func(t *testing.T, r *room) {
+			place := r.Say(r.Channel(), alice, "hello").Place
+			old := r.Say(place, bob, "one")
+			r.later(old)
+			next := r.Say(place, bob, "two")
+			got := r.ReadThread(t.Context(), chat.ReadCall{Place: place, Since: next.Message.At})
+			require.Equal(t, chat.Done, got.Outcome)
+			// The first message can come with every page.
+			got.Messages = slices.DeleteFunc(got.Messages, func(m chat.Message) bool { return m.ID == place.Thread })
+			require.Equal(t, []chat.Message{next.Message}, got.Messages)
+		},
+		"a second try does nothing twice": func(t *testing.T, r *room) {
+			place := r.Say(r.Channel(), alice, "hello").Place
+			run := r.start(place, "m1")
+			require.Equal(t, run, r.start(place, "m1"))
+			require.NotEqual(t, run, r.start(place, "m2"))
+			require.Len(t, r.Started(), 2)
+			for range 2 {
+				require.Equal(t, chat.Done, r.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: alice.ID, Message: "m3", Text: "use a channel", Run: run}).Outcome)
+			}
+			require.Equal(t, []string{"use a channel"}, r.Sent(run))
+			r.AgentAnswers()
+			for turn, message := range []string{"", "m4", "m5"} {
+				for range 2 * min(turn, 1) {
+					out := r.MessageAgent(t.Context(), chat.AgentMessageCall{Place: place, Person: alice.ID, Message: message, Text: "why?"})
+					require.Equal(t, chat.Done, out.Outcome)
+					require.Equal(t, turn, out.Turn)
+				}
+			}
+			require.Len(t, r.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: alice.ID}).Conversation.Turns, 2)
 		},
 		"a read": func(t *testing.T, r *room) {
 			first := r.Say(r.Channel(), alice, "hello")
@@ -153,6 +236,22 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 type room struct {
 	Room
 	t *testing.T
+}
+
+// start starts a run for message, which it returns.
+func (r *room) start(place chat.Place, message string) string {
+	r.t.Helper()
+	r.Offer(chat.Request{Namespace: "team-a", Workflow: "fix", Version: "v1", Text: "fix issue <issue:number>"})
+	out := r.StartRun(r.t.Context(), chat.StartCall{Place: place, Person: "UALICE", Message: message, Namespace: "team-a", Workflow: "fix", Version: "v1", Input: map[string]any{"issue": 78}})
+	require.Equal(r.t, chat.Done, out.Outcome)
+	require.NotEmpty(r.t, out.Run.ID)
+	return out.Run.ID
+}
+
+// later waits until the chat service gives the next message another time than e's.
+func (r *room) later(e chat.Event) {
+	r.t.Helper()
+	require.Eventually(r.t, func() bool { return time.Since(e.Message.At) > time.Millisecond }, time.Minute, time.Millisecond)
 }
 
 func (r *room) post(place chat.Place, p chat.Post) []string {

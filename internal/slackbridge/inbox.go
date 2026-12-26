@@ -69,6 +69,13 @@ func (c *Inbox) requests(ctx context.Context, namespace string, person Person) (
 	return out.Requests, err
 }
 
+// start starts r as person, for the thread at. The same key gets the same run.
+func (c *Inbox) start(ctx context.Context, r request, at place, person Person) (started inbox.Started, err error) {
+	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
+	err = c.call(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(r.Namespace)+"/"+url.PathEscape(r.Workflow), person, body, &started)
+	return started, err
+}
+
 func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, out any) error {
 	token, err := os.ReadFile(c.TokenFile)
 	if err != nil {

@@ -268,6 +268,19 @@ func (b *apis) said(team string, msgs []slack.Message) []*engine.ContextMessage 
 			_, key, title := b.ours(msg)
 			kind, task, _ := strings.Cut(key, "/")
 			switch {
+			case marksOf(msg) != nil:
+				if !b.saidInPost(team, msg, &m) {
+					continue
+				}
+				if d := decisions[task]; m.Kind != engine.KindDecision {
+					add(m)
+				} else if d == nil {
+					decisions[task] = add(m)
+				} else {
+					d.Outcome = m.Outcome
+					cut(d)
+				}
+				continue
 			case kind == "task" || kind == "answer":
 				m.Kind, m.Author = engine.KindDecision, kworkflow
 				m.Text, m.Outcome, m.Cut = b.decision(team, msg, kind == "answer")
@@ -319,6 +332,35 @@ func (b *apis) said(team string, msgs []slack.Message) []*engine.ContextMessage 
 	return out
 }
 
+// saidInPost puts into m what msg, which shows a chat.Post, says to an agent. It returns false when that
+// is nothing.
+func (b *apis) saidInPost(team string, msg slack.Message, m *engine.ContextMessage) bool {
+	marks := marksOf(msg)
+	body, last := marks.body(msg.Text)
+	m.Kind, m.Author, m.Text, m.Cut = marks.kind, kworkflow, body, marks.lost
+	switch marks.kind {
+	case engine.KindAgent:
+		m.Author = b.me.Load().UserID
+	case engine.KindNotice:
+		m.Text, m.Quote, _ = strings.Cut(b.withNames(team, body), "\n")
+		m.Quote = unescape(m.Quote)
+	case engine.KindDecision:
+		_, key, _ := b.ours(msg)
+		switch {
+		case marks.over:
+			m.Outcome = unescape(b.withNames(team, last))
+		case strings.HasPrefix(key, "answer/"):
+			lines := strings.Split(body, "\n")
+			m.Text, m.Outcome = lines[0], unescape(b.withNames(team, lines[len(lines)-1]))
+		default:
+			m.Outcome = whereToAnswer(msg)
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 // decision is the text of a task's post, and how the task ended or where people answer it. lost
 // says that Slack couldn't show the whole text.
 func (b *apis) decision(team string, msg slack.Message, ended bool) (text, outcome string, lost bool) {
@@ -328,16 +370,21 @@ func (b *apis) decision(team string, msg slack.Message, ended bool) (text, outco
 	case ended:
 		text, outcome = splitNote(msg.Text)
 		outcome = unescape(b.withNames(team, outcome))
-	case slices.ContainsFunc(blocks, func(block slack.Block) bool { return block.BlockType() == slack.MBTAction }):
-		outcome = "No answer yet. The buttons that answer it are on this post."
 	default:
-		outcome = "No answer yet. People answer it in the inbox."
+		outcome = whereToAnswer(msg)
 	}
 	if len(blocks) > 0 {
 		body, _ := flatten(slack.Blocks{BlockSet: blocks[:1]})
 		text = cmp.Or(body, text)
 	}
 	return text, outcome, utf8.RuneCountInString(text) >= maxText && strings.HasSuffix(text, "…")
+}
+
+func whereToAnswer(msg slack.Message) string {
+	if slices.ContainsFunc(msg.Blocks.BlockSet, func(block slack.Block) bool { return block.BlockType() == slack.MBTAction }) {
+		return "No answer yet. The buttons that answer it are on this post."
+	}
+	return "No answer yet. People answer it in the inbox."
 }
 
 // withNames puts the names of mapped people in place of their mentions.

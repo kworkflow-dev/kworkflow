@@ -595,15 +595,14 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 		return err
 	}
 	found := 0
-	params := slack.GetConversationHistoryParameters{ChannelID: ch.Channel, Oldest: from, Limit: 999, IncludeAllMetadata: true}
-	for {
-		page, err := b.slack.GetConversationHistoryContext(ctx, &params)
+	for cursor := ""; ; {
+		msgs, next, err := b.page(ctx, spot{channel: ch.Channel}, from, cursor)
 		if err != nil {
 			fail(span, causeOf(err))
 			return err
 		}
 		// Slack lists the newest message first.
-		for _, msg := range page.Messages {
+		for _, msg := range msgs {
 			run, key, _ := b.ours(msg)
 			if _, seen := b.found[run]; key == openKey && want[run] && !seen {
 				b.mu.Lock()
@@ -612,10 +611,9 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 				found++
 			}
 		}
-		if !page.HasMore {
+		if cursor = next; cursor == "" {
 			break
 		}
-		params.Cursor = page.ResponseMetaData.NextCursor
 	}
 	span.SetAttributes(attribute.Int("slack.threads_found", found))
 	return nil
@@ -668,6 +666,7 @@ func meta(run string, p threadPost) slack.MsgOption {
 	if len(p.says) > 0 {
 		payload["says"] = p.says
 	}
+	p.marks.put(payload)
 	if len(p.replies) > 0 {
 		var ts, held []string
 		for _, r := range p.replies {
@@ -740,16 +739,15 @@ func (b *apis) readThread(ctx context.Context, channel, ts string) (read threadR
 		return threadRead{}, err
 	}
 	var bare error
-	params := slack.GetConversationRepliesParameters{ChannelID: channel, Timestamp: ts, Limit: 1000, IncludeAllMetadata: true}
-	for {
-		msgs, more, cursor, err := b.slack.GetConversationRepliesContext(ctx, &params)
+	for cursor := ""; ; {
+		msgs, next, err := b.page(ctx, spot{channel: channel, ts: ts}, "", cursor)
 		if err != nil {
 			return threadRead{}, err
 		}
 		read.all = append(read.all, msgs...)
 		for _, msg := range msgs {
 			// Slack shows a deleted message that has replies as a tombstone.
-			if msg.Timestamp == ts && msg.SubType != "tombstone" {
+			if msg.Timestamp == ts && msg.SubType != removed {
 				read.root = &msg
 			}
 			if msg.BotID == "" || msg.BotID != me.BotID {
@@ -760,11 +758,33 @@ func (b *apis) readThread(ctx context.Context, channel, ts string) (read threadR
 			}
 			read.ours = append(read.ours, msg)
 		}
-		if !more {
+		if cursor = next; cursor == "" {
 			return read, bare
 		}
-		params.Cursor = cursor
 	}
+}
+
+// removed is the subtype of a tombstone.
+const removed = "tombstone"
+
+// page is a page of the messages in at: a thread's, oldest first, or a channel's, newest first. next is
+// the cursor of the page after it, or "".
+func (b *apis) page(ctx context.Context, at spot, oldest, cursor string) (msgs []slack.Message, next string, err error) {
+	if at.ts == "" {
+		res, err := b.slack.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{ChannelID: at.channel, Oldest: oldest, Cursor: cursor, Limit: 999, IncludeAllMetadata: true})
+		if err != nil {
+			return nil, "", err
+		}
+		if res.HasMore {
+			next = res.ResponseMetaData.NextCursor
+		}
+		return res.Messages, next, nil
+	}
+	msgs, more, next, err := b.slack.GetConversationRepliesContext(ctx, &slack.GetConversationRepliesParameters{ChannelID: at.channel, Timestamp: at.ts, Oldest: oldest, Cursor: cursor, Limit: 1000, IncludeAllMetadata: true})
+	if !more {
+		next = ""
+	}
+	return msgs, next, err
 }
 
 // reuse rebuilds run's thread at ts in channel from the messages the bridge posted in it. It also
@@ -1195,6 +1215,10 @@ type threadPost struct {
 	shown         string
 	since         time.Time
 	says          []string
+	// needsBlocks is for a post that is no use without its buttons.
+	needsBlocks bool
+	// marks go into the metadata of a chat.Post's message.
+	marks *marks
 }
 
 func linePost(key, text string) threadPost { return threadPost{key: key, text: text} }
@@ -1207,12 +1231,12 @@ func taskPost(task inbox.TaskItem, blocks []slack.Block) threadPost {
 }
 
 // options are p for Slack, with blocks or with its text alone.
-func (p threadPost) options(run string, blocks []slack.Block) []slack.MsgOption {
+func (p threadPost) options(blocks []slack.Block) []slack.MsgOption {
 	text := p.text
 	if len(blocks) == 0 {
 		text = cmp.Or(p.alone, text)
 	}
-	opts := []slack.MsgOption{slack.MsgOptionText(text, false), meta(run, p)}
+	opts := []slack.MsgOption{slack.MsgOptionText(text, false)}
 	if len(blocks) > 0 {
 		opts = append(opts, slack.MsgOptionBlocks(blocks...))
 	}
@@ -1230,7 +1254,10 @@ func (p threadPost) options(run string, blocks []slack.Block) []slack.MsgOption 
 func (b *apis) show(ctx context.Context, at spot, p threadPost, call func(blocks []slack.Block) error) (blocks []slack.Block, err error) {
 	forms := slices.DeleteFunc([][]slack.Block{p.blocks, p.plain}, func(blocks []slack.Block) bool { return len(blocks) == 0 })
 	var refusal error
-	for _, blocks = range append(forms, nil) {
+	if !p.needsBlocks {
+		forms = append(forms, nil)
+	}
+	for _, blocks = range forms {
 		if err = call(blocks); !refusesContent(err) {
 			break
 		}
@@ -1291,7 +1318,7 @@ func (b *apis) sendAs(ctx context.Context, at spot, p threadPost, blocks []slack
 	if len(p.says) > 0 {
 		span.SetAttributes(attribute.StringSlice("slack.says", p.says))
 	}
-	opts := append(p.options(at.run, blocks), noPreviews)
+	opts := append(p.options(blocks), meta(at.run, p), noPreviews)
 	if at.ts != "" {
 		opts = append(opts, slack.MsgOptionTS(at.ts))
 	}
@@ -1541,7 +1568,7 @@ func (b *apis) updateAs(ctx context.Context, at spot, ts string, p threadPost, b
 		span.SetAttributes(attribute.String("kworkflow.task", task))
 	}
 	// Without parse, an update makes links of the names in the text, which a post doesn't.
-	opts := append(p.options(at.run, blocks), slack.MsgOptionParse(false))
+	opts := append(p.options(blocks), meta(at.run, p), slack.MsgOptionParse(false))
 	_, _, _, err := b.slack.UpdateMessageContext(ctx, at.channel, ts, opts...) //nolint:dogsled // slack-go returns three values the bridge knows
 	return called(span, err)
 }
@@ -1552,6 +1579,9 @@ type answer struct {
 	Approved bool       `json:"approved"`
 	Answers  [][]string `json:"answers,omitempty"`
 }
+
+// answerAction starts the action ID of a button that answers a task.
+const answerAction = "answer-"
 
 // maxButtons is Block Kit's limit on elements in an actions block, and maxValue its limit
 // on a button's value.
@@ -1603,7 +1633,7 @@ func taskBlocks(task inbox.TaskItem) []slack.Block {
 			buttons = nil
 			break
 		}
-		button := slack.NewButtonBlockElement(fmt.Sprintf("answer-%d", i), string(value), plainText(labels[i]))
+		button := slack.NewButtonBlockElement(fmt.Sprint(answerAction, i), string(value), plainText(labels[i]))
 		if i == 0 && len(task.Questions) == 0 {
 			button.Style = slack.StylePrimary
 		}
@@ -1751,11 +1781,16 @@ const rejected = " rejected."
 
 const runUnmapped = "I can't match your Slack account to a kworkflow user, so I can't act for you. Ask an operator to add you to the bridge's people."
 
+// clickedAt is where the button of cb is: its message, and the thread of that.
+func clickedAt(cb slack.InteractionCallback) (message, channel, thread string) {
+	message = cmp.Or(cb.Container.MessageTs, cb.Message.Timestamp)
+	return message, cmp.Or(cb.Container.ChannelID, cb.Channel.ID), cmp.Or(cb.Container.ThreadTs, cb.Message.ThreadTimestamp, message)
+}
+
 // HandleInteraction answers a task from a click on one of its buttons, as the person who
 // clicked.
 func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCallback) {
-	message := cmp.Or(cb.Container.MessageTs, cb.Message.Timestamp)
-	channel, thread := cmp.Or(cb.Container.ChannelID, cb.Channel.ID), cmp.Or(cb.Container.ThreadTs, cb.Message.ThreadTimestamp, message)
+	message, channel, thread := clickedAt(cb)
 	ctx, span := start(ctx, "slack interaction", append(inThread(channel, thread), attribute.String("slack.message", message))...)
 	defer span.End()
 	if cb.Type != slack.InteractionTypeBlockActions || len(cb.ActionCallback.BlockActions) == 0 {
@@ -1804,24 +1839,16 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 		b.logger.WarnContext(ctx, "a button with no answer", "user", cb.User.ID, "error", invalid)
 		return
 	}
-	var decision engine.Decision
 	// A poll while the inbox answers doesn't call the task decided elsewhere, as
 	// TestTaskDecidedInTheInbox shows.
 	b.mu.Lock()
 	b.answering[a.ID]++
 	b.mu.Unlock()
-	if err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision); err != nil {
+	decision, ok := b.respond(ctx, spot{channel: channel, ts: thread}, cb.User.ID, person, a)
+	if !ok {
 		b.mu.Lock()
 		b.answered(ctx, a.ID)
 		b.mu.Unlock()
-		if unconfirmedBy(err) {
-			conclude(ctx, unconfirmed, causeOf(err))
-			b.logger.ErrorContext(ctx, "answer a task", "user", cb.User.ID, "task", a.ID, "error", err)
-			b.tell(ctx, channel, thread, cb.User.ID, answerUnconfirmed)
-			return
-		}
-		b.refusedBy(ctx, "answer a task", cb.User.ID, err)
-		b.tell(ctx, channel, thread, cb.User.ID, refusal("I couldn't take your answer", err))
 		return
 	}
 	verb := rejected
@@ -1863,6 +1890,23 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	default:
 		_ = b.postNote(ctx, t, a.ID)
 	}
+}
+
+// respond has the inbox take a from person, who clicked in at as user, and tells them when it doesn't.
+func (b *apis) respond(ctx context.Context, at spot, user string, person Person, a answer) (decision engine.Decision, ok bool) {
+	err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision)
+	switch {
+	case err == nil:
+		return decision, true
+	case unconfirmedBy(err):
+		conclude(ctx, unconfirmed, causeOf(err))
+		b.logger.ErrorContext(ctx, "answer a task", "user", user, "task", a.ID, "error", err)
+		b.tell(ctx, at.channel, at.ts, user, answerUnconfirmed)
+	default:
+		b.refusedBy(ctx, "answer a task", user, err)
+		b.tell(ctx, at.channel, at.ts, user, refusal("I couldn't take your answer", err))
+	}
+	return decision, false
 }
 
 // answered ends a click's wait on the inbox for task. A closed run isn't read again, so the
@@ -2001,7 +2045,7 @@ var quietStart = map[ir.Place]string{
 }
 
 // refusedBy records that the inbox refused what user asked for, or failed.
-func (b *Bridge) refusedBy(ctx context.Context, action, user string, err error) {
+func (b *apis) refusedBy(ctx context.Context, action, user string, err error) {
 	conclude(ctx, outcomeOf(err), causeOf(err))
 	b.logger.InfoContext(ctx, "the inbox refused", "action", action, "user", user, "error", err)
 }
@@ -2015,7 +2059,7 @@ func refusal(what string, err error) string {
 
 // tell posts text that only user sees, in the thread, or in the channel when thread is
 // empty. It tries once.
-func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
+func (b *apis) tell(ctx context.Context, channel, thread, user, text string) {
 	if err := b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false)); err != nil {
 		b.giveUp(ctx, lostPrivate, causeOf(err), inThread(channel, thread)...)
 	}

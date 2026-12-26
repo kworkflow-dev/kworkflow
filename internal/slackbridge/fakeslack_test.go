@@ -59,6 +59,10 @@ type fakeSlack struct {
 	updates int
 	// before holds each changed message as it was, for a click from a screen that still shows it.
 	before []post
+	// gone has the fake answer thread_not_found for a thread without messages.
+	gone bool
+	// rootAgain has each page of a thread begin with its first message.
+	rootAgain bool
 	// read holds the channel and the thread of each replies call.
 	read [][2]string
 	// scopes are the app's, from docs/slack-app-manifest.yaml unless a test sets them.
@@ -376,7 +380,8 @@ func parsed(block any) string {
 	return ""
 }
 
-// remove deletes the message at ts. Slack keeps a tombstone in place of one with replies.
+// remove deletes the message at ts. Slack keeps a tombstone in place of one with replies, until the last of
+// those is gone.
 func (f *fakeSlack) remove(ts string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -385,7 +390,11 @@ func (f *fakeSlack) remove(ts string) {
 		f.posts[i] = post{method: "chat.postMessage", channel: f.posts[i].channel, ts: ts, text: "This message was deleted.", bot: tombstone}
 		return
 	}
+	root := f.posts[i].thread
 	f.posts = slices.Delete(f.posts, i, i+1)
+	if !slices.ContainsFunc(f.posts, func(p post) bool { return p.thread == root }) {
+		f.posts = slices.DeleteFunc(f.posts, func(p post) bool { return p.ts == root && p.bot == tombstone })
+	}
 }
 
 // stamp is a new message timestamp. The caller holds f.mu.
@@ -450,9 +459,14 @@ func (f *fakeSlack) threadReplies(w http.ResponseWriter, r *http.Request) {
 	if f.stuck != nil {
 		f.stuck(ts)
 	}
-	f.listed(w, r, func(p post) bool {
+	here := func(p post) bool {
 		return p.channel == r.Form.Get("channel") && (p.ts == ts && p.thread == "" || p.thread == ts)
-	}, false)
+	}
+	if len(f.sent(here)) == 0 && f.gone {
+		writeJSON(w, map[string]any{"ok": false, "error": "thread_not_found"})
+		return
+	}
+	f.listed(w, r, func(p post) bool { return here(p) && (p.ts == ts || p.ts > r.Form.Get("oldest")) }, false)
 }
 
 func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(post) bool, newestFirst bool) {
@@ -497,7 +511,11 @@ func (f *fakeSlack) listed(w http.ResponseWriter, r *http.Request, keep func(pos
 	}
 	limit = min(limit, f.pageCap)
 	end := min(start+limit, len(all))
-	resp := map[string]any{"ok": true, "messages": all[start:end], "has_more": end < len(all)}
+	page := all[start:end]
+	if f.rootAgain && !newestFirst && start > 0 {
+		page = slices.Concat(all[:1], page)
+	}
+	resp := map[string]any{"ok": true, "messages": page, "has_more": end < len(all)}
 	if end < len(all) {
 		resp["response_metadata"] = map[string]any{"next_cursor": strconv.Itoa(end)}
 	}

@@ -1,0 +1,454 @@
+package slackbridge
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/slack-go/slack"
+
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+)
+
+const (
+	service = "slack"
+	// slackSettles is how long after a call Slack may still store and show its message. Nobody has measured it,
+	// so it is longer than the 30 seconds after which the client gives up.
+	slackSettles = time.Minute
+	// pageRoom is what a page takes besides its messages.
+	pageRoom = 4 << 10
+	// unmarkFor is how long a post waits for Slack to take the mark off a message.
+	unmarkFor = 5 * time.Second
+)
+
+// Chat is Slack for the workflow of a thread, and what people do there for it. It remembers no thread.
+type Chat struct{ *apis }
+
+var _ chat.Bridge = (*Chat)(nil)
+
+// Chat answers the calls of threads' workflows with b's Slack and inbox.
+func (b *Bridge) Chat() *Chat { return &Chat{b.apis} }
+
+// errOver means that the caller's time was over before the bridge sent anything.
+var errOver = errors.New("the call's time is over")
+
+// resultOf is how a call to Slack or the inbox ended. acts says that the call changes something, so
+// that a lost answer leaves open whether it did.
+func resultOf(err error, acts bool) chat.Result {
+	refused := func(r chat.Reason) chat.Result { return chat.Result{Outcome: chat.Refused, Reason: r} }
+	unanswered := chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+	if acts {
+		unanswered = chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}
+	}
+	if err == nil {
+		return chat.Result{Outcome: chat.Done}
+	}
+	if errors.Is(err, errOver) {
+		return chat.Result{Outcome: chat.Later, Reason: chat.Expired}
+	}
+	if errors.Is(err, errNoMetadata) {
+		return refused(chat.Access)
+	}
+	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+		return chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: limited.RetryAfter}
+	}
+	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
+		switch {
+		case slices.Contains(unsureCodes, e.Err):
+			return unanswered
+		case e.Err == "ratelimited":
+			return chat.Result{Outcome: chat.Later, Reason: chat.Limited}
+		case slices.Contains(accessCodes, e.Err):
+			return refused(chat.Access)
+		case slices.Contains(contentRefusals, e.Err), e.Err == metadataTooLarge:
+			return refused(chat.Content)
+		case e.Err == "message_not_found", e.Err == "thread_not_found":
+			return refused(chat.Gone)
+		}
+		return refused(chat.Other)
+	}
+	// The bridge reads its own token before it calls the inbox.
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		return chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
+	}
+	switch status := statusOf(err); {
+	case status == 0 || status >= http.StatusInternalServerError:
+		return unanswered
+	case status == http.StatusTooManyRequests:
+		return chat.Result{Outcome: chat.Later, Reason: chat.Full}
+	default:
+		return refused(cmp.Or(inboxReasons[status], chat.Invalid))
+	}
+}
+
+// inboxReasons are what the inbox's refusals mean.
+var inboxReasons = map[int]chat.Reason{
+	http.StatusUnauthorized:          chat.Access,
+	http.StatusForbidden:             chat.Forbidden,
+	http.StatusNotFound:              chat.Gone,
+	http.StatusConflict:              chat.Over,
+	http.StatusPreconditionFailed:    chat.ApprovalOver,
+	http.StatusRequestEntityTooLarge: chat.TooLarge,
+}
+
+// ended is resultOf err, which it logs without the words of the inbox or of a message.
+func (c *Chat) ended(ctx context.Context, what string, at spot, err error, acts bool) chat.Result {
+	r := resultOf(err, acts)
+	if err != nil {
+		c.logger.WarnContext(ctx, "a thread's call", "call", what, "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", r.Outcome, "reason", r.Reason, "error", causeOf(err))
+	}
+	return r
+}
+
+// refuse is a refusal of the bridge's own.
+func (c *Chat) refuse(ctx context.Context, what string, at spot, why chat.Reason) chat.Result {
+	c.logger.InfoContext(ctx, "a thread's call", "call", what, "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", chat.Refused, "reason", why)
+	return chat.Result{Outcome: chat.Refused, Reason: why}
+}
+
+func spotOf(place chat.Place, run string) spot {
+	return spot{run: run, channel: place.Channel, ts: place.Thread}
+}
+
+// personIn is the Slack user of team, who did something in place. Slack gives a user's ID only with their
+// workspace, so the ID of a guest from another one has that too (TestAGuestIsNobodyElse).
+func personIn(place chat.Place, team, user string) chat.Person {
+	if team != place.Workspace {
+		return chat.Person{ID: team + "/" + user}
+	}
+	return chat.Person{ID: user}
+}
+
+// who is whom the bridge acts for when the Person with id did something in place.
+func (c Config) who(place chat.Place, id string) (Person, bool) {
+	team, user, other := strings.Cut(id, "/")
+	if !other {
+		team, user = place.Workspace, id
+	}
+	return c.person(team, user)
+}
+
+func (c *Chat) Settle() time.Duration { return slackSettles }
+
+// trying ends show's tries once ctx is over, and sends what Slack finds too large without the IDs of the
+// messages that p answers. The key and the run have to stay, because they are how a second try finds
+// the message.
+func (c *Chat) trying(ctx context.Context, p threadPost, call func(p threadPost, blocks []slack.Block) error) func([]slack.Block) error {
+	return func(blocks []slack.Block) error {
+		if ctx.Err() != nil {
+			return errOver
+		}
+		err := call(p, blocks)
+		if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok && e.Err == metadataTooLarge && len(p.replies) > 0 {
+			p.replies = nil
+			err = call(p, blocks)
+		}
+		return err
+	}
+}
+
+func (c *Chat) Post(ctx context.Context, call chat.PostCall, have []string) (out chat.Posted) {
+	at := spotOf(call.Place, call.Post.Run)
+	if _, err := c.self(ctx); err != nil {
+		return chat.Posted{Result: c.ended(ctx, "post", at, err, false)}
+	}
+	messages := c.layout(ctx, call.Post, at.ts == "")
+	for _, p := range messages[min(len(have), len(messages)):] {
+		var id string
+		_, err := c.show(ctx, at, p, c.trying(ctx, p, func(p threadPost, blocks []slack.Block) (err error) {
+			id, err = c.sendAs(ctx, at, p, blocks)
+			return err
+		}))
+		if err != nil {
+			out.Result = c.ended(ctx, "post", at, err, true)
+			return out
+		}
+		out.Messages = append(out.Messages, id)
+	}
+	c.unmark(ctx, call)
+	out.Result = chat.Result{Outcome: chat.Done}
+	return out
+}
+
+// unmark takes the mark that MessageAgent made off the messages that call answers.
+// shortcut: a message whose thread got a run before the agent's answer keeps its mark, because Slack
+// answers no_reaction for the many others in a run's thread. Give chat.Post a field if people mind.
+func (c *Chat) unmark(ctx context.Context, call chat.PostCall) {
+	if call.Post.Run != "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, unmarkFor)
+	defer cancel()
+	for _, id := range call.Post.Answers {
+		if err := c.slack.RemoveReactionContext(ctx, working, slack.NewRefToMessage(call.Place.Channel, id)); err != nil {
+			c.logger.WarnContext(ctx, "take back a reaction", "channel", call.Place.Channel, "error", causeOf(err))
+		}
+	}
+}
+
+func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
+	at := spotOf(call.Place, call.Post.Run)
+	if _, err := c.self(ctx); err != nil {
+		return c.ended(ctx, "change", at, err, false)
+	}
+	p := c.layout(ctx, call.Post, true)[0]
+	_, err := c.show(ctx, at, p, c.trying(ctx, p, func(p threadPost, blocks []slack.Block) error {
+		return c.updateAs(ctx, at, call.Message, p, blocks)
+	}))
+	return c.ended(ctx, "change", at, err, true)
+}
+
+func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {
+	at := spotOf(call.Place, call.Post.Run)
+	if _, err := c.self(ctx); err != nil {
+		return c.ended(ctx, "tell", at, err, false)
+	}
+	for _, p := range c.layout(ctx, call.Post, false) {
+		// A person who gets no button would wait for one.
+		p.needsBlocks = p.needsBlocks || p.plain != nil
+		_, err := c.show(ctx, at, p, c.trying(ctx, p, func(p threadPost, blocks []slack.Block) error {
+			return c.tellWith(ctx, at.channel, at.ts, slackUser(call.Person), p.options(blocks)...)
+		}))
+		if err != nil {
+			return c.ended(ctx, "tell", at, err, true)
+		}
+	}
+	return chat.Result{Outcome: chat.Done}
+}
+
+// messageOf is m, from place, as a thread's workflow gets it. team is the workspace of its writer.
+func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Message {
+	out := chat.Message{ID: m.Timestamp, At: when(m.Timestamp)}
+	if m.Edited != nil {
+		out.Edited = when(m.Edited.Timestamp)
+	}
+	text := c.unmentioned(m.Text)
+	out.Text = strings.TrimSpace(asTyped(c.withNames(team, text)))
+	if !byPerson(m.BotID, m.User, m.SubType) {
+		msg := slack.Message{Msg: m}
+		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
+			for _, r := range repliesTo(msg) {
+				out.Answers = append(out.Answers, r.ts)
+			}
+		}
+		return out
+	}
+	person := personIn(place, team, m.User)
+	if p, ok := c.config.person(team, m.User); ok {
+		person.User = p.User
+	}
+	out.Person = &person
+	out.Mention, out.Others = text != m.Text, anyMention.MatchString(text)
+	out.Files = fileNames(m.Files)
+	out.Forwarded = slices.ContainsFunc(m.Attachments, func(a slack.Attachment) bool { return a.IsShare })
+	return out
+}
+
+// ReadThread reads one of Slack's pages, or what fits in chat.MaxPage of it. The cursor is then Slack's,
+// and the timestamp of the last message that the caller has.
+func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
+	at := spotOf(call.Place, "")
+	cursor, last, _ := cutAround(call.Cursor, "|")
+	oldest := ""
+	if !call.Since.IsZero() {
+		// Slack leaves out a message of just that time.
+		since := call.Since.Add(-time.Microsecond)
+		oldest = fmt.Sprintf("%d.%06d", since.Unix(), since.Nanosecond()/1000)
+	}
+	if _, err := c.self(ctx); err != nil {
+		return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
+	}
+	msgs, next, err := c.page(ctx, at, oldest, cursor)
+	if err != nil {
+		return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
+	}
+	out := chat.Thread{Outcome: chat.Done}
+	if next != "" {
+		out.Next = next + "|"
+	}
+	size, seen := pageRoom, false
+	for _, m := range msgs {
+		switch {
+		case at.ts == "" && m.ThreadTimestamp != "" && m.ThreadTimestamp != m.Timestamp:
+			continue // A reply that its writer also sent to the channel.
+		case m.SubType == removed, !call.Since.IsZero() && when(m.Timestamp).Before(call.Since):
+			continue
+		case at.ts != "" && call.Cursor != "" && (m.Timestamp == at.ts || m.Timestamp <= last):
+			continue
+		case at.ts == "" && last != "" && m.Timestamp >= last:
+			continue
+		}
+		if m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType {
+			// A post that the bridge can't tell from a person's would go out twice.
+			return chat.Thread{Result: c.ended(ctx, "read_thread", at, errNoMetadata, false)}
+		}
+		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
+		encoded, _ := json.Marshal(message)
+		if size += len(encoded) + 1; size > chat.MaxPage {
+			out.Next = cursor + "|" + out.Messages[len(out.Messages)-1].ID
+			return out
+		}
+		out.Messages, seen = append(out.Messages, message), true
+	}
+	if at.ts != "" && !seen && call.Since.IsZero() && call.Cursor == "" && out.Next == "" {
+		return chat.Thread{Result: c.refuse(ctx, "read_thread", at, chat.Gone)}
+	}
+	return out
+}
+
+// cutAround cuts s around the last sep.
+func cutAround(s, sep string) (before, after string, found bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
+}
+
+func (c *Chat) ReadRun(ctx context.Context, call chat.RunCall) (out chat.RunRead) {
+	at := spot{run: call.Run}
+	if _, ok := c.config.channel(call.Run); !ok {
+		return chat.RunRead{Result: c.refuse(ctx, "read_run", at, chat.NotShown)}
+	}
+	var err error
+	out.Run, err = c.readRun(ctx, call.Run)
+	out.Result = c.ended(ctx, "read_run", at, err, false)
+	return out
+}
+
+func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.Requests) {
+	at, namespaces := spotOf(call.Place, ""), c.config.namespaces(call.Place.Channel)
+	_, out.Agent = c.config.agent(call.Place.Channel)
+	if len(namespaces) == 0 && !out.Agent {
+		out.Result = c.refuse(ctx, "requests", at, chat.NotShown)
+		return out
+	}
+	person, ok := c.config.who(call.Place, call.Person)
+	if !ok {
+		out.Result = c.refuse(ctx, "requests", at, chat.Unmapped)
+		return out
+	}
+	for _, namespace := range namespaces {
+		items, err := c.inbox.requests(ctx, namespace, person)
+		if err != nil {
+			return chat.Requests{Result: c.ended(ctx, "requests", at, err, false), Agent: out.Agent}
+		}
+		for _, item := range items {
+			if c.config.shows(call.Place.Channel, namespace, item.Workflow) {
+				out.Requests = append(out.Requests, chat.Request{Namespace: namespace, RequestItem: item})
+			}
+		}
+	}
+	out.Outcome = chat.Done
+	return out
+}
+
+func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Started) {
+	at := spotOf(call.Place, "")
+	person, ok := c.config.who(call.Place, call.Person)
+	switch {
+	case !ok:
+		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.Unmapped)}
+	case !c.config.shows(at.channel, call.Namespace, call.Workflow):
+		return chat.Started{Result: c.refuse(ctx, "start_run", at, chat.NotShown)}
+	}
+	r := request{Namespace: call.Namespace, Workflow: call.Workflow, Version: call.Version, Input: call.Input, Key: at.channel + "/" + call.Message}
+	var err error
+	out.Run, err = c.inbox.start(ctx, r, place{channel: at.channel, ts: cmp.Or(at.ts, call.Message), after: call.Message, about: r.about()}, person)
+	out.Result = c.ended(ctx, "start_run", at, err, true)
+	if e, ok := errors.AsType[*inboxError](err); ok && out.Outcome == chat.Refused {
+		out.Why = e.message
+	}
+	return out
+}
+
+// contextOf is what the thread says around the message with the ID message. When Slack doesn't show that
+// one yet, or shows nothing, it is text alone.
+func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text string, requests []string) (*engine.MessageContext, bool) {
+	thread, unread := c.readAround(ctx, at.Channel, at.Thread)
+	msg := slack.Msg{Timestamp: message, ThreadTimestamp: at.Thread, Text: escape(text)}
+	if i := slices.IndexFunc(thread, func(m slack.Message) bool { return m.Timestamp == message }); i >= 0 {
+		msg = thread[i].Msg
+	}
+	return c.around(ctx, at.Workspace, at.Channel, msg, thread, unread, requests)
+}
+
+func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out chat.RunMessaged) {
+	at := spotOf(call.Place, call.Run)
+	person, ok := c.config.who(call.Place, call.Person)
+	if !ok {
+		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
+	}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval}
+	if call.Context {
+		if _, err := c.self(ctx); err != nil {
+			return chat.RunMessaged{Result: c.ended(ctx, "message_run", at, err, false)}
+		}
+		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
+		around.HowToStop = howToStop
+		body["context"] = around
+	}
+	err := c.inbox.call(ctx, http.MethodPost, runPath(call.Run)+"/messages", person, body, &out.Sent)
+	out.Result = c.ended(ctx, "message_run", at, err, true)
+	return out
+}
+
+func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (out chat.AgentMessaged) {
+	at := spotOf(call.Place, "")
+	agent, ok := c.config.agent(at.channel)
+	if !ok {
+		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.NoAgent)}
+	}
+	person, ok := c.config.who(call.Place, call.Person)
+	if !ok {
+		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.Unmapped)}
+	}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message}
+	if out.Alone = agent.Context == contextNone; !out.Alone {
+		if _, err := c.self(ctx); err != nil {
+			return chat.AgentMessaged{Result: c.ended(ctx, "message_agent", at, err, false)}
+		}
+		body["context"], out.Elsewhere = c.contextOf(ctx, call.Place, call.Message, call.Text, call.Requests)
+	}
+	var sent struct{ Turn int }
+	err := c.inbox.call(ctx, http.MethodPost, agent.talk(at)+"/messages", person, body, &sent)
+	out.Turn, out.Result = sent.Turn, c.ended(ctx, "message_agent", at, err, true)
+	if err == nil {
+		if err := c.slack.AddReactionContext(ctx, working, slack.NewRefToMessage(at.channel, call.Message)); err != nil {
+			c.logger.WarnContext(ctx, "react to a message", "channel", at.channel, "error", causeOf(err))
+		}
+	}
+	return out
+}
+
+// talk is the inbox's path of a's conversation in at.
+func (a Agent) talk(at spot) string {
+	return a.path() + "/" + url.PathEscape(talkKey(at.channel, at.ts))
+}
+
+func (c *Chat) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Turns) {
+	at := spotOf(call.Place, call.Run)
+	path := runPath(call.Run) + "/messages"
+	if call.Run == "" {
+		agent, ok := c.config.agent(at.channel)
+		if !ok {
+			return chat.Turns{Result: c.refuse(ctx, "read_turns", at, chat.NoAgent)}
+		}
+		path = agent.talk(at)
+	}
+	person, ok := c.config.who(call.Place, call.Person)
+	if !ok {
+		return chat.Turns{Result: c.refuse(ctx, "read_turns", at, chat.Unmapped)}
+	}
+	err := c.inbox.call(ctx, http.MethodGet, fmt.Sprintf("%s?after=%d", path, call.After), person, nil, &out.Conversation)
+	out.Result = c.ended(ctx, "read_turns", at, err, false)
+	return out
+}

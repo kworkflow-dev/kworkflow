@@ -46,6 +46,11 @@ const dateFormat = "{date_short_pretty} at {time}"
 
 func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
 
+// slackUser is the Slack user ID in a chat.Person's ID.
+func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] }
+
+func mentionOf(id string) string { return "<@" + slackUser(id) + ">" }
+
 // mrkdwn is the line as a post's text.
 func (l bits) mrkdwn() string {
 	var out strings.Builder
@@ -53,6 +58,8 @@ func (l bits) mrkdwn() string {
 		switch {
 		case !s.At.IsZero():
 			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), dateFormat, fallback(s.At))
+		case s.Person != "":
+			out.WriteString(mentionOf(s.Person))
 		case s.URL != "":
 			fmt.Fprintf(&out, "<%s|%s>", escape(s.URL), escape(s.Text))
 		case s.Bold:
@@ -71,6 +78,8 @@ func (l bits) typed() string {
 		switch {
 		case !s.At.IsZero():
 			out.WriteString(fallback(s.At))
+		case s.Person != "":
+			out.WriteString(mentionOf(s.Person))
 		case s.URL != "":
 			out.WriteString(escape(s.Text + ": " + s.URL))
 		default:
@@ -86,6 +95,8 @@ func (l bits) elements() []slack.RichTextSectionElement {
 		switch {
 		case !s.At.IsZero():
 			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), dateFormat, nil, new(fallback(s.At))))
+		case s.Person != "":
+			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
 		case s.URL != "":
 			out = append(out, slack.NewRichTextSectionLinkElement(s.URL, s.Text, nil))
 		case s.Bold || s.Code:

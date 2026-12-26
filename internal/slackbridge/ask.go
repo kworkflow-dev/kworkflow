@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -349,9 +347,10 @@ func (b *Bridge) start(ctx context.Context, r request, at place, person Person) 
 	thread := at.channel + "/" + at.ts
 	at.about = r.about()
 	var started inbox.Started
-	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
-	path := "/v1/runs/" + url.PathEscape(r.Namespace) + "/" + url.PathEscape(r.Workflow)
-	err = b.untilConfirmed(ctx, func() error { return b.inbox.call(ctx, http.MethodPost, path, person, body, &started) })
+	err = b.untilConfirmed(ctx, func() error {
+		started, err = b.inbox.start(ctx, r, at, person)
+		return err
+	})
 	b.mu.Lock()
 	began := err == nil && !started.AlreadyOpen
 	ask := b.asks[thread]

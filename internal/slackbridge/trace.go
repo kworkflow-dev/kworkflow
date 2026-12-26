@@ -142,7 +142,7 @@ func giveUp(ctx context.Context, logger *slog.Logger, kind, cause string, attrs 
 	logger.ErrorContext(ctx, "gave up", args...)
 }
 
-func (b *Bridge) giveUp(ctx context.Context, kind, cause string, attrs ...attribute.KeyValue) {
+func (b *apis) giveUp(ctx context.Context, kind, cause string, attrs ...attribute.KeyValue) {
 	giveUp(ctx, b.logger, kind, cause, attrs...)
 }
 

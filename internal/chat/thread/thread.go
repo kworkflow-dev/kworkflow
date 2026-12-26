@@ -35,7 +35,8 @@ const (
 	// clickWait is how long the thread waits to hear who answered a task or stopped its run in the chat,
 	// when it reads that first.
 	clickWait = 10 * time.Second
-	// keepFor is how long after its run's end a thread tries to post what the chat service refuses.
+	// keepFor is how long a thread waits for the messages that it knows it lacks, and tries to give the run a message.
+	// After the run's end it is how long the thread tries to post what the chat service refuses.
 	keepFor = 24 * time.Hour
 	// loseAfter is how long a thread may be refused its run before it gives that up.
 	loseAfter = 15 * time.Minute

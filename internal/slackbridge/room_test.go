@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,19 +17,22 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // slackRoom is a chattest.Room on the fake Slack.
 type slackRoom struct {
 	*Chat
-	t  *testing.T
-	fs *fakeSlack
+	t     *testing.T
+	fs    *fakeSlack
+	runs  *stubInbox
+	talks *stubTalks
 }
 
 func newRoom(t *testing.T) *slackRoom {
-	_, b, fs, _ := newStub(t)
+	talks, runs, b, fs, _ := newTalkStub(t)
 	fs.gone = true
-	return &slackRoom{b.Chat(), t, fs}
+	return &slackRoom{b.Chat(), t, fs, runs, talks}
 }
 
 func TestSlackIsABridge(t *testing.T) {
@@ -83,10 +87,17 @@ func (r *slackRoom) Say(place chat.Place, person chat.Person, text string) chat.
 }
 
 func (r *slackRoom) say(place chat.Place, person chat.Person, text string) []chat.Event {
-	id := r.fs.add(post{channel: place.Channel, thread: place.Thread, user: person.ID, text: escape(text), bot: human})
+	id := r.fs.add(post{channel: place.Channel, thread: place.Thread, user: person.ID, text: typedIn(text), bot: human})
 	msg := message(r.post(id), false)
 	msg["channel"] = place.Channel
 	return r.event(msg)
+}
+
+var escapedMention = regexp.MustCompile(`&lt;([@!][^&]+)&gt;`)
+
+// typedIn is what Slack sends for text whose mentions its writer picked from Slack's list.
+func typedIn(text string) string {
+	return escapedMention.ReplaceAllString(escape(text), "<$1>")
 }
 
 func (r *slackRoom) Edit(e chat.Event, text string) chat.Event {
@@ -94,7 +105,7 @@ func (r *slackRoom) Edit(e chat.Event, text string) chat.Event {
 	r.fs.mu.Lock()
 	for i := range r.fs.posts {
 		if p := &r.fs.posts[i]; p.ts == e.Message.ID {
-			p.text, p.more = escape(text), map[string]any{"edited": map[string]any{"user": p.user, "ts": fmt.Sprintf("%d.000000", time.Now().Unix())}}
+			p.text, p.more = typedIn(text), map[string]any{"edited": map[string]any{"user": p.user, "ts": fmt.Sprintf("%d.000000", time.Now().Unix())}}
 		}
 	}
 	r.fs.mu.Unlock()
@@ -182,3 +193,35 @@ func (r *slackRoom) Mentioned(id string) (out []string) {
 func (r *slackRoom) Pings(person string) []string {
 	return []string{"<@" + person + ">", "<!channel>", "<!here|here>", "<!subteam^S1>", "@channel"}
 }
+
+func (r *slackRoom) Mention() string { return strings.TrimSpace(mention) }
+
+func (r *slackRoom) Notes(person string) (out []string) {
+	for _, p := range toldTo(r.fs, person) {
+		out = append(out, p.text)
+	}
+	return out
+}
+
+func (r *slackRoom) Press(id string, person chat.Person, label string) chat.Event {
+	r.t.Helper()
+	var got told
+	require.NoError(r.t, r.TakeClick(r.t.Context(), pressed(r.t, r.post(id), person.ID, label), &got))
+	return only(r.t, got.events)
+}
+
+func (r *slackRoom) Offer(requests ...chat.Request) {
+	r.runs.requests = map[string][]inbox.RequestItem{}
+	for _, q := range requests {
+		r.config.Channels = append(r.config.Channels, Channel{Namespace: q.Namespace, Name: q.Workflow, Channel: r.Channel().Channel, Reader: Person{User: "watcher"}})
+		r.runs.requests["alice"] = append(r.runs.requests["alice"], q.RequestItem)
+	}
+}
+
+func (r *slackRoom) AgentAnswers() {
+	r.config.Agents = map[string]Agent{r.Channel().Channel: {Namespace: "team-a", Name: "coder"}}
+}
+
+func (r *slackRoom) Started() []string { return slices.Collect(maps.Keys(r.runs.starts)) }
+
+func (r *slackRoom) Sent(run string) []string { return slices.Collect(maps.Values(r.runs.texts[run])) }

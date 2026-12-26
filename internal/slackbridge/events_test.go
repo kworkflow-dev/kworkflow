@@ -20,11 +20,11 @@ func TestWhatAPersonWrites(t *testing.T) {
 	r := newRoom(t)
 	first := r.Say(r.Channel(), chat.Person{ID: "UALICE"}, "hi")
 	raw := map[string]any{"channel": "C1", "user": "UALICE", "ts": "1700000000.000200", "thread_ts": first.Message.ID,
-		"text": "<@UKWORKFLOW> see <https://example.com/a?b=1&amp;c=2|this> with <@UALICE> &amp; <@UBOB>", "files": []map[string]any{{"id": "F1", "name": "plan.md"}},
+		"text": "<@UKWORKFLOW> see <https://example.com/a?b=1&amp;c=2|this> with <@UALICE> &amp; <@UEVE>", "files": []map[string]any{{"id": "F1", "name": "plan.md"}},
 		"subtype": "file_share", "attachments": []map[string]any{{"is_share": true, "text": "older"}}}
 	require.Equal(t, chat.Event{Kind: chat.Written, Place: chat.Place{Service: "slack", Workspace: "T1", Channel: "C1", Thread: first.Message.ID},
 		Message: chat.Message{ID: "1700000000.000200", At: time.Unix(1700000000, 200_000).UTC(), Person: &chat.Person{ID: "UALICE", User: "alice"},
-			Text: "see https://example.com/a?b=1&c=2 with alice & <@UBOB>", Mention: true, Others: true, Files: []string{"plan.md"}, Forwarded: true}},
+			Text: "see https://example.com/a?b=1&c=2 with alice & <@UEVE>", Mention: true, Others: true, Files: []string{"plan.md"}, Forwarded: true}},
 		only(t, r.event(raw)))
 	require.True(t, only(t, r.event(map[string]any{"channel": "D1", "user": "UALICE", "ts": "1700000000.000300", "text": "hi"})).Direct)
 	require.Equal(t, "T2/UALICE", only(t, r.event(map[string]any{"channel": "C1", "user": "UALICE", "user_team": "T2", "ts": "1700000000.000300", "text": "hi"})).Message.Person.ID)

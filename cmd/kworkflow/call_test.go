@@ -25,18 +25,11 @@ import (
 // The worker reads a called run's Workflow from the API server and refuses this one, which
 // lists no caller.
 func TestWorkerReadsACalledWorkflow(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
 	// The package's other tests run workers without a Kubernetes client on the same queue.
 	namespace := testNamespace + "-call"
 	tc := testutil.Temporal(t, client.Options{Namespace: namespace})
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	env := testutil.Envtest(t, envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds")}, ErrorIfCRDPathMissing: true})
+	cfg := env.Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})
 	if err != nil {
 		t.Fatal(err)

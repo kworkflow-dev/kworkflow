@@ -25,9 +25,7 @@ import (
 // leaves room beyond those two for the ack to wait out a reconnect.
 const ackWait = 9 * acceptTimeout
 
-// nats.go v1.56.0 Consume can skip the pull after a message if it is still sending the
-// previous one, and then no pull is waiting until it misses two heartbeats
-// (nats-io/nats.go#2240). A short heartbeat bounds that wait to 4s.
+// Consume reports a stalled connection once it misses two heartbeats.
 const pullHeartbeat = 2 * time.Second
 
 type natsConsumer struct {
@@ -187,12 +185,12 @@ func parseNATSLogin(data map[string][]byte) (natsLogin, error) {
 }
 
 // run pulls one message at a time, because the handler is serial and a message pulled
-// ahead would wait with its ack deadline running. After a reconnect, nats.go v1.56.0
-// Consume pulls again without counting the pull still waiting, so it would hold one more
-// message each time. run starts a new Consume instead. Draining the old one ends
-// its pulls with its inbox, lets the message in hand settle, and handles any message the
-// server sent before it saw the inbox go. Since v1.56.0 a reconnect during the drain no
-// longer subscribes the inbox again, so the server is left nothing to deliver to.
+// ahead would wait with its ack deadline running. After a reconnect, nats.go Consume pulls
+// again without counting the pull still waiting, so it would hold one more message each
+// time. run starts a new Consume instead. Draining the old one ends its pulls with its
+// inbox, lets the message in hand settle, and handles any message the server sent before it
+// saw the inbox go. A reconnect during the drain doesn't subscribe the inbox again, so the
+// server is left nothing to deliver to.
 //
 // Consume also pulls again on the same inbox when it misses heartbeats, as in a stall with
 // no disconnect, and each pull that expired during the stall starts another.

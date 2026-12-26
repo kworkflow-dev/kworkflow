@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
@@ -308,5 +309,75 @@ func TestALongRunSendsFewSignals(t *testing.T) {
 			require.Positive(t, sent)
 			require.LessOrEqual(t, sent, tt.most)
 		})
+	}
+}
+
+// TestAConversationTellsTheThreadOfAMessage when a turn ends and when it asks the sender, and also from a
+// conversation that continued as new. A read of the turns doesn't show the place.
+func TestAConversationTellsTheThreadOfAMessage(t *testing.T) {
+	c, _ := conversationWorker(t, worker.Options{}, func(n int) []fakea2a.Stage {
+		if n == 0 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("q1", "Which?", "A", "B")}, {State: completed, Text: "ok"}}
+		}
+		return replies(n)
+	})
+	place := engine.ChatPlace{Service: "fake", Workspace: "T1", Channel: "C1", Thread: "17.1"}
+	w := worker.New(c.Client, "threads", worker.Options{})
+	w.RegisterWorkflowWithOptions(listens, workflow.RegisterOptions{Name: "ChatThread_v1"})
+	require.NoError(t, w.Start())
+	t.Cleanup(w.Stop)
+	_, err := c.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: place.ThreadID(), TaskQueue: "threads"}, "ChatThread_v1", nil)
+	require.NoError(t, err)
+	heard := func(n int) {
+		t.Helper()
+		eventually(t, "the thread to hear", func() bool { return len(c.signals(place.ThreadID(), engine.TurnChangedSignal)) >= n })
+		require.Len(t, c.signals(place.ThreadID(), engine.TurnChangedSignal), n)
+	}
+	in := engine.ConversationInput{ConversationKey: chat, IdleTimeout: time.Minute, TurnsPerRun: 1}
+	send := func(id string, p *engine.ChatPlace) {
+		m := from("hi " + id)
+		m.Via, m.Place = "slack-bridge", p
+		c.send(in, m, id)
+	}
+	send("m1", &place)
+	heard(1)
+	turns, err := engine.ReadConversation(t.Context(), c, chat, 0)
+	require.NoError(t, err)
+	require.Nil(t, turns[0].Place)
+	step := ""
+	for _, e := range c.history(chat.ID()).Events {
+		if a := e.GetChildWorkflowExecutionStartedEventAttributes(); a.GetWorkflowType().GetName() == engine.AgentStepWorkflowName {
+			step = a.WorkflowExecution.WorkflowId
+		}
+	}
+	for _, e := range c.history(step).Events {
+		if a := e.GetChildWorkflowExecutionStartedEventAttributes(); a.GetWorkflowType().GetName() == engine.HumanTaskWorkflowName {
+			require.NoError(t, <-c.answer(a.WorkflowExecution.WorkflowId, engine.Response{Responder: "alice", Answers: [][]string{{"A"}}, At: time.Now()}))
+		}
+	}
+	c.turnDone(1)
+	heard(3)
+	send("m2", &place)
+	c.turnDone(2)
+	heard(4)
+	send("m3", nil)
+	c.turnDone(3)
+	other := place
+	other.Thread = "gone"
+	send("m4", &other)
+	c.turnDone(4)
+	send("m5", &place)
+	c.turnDone(5)
+	heard(5)
+
+	for name, m := range map[string]engine.Message{
+		"a place without a bridge":  {Place: &place},
+		"a place without a thread":  {Via: "slack-bridge", Place: &engine.ChatPlace{Service: "fake", Workspace: "T1", Channel: "C1"}},
+		"a place that is too large": {Via: "slack-bridge", Place: &engine.ChatPlace{Service: "fake", Workspace: "T1", Channel: "C1", Thread: strings.Repeat("%", 400)}},
+	} {
+		m.From, m.Text, m.System = "alice", "hi", engine.SystemInbox
+		_, err := engine.SendConversationMessage(t.Context(), c, in, chatMemo, m, name)
+		var refused *temporal.ApplicationError
+		require.ErrorAs(t, err, &refused, name)
 	}
 }

@@ -156,9 +156,10 @@ type Turn struct {
 	// Number and Held are as in Message.
 	Number int    `json:"number,omitempty"`
 	Held   string `json:"heldFor,omitempty"`
-	// Context is only on a turn that hasn't finished, and a read of the turns leaves it out
-	// (TestContextEndsWithItsTurn).
+	// Context and Place are only on a turn that hasn't finished, and a read of the turns leaves them out
+	// (TestContextEndsWithItsTurn, TestAConversationTellsTheThreadOfAMessage).
 	Context *MessageContext `json:"context,omitempty"`
+	Place   *ChatPlace      `json:"place,omitempty"`
 }
 
 type conversation struct {
@@ -189,9 +190,11 @@ func Conversation(ctx workflow.Context, in ConversationInput) error {
 		if c.next() < 0 && !c.await(ctx) {
 			return ctx.Err()
 		}
-		if err := c.run(ctx, c.next()); err != nil {
+		turn := c.next()
+		if err := c.run(ctx, turn); err != nil {
 			return err
 		}
+		c.tell(ctx, turn)
 	}
 }
 
@@ -225,6 +228,14 @@ func (c *conversation) validate(ctx workflow.Context, m Message) error {
 			return rejection(ErrInvalidResponse, "%s", err)
 		}
 	}
+	if m.Place != nil {
+		if m.Via == "" {
+			return rejection(ErrIneligible, "only a bridge may say which thread a message came from")
+		}
+		if err := m.Place.Check(); err != nil {
+			return rejection(ErrInvalidResponse, "%s", err)
+		}
+	}
 	if c.sent(ctx) == 0 && c.waiting() >= MaxWaiting {
 		return rejection(ErrNoMoreMessages, "the conversation has %d messages waiting", MaxWaiting)
 	}
@@ -242,7 +253,7 @@ func (c *conversation) accept(ctx workflow.Context, m Message) (int, error) {
 		m.Context = m.Context.dropped()
 	}
 	c.Started++
-	c.Turns = append(c.Turns, Turn{N: c.Started, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Held: m.Held, Context: m.Context})
+	c.Turns = append(c.Turns, Turn{N: c.Started, From: m.From, Via: m.Via, At: workflow.Now(ctx), Text: m.Text, State: TurnWaiting, Number: m.Number, Held: m.Held, Context: m.Context, Place: m.Place})
 	c.Sent = append(c.Sent, ids.Short(workflow.GetCurrentUpdateInfo(ctx).ID))
 	c.Sent = c.Sent[max(0, len(c.Sent)-sentWindow):]
 	c.spans[c.Started] = ctx.Value(traceSpanKey{})
@@ -303,6 +314,9 @@ func (c *conversation) run(ctx workflow.Context, i int) error {
 		Tenant:          c.Tenant,
 		// A new session needs the whole context, so the turn opens it itself below.
 		FailOnMissing: t.Context != nil,
+	}
+	if t.Place != nil {
+		input.Watcher = t.Place.ThreadID()
 	}
 	cctx := ctx
 	if span := c.spans[t.N]; span != nil {
@@ -442,7 +456,7 @@ func (c *conversation) after(n int) ([]Turn, error) {
 		if t.N <= n {
 			continue
 		}
-		t.Context = nil
+		t.Context, t.Place = nil, nil
 		size += encodedSize(t)
 		if len(out) > 0 && size > maxValueBytes {
 			break

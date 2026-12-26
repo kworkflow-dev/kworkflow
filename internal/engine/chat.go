@@ -2,9 +2,11 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
@@ -29,6 +31,9 @@ const (
 	// (TestALongRunSendsFewSignals).
 	joinMore    = 20
 	joinDoubles = 7
+
+	// maxThreadID is Temporal's limit on a workflow's ID.
+	maxThreadID = 1000
 )
 
 // OpenerID is the workflow ID of the opener of run.
@@ -50,6 +55,19 @@ func (p ChatPlace) ThreadID() string {
 		parts = append(parts, url.PathEscape(s))
 	}
 	return strings.Join(parts, "/")
+}
+
+// Check refuses a place that names no thread, or whose workflow ID Temporal wouldn't take.
+func (p ChatPlace) Check() error {
+	for _, s := range []string{p.Service, p.Workspace, p.Channel, p.Thread} {
+		if s == "" || !utf8.ValidString(s) {
+			return errors.New("a place needs a service, a workspace, a channel and a thread, in UTF-8")
+		}
+	}
+	if len(p.ThreadID()) > maxThreadID {
+		return fmt.Errorf("the place's names are over %d bytes", maxThreadID)
+	}
+	return nil
 }
 
 // news is what a run has to tell its opener. The zero value tells nobody.
@@ -165,5 +183,19 @@ func (in AgentStepInput) taskChanged() func(workflow.Context) {
 			signal, cause = RunChangedSignal, traceparent(workflowSpan(ctx).SpanContext())
 		}
 		workflow.SignalExternalWorkflow(ctx, in.Watcher, "", signal, cause)
+	}
+}
+
+// tell has the thread that turn i's message came from read the turn. It waits until Temporal has the
+// signal, because the conversation may continue as new next.
+func (c *conversation) tell(ctx workflow.Context, i int) {
+	place := c.Turns[i].Place
+	if place == nil {
+		return
+	}
+	c.Turns[i].Place = nil
+	if err := workflow.SignalExternalWorkflow(ctx, place.ThreadID(), "", TurnChangedSignal, nil).Get(ctx, nil); err != nil {
+		// The thread reads its turns now and then without a signal.
+		workflow.GetLogger(ctx).Info("could not tell a chat thread that a turn ended", "turn", c.Turns[i].N, "error", err)
 	}
 }

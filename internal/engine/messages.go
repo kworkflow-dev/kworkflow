@@ -64,6 +64,9 @@ type Message struct {
 	System string `json:"system,omitempty"`
 	// Context is what was said around a message to a conversation. A run ignores it.
 	Context *MessageContext `json:"context,omitempty"`
+	// Place is the chat thread that a bridge says a message to a conversation came from. The thread hears
+	// when the message's turn changes. A run ignores it.
+	Place *ChatPlace `json:"place,omitempty"`
 	// KeepApproval makes a run refuse the message when it would end an open approval
 	// (TestAMessageCanKeepTheApprovalOpen).
 	KeepApproval bool `json:"keepApproval,omitempty"`

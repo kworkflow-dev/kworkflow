@@ -434,7 +434,7 @@ func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	if !ok {
 		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
 	}
-	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval, "place": call.Place}
 	if call.Context {
 		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
 		around.HowToStop = howToStop
@@ -458,7 +458,7 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	if !ok {
 		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.Unmapped)}
 	}
-	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message}
+	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "place": call.Place}
 	if out.Alone = agent.Context == contextNone; !out.Alone {
 		body["context"], out.Elsewhere = c.contextOf(ctx, call.Place, call.Message, call.Text, call.Requests)
 	}

@@ -110,6 +110,7 @@ type stubAsked struct {
 	Answer   bool
 	Approval string
 	Context  *engine.MessageContext
+	Place    *engine.ChatPlace
 }
 
 func (s *stubInbox) update(f func()) {

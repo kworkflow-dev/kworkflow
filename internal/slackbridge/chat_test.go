@@ -562,6 +562,7 @@ func TestARunInAThread(t *testing.T) {
 	require.Equal(t, []int{1, 1}, []int{got.Sent.Number, got.Sent.Turn})
 	require.Equal(t, got, c.MessageRun(t.Context(), call), "a repeat sends nothing new")
 	require.Equal(t, howToStop, e.runs.asked[0].Context.HowToStop)
+	require.Equal(t, &place, e.runs.asked[0].Place)
 	call.Person = "UEVE"
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unmapped}, c.MessageRun(t.Context(), call).Result)
 	unmapped := c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UEVE", Run: stubRun})

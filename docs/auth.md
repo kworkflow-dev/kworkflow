@@ -854,7 +854,8 @@ starts new ones.
 
 `slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
 the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
-Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
+Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
+agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
 changes. The bridge answers calls on port 8080 for the worker's
 ServiceAccount alone:
 
@@ -918,7 +919,7 @@ What starts a thread's workflow, for every chat service (`TestWhichEventsStartAT
 
 | Threat | Effect | Control |
 |---|---|---|
-| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### What a conversation keeps of a thread
 

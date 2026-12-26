@@ -1339,7 +1339,7 @@ body of the 202 then also has `turn`, the number of the agent's turn, or `held`,
   `TestARunsAgentAnswersAMessage`.
 - Without `turn`, no agent answers: the Workflow names none, or there is no such Agent. The run has
   the message all the same, unless it is `held`.
-- A bridge can add the `context` that a conversation's message takes.
+- A bridge can add the `context` and the `place` that a conversation's message takes.
 
 A run has one conversation, and its turns run one at a time. An agent that works on a step
 doesn't hold them up, even when the worker runs one activity at a time
@@ -1503,7 +1503,7 @@ does, with each message continuing the agent's session. The worker runs it as a
 `{"text": "...", "id": "..."}`. It starts the conversation when none is open, or sends the
 message to the open one, and answers 202 with the message's turn number, as `{"turn": 3}`.
 The reply comes later, through the read route. `id` is optional and makes a retry safe. A
-bridge can add [`context`](#context-from-a-bridge).
+bridge can add [`context`](#context-from-a-bridge) and [`place`](#the-thread-a-message-came-from).
 
 Give each message its own `id`. A second message from the same person with a used `id` counts
 as a retry, even when its text differs. The inbox answers 202 with the first message's turn,
@@ -1519,10 +1519,10 @@ person needs.
 | Status | Meaning |
 |---|---|
 | 400 | The body isn't JSON, or the key is over 256 bytes or isn't UTF-8. |
-| 403 | The person has no grant for this agent, or the caller may not act for them, or a caller that acts for nobody sent `context`. |
+| 403 | The person has no grant for this agent, or the caller may not act for them, or a caller that acts for nobody sent `context` or `place`. |
 | 404 | The agent doesn't exist, the server doesn't serve its namespace, or tenancy is on and the person may not read the namespace. |
 | 413 | The message is over 4 KiB as JSON. |
-| 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below. |
+| 422 | The message is blank, or its `context` is over 32 KiB as JSON or not in the form below, or its `place` lacks a part. |
 | 429 | 200 messages wait. Send the message again once a turn finishes. |
 | 503 | A retry may succeed. Send the same `id`, because the conversation may have taken the message. The inbox gives up after 20 seconds, such as when no worker runs. |
 
@@ -1568,6 +1568,22 @@ conversation takes at most 512 KiB, or 16 contexts of the largest size. A messag
 still waits, but its context goes, and `missing` tells the agent so
 (`TestAFullConversationCarriesItsContext`). The conversation drops a turn's context when the
 turn ends, and the read route never returns one (`TestContextEndsWithItsTurn`).
+
+### The thread a message came from
+
+`place` names the chat thread of a message, for a thread that Temporal keeps. Only a caller that acts for
+someone else may send it:
+
+```json
+{"text": "why?", "id": "C1/1700000003.000100",
+ "place": {"service": "slack", "workspace": "T1", "channel": "C1", "thread": "1700000000.000100"}}
+```
+
+All four parts are required. The conversation signals the workflow of that thread when the message's turn
+ends, and when a question of the agent to a person opens or closes. The signal carries no text. The thread
+reads the turn as the person who asked. A thread that has no workflow changes nothing for the
+conversation. Like `context`, `place` goes when the turn ends, and the read route never returns it
+(`TestAConversationTellsTheThreadOfAMessage`).
 
 ### Read the turns
 

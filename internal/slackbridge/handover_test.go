@@ -542,6 +542,24 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		p.followsTheRun(t, id, first[0].ts)
 	})
 
+	p.run("an agent's answer", func(t *testing.T) {
+		p.ready.Store(false)
+		opens := len(p.agent.Opens())
+		m := p.sayIn("CTALK", "", "UALICE", "<@"+fakeBotUser+"> why is it red?")
+		p.untilAcked(m)
+		p.eventually("the agent to work", func() bool { return len(p.agent.Opens()) == opens+1 })
+		// The thread has read the open turn, and reads it again in minutes, unless the conversation signals.
+		time.Sleep(2 * time.Second)
+		p.ready.Store(true)
+		answers := func() []post {
+			return p.fs.sent(func(q post) bool {
+				return q.method == "chat.postMessage" && q.thread == m.ts && strings.Contains(q.text, "The budget test fails.")
+			})
+		}
+		p.soon("the answer", func() bool { return len(answers()) > 0 })
+		require.Len(t, answers(), 1)
+	})
+
 	p.run("two bridges", func(t *testing.T) {
 		first := p.conn()
 		_, stop := p.connect()

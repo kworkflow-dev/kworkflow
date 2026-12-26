@@ -320,6 +320,10 @@ A key that outlives one run, such as a branch, can hold events from before the r
 them, compare a time in the event with `run.startedAt`, a CEL timestamp, as in
 `timestamp(event.data.workflow_run.created_at) > run.startedAt`.
 
+Event data rounds a whole number past 9007199254740991 (2^53 - 1), as JavaScript does. Two
+such IDs can share a key, and then an event for one can end a wait for the other. When the
+sender also gives the ID as text, build the key from that field.
+
 Choose a high-cardinality key, such as a commit SHA or a ticket ID, not a repository name.
 One event reaches at most 10 values of a key, and the gateway drops the rest with a warning.
 A mailbox holds at most 100 events and 1 MB of event JSON and drops the event that expires

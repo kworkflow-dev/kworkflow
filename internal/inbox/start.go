@@ -58,14 +58,14 @@ type startRequest struct {
 // startRun starts a run of a Workflow for person, who becomes its initiator in
 // engine.SystemInbox.
 func (b *Inbox) startRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStartBody))
-	if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-		return errBodyTooBig
+	body, err := httpx.ReadBody(w, r, maxStartBody, errBodyTooBig)
+	if err != nil {
+		return err
 	}
 	var req startRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if err != nil || dec.Decode(&req) != nil || dec.Decode(&json.RawMessage{}) != io.EOF || req.Input == nil {
+	if dec.Decode(&req) != nil || dec.Decode(&json.RawMessage{}) != io.EOF || req.Input == nil {
 		return errBadStart
 	}
 	if req.Thread != "" && via == "" {

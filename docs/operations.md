@@ -1309,7 +1309,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
 | `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
-| `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` or `unavailable`. |
+| `kw_inbox_responses_total` | counter | `outcome` | Inbox responses. `outcome` is `decided`, `conflict`, `forbidden`, `invalid` (also for a late or too large body) or `unavailable`. |
 | `kw_inbox_cancels_total` | counter | `outcome` | Requests to [stop a run](auth.md#who-may-stop-a-run) through the inbox. `outcome` is `requested`, `conflict` (the run was over), `forbidden`, `not_found`, `invalid` or `unavailable`. |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
@@ -1382,9 +1382,22 @@ series' first count. For an `abandoned` series, the alert catches that count.
 
 ### Many triggers on one source
 
-The gateway answers each delivery within 8 seconds. It runs the filter of every trigger
-that listens on the source. For each trigger whose filter keeps the event, it reads the
-trigger's Workflow, then runs the trigger's inputs and concurrency key.
+The gateway answers each delivery within 8 seconds of reading its body.
+
+On every HTTP port of kworkflow, a request's headers have 10 seconds to arrive, and its body has 10
+seconds from when the server starts to read it. A 25 MiB body needs about 2.6 MB a second. A slow
+check of the sender before that, such as a Kubernetes token review, takes no time from the body.
+When the server never reads the body, for example because it refuses the sender, the whole request
+has 10 seconds. A late body gets a 408, or a 400 from the authoring server's `/mcp`, and the server
+closes the connection. When the headers are late, it closes the connection with a 400 or no answer.
+
+The server also closes a connection that sends no new request for 2 minutes. A client or proxy that
+keeps its connections open must not reuse one that has been idle that long, or the request fails
+with a connection reset. Set its idle timeout below 2 minutes.
+
+The gateway runs the filter of every trigger that listens on the source. For each trigger
+whose filter keeps the event, it reads the trigger's Workflow, then runs the trigger's
+inputs and concurrency key.
 The expressions share 4 of the 8 seconds. The reads and the durable start don't count
 against those 4 seconds, but everything must fit in the 8. Once the 4 seconds are gone,
 each filter, input or concurrency key left fails at once with the deadline. A call already
@@ -2143,6 +2156,34 @@ the bucket. With a larger threshold, every process that reads payloads refuses t
 External storage covers long agent replies, large events and task memos. It uses Temporal's
 [External Storage](https://docs.temporal.io/develop/go/data-handling/external-storage) with
 the SDK's S3 driver, which Temporal calls Public Preview.
+
+A webhook source takes bodies up to its `maxBodyBytes`, 1 MiB by default and at most 25 MiB.
+GitHub [doesn't deliver a payload over 25 MB](https://docs.github.com/en/webhooks/webhook-events-and-payloads#payload-cap).
+A source stored with a higher value before the CRD had this maximum still applies while its value
+stays the same, but the gateway takes bodies only up to 25 MiB. The API server refuses a new or
+changed value over the maximum.
+
+Raise `maxBodyBytes` only with external storage:
+
+- With external storage, a 5 MiB event starts its run
+  (`TestALargeEventStartsItsRunWithExternalStorage`). The gateway has 8 seconds to decode the
+  event, run the filters and upload the event. When the server or the bucket is too slow for
+  that, the sender gets a 503.
+- Without it, Temporal refuses the start of an event near or over 2 MiB, and the sender
+  gets a 503 on every try.
+- In both cases, the gateway answers 503 when a trigger with `concurrency` would send its lane
+  more than [2 MiB](#many-triggers-on-one-source). A correlation mailbox forwards an event over
+  1 MiB to the runs that already wait for it, but doesn't keep it for a later one.
+
+Large events also need memory. In a test on a laptop, a push event just under 25 MiB with many
+small commits started its run, and the gateway took it in under a second. The test process, which
+also held the bucket, reached a heap of about 500 MiB. A 5 MiB event took about 120 MiB. The
+chart limits the server and the worker to 512 MiB each, so raise both limits before you accept
+events near the maximum.
+
+The server holds a body in memory before it can check the signature over it, so anyone who can
+reach a source can make it hold `maxBodyBytes` for each request. Set the value no higher than
+the source needs.
 
 Every process that reads payloads needs the same settings. The chart's `externalStorage`
 values set them on the controller, worker, server and direct-mode authoring Deployments.

@@ -201,10 +201,11 @@ func (b *Inbox) actAs(r *http.Request, caller Identity) (person Identity, via st
 
 func readMessage(w http.ResponseWriter, r *http.Request) (messageRequest, error) {
 	var req messageRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
-		if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-			return req, httpx.Error(http.StatusRequestEntityTooLarge, "the message is too long")
-		}
+	body, err := httpx.ReadBody(w, r, 64<<10, errMessageTooBig)
+	if err != nil {
+		return req, err
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
 		return req, httpx.Error(http.StatusBadRequest, "the body must be JSON with text")
 	}
 	return req, nil

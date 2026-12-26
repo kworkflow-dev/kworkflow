@@ -276,15 +276,25 @@ func (p Part) answer() string {
 	return ""
 }
 
+// Object is a JSON object whose numbers stay as they were written. A float64 would show the
+// person who approves a tool call a rounded ID (TestAToolCallShowsEveryDigit).
+type Object map[string]any
+
+func (o *Object) UnmarshalJSON(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return dec.Decode((*map[string]any)(o))
+}
+
 // Message is an A2A message.
 type Message struct {
-	MessageID  string         `json:"messageId"`
-	Role       string         `json:"role"`
-	TaskID     string         `json:"taskId,omitempty"`
-	ContextID  string         `json:"contextId,omitempty"`
-	Parts      []Part         `json:"parts"`
-	Extensions []string       `json:"extensions,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	MessageID  string   `json:"messageId"`
+	Role       string   `json:"role"`
+	TaskID     string   `json:"taskId,omitempty"`
+	ContextID  string   `json:"contextId,omitempty"`
+	Parts      []Part   `json:"parts"`
+	Extensions []string `json:"extensions,omitempty"`
+	Metadata   Object   `json:"metadata,omitempty"`
 }
 
 // Artifact is task output.
@@ -316,9 +326,9 @@ type Question struct {
 
 // Tool is one tool call awaiting approval.
 type Tool struct {
-	ID   string         `json:"id"`
-	Name string         `json:"name"`
-	Args map[string]any `json:"args"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Args Object `json:"args"`
 	// URLElicitation is set when the call waits on a person opening a URL, such as an MCP
 	// server's sign-in link (kagent v1.1.0).
 	URLElicitation map[string]any `json:"url_elicitation,omitempty"`

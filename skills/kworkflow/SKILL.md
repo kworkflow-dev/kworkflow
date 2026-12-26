@@ -873,6 +873,9 @@ spec:
 - **Set `timeout`.** The wait counts from when the step starts. On timeout the step fails
   with `StepTimedOut`. With `onTimeout: continue` it ends as `timed_out` with output
   `{}`, and later steps test `steps.ci.status == 'timed_out'`.
+- **Don't build a key from a number past 9007199254740991 (2^53 - 1).** Event data rounds
+  it, as JavaScript does. Two such IDs can share a key, and then an event for one can end a
+  wait for the other. When the sender also gives the ID as text, use that field.
 - **Make the key unique to the thing waited on.** Every run waiting on the same key value
   receives the same events. A run never matches the event that started it. Use a
   high-cardinality key, such as a commit SHA or a ticket ID, never a repository name. A

@@ -148,6 +148,15 @@ func TestARunThatShowsBeforeItsStart(t *testing.T) {
 	require.NotContains(t, w.shown(), joined)
 }
 
+// TestAPersonsMessageNamesNoRun has one with the marks of a post. The thread starts a run of its own.
+func TestAPersonsMessageNamesNoRun(t *testing.T) {
+	w, first := newAsk(t, "the build is red")
+	w.Forge(first.Message.ID, firstKey, "run/team-a/fix/other")
+	w.after(0, func() { w.deliver(w.Say(first.Place, alice, bot+"fix issue 78")) })
+	w.after(time.Minute, func() { require.Len(t, w.Started(), 1); w.endAsked() })
+	w.lives()
+}
+
 // TestACardGoesWithItsMessage also while nobody knows whether the card is there.
 func TestACardGoesWithItsMessage(t *testing.T) {
 	for name, fault := range map[string]chattest.Fault{"it isn't there yet": chattest.Limited(time.Minute), "its answer is lost": {Lost: true}} {

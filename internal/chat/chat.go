@@ -232,7 +232,8 @@ type ReadCall struct {
 }
 
 // Thread is a page of a thread's messages. A deleted message isn't there, so a thread whose first one
-// has another ID than Place.Thread lost it. A page takes at most MaxPage as JSON.
+// has another ID than Place.Thread lost it. A page takes at most MaxPage as JSON,
+// which chattest.Suite checks.
 type Thread struct {
 	Result
 	Messages []Message `json:"messages,omitempty"`
@@ -351,7 +352,8 @@ type Turns struct {
 	Conversation inbox.ConversationDetail `json:"conversation"`
 }
 
-// Bridge is what a bridge to a chat service does for Handler. It sends nothing once ctx is over.
+// Bridge is what a bridge to a chat service does for Handler. It sends nothing once ctx is over. Each one
+// has to pass chattest.Suite.
 type Bridge interface {
 	// Settle is how long after the last moment to send a message the chat service may still store it,
 	// and then not show it yet, with room for clocks that differ.

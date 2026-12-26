@@ -7,9 +7,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -161,12 +159,12 @@ func Handler(c *Codec, authorize func(*http.Request) (string, error), origin str
 		default:
 			return httpx.Error(http.StatusNotFound, "not found")
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return httpx.Error(http.StatusRequestEntityTooLarge, "body too large")
+		body, err := httpx.ReadBody(w, r, 4<<20, httpx.Error(http.StatusRequestEntityTooLarge, "body too large"))
+		if err != nil {
+			return err
 		}
 		var in commonpb.Payloads
-		if err != nil || protojson.Unmarshal(body, &in) != nil {
+		if protojson.Unmarshal(body, &in) != nil {
 			return httpx.Error(http.StatusBadRequest, "want Payloads in JSON")
 		}
 		logger.InfoContext(r.Context(), "codec", "user", user, "path", r.URL.Path, "payloads", len(in.Payloads))

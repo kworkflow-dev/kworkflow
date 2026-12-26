@@ -229,6 +229,7 @@ func TestARefusedMessageStartsNoConversation(t *testing.T) {
 		want int
 	}{
 		"no JSON":            {"hi", http.StatusBadRequest},
+		"a second object":    {`{"text": "hi"}{}`, http.StatusBadRequest},
 		"no text":            {`{"id": "m1"}`, http.StatusUnprocessableEntity},
 		"a blank message":    {`{"text": " \n"}`, http.StatusUnprocessableEntity},
 		"over 4 KiB":         {fmt.Sprintf(`{"text": %q}`, strings.Repeat("x", engine.MaxMessageSize)), http.StatusRequestEntityTooLarge},

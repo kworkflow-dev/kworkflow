@@ -277,6 +277,11 @@ spec:
     - name: ci
       waitEvent: {sourceRef: {name: s}, correlation: {key: k, value: v}, onTimeout: retry}
 `, `Unsupported value: "retry"`},
+		{"a webhook takes bodies over 25 MiB", `
+kind: EventSource
+spec:
+  webhook: {profile: github, secretRef: {name: s, keys: [k]}, maxBodyBytes: 26214401}
+`, "should be less than or equal to 26214400"},
 		{"correlation keeps events longer than a day", `
 kind: EventSource
 spec:

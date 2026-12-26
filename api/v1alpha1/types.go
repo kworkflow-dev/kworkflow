@@ -705,7 +705,9 @@ type WebhookSource struct {
 	// an alertmanager source takes only Kubernetes identities.
 	// +optional
 	SecretRef *SecretRef `json:"secretRef,omitempty"`
-	// MaxBodyBytes defaults to 1 MiB.
+	// MaxBodyBytes defaults to 1 MiB. It is at most 25 MiB, as GitHub sends no payload over
+	// 25 MB. An event whose durable start is over 2 MiB needs external storage.
+	// +kubebuilder:validation:Maximum=26214400
 	// +optional
 	MaxBodyBytes int64 `json:"maxBodyBytes,omitempty"`
 }

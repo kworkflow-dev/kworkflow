@@ -76,6 +76,7 @@ func main() {
 	logger := newLogger(logs)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
 
 	// GOMEMLIMIT becomes 90% of the container's memory limit, so the GC works harder as the
 	// process nears the limit instead of the kernel killing it there. A GOMEMLIMIT already

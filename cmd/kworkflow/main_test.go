@@ -219,9 +219,36 @@ func terminateTree(tc client.Client, id string) {
 
 const prompt = "summarise the incident for the on-call channel"
 
-// startRun runs one agent step whose agent reaches stage. The worker is configured the
-// way a deployment is, by environment, against a real Temporal server and an in-memory S3.
+// startRun runs one agent step whose agent reaches stage, on a client from bucketClient.
 func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, client.WorkflowRun, *s3mem.Backend) {
+	t.Helper()
+	c, tc, bucket := bucketClient(t)
+
+	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{stage} })
+	t.Cleanup(fake.Close)
+	// Its own queue, so a worker sharing the server never takes these tasks.
+	queue := "external-storage-" + uuid.NewString()
+	w := worker.New(tc, queue, worker.Options{})
+	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+
+	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{{
+		Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
+		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
+	}}}
+	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, tc, run, bucket
+}
+
+// bucketClient is a Temporal client configured the way a deployment is, by environment, with an
+// in-memory S3 as its external storage.
+func bucketClient(t *testing.T) (commonFlags, client.Client, *s3mem.Backend) {
 	t.Helper()
 	if os.Getenv("TEMPORAL_ADDRESS") == "" {
 		t.Skip("needs a Temporal dev server at TEMPORAL_ADDRESS")
@@ -253,27 +280,7 @@ func startRun(t *testing.T, stage fakea2a.Stage) (commonFlags, client.Client, cl
 	if err := engine.RegisterSearchAttributes(t.Context(), tc.OperatorService(), c.namespace); err != nil {
 		t.Fatal(err)
 	}
-
-	fake := fakea2a.New(func(int) []fakea2a.Stage { return []fakea2a.Stage{stage} })
-	t.Cleanup(fake.Close)
-	// Its own queue, so a worker sharing the server never takes these tasks.
-	queue := "external-storage-" + uuid.NewString()
-	w := worker.New(tc, queue, worker.Options{})
-	engine.Register(w, &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}, ExternalStorage: c.bucket != ""}, inboxkey.Keys)
-	if err := w.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(w.Stop)
-
-	def := ir.Definition{Version: ir.Version, Namespace: "ns", Name: "wf", Digest: "sha256:test", Steps: []ir.Step{{
-		Name: "a", Kind: ir.KindAgent, MaxAttempts: 1, Timeout: time.Minute,
-		Agent: &ir.AgentStep{Agent: "agent", Message: prompt, Policy: &ir.Policy{Users: []string{"alice"}}},
-	}}}
-	run, err := tc.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{TaskQueue: queue}, engine.RunWorkflowName, engine.RunInput{Definition: def})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c, tc, run, bucket
+	return c, tc, bucket
 }
 
 // storedHistory is an execution's history as the server stores it, without the client

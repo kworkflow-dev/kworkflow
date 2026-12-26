@@ -2065,7 +2065,9 @@ func refusal(what string, err error) string {
 // tell posts text that only user sees, in the thread, or in the channel when thread is
 // empty. It tries once.
 func (b *apis) tell(ctx context.Context, channel, thread, user, text string) {
-	if err := b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false)); err != nil {
+	err := b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false))
+	// A bridge that stops gives nothing up (TestABridgeThatStopsDuringAClick).
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		b.giveUp(ctx, lostPrivate, causeOf(err), inThread(channel, thread)...)
 	}
 }

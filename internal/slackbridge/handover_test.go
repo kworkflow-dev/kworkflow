@@ -84,7 +84,7 @@ type wholePath struct {
 	asked []string
 	// broken, when set, answers a request in the server's place, unless it returns false.
 	broken atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	// slow has the inbox take a click at once, and say so when it is too late to acknowledge it.
+	// slow has the inbox take a click at once, and say so when slow is false again.
 	slow atomic.Bool
 	// issue makes each ask one for its own run.
 	issue int
@@ -189,7 +189,9 @@ spec:
 		if clicks := r.URL.Path == "/v1/tasks/respond" || strings.HasSuffix(r.URL.Path, "/cancel"); clicks && p.slow.Load() {
 			answer := httptest.NewRecorder()
 			mux.ServeHTTP(answer, r)
-			time.Sleep(ackWithin + time.Second)
+			for p.slow.Load() {
+				time.Sleep(20 * time.Millisecond)
+			}
 			w.WriteHeader(answer.Code)
 			_, _ = answer.Body.WriteTo(w)
 			return
@@ -484,7 +486,7 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 				run, err := p.client.DescribeWorkflow(t.Context(), strings.Fields(id)[0], "")
 				return err == nil && run.RawResponse.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
 			})
-			require.Never(t, func() bool { return p.fs.acked(click) }, ackWithin, 20*time.Millisecond)
+			require.Never(t, func() bool { return p.fs.acked(click) }, time.Second, 20*time.Millisecond)
 			p.broken.Store(nil)
 			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
 			p.handled(m, 2, "the message and the click on "+label)
@@ -722,8 +724,8 @@ func TestAMessageThatNoThreadTakes(t *testing.T) {
 	require.InDelta(t, gaveUp, series(t, "kw_slack_gave_up_total", "kind", lostEvent), 0)
 }
 
-// TestAClickThatTheInboxTakesSlowly has the inbox answer the bridge after Slack's three seconds. The thread names who
-// clicked.
+// TestAClickThatTheInboxTakesSlowly has the inbox answer the bridge only after the bridge acknowledged the click. The
+// thread names who clicked.
 func TestAClickThatTheInboxTakesSlowly(t *testing.T) {
 	p := newWholePath(t)
 	stopServer := p.serve()
@@ -743,13 +745,44 @@ func TestAClickThatTheInboxTakesSlowly(t *testing.T) {
 			require.NoError(t, err)
 			p.slow.Store(true)
 			click := p.fs.send("interactive", json.RawMessage(raw))
+			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			p.slow.Store(false)
 			p.soon("who clicked "+label, func() bool {
 				return len(p.fs.sent(func(q post) bool {
 					return q.thread == m.ts && strings.Contains(q.text, "<@UALICE>")
 				})) > 0
 			})
-			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
-			p.slow.Store(false)
 		})
 	}
+}
+
+// TestABridgeThatStopsDuringAClick gives nothing up. The inbox has the answer, and the thread shows it.
+func TestABridgeThatStopsDuringAClick(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	stopWork := p.work(bridge)
+	m := p.ask()
+	p.untilAcked(m)
+	card := p.shown(m)
+	raw, err := json.Marshal(pressed(t, card, "UALICE", "Approve"))
+	require.NoError(t, err)
+	p.slow.Store(true)
+	gaveUp := strings.Count(p.logs.String(), `"msg":"gave up"`)
+	p.fs.send("interactive", json.RawMessage(raw))
+	p.eventually("the click at the inbox", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Contains(p.asked, "/v1/tasks/respond")
+	})
+	stopBridge()
+	stopWork()
+	p.slow.Store(false)
+	require.Equal(t, gaveUp, strings.Count(p.logs.String(), `"msg":"gave up"`))
+	bridge, stopBridge = p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.eventually("the answer", func() bool {
+		return slices.ContainsFunc(p.fs.sent(func(q post) bool { return q.ts == card.ts || q.thread == m.ts }), func(q post) bool { return strings.Contains(q.text, "pproved") })
+	})
 }

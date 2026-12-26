@@ -80,7 +80,7 @@ func (c *Chat) eventOf(workspace, team string, msg *slackevents.MessageEvent) (e
 
 // TakeClick delivers a click on a button of a chat.Post. The inbox takes an answer to a task or a stop
 // first. When it doesn't, the bridge tells the person, and nobody else learns of the click
-// (TestARefusedClickIsNoEvent).
+// (TestARefusedClickIsNoEvent). It tells them too when another click gets nowhere (TestAnEventThatNobodyTook).
 func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to Events) error {
 	message, channel, thread := clickedAt(cb)
 	ctx, span := start(ctx, "slack interaction", append(inThread(channel, thread), attribute.String("slack.message", message))...)
@@ -98,6 +98,7 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	me, err := c.self(ctx)
 	if err != nil {
 		conclude(ctx, failed, causeOf(err))
+		c.tell(ctx, channel, thread, cb.User.ID, clickLost)
 		return err
 	}
 	at := spot{channel: channel, ts: thread}
@@ -113,7 +114,11 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	person, known := c.config.person(team, cb.User.ID)
 	click.Person.User = person.User
 	if asks := click.Action == chat.Answer || click.Action == chat.Stop; !asks {
-		return deliver(ctx, to, e)
+		err := deliverClick(ctx, to, e)
+		if err != nil {
+			c.tell(ctx, channel, thread, cb.User.ID, clickLost)
+		}
+		return err
 	}
 	if !known {
 		conclude(ctx, unmapped, "")
@@ -133,6 +138,12 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	if !ok {
 		return nil
 	}
+	return deliverClick(ctx, to, e)
+}
+
+func deliverClick(ctx context.Context, to Events, e chat.Event) error {
+	ctx, cancel := context.WithTimeout(ctx, clickWithin)
+	defer cancel()
 	return deliver(ctx, to, e)
 }
 

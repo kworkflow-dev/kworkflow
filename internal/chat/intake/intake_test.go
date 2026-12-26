@@ -386,6 +386,18 @@ func TestOnlyWhoWritesToTheBotHearsThatItIsTooMuch(t *testing.T) {
 	require.Equal(t, "not_for_the_bot", out.Reason)
 	code, _ = r.send(EventsPath, change(r.written(alice, "100.0", true), long))
 	require.Equal(t, http.StatusRequestEntityTooLarge, code)
+
+	r = newRoom(t, thread.Threads{Client: temporalOnly{}})
+	for _, mention := range []bool{false, true} {
+		reply := change(r.written(alice, "101.0", mention), func(e *chat.Event) { long(e); e.Place.Thread = "100.0" })
+		code, out = r.send(EventsPath, reply)
+		if mention {
+			require.Equal(t, http.StatusRequestEntityTooLarge, code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, code)
+		require.Equal(t, Outcome{Reason: "too_large"}, out)
+	}
 }
 
 // lines are the lines of the log about chat events.

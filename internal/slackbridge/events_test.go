@@ -227,7 +227,8 @@ func TestAClickOnAnotherMessage(t *testing.T) {
 	require.Equal(t, chat.Message{ID: "1700000000.000200", At: when("1700000000.000200")}, only(t, got.events).Message)
 }
 
-// TestAnEventThatNobodyTook is an error, so that whoever has the event can deliver it again.
+// TestAnEventThatNobodyTook is an error, so that whoever has the event can deliver it again. Slack never sends a click
+// again, so the person hears that it can be lost, unless the inbox has it.
 func TestAnEventThatNobodyTook(t *testing.T) {
 	e, c, place := chatting(t)
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: card()}, nil).Outcome)
@@ -235,4 +236,10 @@ func TestAnEventThatNobodyTook(t *testing.T) {
 	require.Error(t, c.TakeClick(t.Context(), pressed(t, e.posted()[0], "UALICE", "Start"), down))
 	require.Error(t, c.TakeEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UALICE", "ts": "1700000000.000300", "text": "hi"}), down))
 	require.NotContains(t, fmt.Sprint(e.facts()), "hunter")
+	require.Len(t, toldTo(e.slack, "UALICE"), 1)
+	require.Equal(t, clickLost, toldTo(e.slack, "UALICE")[0].text)
+
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: approve("Merge it?")}, nil).Outcome)
+	require.Error(t, c.TakeClick(t.Context(), pressed(t, e.posted()[1], "UALICE", "Approve"), down))
+	require.Len(t, toldTo(e.slack, "UALICE"), 1)
 }

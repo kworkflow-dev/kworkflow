@@ -256,6 +256,8 @@ func (h *Handler) deliver(ctx context.Context, bridge inbox.Identity, e chat.Eve
 		}
 	}
 	switch err := h.Threads.Deliver(ctx, e); {
+	case errors.Is(err, thread.ErrTooLarge) && !calls:
+		return "too_large", nil
 	case errors.Is(err, thread.ErrTooLarge):
 		return "", errTooLarge
 	case errors.Is(err, thread.ErrFull):

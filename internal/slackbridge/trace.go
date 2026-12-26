@@ -2,21 +2,20 @@ package slackbridge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
+	"log/slog"
 	"net"
-	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/slack-go/slack"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -70,24 +69,10 @@ func fail(span trace.Span, cause string) {
 	span.SetStatus(codes.Error, cause)
 }
 
-var threadPosts, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_posts_total",
-	metric.WithDescription("Calls that post or change a message in a Slack thread, by outcome."))
-
-// called counts a call that posted or changed a message, and puts err on its span. It returns err
+// called puts the error of a call that posted or changed a message on its span. It returns err
 // with the places in the message that Slack found fault with. Slack's own words can quote the message
 // (TestARefusalIsLoggedWithoutItsText).
-func called(ctx context.Context, span trace.Span, err error) error {
-	_, limited := errors.AsType[*slack.RateLimitedError](err)
-	outcome := failed
-	switch {
-	case err == nil:
-		outcome = "posted"
-	case limited:
-		outcome = "limited"
-	case refusesContent(err):
-		outcome = refused
-	}
-	countOutcome(ctx, threadPosts, outcome)
+func called(span trace.Span, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -106,15 +91,76 @@ func called(ctx context.Context, span trace.Span, err error) error {
 
 var jsonPointer = regexp.MustCompile(`\[json-pointer:([\w/]+)\]`)
 
-// mark is a span for a failure that no other span covers.
-func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) {
-	_, span := start(ctx, name, attrs...)
+// mark is a span for a failure that no other span covers. A log line about the failure takes the
+// context it returns, to lead to the span.
+func mark(ctx context.Context, name, cause string, attrs ...attribute.KeyValue) context.Context {
+	ctx, span := start(ctx, name, attrs...)
 	fail(span, cause)
 	span.End()
+	return ctx
 }
 
-// giveUp is the name of the span for something the bridge stops trying to post.
-const giveUp = "slack give up"
+var gaveUp, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_gave_up_total",
+	metric.WithDescription("What the bridge stopped trying to do in Slack, by kind."))
+
+// The kinds of kw_slack_gave_up_total. Each but the last two is something that a person needed and
+// never got.
+const (
+	// lostEvent is a message, a click or a command that the bridge couldn't act on, and whose sender
+	// it couldn't tell.
+	lostEvent = "event"
+	// lostQuestion is a task that was over before Slack took it.
+	lostQuestion = "question"
+	lostReply    = "reply"
+	lostNote     = "note"
+	// lostPrivate is a note for one person, or an answer to a command. The bridge tries each once.
+	lostPrivate = "private_note"
+	lostEnd     = "end"
+	// lostRun is a run that the bridge may no longer read, so its thread stands still.
+	lostRun = "run"
+	// staleChecklist is a first message, or an answer, that no longer changes.
+	staleChecklist = "checklist"
+	// staleButtons are those of a task that is over.
+	staleButtons = "buttons"
+)
+
+var gaveUpKinds = []string{lostEvent, lostQuestion, lostReply, lostNote, lostPrivate, lostEnd, lostRun, staleChecklist, staleButtons}
+
+// giveUpSpan is the name of the span for something the bridge stops trying to do.
+const giveUpSpan = "slack give up"
+
+// giveUp records that the bridge stopped trying to do something, in the trace, the log and
+// kw_slack_gave_up_total.
+func giveUp(ctx context.Context, logger *slog.Logger, kind, cause string, attrs ...attribute.KeyValue) {
+	attrs = append(attrs, attribute.String("slack.gave_up", kind))
+	ctx = mark(ctx, giveUpSpan, cause, attrs...)
+	gaveUp.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind)))
+	args := []any{"cause", cause}
+	for _, a := range attrs {
+		args = append(args, string(a.Key), a.Value.AsInterface())
+	}
+	logger.ErrorContext(ctx, "gave up", args...)
+}
+
+func (b *Bridge) giveUp(ctx context.Context, kind, cause string, attrs ...attribute.KeyValue) {
+	giveUp(ctx, b.logger, kind, cause, attrs...)
+}
+
+// crashed puts a panic in the trace and the log, and lets it end the process, since the code that
+// panicked may hold a lock (TestAPanicIsInTheTrace). Kubernetes starts the bridge again.
+func (b *Bridge) crashed(ctx context.Context) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	b.logger.ErrorContext(mark(ctx, "slack panic", "panic"), "panic", "stack", string(debug.Stack()))
+	if tp, ok := otel.GetTracerProvider().(interface{ ForceFlush(context.Context) error }); ok {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tp.ForceFlush(flush)
+	}
+	panic(p)
+}
 
 // causeOf names err for a span. It leaves out the text of an error that can quote a message,
 // a person or a URL that is a credential, as TestEveryPathIsTracedWithoutItsText shows.
@@ -134,6 +180,9 @@ func causeOf(err error) string {
 	if errors.Is(err, errNoMetadata) {
 		return "no_metadata"
 	}
+	if errors.Is(err, errBadAnswer) {
+		return "bad_answer"
+	}
 	if errors.Is(err, context.Canceled) {
 		return "canceled"
 	}
@@ -150,6 +199,15 @@ func causeOf(err error) string {
 		return e.Error()
 	}
 	return fmt.Sprintf("%T", err)
+}
+
+// withoutURL is err without the URL that an HTTP or a WebSocket client quotes in it. The URL that answers
+// a command is a credential, and so is the socket's.
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 // inThread names a place in Slack. thread is the timestamp of the thread's first message.
@@ -171,54 +229,4 @@ func (t *talk) attributes() []attribute.KeyValue {
 
 func (a Agent) attributes() []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("kworkflow.agent.namespace", a.Namespace), attribute.String("kworkflow.agent.name", a.Name)}
-}
-
-// HTTPClient is the client the bridge calls Slack and the inbox with. It traces each call
-// and ends one that takes longer than timeout.
-func HTTPClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(refusals{http.DefaultTransport})}
-}
-
-// refusals gives the span of a call that Slack answered with 200 and ok:false error status
-// and Slack's error code. The inbox never answers with ok.
-type refusals struct{ next http.RoundTripper }
-
-func (t refusals) RoundTrip(r *http.Request) (*http.Response, error) {
-	res, err := t.next.RoundTrip(r)
-	if span := trace.SpanFromContext(r.Context()); err == nil && res.StatusCode == http.StatusOK && span.IsRecording() {
-		res.Body = &refusalBody{ReadCloser: res.Body, span: span}
-	}
-	return res, err
-}
-
-// maxRefusal bounds what refusalBody keeps. A refusal is a code and a few details.
-const maxRefusal = 16 << 10
-
-// refusalBody looks for a refusal in what its reader reads, and reads nothing itself. The
-// span can end as soon as the reader has the whole answer, so it looks after each read.
-type refusalBody struct {
-	io.ReadCloser
-	span trace.Span
-	head []byte
-	done bool
-}
-
-func (b *refusalBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
-	if b.done {
-		return n, err
-	}
-	b.head = append(b.head, p[:n]...)
-	var answer struct {
-		OK    *bool
-		Error string
-	}
-	whole := json.Unmarshal(b.head, &answer) == nil
-	if whole && answer.OK != nil && !*answer.OK {
-		fail(b.span, answer.Error)
-	}
-	if whole || len(b.head) > maxRefusal {
-		b.done, b.head = true, nil
-	}
-	return n, err
 }

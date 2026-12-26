@@ -37,10 +37,10 @@ func TestARunThatShowsWhileItsStartWaits(t *testing.T) {
 				run.Title = "The build is red"
 				w.SetRun(run)
 				w.opened(Shows{Run: run.ID})
+				w.Always("StartRun", chattest.Refused)
 				w.say(bob, "fix issue 78 with a channel")
 			})
-			w.after(20*time.Minute, func() { w.Always("StartRun", chattest.Fault{}) })
-			w.after(10*time.Minute, w.endAsked)
+			w.after(30*time.Minute, w.endAsked)
 		}
 		t.Run("a message, "+name, func(t *testing.T) {
 			w, e := newAsk(t, bot+"fix issue 78")
@@ -102,22 +102,35 @@ func TestAClickOnStart(t *testing.T) {
 	require.Equal(t, []string{"use a channel"}, w.Sent(w.Started()[0]))
 }
 
-// TestAnOldCard starts nothing when its message is gone, though nobody told the thread and its last read is
-// long ago.
+// TestAnOldCard starts what its message asks for, though the thread last read long after that. When the message
+// is gone it starts nothing, though nobody told the thread.
 func TestAnOldCard(t *testing.T) {
-	w, _ := newAsk(t, "the build is red")
-	w.after(0, func() { w.say(alice, bot+"can you fix issue 78?") })
-	w.again(w.lives(), time.Hour)
-	w.after(0, func() { w.say(bob, "it is still red") })
-	card := w.Posts()[0]
-	w.again(w.lives(), time.Hour)
-	w.after(0, func() {
-		w.Delete(w.place, card.Post.Buttons[0].Value)
-		w.click(card, alice, "Start")
-	})
-	w.lives()
-	require.Equal(t, []string{cardGone}, w.told(alice))
-	require.Empty(t, w.Started())
+	for name, isGone := range map[string]bool{"its message is gone": true, "its message is there": false} {
+		t.Run(name, func(t *testing.T) {
+			w, _ := newAsk(t, "the build is red")
+			w.after(0, func() { w.say(alice, bot+"can you fix issue 78?") })
+			w.again(w.lives(), time.Hour)
+			w.after(0, func() { w.say(bob, "it is still red") })
+			card := w.Posts()[0]
+			w.again(w.lives(), time.Hour)
+			w.after(0, func() {
+				if isGone {
+					w.Delete(w.place, card.Post.Buttons[0].Value)
+				}
+				w.click(card, alice, "Start")
+			})
+			if isGone {
+				w.lives()
+				require.Equal(t, []string{cardGone}, w.told(alice))
+				require.Empty(t, w.Started())
+				return
+			}
+			w.then(w.endAsked)
+			w.lives()
+			require.Empty(t, w.told(alice))
+			require.Len(t, w.Started(), 1)
+		})
+	}
 }
 
 // TestBobsClickWhileAlicesWaits gets its own answer.
@@ -162,18 +175,20 @@ func TestAThreadThatStaysUnreadForLong(t *testing.T) {
 	require.NotEmpty(t, th.Unplaced)
 }
 
-// TestAMessageThatGoesWhileItWaits leaves no line that says so.
+// TestAMessageThatGoesWhileItWaits leaves no line that says so, also when another one waits behind it.
 func TestAMessageThatGoesWhileItWaits(t *testing.T) {
 	w := newWorld(t, fixing())
 	w.begins()
 	w.then(func() {
 		w.Always("MessageRun", chattest.Unreadable)
 		e := w.say(alice, "never mind")
+		w.env.RegisterDelayedCallback(func() { w.say(bob, "use a channel") }, 20*time.Second)
 		w.env.RegisterDelayedCallback(func() { w.deliver(w.Delete(w.place, e.Message.ID)) }, 30*time.Second)
 	})
+	w.after(5*time.Minute, func() { w.Always("MessageRun", chattest.Fault{}) })
 	w.after(5*time.Minute, w.close)
 	w.lives()
-	require.Equal(t, []string{"I'm done."}, w.shown())
+	require.NotContains(t, w.shown(), "<@UALICE>"+late)
 }
 
 // TestTwoPhrasesOfOneWorkflow that both fit start one run, and nobody has to choose.

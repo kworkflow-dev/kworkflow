@@ -63,8 +63,8 @@ func TestEventsWithoutAWorker(t *testing.T) {
 			s.eventually(func() bool { return strings.Contains(shown(), "<@UALICE> cancelled this.") })
 			// A call that a stopped worker leaves holds up the thread until it times out.
 			s.eventually(func() bool {
-				d, err := s.Client.DescribeWorkflowExecution(s.t.Context(), place.ThreadID(), "")
-				return err == nil && len(d.PendingActivities) == 0 && d.PendingWorkflowTask == nil
+				d, err := s.Client.DescribeWorkflow(s.t.Context(), place.ThreadID(), "")
+				return err == nil && len(d.RawResponse.PendingActivities) == 0 && d.RawResponse.PendingWorkflowTask == nil
 			})
 			stop()
 

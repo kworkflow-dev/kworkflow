@@ -221,7 +221,7 @@ func TestTheStatusFollowsEachWaitThatEnds(t *testing.T) {
 	for at := 2 * time.Second; at < 10*time.Second; at += 100 * time.Millisecond {
 		env.RegisterDelayedCallback(func() { status[at] = queryStatus(t, env) }, at)
 	}
-	if _, err := run(t, env, definition(forEachStep(3, false, tried(2, agentStep("a", "go")))), prs(3)); err != nil {
+	if _, err := run(t, env, definition(forEachStep(5, false, tried(2, agentStep("a", "go")))), prs(5)); err != nil {
 		t.Fatal(err)
 	}
 	counts := map[int]bool{}
@@ -241,8 +241,8 @@ func TestTheStatusFollowsEachWaitThatEnds(t *testing.T) {
 			t.Errorf("after %s the status is %+v, want %d attempts, the first at %s", at, now, len(next), slices.Min(next))
 		}
 	}
-	if len(counts) != 3 {
-		t.Errorf("saw %v attempts wait, want 3, then 2, then 1", counts)
+	if len(counts) != 5 {
+		t.Errorf("saw %v attempts wait, want 5, then one less each time", counts)
 	}
 }
 

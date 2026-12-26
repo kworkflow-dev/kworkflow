@@ -68,7 +68,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 				return ctx.Err()
 			case evt := <-sm.Events:
 				conn.trace(ctx, evt)
-				if evt.Type == socketmode.EventTypeConnected && !b.ServerThreads {
+				if evt.Type == socketmode.EventTypeConnected {
 					b.reconnected(conn.down)
 				}
 				b.dispatch(ctx, sm, evt)

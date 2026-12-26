@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -70,6 +71,8 @@ type wholePath struct {
 	mu         sync.Mutex
 	// asked are the paths that the server was asked for.
 	asked []string
+	// broken, when set, answers a request in the server's place, unless it returns false.
+	broken atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 	// issue makes each ask one for its own run.
 	issue int
 }
@@ -146,6 +149,9 @@ spec:
 		p.mu.Lock()
 		p.asked = append(p.asked, r.URL.Path)
 		p.mu.Unlock()
+		if broken := p.broken.Load(); broken != nil && (*broken)(w, r) {
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}), "server")
 	p.token = filepath.Join(t.TempDir(), "token")
@@ -369,6 +375,49 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		stopWorker()
 		stopWorker = p.work(bridge)
 		p.shown(m)
+	})
+
+	p.run("a click that the inbox doesn't answer", func(t *testing.T) {
+		m := p.ask()
+		p.untilAcked(m)
+		raw, err := json.Marshal(pressed(t, p.shown(m), "UALICE", "Approve"))
+		require.NoError(t, err)
+		over := make(chan struct{})
+		var once sync.Once
+		p.broken.Store(new(func(_ http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/v1/tasks/respond" {
+				return false
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			once.Do(func() { close(over) })
+			return true
+		}))
+		defer p.broken.Store(nil)
+		click := p.fs.send("interactive", json.RawMessage(raw))
+		p.eventually("the end of the bridge's wait", func() bool {
+			select {
+			case <-over:
+				return slices.ContainsFunc(p.spans.Ended(), func(s sdktrace.ReadOnlySpan) bool {
+					return s.Name() == "slack interaction" && s.EndTime().Sub(s.StartTime()) >= ackWithin
+				})
+			default:
+				return false
+			}
+		})
+		require.Never(t, func() bool { return p.fs.acked(click) }, 200*time.Millisecond, 20*time.Millisecond)
+	})
+
+	p.run("an event that the server refuses", func(t *testing.T) {
+		before := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
+		p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}))
+		defer p.broken.Store(nil)
+		m := p.ask()
+		p.unstored(m)
+		p.eventually("a count of it", func() bool { return series(t, "kw_slack_gave_up_total", "kind", lostEvent) == before+1 })
 	})
 
 	p.run("what people write stays out of telemetry", func(t *testing.T) {

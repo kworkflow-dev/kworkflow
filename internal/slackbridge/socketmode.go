@@ -1,11 +1,11 @@
 package slackbridge
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -30,8 +30,8 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		gaveUp.Add(ctx, 0, metric.WithAttributes(attribute.String("kind", kind)))
 	}
 	connected.Record(ctx, 0)
-	roundDone(ctx, runsLoop)
-	roundDone(ctx, conversationsLoop)
+	progress(ctx, runsLoop)
+	progress(ctx, conversationsLoop)
 	b.pollOnce(ctx)
 	g, ctx := errgroup.WithContext(ctx)
 	run := func(f func() error) {
@@ -44,6 +44,10 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
 	run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
 	run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
+	// The client says only in its debug log why it lost a connection. The rest of that log is dropped.
+	why := make(losses, cap(sm.Events))
+	socketmode.OptionDebug(true)(sm)
+	socketmode.OptionLog(why)(sm)
 	run(func() error {
 		// A refused token ends the client, which sends no event for most of the reasons.
 		err := sm.RunContext(ctx)
@@ -53,7 +57,7 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		return err
 	})
 	run(func() error {
-		conn := connection{logger: b.logger, down: b.started}
+		conn := connection{logger: b.logger, why: why, down: b.started}
 		for {
 			select {
 			case <-ctx.Done():
@@ -73,16 +77,59 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 var connected, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_connected",
 	metric.WithDescription("1 while the bridge has a Socket Mode connection to Slack, or 0."))
 
-const connectSpan = "slack connect"
+const (
+	connectSpan    = "slack connect"
+	disconnectSpan = "slack disconnect"
+)
 
 // connection is what the bridge knows of its Socket Mode connection from the client's events.
 type connection struct {
 	logger *slog.Logger
-	// since is when the client began the try to connect, and lost why the last connection broke.
+	// since is when the client began the try to connect.
 	since time.Time
-	lost  string
+	why   losses
 	// down is when the bridge last noticed that it had no connection.
 	down time.Time
+}
+
+// losses is a log for the Socket Mode client that keeps why it lost each connection. The client writes
+// that before it sends the event of its next try to connect (TestTheSocketShowsItsFailures).
+type losses chan string
+
+func (l losses) Output(_ int, line string) error {
+	if why, lost := strings.CutPrefix(line, "Reconnecting due to "); lost {
+		select {
+		case l <- why:
+		default:
+		}
+	}
+	return nil
+}
+
+// lost records the loss of the connection. Slack asks for a new one every few hours, which is no failure.
+func (c *connection) lost(ctx context.Context) {
+	if ctx.Err() != nil {
+		return // The bridge is ending.
+	}
+	why := "unknown"
+	select {
+	case why = <-c.why:
+	default:
+	}
+	reason := "connection"
+	switch {
+	case strings.Contains(why, "Slack requested us to disconnect"):
+		_, span := start(ctx, disconnectSpan, attribute.String("slack.reason", "requested"))
+		span.End()
+		return
+	case strings.Contains(why, "ping timeout"):
+		reason = "ping_timeout"
+	case strings.Contains(why, "websocket: close"):
+		reason = "closed"
+	}
+	ctx = mark(ctx, disconnectSpan, reason, attribute.String("slack.reason", reason))
+	c.logger.WarnContext(ctx, "lost the slack connection", "reason", reason, "error", why)
+	slackCalls.Add(ctx, 1, metric.WithAttributes(attribute.String("method", "socket"), attribute.String("outcome", failed), attribute.String("error", reason)))
 }
 
 // trace makes one span for each try to connect, and one for each loss of the connection and
@@ -92,10 +139,8 @@ func (c *connection) trace(ctx context.Context, evt socketmode.Event) {
 	switch data := evt.Data.(type) {
 	case *slack.ConnectingEvent:
 		if data.ConnectionCount > 0 && data.Attempt == 1 {
-			// Slack asks for a new connection every few hours, so a loss is no error.
-			_, span := start(ctx, "slack disconnect", attribute.String("slack.reason", cmp.Or(c.lost, "closed")))
-			span.End()
-			c.lost, c.down = "", time.Now()
+			c.lost(ctx)
+			c.down = time.Now()
 		}
 		c.since = time.Now()
 		connected.Record(ctx, 0)
@@ -106,11 +151,8 @@ func (c *connection) trace(ctx context.Context, evt socketmode.Event) {
 		c.tried(ctx, data.ErrorObj)
 	case *slack.IncomingEventError:
 		if _, garbled := errors.AsType[*json.SyntaxError](data.ErrorObj); garbled {
-			// The connection goes on.
 			c.unread(ctx, "not_json", data.ErrorObj)
-			return
 		}
-		c.lost = causeOf(data.ErrorObj)
 	case *socketmode.ErrorWriteFailed:
 		notAcknowledged(ctx, c.logger, string(evt.Type), data.Cause)
 	case *socketmode.ErrorBadMessage:
@@ -140,7 +182,7 @@ func notAcknowledged(ctx context.Context, logger *slog.Logger, reason string, er
 func (c *connection) tried(ctx context.Context, err error) {
 	ctx, span := otel.Tracer(scope).Start(ctx, connectSpan, trace.WithTimestamp(c.since))
 	defer span.End()
-	if err != nil {
+	if err = withoutURL(err); err != nil {
 		fail(span, causeOf(err))
 		c.logger.ErrorContext(ctx, "slack connection", "error", err)
 	}

@@ -594,6 +594,7 @@ func mayNot(err error) bool {
 // follow reads t's new turns, posts each finished one's reply, and shows the tasks of the
 // turn that runs. It forgets t when nothing is left to post.
 func (b *Bridge) follow(ctx context.Context, t *talk) {
+	defer progress(ctx, conversationsLoop)
 	b.mu.Lock()
 	// A reply waits for the send of its own message to end, so the reaction that says the
 	// agent has the message comes first.

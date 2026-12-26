@@ -317,10 +317,21 @@ type AgentStepInput struct {
 	// is when a later turn's attempt times out. Without it the step has Timeout from its start.
 	Turn       int       `json:",omitempty"`
 	DeadlineAt time.Time `json:",omitzero"`
+	// AskFirst gets the agent's questions before a person, and Asked counts those it got in the
+	// attempt's earlier turns. Description is the step's, for it to read.
+	AskFirst    *Colleague `json:",omitempty"`
+	Asked       int        `json:",omitempty"`
+	Description string     `json:",omitempty"`
+	// AskedBy is the step whose question this turn answers, on a colleague's turn.
+	AskedBy string `json:",omitempty"`
 }
 
-// AgentStepResult is a completed agent task.
+// AgentStepResult is a completed agent task. Asked is how many questions went to the agent of
+// AskFirst, and Answered how many of them it answered.
 type AgentStepResult struct {
+	Asked    int `json:",omitempty"`
+	Answered int `json:",omitempty"`
+
 	TaskID    string
 	ContextID string
 	Text      string

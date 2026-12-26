@@ -522,6 +522,10 @@ next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can 
   [doesn't depend on the reply](runtime.md#a-message-while-an-agent-works). The inbox API has it in `messageReports`. When the next agent to start
   takes the message instead, its answer is part of that step's own result.
   Deleting the message doesn't remove the post. Tests: `TestWhatAWorkingAgentAnswers`, `TestAPersonTalksToTheAgentThatWorks`.
+- **An agent that answered another.** When a step's [`askFirst`](runtime.md#when-the-agent-asks-a-question) agent
+  answered in place of a person, the thread says so once the step that asked has ended: "*Write the plan* answered a question from *Change
+  the package*." It never shows the question or the answer. A question that the agent didn't answer is a
+  task, as below. Test: `TestAnAgentThatAnsweredAnother`.
 
 A skipped step makes no message. The thread shows no report of a step that
 [`conversation.checklist`](stages.md#choose-the-checklist) leaves out, and names it as the next one
@@ -703,7 +707,9 @@ people needn't follow. The config still says which channel a thread goes to.
   The thread begins with the checklist as it is then. Below it is what the run did so far,
   with every report in full, and then come the task's buttons or the end. From then on, it is a thread
   like any other. A run that ends well before that posts nothing, and neither does one that someone
-  cancels. Tests: `TestAThreadStartsWhenItsRunNeedsAPerson` and `TestWhichRunsGetAThread`.
+  cancels. A question that [another agent answers](runtime.md#when-the-agent-asks-a-question) starts no
+  thread. A thread that starts later says who answered (`TestAnAgentsAnswerNeedsNoThread`). Other
+  tests: `TestAThreadStartsWhenItsRunNeedsAPerson` and `TestWhichRunsGetAThread`.
 - **`none`** posts nothing, whatever happens. A task waits in the inbox and nobody hears of it in
   Slack. If nobody looks there, the run waits until the policy's `deadline` or the step's `timeout`
   passes. So use `whenNeeded` for a Workflow that asks a person anything, or give the

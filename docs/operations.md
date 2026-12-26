@@ -1158,6 +1158,12 @@ messages to an agent step got no answer. A Workflow that reads a key of the last
 `steps.review.output.replies.last().value().data.verdict`, fails the run then. Read it as
 `steps.review.output.replies.last().?data.?verdict.orValue('')`.
 
+The same release adds `askFirst`. An older worker ignores the field, so people get the questions. Set
+it in a Workflow only once every worker runs the new release. Before you roll back, let the runs whose agent
+asked another agent finish or cancel them. The older release can't replay the open step, so it stays `Running`
+with `[TMPRL1100]`. The same goes for an open step that waited for [a busy session](runtime.md#stages), also
+in a Workflow without `askFirst`.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1293,6 +1299,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
 | `kw_steps_total` | counter | `namespace`, `workflow`, `step`, `kind`, `status`, `failure_type` | Steps that ended. `kind` is `agent`, `approval`, `wait_event`, `workflow`, `parallel` or `for_each`. A fan-out counts once, and each step inside it counts once per branch or item, with no item label. `status` is `succeeded`, `skipped`, `rejected`, `failed`, `timed_out`, `replied` for an approval that a message closed, or `canceled`, which means that a sibling's failure, its fan-out's timeout or a cancelled run cancelled the step. A `parallel` or `forEach` that times out counts as `timed_out`, even with `onFailure: continue`, where the run goes on. An agent step also counts each failed attempt that it tried again, with the status `retried`. `failure_type` is why a step or an attempt failed, such as `AgentFailed` or `StepTimedOut`, and empty when it didn't fail. It is one of the types in the `failures` map in `internal/engine/types.go`. A stage counts one more `failed` when its `next` fails, or when a transition into it would pass its `maxVisits`. |
 | `kw_human_tasks_total` | counter | `namespace`, `workflow`, `step`, `kind`, `decision` | Human tasks that closed. `kind` is `question`, `approval` or `tool_approval`. `decision` is `answered`, `approved`, `rejected`, `timed_out` or `replied`, when a message closed an approval with `discussWith`. |
+| `kw_agent_questions_total` | counter | `namespace`, `workflow`, `step`, `asked`, `outcome` | Questions of agents whose step has [`askFirst`](runtime.md#when-the-agent-asks-a-question). `asked` is the step whose agent got the question. `outcome` is `answered`, or why a person got it instead: `no_answer` for a reply that has none, `failed` for a turn that failed or needed a person itself, `timed_out`, `unavailable` when the step has no session to ask, or `over_limit` after three questions in one attempt. |
 | `kw_human_tasks_open` | gauge | none | Human tasks waiting for a decision, counted from Temporal on each scrape of the server. |
 | `kw_human_tasks_overdue` | gauge | none | Open human tasks past their `KwDeadline`. A deadline timer closes a task, so a value that stays above zero means the worker is stuck or down. |
 | `kw_correlated_events_total` | counter | `namespace`, `source`, `key`, `outcome` | Events a mailbox received. `outcome` is `forwarded`, `buffered` or `duplicate`. A buffered event that a full mailbox later drops counts again as `dropped`. |
@@ -1308,11 +1315,11 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
-| `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `refused` (Slack answered with an error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered) or `other`. The call's span has the code of an `other`. |
-| `kw_slack_inbox_calls_total` | counter | `outcome`, `error` | The bridge's calls to the inbox, each try counted. `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
+| `kw_slack_calls_total` | counter | `method`, `outcome`, `error` | The bridge's calls to Slack, each try counted. `method` is the Web API method, `response_url` for an answer to `/kw`, `socket` for a Socket Mode connection that was lost, or `socket.ack` for an acknowledgement of an event that failed. `outcome` is `ok`, `denied` (Slack refuses the call until someone [changes the app, a token or the channel](#slack-alerts)), `refused` (Slack answered with another error), `limited` (Slack answered 429) or `failed`. `error` is Slack's error code, or `ratelimited`, `slack_<HTTP status>`, `timeout`, `connection`, `canceled` (the bridge was ending), `bad_answer` (something other than Slack answered, or the answer was cut off) or `other`. For `socket` it is `ping_timeout`, `closed` or `connection`. The call's span has the code of an `other`. |
+| `kw_slack_inbox_calls_total` | counter | `acting_for`, `outcome`, `error` | The bridge's calls to the inbox, each try counted. `acting_for` is `reader` when the bridge reads runs as a channel's reader, and `person` when it acts for someone in Slack. `outcome` is `ok`, `refused` (a 4xx) or `failed`. `error` is `inbox_<HTTP status>`, `timeout`, `connection`, `canceled`, `token_file` (the bridge can't read its token) or `other`. |
 | `kw_slack_gave_up_total` | counter | `kind` | What the bridge stopped trying to do in Slack. [Slack alerts](#slack-alerts) lists the kinds. The bridge exports each at 0 from its start, and logs `gave up` at ERROR with the kind and the cause. |
 | `kw_slack_connected` | gauge | none | 1 while the bridge has a Socket Mode connection to Slack, or 0. |
-| `kw_slack_loop_finished_timestamp_seconds` | gauge | `loop` | When the bridge last finished a round of reads, in Unix time. `loop` is `runs` or `conversations`. |
+| `kw_slack_loop_progress_timestamp_seconds` | gauge | `loop` | When the loop last finished a round of reads, or one run or conversation of it, in Unix time. `loop` is `runs` or `conversations`. |
 | `kw_slack_run_answers_total` | counter | `outcome` | Replies in runs' threads that a run's [agent](slack.md#an-agent-that-answers) was asked to answer. `outcome` is `answered`, or `fixed` when the thread got the fixed answer, because the turn failed or took over a minute, the person changed the message first, or the run ended or was stopping. |
 | `kw_slack_conversation_replies_total` | counter | `outcome` | Turns the bridge answered in Slack. `outcome` is `replied` or `failed_turn` (the turn failed, and the thread says so). |
 | `kw_authoring_calls_total` | counter | `tool`, `outcome` | Authoring tool calls. `outcome` is `ok` or `error`. Approvals of authored triggers count under `kw_human_tasks_total` with `step="set-live"`, and approvals of authored tools with `step="add-tool"`. |
@@ -1550,8 +1557,9 @@ The first two need the Prometheus Operator. Without it, list the chart's
 `metrics` port with the job name `kworkflow` and `honor_labels: true`, and set the labels `namespace`, `pod` and
 `container` from the pod. Without Grafana's sidecar, import the JSON files in
 [`dashboards/`](../charts/kworkflow/dashboards), or provision them from a folder. They pick their data
-sources from variables. These files need no Helm. With another `temporal.namespace` than `kworkflow`, take them
-from `helm template` with your values instead, which writes that namespace into them.
+sources from variables. These files need no Helm. They select the Temporal namespace `kworkflow`. With another
+`temporal.namespace`, take both the alerts and the dashboards from `helm template` with your values instead,
+which writes that namespace into them.
 
 ### The gateway dashboard
 
@@ -1578,7 +1586,7 @@ consumers have no metrics of their own.
 "kworkflow / Slack" shows what goes wrong between the Slack bridge and Slack, or between the bridge
 and the inbox:
 
-- Whether the bridge is connected to Slack, and how long ago its slower loop finished a round.
+- Whether the bridge is connected to Slack, and how long ago its slower loop got something done.
 - Failed calls to Slack, by method and Slack's error, and failed calls to the inbox.
 - What the bridge gave up on, by kind.
 - The bridge's latest error spans, from Tempo. A row's span ID opens the trace of the message, the
@@ -1594,11 +1602,12 @@ of Slack.
 | Alert | Fires when | What people in Slack miss | What to do |
 |---|---|---|---|
 | `KworkflowSlackDisconnected` (critical) | The bridge's pod has had no Socket Mode connection for 5 minutes, or doesn't answer scrapes | Messages, buttons and `/kw` do nothing | Read the bridge's log. After `invalid_auth`, put a new app-level token in `slack.tokensSecret`. Otherwise search Tempo for `{ name = "slack connect" && status = error }`, and check that the pod can reach `slack.com` and `wss-primary.slack.com` |
+| `KworkflowSlackConnectionUnstable` (warning) | The bridge lost its connection more than 3 times in 30 minutes. A reconnect that Slack asks for doesn't count | Messages, buttons and `/kw` work late or not at all | Search Tempo for `{ name = "slack disconnect" && status = error }`. For `ping_timeout`, look for a proxy or a firewall that drops quiet connections. For `closed` or `connection`, look for a proxy that ends long ones, then at [Slack's status page](https://slack-status.com) |
 | `KworkflowSlackAccessRefused` (critical) | Slack refused a call for a reason that lasts until someone changes something. Fires on the first one | Whatever the method is for: `chat.postMessage` posts, `chat.update` changes a post, `reactions.add` marks a message as taken | See the errors below. Then restart the bridge if you changed a token |
-| `KworkflowSlackCallsFailing` (warning) | More than 3 calls of a method failed in 10 minutes with the same other error, for 10 minutes | Posts and changes are late. After `invalid_blocks` they have [no formatting](slack.md#when-slack-refuses-what-a-message-holds) | For `slack_5xx`, look at [Slack's status page](https://slack-status.com) and wait. For `connection` or `timeout`, check the cluster's way out. For `bad_answer`, look for a proxy that answers in Slack's place. For `ratelimited`, give busy Workflows channels of their own |
+| `KworkflowSlackCallsFailing` (warning) | More than 3 calls of a method failed in 10 minutes with the same other error, for 10 minutes | Posts and changes are late. After `invalid_blocks` they have [no formatting](slack.md#when-slack-refuses-what-a-message-holds) | For `slack_503` or another `slack_` status from 500 up, look at [Slack's status page](https://slack-status.com) and wait. For `connection` or `timeout`, check the cluster's way out. For `bad_answer`, look for a proxy that answers in Slack's place. For `ratelimited`, give busy Workflows channels of their own |
 | `KworkflowSlackGaveUp` (warning) | The bridge stopped trying something that a person needed. Fires on the first one | See the kinds below | Search Tempo for `{ span.slack.gave_up = "<kind>" }`. Tell the person, or answer the task in the inbox |
-| `KworkflowSlackLoopStalled` (critical) | A loop finished no round for 10 minutes. With `slack.pollInterval` near 10 minutes, it fires with nothing wrong | News of runs and new questions (`runs`), or replies from agents (`conversations`) | Save the log and restart the pod. The bridge finds its threads again. Report it as a bug |
-| `KworkflowSlackInboxFailing` (warning) | More than 3 calls to the inbox failed in 10 minutes with the same error, for 10 minutes. Of the 4xx, only 401, 403 and 404 count | News of runs. Messages and buttons get an error | For `inbox_403`, check that each channel's reader may read its runs. For `inbox_401` or `token_file`, check the bridge's ServiceAccount token and `server.inboxTokenReview`. Otherwise check the server and Temporal |
+| `KworkflowSlackLoopStalled` (critical) | A loop got nothing done for 10 minutes, not even a read that failed. With `slack.pollInterval` near 10 minutes, it fires with nothing wrong | News of runs and new questions (`runs`), or replies from agents (`conversations`) | Save the log and restart the pod. The bridge finds its threads again. Report it as a bug |
+| `KworkflowSlackInboxFailing` (warning) | More than 3 calls to the inbox failed in 10 minutes with the same error, for 10 minutes. Of the 4xx, only a 401 counts, and a 403 or 404 for a channel's reader. A person whom the inbox refuses doesn't count | News of runs. Messages and buttons get an error | For `inbox_403` or `inbox_404`, check that the `reader` of each channel in `slack.channels` may read its runs. For `inbox_401` or `token_file`, check the bridge's ServiceAccount token and `server.inboxTokenReview`. Otherwise check the server and Temporal |
 | `KworkflowSlackRestarted` (warning) | The bridge's container started again in its pod | What the bridge was doing for someone when it ended. Slack doesn't send that again | Search Tempo for `{ name = "slack panic" }`, and read the last container's log. Without a panic, look for `OOMKilled` |
 
 What to change after an access error:
@@ -1614,7 +1623,7 @@ What to change after an access error:
 Each failure is in three places. The metric fires the alert, and has only the method and Slack's error.
 The bridge's log line has the detail and a `TraceID`. The trace has the failed span, with its cause, and
 everything around it. Start from the logs on the dashboard, or from the search in the alert's description.
-Test: `TestEverySlackCallShowsItsFailure`.
+Tests: `TestEverySlackCallShowsItsFailure`, `TestTheSocketShowsItsFailures`.
 
 The kinds of `kw_slack_gave_up_total`:
 
@@ -1630,8 +1639,9 @@ The kinds of `kw_slack_gave_up_total`:
 | `checklist`, `buttons` | Nothing. A run's first message, an answer or a task's buttons are out of date. These two don't alert |
 
 Slack asks for a new connection every few hours, and that takes seconds, so it doesn't alert. A first
-count of an error starts a new series, and the alerts that fire on the first one see it. They miss it
-when the bridge's container restarted in the same pod within a day of the same error. A pod that never
+count of an error starts a new series, and the alerts that fire on the first one see it. When the
+bridge's container restarted in the same pod within a day of the same access error, the alert comes up to
+15 minutes late. A pod that never
 starts, as after a wrong image name, has no `up`, so watch the Deployment too.
 [`tests/alerts.promtool.yaml`](../charts/kworkflow/tests/alerts.promtool.yaml) has a case for each alert.
 
@@ -1664,9 +1674,11 @@ route:
   routes:
     - matchers: ['alertname =~ "Kworkflow.*"']
       receiver: kworkflow-operators
-      continue: true   # a critical alert also goes on to the next route
-    - matchers: ['severity = "critical"']
-      receiver: phone
+      routes:
+        - receiver: kworkflow-operators
+          continue: true   # a critical alert also goes on to the next route
+        - matchers: ['severity = "critical"']
+          receiver: phone
 receivers:
   - name: chat         # your own default receiver
   - name: kworkflow-operators
@@ -1677,7 +1689,8 @@ receivers:
       - url: https://push.example.com/alerts
 ```
 
-A warning from kworkflow goes only to `kworkflow-operators`, and not to `chat`.
+A warning from kworkflow goes only to `kworkflow-operators`, and a critical alert to `phone` too. Neither goes to
+`chat`, and the alerts of other teams keep their own routes.
 
 Alertmanager's `webhook` receiver can also post to kworkflow itself. An
 `EventSource` with the `alertmanager` profile accepts its notifications, and a
@@ -1779,7 +1792,10 @@ kagent      the agent's spans
   `kworkflow.run`, the run ID. `RunWorkflow:AgentStep_v1` is one attempt of an agent step. It adds
   `kworkflow.step`, `kworkflow.attempt`, and `kworkflow.visit` in a graph run. A turn that gives an
   agent [messages sent while it worked](runtime.md#a-message-while-an-agent-works) has a span of its
-  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). When the run
+  own, with `kworkflow.turn` from 2 (`TestAMessageWhileTheAgentWorksOnTheDevServer`). So does the turn in
+  which an agent answers [another agent's question](runtime.md#when-the-agent-asks-a-question). It is under the
+  attempt that asked, has the answering step as `kworkflow.step` and the asking one as `kworkflow.asked_by`, and
+  has no `kworkflow.attempt` (`TestACrashDuringAQuestionToAColleague`). When the run
   or the attempt failed, its span carries `kworkflow.failure.type`, with a value that `failure_type` of
   `kw_steps_total` can have.
 - `step failed` marks each step that `kw_steps_total` counts with a `failure_type`, attempts left
@@ -1872,7 +1888,7 @@ The bridge's spans are:
 | `slack reply` | Each try to post a turn's reply, in the trace of the message | `kworkflow.turn`, `slack.posts`, `slack.outcome`. When Slack refused the formatting, `slack.plain_text` is its error |
 | `slack retry`, `slack give up` | A conversation's failed read or post that the bridge tries again, and anything it stops trying to do | `slack.gave_up`, the [kind](#slack-alerts) that `kw_slack_gave_up_total` counts, `slack.try`, `kworkflow.run`, `kworkflow.task`, the agent |
 | `slack connect` | Each try to open the Socket Mode connection. It has no channel, and neither do the next two | Error status when the try fails |
-| `slack disconnect` | Each loss of the connection. Slack asks for a new one every few hours, so it isn't an error | `slack.reason` |
+| `slack disconnect` | Each loss of the connection. It has error status, unless Slack asked for a new one, as it does every few hours | `slack.reason`: `requested` when Slack asked, or `ping_timeout` (Slack went silent), `closed` or `connection` |
 | `slack envelope` | A Socket Mode message the bridge couldn't read or acknowledge | `slack.reason`, such as `not_json`, and `slack.envelope` |
 | `slack panic` | A crash of the bridge, just before its process ends. The log has the stack (`TestAPanicIsInTheTrace`) | None |
 
@@ -1894,8 +1910,8 @@ The bridge's spans are:
   `ratelimited`.
 - Slack answers a call it refuses with HTTP 200 and `ok: false`. The call's `POST` span has
   error status, and `error.type` is Slack's code, such as `channel_not_found`. It is `bad_answer`
-  when something other than Slack answered. `TestEverySlackCallShowsItsFailure` breaks each method
-  that the bridge calls, and wants an error span and a count for it.
+  when something other than Slack answered. `TestEverySlackCallShowsItsFailure` finds each method of
+  `slack.Client` that the bridge's code names, breaks it, and wants an error span and a count for it.
 - Each try of a call that Slack or the inbox fails is a span of its own.
 - `slack.thread` is the timestamp of the thread's first message, and `slack.message` the
   timestamp of the message that the bridge got, posted or changed.
@@ -1964,7 +1980,8 @@ the request. Test:
 
 The worker's `Notify` call to `NOTIFY_WEBHOOK_URL` and the Slack bridge's replies to a
 command's `response_url` make no HTTP client span. Their URL holds a secret, and an HTTP client
-span records the full URL. `RunActivity:Notify` and `slack command reply` time the calls.
+span records the full URL. `RunActivity:Notify` and `slack command reply` time the calls. Their errors
+leave the URL out. Tests: `TestNotifyErrorsLeaveOutTheURL` and `TestEveryPathIsTracedWithoutItsText`.
 
 Every Temporal span carries `temporalWorkflowID`, so `{ span.temporalWorkflowID =~
 "run/team-a/review/<hash>.*" }` finds one run's trace in Tempo. While tracing is on,

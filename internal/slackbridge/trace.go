@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime/debug"
@@ -198,6 +199,15 @@ func causeOf(err error) string {
 		return e.Error()
 	}
 	return fmt.Sprintf("%T", err)
+}
+
+// withoutURL is err without the URL that an HTTP or a WebSocket client quotes in it. The URL that answers
+// a command is a credential, and so is the socket's.
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 // inThread names a place in Slack. thread is the timestamp of the thread's first message.

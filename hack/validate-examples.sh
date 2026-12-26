@@ -16,14 +16,14 @@ helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --ver
   > "$work/kagent-crds.yaml"
 
 # The script writes one schema file per CRD version into the current directory.
-mkdir "$work/schemas" "$work/cache"
+mkdir "$work/schemas"
 (cd "$work/schemas" && FILENAME_FORMAT='{kind}_{fullgroup}_{version}' \
   python3 "$work/openapi2jsonschema.py" "$repo"/deploy/crds/*.yaml "$work/kagent-crds.yaml")
 
 # The Helm values file for the grafana-mcp chart and the Home Assistant package are not
 # Kubernetes objects. The default location is on GitHub and has no schema for a custom
 # resource, so the local schemas come first.
-hack/retry.sh kubeconform -cache "$work/cache" -strict -summary \
+hack/retry.sh kubeconform -strict -summary \
   -ignore-filename-pattern '.*-values\.yaml' \
   -ignore-filename-pattern '.*/home-assistant-approvals/.*\.yaml' \
   -schema-location "$work/schemas/{{.ResourceKind}}_{{.Group}}_{{.ResourceAPIVersion}}.json" \

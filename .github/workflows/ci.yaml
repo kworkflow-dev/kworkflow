@@ -304,8 +304,7 @@ jobs:
               --set temporal.proxy.enabled=true,temporal.tls.certManager.issuerRef.name=temporal-clients \
               --set externalStorage.bucket=payloads,externalStorage.endpoint=http://minio:9000,externalStorage.credentials.secret=s3
           done > "$RUNNER_TEMP/manifests.yaml"
-          mkdir "$RUNNER_TEMP/schemas"
-          hack/retry.sh kubeconform -cache "$RUNNER_TEMP/schemas" -strict -summary -ignore-missing-schemas \
+          hack/retry.sh kubeconform -strict -summary -ignore-missing-schemas \
             -schema-location default \
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             "$RUNNER_TEMP/manifests.yaml"

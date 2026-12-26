@@ -58,7 +58,9 @@ const (
 	maxQueued = 512 << 10
 	maxEvent  = 128 << 10
 	// maxHeard is how many messages a thread remembers, and maxWords how many bytes of agents' answers.
+	// maxCards is how many open cards it remembers.
 	maxHeard = 1000
+	maxCards = 50
 	maxWords = 512 << 10
 )
 
@@ -107,6 +109,16 @@ type State struct {
 	Run    string    `json:",omitempty"`
 	First  string    `json:",omitempty"`
 	Closed time.Time `json:",omitzero"`
+	// About is the Work that somebody asked for in the thread, and Since when the run took the thread
+	// over from what was there before. Shared says that others had written in it.
+	About  string    `json:",omitempty"`
+	Since  time.Time `json:",omitzero"`
+	Shared bool      `json:",omitempty"`
+	// Called says that the thread's first message mentions the bot, and Rootless that somebody deleted it.
+	Called   bool `json:",omitempty"`
+	Rootless bool `json:",omitempty"`
+	// Cards are the questions whether to start a run.
+	Cards []Card `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
@@ -355,7 +367,10 @@ func (t *thread) show(ctx workflow.Context, s Shows) error {
 
 func (t *thread) shows(ctx workflow.Context, s Shows) {
 	switch {
-	case s.Run == "" || t.Run == s.Run:
+	case s.Run == "":
+	case t.Run == s.Run:
+		// The opener says it again when it can have missed a signal.
+		t.readRun, t.readTurns = true, true
 	case t.Run != "":
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
@@ -367,10 +382,13 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 	}
 }
 
+// clickID starts the ID of a click.
+const clickID = "click/"
+
 // idOf is what tells e from the other events of a thread, but for an edit's time.
 func idOf(e chat.Event) string {
 	if e.Click != nil {
-		return strings.Join([]string{"click", e.Message.ID, e.Click.Person.ID, e.Click.At.UTC().Format(time.RFC3339Nano)}, "/")
+		return clickID + strings.Join([]string{e.Message.ID, e.Click.Person.ID, e.Click.At.UTC().Format(time.RFC3339Nano)}, "/")
 	}
 	return e.Message.ID
 }
@@ -433,6 +451,7 @@ func (t *thread) trim() {
 		}
 		t.Heard = slices.Clone(t.Heard[extra:])
 	}
+	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
 	size := 0
 	for i := range slices.Backward(t.Answers) {
 		a := &t.Answers[i]

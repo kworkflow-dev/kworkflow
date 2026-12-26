@@ -239,15 +239,18 @@ type RunRead struct {
 	Run inbox.RunDetail `json:"run"`
 }
 
-// RequestsCall asks what a person can start in a channel.
+// RequestsCall asks what a person can start in a channel. A channel that shows no runs and has no agent is
+// NotShown.
 type RequestsCall struct {
 	Place  Place  `json:"place"`
 	Person string `json:"person"`
 }
 
-// Requests are the phrases that start a run in a channel.
+// Requests are the phrases that start a run in a channel. Agent says that an agent answers there, also
+// when the bridge acts for nobody with the person's ID.
 type Requests struct {
 	Result
+	Agent    bool      `json:"agent,omitempty"`
 	Requests []Request `json:"requests,omitempty"`
 }
 

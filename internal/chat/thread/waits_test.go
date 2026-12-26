@@ -91,8 +91,8 @@ func TestASlowReadHoldsUpNobody(t *testing.T) {
 // what is around it.
 func TestARateLimitCostsNoContext(t *testing.T) {
 	w := newWorld(t, atWork())
-	var sent []chat.RunMessageCall
-	w.env.OnActivity(w.activities.MessageRun, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[chat.RunMessageCall]) (chat.RunMessaged, error) {
+	var sent []RunMessage
+	w.env.OnActivity(w.activities.MessageRun, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[RunMessage]) (RunMessaged, error) {
 		sent = append(sent, c.Call)
 		return w.activities.MessageRun(ctx, c)
 	})

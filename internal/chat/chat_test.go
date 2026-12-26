@@ -279,7 +279,7 @@ func TestCallsForAPerson(t *testing.T) {
 	start := chat.StartCall{Place: th.place, Person: alice.ID, Message: message, Namespace: "ns", Workflow: "review"}
 	require.Equal(t, chat.Uncertain, th.client.StartRun(ctx, start).Outcome)
 	started := th.client.StartRun(ctx, start)
-	require.Equal(t, "run/ns/review/1", started.Run.ID)
+	require.Equal(t, "run/ns/review/C1-1", started.Run.ID)
 
 	read := th.client.ReadRun(ctx, chat.RunCall{Run: started.Run.ID})
 	require.Equal(t, "review", read.Run.Workflow)

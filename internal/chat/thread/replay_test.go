@@ -17,7 +17,7 @@ import (
 func TestReplayRecordedThreads(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.json")
 	require.NoError(t, err)
-	require.Len(t, files, 2)
+	require.Len(t, files, 5)
 	replayer := worker.NewWorkflowReplayer()
 	registerWorkflows(replayer)
 	for _, file := range files {

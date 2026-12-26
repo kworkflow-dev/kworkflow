@@ -113,6 +113,6 @@ func TestTheOpenerForwardsSignals(t *testing.T) {
 		}
 		return nil
 	}), "at the start, and when the second signal found nobody")
-	require.Equal(t, []string{RunChangedSignal, TurnEndedSignal, TurnEndedSignal}, got)
+	require.Equal(t, []string{RunChangedSignal, TurnEndedSignal, TurnEndedSignal, RunChangedSignal}, got, "the last one once the run is over")
 	require.Len(t, w.Posts(), 1, "somebody asked for the run in the thread, so the opener posts nothing")
 }

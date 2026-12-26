@@ -228,6 +228,9 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	if t.digest != "" {
 		// Somebody asked for the run in a thread that was there before it.
 		t.queue(ctx, post{Post: firstMessage(run, nil)}, "")
+		if t.Shared {
+			t.queue(ctx, linePost(joinedKey, words(joined)), "")
+		}
 	}
 	if run.Close != nil && !over {
 		// The last line names who said no or stopped the run.

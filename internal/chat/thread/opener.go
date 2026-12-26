@@ -24,8 +24,11 @@ const (
 	// Workflow, and loadEvery how often the opener looks for them.
 	loadFor   = time.Minute
 	loadEvery = 5 * time.Second
-	// overEvery is how often an opener whose thread has begun looks whether the run is over.
-	overEvery = time.Hour
+	// overEvery is how often an opener whose thread has begun looks whether the run is over. It may stay
+	// longer than the run.
+	overEvery = 24 * time.Hour
+	// threadMemo is the memo with the place of the run's thread.
+	threadMemo = "thread"
 )
 
 // OpenerID is the workflow ID of the opener of run.
@@ -54,6 +57,20 @@ func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
 	return err
 }
 
+// threadOf is the thread of run, or no place when it has none.
+func (s Threads) threadOf(ctx context.Context, run string) (at chat.Place, err error) {
+	d, err := s.Client.DescribeWorkflow(ctx, OpenerID(run), "")
+	if _, none := errors.AsType[*serviceerror.NotFound](err); none {
+		return at, nil
+	}
+	if err != nil {
+		return at, err
+	}
+	// An opener without the memo has no thread yet.
+	_ = d.GetMemoValue(threadMemo, &at)
+	return at, nil
+}
+
 // Open is the workflow between a run and its thread. The run finds it by the run's own ID, and signals it.
 // It posts the first message when the run has no thread yet and its Workflow wants one, gives the thread
 // its run, and passes the run's signals on. It stays until the run is over, so that no other opener has its
@@ -70,8 +87,13 @@ func Open(ctx workflow.Context, in Opening) error {
 	}
 	for {
 		run, err := o.read(ctx)
-		if err != nil || o.lost || run != nil && run.Close != nil {
+		if err != nil || o.lost {
 			return err
+		}
+		if run != nil && run.Close != nil {
+			// The signal can have come before the thread began to listen. A thread that ended knows it.
+			_ = o.pass(ctx, RunChangedSignal)
+			return nil
 		}
 		if err := o.forward(ctx, overEvery); err != nil {
 			return err
@@ -82,8 +104,11 @@ func Open(ctx workflow.Context, in Opening) error {
 	}
 }
 
-// tell gives the thread its run.
+// tell gives the thread its run, and has the opener's memo name the thread.
 func (o *opener) tell(ctx workflow.Context) error {
+	if err := workflow.UpsertMemo(ctx, map[string]any{threadMemo: o.in.Place}); err != nil {
+		return err
+	}
 	var a *Activities
 	call := Call[Shows]{Place: o.in.Place, Call: Shows{Run: o.in.Run, First: o.in.First, Digest: o.in.Digest}}
 	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil)
@@ -102,15 +127,18 @@ func (o *opener) forward(ctx workflow.Context, d time.Duration) error {
 				continue
 			}
 			drain(c)
-			if err := workflow.SignalExternalWorkflow(ctx, ID(o.in.Place), "", c.Name(), nil).Get(ctx, nil); err == nil {
-				continue
-			}
-			if err := o.tell(ctx); err != nil {
-				return err
+			if o.pass(ctx, c.Name()) != nil {
+				if err := o.tell(ctx); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return nil
+}
+
+func (o *opener) pass(ctx workflow.Context, signal string) error {
+	return workflow.SignalExternalWorkflow(ctx, ID(o.in.Place), "", signal, nil).Get(ctx, nil)
 }
 
 func drain(c workflow.ReceiveChannel) {

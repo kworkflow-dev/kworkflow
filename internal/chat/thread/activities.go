@@ -109,19 +109,6 @@ func (a *Activities) TellPerson(ctx context.Context, c Call[chat.TellCall]) (cha
 	return out, nil
 }
 
-// MessageRun can come again, because the run takes a message with one ID once.
-func (a *Activities) MessageRun(ctx context.Context, c Call[chat.RunMessageCall]) (chat.RunMessaged, error) {
-	out, ok := do(ctx, a, "message run", c, (*chat.Client).MessageRun)
-	if !ok {
-		out.Result = noBridge
-	}
-	if out.Reason == chat.Full {
-		// The writer hears that at once.
-		return out, nil
-	}
-	return out, retry(out.Result)
-}
-
 func (a *Activities) ReadTurns(ctx context.Context, c Call[chat.TurnsCall]) (chat.Turns, error) {
 	out, ok := do(ctx, a, "read turns", c, (*chat.Client).ReadTurns)
 	if !ok {
@@ -176,18 +163,21 @@ type ThreadCall struct {
 }
 
 // ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
-// watched that are gone. Root says that the thread's first message was there. Run is the run that the
+// watched that are gone. Root says that the thread's first message was there, Called that it mentions the
+// bot, and Rootless that somebody deleted it. Run is the run that the
 // bot's posts name, First the message that shows what it does now, and Keys are those of all the bot's
 // posts, when the read began at the start of the thread. Next is set when there is more.
 type ThreadSeen struct {
 	chat.Result
-	New   []chat.Message `json:"new,omitempty"`
-	Gone  []string       `json:"gone,omitempty"`
-	Root  bool           `json:"root,omitempty"`
-	Run   string         `json:"run,omitempty"`
-	First string         `json:"first,omitempty"`
-	Keys  []string       `json:"keys,omitempty"`
-	Next  string         `json:"next,omitempty"`
+	New      []chat.Message `json:"new,omitempty"`
+	Gone     []string       `json:"gone,omitempty"`
+	Root     bool           `json:"root,omitempty"`
+	Called   bool           `json:"called,omitempty"`
+	Rootless bool           `json:"rootless,omitempty"`
+	Run      string         `json:"run,omitempty"`
+	First    string         `json:"first,omitempty"`
+	Keys     []string       `json:"keys,omitempty"`
+	Next     string         `json:"next,omitempty"`
 }
 
 func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (ThreadSeen, error) {
@@ -207,7 +197,9 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			return seen, retry(page.Result)
 		}
 		for _, m := range page.Messages {
-			seen.Root = seen.Root || m.ID == c.Place.Thread
+			if m.ID == c.Place.Thread {
+				seen.Root, seen.Called = true, m.Mention && m.Person != nil
+			}
 			if m.Run != "" && c.Call.Since.IsZero() {
 				seen.Run, seen.Keys = m.Run, append(seen.Keys, m.Key)
 				if m.Key == firstKey {
@@ -221,6 +213,8 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 				size += sizeOf(m)
 			}
 		}
+		// Whatever shows messages from after the first would show that one, too.
+		seen.Rootless = !seen.Root && len(page.Messages) > 0 && c.Call.Since.IsZero() && c.Call.Cursor == ""
 		if page.Next == "" {
 			return seen, nil
 		}
@@ -255,4 +249,14 @@ func (a *Activities) LoadThread(ctx context.Context, previous string, now time.T
 // ShowRun gives the thread at c.Place its run.
 func (a *Activities) ShowRun(ctx context.Context, c Call[Shows]) error {
 	return a.Threads.update(ctx, c.Place, showUpdate, "show/"+c.Call.Run, c.Call)
+}
+
+// OpenRun gives run c.Call an opener for the thread at c.Place, where somebody asked for it.
+func (a *Activities) OpenRun(ctx context.Context, c Call[string]) error {
+	return a.Threads.Open(ctx, c.Call, c.Place)
+}
+
+// ThreadOf is the thread of run, or no place.
+func (a *Activities) ThreadOf(ctx context.Context, run string) (chat.Place, error) {
+	return a.Threads.threadOf(ctx, run)
 }

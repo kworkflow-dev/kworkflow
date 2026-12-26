@@ -90,7 +90,7 @@ func (t *thread) pauseFor(ctx workflow.Context, q Queued) error {
 		return err
 	}
 	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind {
-		t.queue(ctx, linePost(lateKey+q.Message.ID, line{person(q.Message.Person.ID), raw(late)}), q.Cause)
+		t.queue(ctx, linePost(lateKey+q.Message.ID, line{person(q.person()), raw(late)}), q.Cause)
 	}
 	return nil
 }
@@ -122,19 +122,21 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		t.Queue[i].Read = true
 	}
 	first, began := t.Queue[0], workflow.Now(ctx)
+	if first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
+		// Nothing is before the message that begins the thread.
+		t.Rooted = true
+		return
+	}
 	call := ThreadCall{Cut: t.Cut}
 	if t.Rooted && !t.Read.IsZero() {
 		call.Since = t.Read.Add(-lagFor)
 	}
 	for _, q := range t.Queue {
-		if q.Kind != chat.Clicked || q.Click.Action != chat.PassOn {
-			continue
-		}
-		// It passes the message on as it is now.
-		if a := t.answer(q.Click.Value); a != nil {
-			call.Watch = append(call.Watch, a.ID)
-			if a.At.Before(call.Since) {
-				call.Since = a.At
+		// A click passes on or starts what a message says now.
+		if id, at := t.asks(q.Click); id != "" {
+			call.Watch = append(call.Watch, id)
+			if at.Before(call.Since) {
+				call.Since = at
 			}
 		}
 	}
@@ -167,9 +169,13 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m, Came: began, Read: true})
 		}
 		for _, id := range seen.Gone {
-			t.changed(Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
+			t.changed(ctx, Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
 		}
-		root = root || seen.Root
+		if seen.Root {
+			root, t.Called = true, seen.Called
+		} else if seen.Rootless {
+			root, t.Rootless = true, true
+		}
 		for _, key := range seen.Keys {
 			t.Told[key] = true
 		}
@@ -203,6 +209,35 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	_, _ = workflow.AwaitWithTimeout(ctx, rootEvery, func() bool { return t.Run != "" })
 }
 
+// asks is the message that a click is for, and when it was written.
+func (t *thread) asks(c *chat.Click) (id string, at time.Time) {
+	if c == nil {
+		return "", at
+	}
+	switch c.Action {
+	case chat.PassOn:
+		if a := t.answer(c.Value); a != nil {
+			return a.ID, a.At
+		}
+	case chat.Start:
+		if card := t.card(c.Value); card != nil && !card.Gone {
+			return card.ID, card.At
+		}
+	}
+	return "", at
+}
+
+// person is who did q, or "".
+func (q Queued) person() string {
+	switch {
+	case q.Click != nil:
+		return q.Click.Person.ID
+	case q.Message.Person != nil:
+		return q.Message.Person.ID
+	}
+	return ""
+}
+
 // when is the moment in the chat at which q happened.
 func (q Queued) when() time.Time {
 	switch q.Kind {
@@ -218,16 +253,17 @@ func (q Queued) when() time.Time {
 
 // take does what q asks for, and says what became of it.
 func (t *thread) take(ctx workflow.Context, q Queued) string {
-	if t.Run == "" {
-		return "no_run"
-	}
-	switch q.Kind {
-	case chat.Edited, chat.Deleted:
-		return t.changed(q)
-	case chat.Clicked:
-		return t.clicked(ctx, q)
-	}
 	m := q.Message
+	switch {
+	case q.Kind == chat.Edited || q.Kind == chat.Deleted:
+		return t.changed(ctx, q)
+	case q.Kind == chat.Clicked:
+		return t.clicked(ctx, q)
+	case t.Run == "":
+		return t.ask(ctx, q)
+	case m.At.Before(t.Since):
+		return "before_the_run"
+	}
 	if m.Person == nil {
 		return "no_person"
 	}
@@ -262,7 +298,7 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 		t.Owed = append(t.Owed, r)
 		return "no_text"
 	default:
-		return t.pass(ctx, r, q.Came)
+		return t.pass(ctx, r, q)
 	}
 	return "taken"
 }
@@ -287,7 +323,12 @@ func (t *thread) where(ctx workflow.Context) (where line, ends bool) {
 // ignore them (TestANoteWhoseAnswerIsLost).
 func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string, buttons ...chat.Button) bool {
 	var a *Activities
-	call := chat.TellCall{Place: t.in.Place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
+	place := t.in.Place
+	if len(t.Told) == 0 && !slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != place.Thread }) {
+		// A chat service can hide such a note in a thread without replies.
+		place.Thread = ""
+	}
+	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
 	lost := false
 	for range 4 {
 		var out chat.Result
@@ -308,16 +349,18 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 	return lost
 }
 
-// pass gives r, which came at came, to the run and its agent.
-func (t *thread) pass(ctx workflow.Context, r Reply, came time.Time) string {
+// pass gives r, which q wrote, to the run and its agent.
+func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 	sent := t.message(ctx, t.patience(r.ID), r, chat.RunMessageCall{Answer: true, Context: true})
 	t.readRun = true
 	switch {
-	case (sent.Outcome == chat.Later || sent.Outcome == chat.Uncertain) && sent.Reason != chat.Full && workflow.Now(ctx).Before(came.Add(keepFor)):
+	case waits(ctx, sent.Result, q):
 		// The run takes a message with one ID once, so trying on can't double it
 		// (TestAMessageWhoseHandlingFailed).
-		workflow.GetLogger(ctx).Warn("a run didn't get a message yet", "run", t.Run, "reason", sent.Reason, "trace_id", spanContext(r.Cause).TraceID())
 		return notYet
+	case sent.OtherWork:
+		t.tellOne(ctx, r.Person, words(askOther), r.Cause)
+		return "request_in_a_runs_thread"
 	case sent.Outcome == chat.Done:
 		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		t.Owed = append(t.Owed, r)
@@ -335,6 +378,15 @@ func (t *thread) pass(ctx workflow.Context, r Reply, came time.Time) string {
 	return "refused"
 }
 
+// waits says that what q asks for is tried again, because it can still work.
+func waits(ctx workflow.Context, r chat.Result, q Queued) bool {
+	if r.Outcome != chat.Later && r.Outcome != chat.Uncertain || r.Reason == chat.Full || !workflow.Now(ctx).Before(q.Came.Add(keepFor)) {
+		return false
+	}
+	workflow.GetLogger(ctx).Warn("a message waits", "reason", r.Reason, "trace_id", spanContext(q.Cause).TraceID())
+	return true
+}
+
 // patience is how long an activity goes on with what message asks for. It ends the first time when the
 // writer has to hear that they wait (TestAMessageWhoseHandlingFailed).
 func (t *thread) patience(message string) workflow.ActivityOptions {
@@ -345,19 +397,28 @@ func (t *thread) patience(message string) workflow.ActivityOptions {
 	return options
 }
 
-func (t *thread) message(ctx workflow.Context, options workflow.ActivityOptions, r Reply, call chat.RunMessageCall) chat.RunMessaged {
+func (t *thread) message(ctx workflow.Context, options workflow.ActivityOptions, r Reply, call chat.RunMessageCall) RunMessaged {
 	var a *Activities
 	call.Place, call.Person, call.Message, call.Text, call.Run = t.in.Place, r.Person, r.ID, r.Text, t.Run
-	var out chat.RunMessaged
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.MessageRun, Call[chat.RunMessageCall]{Place: t.in.Place, Call: call, Cause: r.Cause}).Get(ctx, &out); err != nil {
+	message := RunMessage{RunMessageCall: call, Subject: Subject{About: t.About}}
+	if t.run != nil {
+		message.Subject.Workflow, message.Subject.Title = t.run.Workflow, t.run.Title
+	}
+	var out RunMessaged
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.MessageRun, Call[RunMessage]{Place: t.in.Place, Call: message, Cause: r.Cause}).Get(ctx, &out); err != nil {
 		out.Result = lostAnswer
 	}
 	return out
 }
 
 // changed notes what a person did to their message since the thread took it.
-func (t *thread) changed(q Queued) string {
+func (t *thread) changed(ctx workflow.Context, q Queued) string {
 	id, did := q.Message.ID, edited
+	if id == t.in.Place.Thread {
+		// It decides as it reads now which replies are for the bot.
+		t.Called = q.Kind == chat.Edited && q.Message.Mention
+	}
+	t.withdraw(ctx, id)
 	if q.Kind == chat.Deleted {
 		did = deleted
 		t.Owed = slices.DeleteFunc(t.Owed, func(r Reply) bool { return r.ID == id })
@@ -403,6 +464,8 @@ func (t *thread) clicked(ctx workflow.Context, q Queued) string {
 		t.readRun = true
 	case chat.PassOn:
 		return t.passOn(ctx, q)
+	case chat.Start, chat.Cancel:
+		return t.cardClicked(ctx, q)
 	default:
 		return "ignored"
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,8 +79,12 @@ type Fake struct {
 	split    int
 	calls    map[string]int
 	requests []chat.Request
+	agent    bool
+	keyed    bool
 	runs     map[string]inbox.RunDetail
 	started  map[string]string
+	starts   []string
+	open     map[string]string
 	sent     map[string][]string
 	texts    map[string]string
 	turns    map[string][]engine.Turn
@@ -90,7 +95,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{}}
+		started: map[string]string{}, open: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{}}
 }
 
 type anyone struct{}
@@ -151,6 +156,27 @@ func (f *Fake) Offer(requests ...chat.Request) {
 	f.requests = requests
 }
 
+// AgentAnswers has an agent answer in every channel.
+func (f *Fake) AgentAnswers() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agent = true
+}
+
+// OneAtATime has a Workflow start nothing while another run of it with the same input is open.
+func (f *Fake) OneAtATime() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keyed = true
+}
+
+// Started are the runs that people started, in order.
+func (f *Fake) Started() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.starts)
+}
+
 // SetRun has the inbox show run.
 func (f *Fake) SetRun(run inbox.RunDetail) {
 	f.mu.Lock()
@@ -191,11 +217,22 @@ func (f *Fake) Calls(method string) int {
 	return f.calls[method]
 }
 
+// Bot is a mention of the bot in a text.
+const Bot = "@bot"
+
+// reads is text as a bridge gives it: without a mention of the bot, and with what mentions it has.
+func (m *Message) reads(text string) {
+	rest := strings.ReplaceAll(text, Bot, "")
+	m.Mention, m.Others, m.Text = rest != text, strings.Contains(rest, "@"), strings.TrimSpace(rest)
+}
+
 // Say has person write text at place, and returns the event.
 func (f *Fake) Say(place chat.Place, person chat.Person, text string) chat.Event {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	m := f.store(place, Message{Person: &person, Text: text}, 0)
+	said := Message{Person: &person}
+	said.reads(text)
+	m := f.store(place, said, 0)
 	return chat.Event{Kind: chat.Written, Place: m.Place, Message: m.Message}
 }
 
@@ -204,7 +241,8 @@ func (f *Fake) Edit(e chat.Event, text string) chat.Event {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	m := f.find(e.Message.ID)
-	m.Text, m.Edited = text, f.now()
+	m.reads(text)
+	m.Edited = f.now()
 	return chat.Event{Kind: chat.Edited, Place: m.Place, Message: m.Message}
 }
 
@@ -404,10 +442,10 @@ func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests 
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return chat.Requests{Result: fault.end(), Requests: f.requests}
+	return chat.Requests{Result: fault.end(), Agent: f.agent, Requests: f.requests}
 }
 
-// StartRun starts one run for a message.
+// StartRun starts one run for a message, whose title is its input.
 func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 	fault, r, stop := f.begin(ctx, "StartRun")
 	if stop {
@@ -416,11 +454,17 @@ func (f *Fake) StartRun(ctx context.Context, call chat.StartCall) chat.Started {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := f.started[call.Message]
+	key := fmt.Sprint(call.Namespace, call.Workflow, call.Input)
+	if open := f.open[key]; id == "" && f.keyed && open != "" && f.runs[open].Close == nil {
+		return chat.Started{Result: fault.end(), Run: inbox.Started{ID: open, AlreadyOpen: true}}
+	}
 	if id == "" {
-		id = fmt.Sprintf("run/%s/%s/%d", call.Namespace, call.Workflow, len(f.started)+1)
-		f.started[call.Message] = id
+		id = fmt.Sprintf("run/%s/%s/%s-%d", call.Namespace, call.Workflow, call.Place.Channel, len(f.started)+1)
+		f.started[call.Message], f.open[key] = id, id
+		f.starts = append(f.starts, id)
 		var run inbox.RunDetail
 		run.ID, run.Workflow, run.Status = id, call.Workflow, string(engine.ExecutionRunning)
+		run.Title = fmt.Sprint(call.Input)
 		f.runs[id] = run
 	}
 	return chat.Started{Result: fault.end(), Run: inbox.Started{ID: id}}

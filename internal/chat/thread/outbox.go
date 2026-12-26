@@ -73,6 +73,14 @@ func (s *Sending) after(ctx workflow.Context, a chat.Attempt, r chat.Result, clo
 	return false, ""
 }
 
+// closedFor is when the run closed that s is for. Without a run, s waits no longer than one does after that.
+func (t *thread) closedFor(s *Sending) time.Time {
+	if t.Run == "" {
+		return s.Since
+	}
+	return t.Closed
+}
+
 // lostAnswer is what a call came to whose activity failed. A worker that died may have made it.
 var lostAnswer = chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}
 
@@ -165,14 +173,14 @@ func (t *thread) postNext(ctx workflow.Context) {
 	t.posting = ""
 	// Others can have grown the list meanwhile, but this one stays first.
 	s = &t.Posts[0]
-	done, why := s.after(ctx, call.Attempt, out.Result, t.Closed)
+	done, why := s.after(ctx, call.Attempt, out.Result, t.closedFor(s))
 	switch {
 	case done:
 		t.Latest = workflow.Now(ctx)
-		t.posted(s.Post, out.Messages)
+		t.posted(ctx, s.Post, out.Messages)
 	case why != "":
 		giveUp(ctx, t.in.Place, lostPost, why, s.Post.Key, s.Cause)
-		t.posted(s.Post, nil)
+		t.posted(ctx, s.Post, nil)
 	default:
 		return
 	}
@@ -181,13 +189,22 @@ func (t *thread) postNext(ctx workflow.Context) {
 }
 
 // posted notes the message that shows p, when there is one. Only a post of one message can change.
-func (t *thread) posted(p chat.Post, messages []string) {
+func (t *thread) posted(ctx workflow.Context, p chat.Post, messages []string) {
+	id, isCard := strings.CutPrefix(p.Key, cardKey)
+	if isCard && len(messages) == 0 {
+		t.noCard(ctx, id)
+	}
 	if len(messages) != 1 {
 		return
 	}
 	t.Shown[messages[0]] = digestOf(p)
 	if p.Key == firstKey {
 		t.First = messages[0]
+	}
+	if c := t.card(id); isCard && c != nil {
+		if c.Message = messages[0]; c.Gone {
+			t.withdraw(ctx, id)
+		}
 	}
 	if id, ok := strings.CutPrefix(p.Key, taskKey); ok {
 		if i := t.task(id); i >= 0 {
@@ -221,7 +238,7 @@ func (t *thread) changeNext(ctx workflow.Context) {
 	}
 	i := slices.IndexFunc(t.Changes, func(s Sending) bool { return s.Message == call.Message })
 	s = &t.Changes[i]
-	done, why := s.after(ctx, call.Attempt, out, t.Closed)
+	done, why := s.after(ctx, call.Attempt, out, t.closedFor(s))
 	id, isTask := strings.CutPrefix(s.Post.Key, taskKey)
 	switch {
 	case done:

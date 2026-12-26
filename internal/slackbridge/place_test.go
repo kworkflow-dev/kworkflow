@@ -1,10 +1,12 @@
 package slackbridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/stretchr/testify/require"
@@ -81,6 +83,50 @@ func TestAThreadStartsWhenItsRunNeedsAPerson(t *testing.T) {
 			require.Equal(t, append(want, "text Approved. I'm on to the next step: {b:Write the fix}."), visible(fs), "from then on it is a thread like any other")
 			require.Len(t, bridgeThreads(fs), 1)
 			require.Empty(t, b.pending)
+		})
+	}
+}
+
+// TestTheNewsOfALongRun has 50 steps with reports of 500 characters before a run needs a person. Slack
+// splits a text of more than 4,000 characters, and has a limit for blocks and metadata too that it
+// doesn't name, so this one refuses them all at 4,000.
+func TestTheNewsOfALongRun(t *testing.T) {
+	for name, report := range map[string]string{"letters": strings.Repeat("a", 495), "escaped": strings.Repeat("&", 495)} {
+		t.Run(name, func(t *testing.T) {
+			run := waitsForAPerson()
+			run.Steps, run.Tasks = nil, []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+			for i := range 49 {
+				step := fmt.Sprintf("%s-%02d", strings.Repeat("s", 60), i)
+				at := clock(9, i)
+				run.Steps = append(run.Steps, engine.StepState{Name: step, Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 1, Since: at, Ended: at, Report: fmt.Sprintf("%02d ", i) + report})
+			}
+			run.Steps = append(run.Steps, engine.StepState{Name: "approve_plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Times: 1, Since: clock(10, 0)})
+			s, b, fs, _ := newStub(t)
+			fs.refusal = func(p post) string {
+				meta, err := json.Marshal(p.metadata)
+				require.NoError(t, err)
+				switch {
+				case utf8.RuneCountInString(p.text) > 4000:
+					return "msg_too_long"
+				case utf8.RuneCountInString(drawn(p.blocks.BlockSet)) > 4000:
+					return "msg_blocks_too_long"
+				case len(meta) > 4000:
+					return "metadata_too_large"
+				}
+				return ""
+			}
+			s.open(run)
+			for range 2 {
+				b = restart(b)
+				b.pollOnce(t.Context())
+			}
+			require.Len(t, bridgeThreads(fs), 1)
+			posts := visible(fs)
+			require.Equal(t, "*Shall I go ahead?* [Approve] [Reject]", posts[len(posts)-1])
+			all := strings.Join(posts, "\n")
+			for _, step := range run.Steps[:49] {
+				require.Equal(t, 1, strings.Count(all, step.Report), step.Name)
+			}
 		})
 	}
 }
@@ -174,56 +220,67 @@ func TestALostAnswerOpensNoSecondThread(t *testing.T) {
 	}
 }
 
-// TestADeletedStartKeepsItsThread restarts the bridge after someone deleted a thread's first message.
-// The checklist goes on in the thread, unless the run is over.
-func TestADeletedStartKeepsItsThread(t *testing.T) {
-	for name, tt := range map[string]struct {
-		run    inbox.RunDetail
-		starts int
-	}{
-		"open": {waitsForAPerson(), 1},
-		"over": {closedAs(waitsForAPerson(), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED), 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, b, fs, logs := newStub(t)
-			s.open(tt.run)
-			s.list[0].Status = engine.ExecutionStatus(tt.run.Status)
-			s.list[0].Start = time.Now().Add(time.Second).UTC().Format(startLayout)
-			b.pollOnce(t.Context())
-			thread := bridgeThreads(fs)[0].ts
-			before := threadTexts(fs)
-			fs.remove(thread)
-			for range 2 {
-				b = restart(b)
-				b.started = time.Now().Add(time.Hour)
-				b.pollOnce(t.Context())
-				b.pollOnce(t.Context())
+// TestDeletedMessagesHideNoQuestion has people's threads whose first message someone deleted, in a channel
+// where Slack limits every read of a thread.
+func TestDeletedMessagesHideNoQuestion(t *testing.T) {
+	for _, place := range []ir.Place{"", ir.PlaceWhenNeeded} {
+		s, b, fs, _ := newStub(t)
+		for range 5 {
+			root := fs.add(post{channel: "C1", bot: human, user: "UBOB", text: "lunch?"})
+			fs.add(post{channel: "C1", thread: root, bot: human, user: "UALICE", text: "yes"})
+			fs.remove(root)
+		}
+		reads := 0
+		fs.limited = func(p post) bool {
+			if p.method == "conversations.replies" {
+				reads++
 			}
-			b.settleUpdates(t)
-			require.Empty(t, bridgeThreads(fs), "no second thread")
-			require.Len(t, firstMessages(fs), tt.starts)
-			require.Len(t, threadTexts(fs), len(before)+tt.starts)
-			require.NotContains(t, logs.String(), "level=ERROR")
-			require.Zero(t, b.updates.posts[postAt{b.threads[stubRun], ""}])
-		})
+			return p.method == "conversations.replies"
+		}
+		s.open(placed(place, waitsForAPerson()))
+		b.pollOnce(t.Context())
+		require.Contains(t, threadTexts(fs), "Shall I go ahead?", "place %q", place)
+		require.Zero(t, reads, "place %q", place)
 	}
 }
 
-// TestAFailureWhileNoBridgeRan has runs that failed before the bridge started. People hear only of the
-// one whose thread was still to come, and once.
+// TestAFailureWhileNoBridgeRan has runs that failed before the bridge started. People hear only of one
+// that failed during a restart and whose thread was still to come, and once.
 func TestAFailureWhileNoBridgeRan(t *testing.T) {
-	for place, want := range map[ir.Place]int{"": 0, ir.PlaceWhenNeeded: 1, ir.PlaceNone: 0} {
+	for _, tt := range []struct {
+		place ir.Place
+		ago   time.Duration
+		want  int
+	}{{"", time.Minute, 0}, {ir.PlaceWhenNeeded, time.Minute, 1}, {ir.PlaceWhenNeeded, 2 * restartGap, 0}, {ir.PlaceNone, time.Minute, 0}} {
 		s, b, fs, _ := newStub(t)
-		s.open(placed(place, closedAs(runs(issueToPR(), "plan", clock(9, 0)), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED)))
-		s.list[0].Status = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED)
+		s.open(placed(tt.place, closedAs(runs(issueToPR(), "plan", clock(9, 0)), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED)))
+		s.list[0].Status, s.list[0].Start = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED), oldStart
+		s.list[0].Close = b.started.Add(-tt.ago).UTC().Format(startLayout)
 		for range 2 {
 			b.pollOnce(t.Context())
 			b.pollOnce(t.Context())
 			b = restart(b)
 		}
-		require.Len(t, bridgeThreads(fs), want, "place %q", place)
-		require.Len(t, threadTexts(fs), want, "place %q", place)
+		require.Len(t, bridgeThreads(fs), tt.want, "place %q, %s before", tt.place, tt.ago)
+		require.Len(t, threadTexts(fs), tt.want, "place %q, %s before", tt.place, tt.ago)
 	}
+}
+
+// TestOldRunsCostNoReads has an inbox that can't read the runs that failed before the bridge started. Each
+// read would log an error.
+func TestOldRunsCostNoReads(t *testing.T) {
+	s, b, _, logs := newStub(t)
+	s.update(func() {
+		s.unreadable = true
+		for i, ago := range []time.Duration{time.Minute, 2 * restartGap, 3 * restartGap} {
+			s.list = append(s.list, inbox.RunItem{ID: fmt.Sprint("run/team-a/w/old", i), Start: oldStart,
+				Status: engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED), Close: b.started.Add(-ago).UTC().Format(startLayout)})
+		}
+	})
+	for range 3 {
+		b.pollOnce(t.Context())
+	}
+	require.Equal(t, 1, strings.Count(logs.String(), `msg="read run"`), "one read of the run that failed during the restart")
 }
 
 // TestARunPastTheListStillAsks has more quiet runs than a poll reads, which the inbox's cut-short list
@@ -251,16 +308,30 @@ func TestARunPastTheListStillAsks(t *testing.T) {
 	require.Equal(t, []string{"Shall I go ahead?"}, threadTexts(fs)[1:])
 }
 
-// TestARunThatLoadsHasNoPlaceYet reads a called run before and after it loaded its Workflow.
+// TestARunThatLoadsHasNoPlaceYet reads a called run before it loaded its Workflow, and one that has tried
+// for too long to be left without a thread.
 func TestARunThatLoadsHasNoPlaceYet(t *testing.T) {
-	s, b, fs, _ := newStub(t)
 	loading := issueToPR()
 	loading.Steps = nil
+	s, b, fs, _ := newStub(t)
 	s.open(loading)
+	s.list[0].Start = time.Now().UTC().Format(startLayout)
 	b.pollOnce(t.Context())
 	s.open(placed(ir.PlaceNone, runs(issueToPR(), "plan", clock(9, 0))))
 	b.pollOnce(t.Context())
 	require.Empty(t, fromBridge(fs))
+
+	s, b, fs, _ = newStub(t)
+	s.open(loading)
+	s.list[0].Start = time.Now().Add(-loadWait).UTC().Format(startLayout)
+	for range 2 {
+		b.pollOnce(t.Context())
+	}
+	require.Len(t, bridgeThreads(fs), 1)
+	s.open(placed(ir.PlaceNone, closedAs(runs(issueToPR(), "plan", clock(9, 0)), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED)))
+	b = restart(b)
+	b.pollOnce(t.Context())
+	require.Len(t, threadTexts(fs), 1, "the thread it has says how it ended")
 }
 
 // TestWhoeverAsksSeesTheRun asks for a run in Slack that would start no thread by itself.

@@ -279,13 +279,13 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			b.mu.Unlock()
 			// Runs that closed before the bridge started get no thread, so a restart doesn't
 			// post a day of finished runs. A run whose thread the scan found gets its end, and one that
-			// went wrong may have a failure that nobody heard of (TestAFailureWhileNoBridgeRan).
+			// failed while the bridge restarted may have to post it (TestAFailureWhileNoBridgeRan).
 			_, found := b.found[run.ID]
 			_, waits := b.pending[run.ID]
 			if scanErr != nil && t == nil && !found && !b.searched[run.ID] {
 				continue
 			}
-			if closed || b.quiet[run.ID] || t == nil && !found && !waits && b.missed(run) && !wentWrongAs(run.Status) {
+			if closed || b.quiet[run.ID] || t == nil && !found && !waits && b.missed(run) && !b.failedInRestart(run) {
 				continue
 			}
 			b.read(ctx, ch, run, t)
@@ -365,17 +365,36 @@ func (b *Bridge) missed(run inbox.RunItem) bool {
 	return run.Status != engine.ExecutionRunning && !b.startedSince(run.Start)
 }
 
+// restartGap is how long before its start the bridge takes a run's failure for one that a restart hid.
+// The bridge can't tell a restart from the first time it ever runs.
+const restartGap = 15 * time.Minute
+
+// failedInRestart says whether run went wrong just before the bridge started, or later.
+func (b *Bridge) failedInRestart(run inbox.RunItem) bool {
+	at, err := time.Parse(startLayout, run.Close)
+	return err == nil && wentWrongAs(run.Status) && at.After(b.started.Add(-restartGap))
+}
+
+// loadWait is how long an open run may go without a place before the bridge opens its thread.
+const loadWait = time.Minute
+
+// loads says whether run still loads its Workflow, which says its place. One that takes longer than
+// loadWait gets a thread (TestARunThatLoadsHasNoPlaceYet).
+func loads(item inbox.RunItem, run inbox.RunDetail) bool {
+	at, err := time.Parse(startLayout, item.Start)
+	return err == nil && run.Close == nil && len(run.Steps) == 0 && time.Since(at) < loadWait
+}
+
 // starts says whether item, which the bridge has no thread for, gets one now, and notes in pending or
 // quiet that it doesn't. run is what the inbox says of it.
 func (b *Bridge) starts(item inbox.RunItem, run inbox.RunDetail) bool {
 	_, found := b.found[item.ID]
 	switch {
-	case run.Place == ir.PlaceNone:
 	case found:
 		// Someone asked for the run there, or its thread has begun.
 		return true
-	case run.Close == nil && len(run.Steps) == 0:
-		// The run still loads its Workflow, which says its place (TestARunThatLoadsHasNoPlaceYet).
+	case run.Place == ir.PlaceNone:
+	case loads(item, run):
 		return false
 	case run.Place != ir.PlaceWhenNeeded && !b.missed(item),
 		run.Place == ir.PlaceWhenNeeded && needsPeople(run):
@@ -407,6 +426,11 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 		span := trace.SpanFromContext(ctx)
 		span.AddEvent("read run failed", trace.WithAttributes(attribute.String("kworkflow.run", run)))
 		fail(span, causeOf(err))
+		if _, found := b.found[run]; t == nil && !found && b.missed(item) {
+			// It was over before the bridge started, so it isn't worth a read at each poll
+			// (TestOldRunsCostNoReads).
+			b.quiet[run] = true
+		}
 		if status := statusOf(err); status == http.StatusNotFound || status == http.StatusForbidden {
 			if t == nil {
 				delete(b.pending, run)
@@ -522,20 +546,6 @@ func (b *Bridge) scan(ctx context.Context, ch Channel, runs []inbox.RunItem) err
 		// Slack lists the newest message first.
 		for _, msg := range page.Messages {
 			run, key, _ := b.ours(msg)
-			if msg.SubType == "tombstone" {
-				// Someone deleted a thread's first message, and its replies say whose it is
-				// (TestADeletedStartKeepsItsThread).
-				read, err := b.readThread(ctx, ch.Channel, msg.Timestamp)
-				if err != nil && !errors.Is(err, errNoMetadata) {
-					fail(span, causeOf(err))
-					return err
-				}
-				for _, reply := range read.ours {
-					if of, _, _ := b.ours(reply); want[of] {
-						run, key = of, openKey
-					}
-				}
-			}
 			if _, seen := b.found[run]; key == openKey && want[run] && !seen {
 				b.mu.Lock()
 				b.find(run, place{channel: ch.Channel, ts: msg.Timestamp})
@@ -873,7 +883,7 @@ func (b *Bridge) open(ctx context.Context, channel, run string, detail inbox.Run
 		// The thread starts late, so its first news has all that the run did.
 		t.since = time.Time{}
 	}
-	if !t.posted[openKey] && !t.posted[closedKey] {
+	if !t.posted[openKey] {
 		first := firstMessage(detail, t.since, "")
 		ts, err := b.send(ctx, t, first)
 		if err != nil {
@@ -946,7 +956,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		t.closed = *detail.Close
 		posts = append(posts, closingPost(detail, t, replies))
 	}
-	var did threadPost
+	var did []threadPost
 	if !over {
 		told := maps.Clone(t.posted)
 		for _, p := range posts {
@@ -954,9 +964,8 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 				told[key] = true
 			}
 		}
-		if did = news(detail, t.since, told); did.key != "" {
-			posts = append([]threadPost{did}, posts...)
-		}
+		did = news(detail, t.since, told)
+		posts = append(slices.Clone(did), posts...)
 		if t.shared {
 			posts = append([]threadPost{linePost("joined", joined)}, posts...)
 		}
@@ -970,7 +979,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 			return alone
 		})
 		where := standing(detail, stopper)
-		if now := detail.Current(); now != nil && slices.Contains(did.says, isOn(now)) {
+		if now := detail.Current(); now != nil && slices.ContainsFunc(did, func(p threadPost) bool { return slices.Contains(p.says, isOn(now)) }) {
 			where = ""
 		}
 		if p := answerPost(detail, where, stopper, t.posted, replies); p.key != "" {
@@ -990,9 +999,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 		b.answerReply(ctx, t, detail, r)
 	}
 	b.paceToolCalls(t, detail)
-	if t.first != "" {
-		b.updates.want(ctx, t, t.first, firstMessage(detail, t.since, b.askedAt(t, detail)))
-	}
+	b.updates.want(ctx, t, t.first, firstMessage(detail, t.since, b.askedAt(t, detail)))
 }
 
 // toolCallsEvery is how often new tool calls may change a run's first message.

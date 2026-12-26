@@ -443,7 +443,8 @@ type Conversation struct {
 	// starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it
 	// ends well before that. none gives it no thread, so its human tasks show only in the inbox. When
 	// someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with
-	// allowedStarters.requests.
+	// allowedStarters.requests. With none, conversation.agent answers only messages sent through the
+	// inbox API.
 	// +optional
 	Place ConversationPlace `json:"place,omitempty"`
 	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack

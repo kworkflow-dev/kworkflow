@@ -367,7 +367,8 @@ Each rule prevents a failure that the schema alone does not catch.
    when the channel's reader is assigned the task, so assign gates to a group the reader is
    in. For work that nobody follows, such as a nightly check or a called Workflow that only calls
    others, set `spec.conversation.place: whenNeeded`. The run then gets a thread only when it waits for
-   a person or fails. `none` gives it none at all, so nobody in Slack hears of its tasks or its failure.
+   a person or fails. `none` gives it none at all, so nobody in Slack hears of its tasks or its failure, and
+   `spec.conversation.agent` answers only messages sent through the inbox API.
    Use it only when the Workflow asks nobody and the run that calls it shows the failure. The thread opens with `spec.conversation.title`, so set one that says what the run is
    about, for example `title: 'issue #${{ input.issue }}: ${{ input.title }}'`. Quote it,
    because YAML reads ` #` as a comment. Everyone in the channel sees it, so leave out private

@@ -1138,8 +1138,9 @@ can miss it until the policy's `deadline` passes. [Runs that start without a
 thread](slack.md#runs-that-start-without-a-thread) says what the Slack bridge does with each.
 
 A run that an older worker answers for has no `place`, and shows as `thread`. A called run has none until
-it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). When the Workflow
-doesn't load, the run fails and gets a thread, because nothing says its place.
+it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). The Slack bridge waits a
+minute for that and then opens a thread. A run that ends before it has loaded its Workflow gets a thread
+too, because nothing says its place.
 
 ### A run's title
 

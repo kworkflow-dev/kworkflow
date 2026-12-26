@@ -215,7 +215,8 @@ spec:
                       starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it
                       ends well before that. none gives it no thread, so its human tasks show only in the inbox. When
                       someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with
-                      allowedStarters.requests.
+                      allowedStarters.requests. With none, conversation.agent answers only messages sent through the
+                      inbox API.
                     enum:
                     - thread
                     - whenNeeded

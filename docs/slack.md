@@ -488,7 +488,8 @@ Read the pull request and merge it on GitHub.
 Test: `TestTheThreadOfAnIssueToPRRun`.
 
 **What the run did.** At each poll, the bridge puts all that is new in one message, oldest first
-(`TestQuickStepsMakeOnePost`). It can hold these:
+(`TestQuickStepsMakeOnePost`). More than 3,000 characters become several messages, because Slack splits a
+text of more than 4,000 (`TestTheNewsOfALongRun`). It can hold these:
 
 - **What came out of a step**, which is its whole [`report`](stages.md#report-what-came-out) as a
   quote. A step without a report gets only "*Write the fix* is done.", together with the next step. A
@@ -697,14 +698,16 @@ people needn't follow. The config still says which channel a thread goes to.
   - The run waits for a person, also for someone who can answer only in the inbox.
   - The run fails, runs out of time as a whole or is terminated, or a person's no ends it.
 
-  The thread begins with the checklist as it is then. One message below has what the run did so far,
+  The thread begins with the checklist as it is then. Below it is what the run did so far,
   with every report in full, and then come the task's buttons or the end. From then on, it is a thread
   like any other. A run that ends well before that posts nothing, and neither does one that someone
   cancels. Tests: `TestAThreadStartsWhenItsRunNeedsAPerson` and `TestWhichRunsGetAThread`.
 - **`none`** posts nothing, whatever happens. A task waits in the inbox and nobody hears of it in
   Slack. If nobody looks there, the run waits until the policy's `deadline` or the step's `timeout`
   passes. So use `whenNeeded` for a Workflow that asks a person anything, or give the
-  policy a `deadline` and a [`remind`](runtime.md#reminders).
+  policy a `deadline` and a [`remind`](runtime.md#reminders). The Workflow's
+  [`conversation.agent`](#an-agent-that-answers) then answers only [messages](runtime.md#messages-to-a-run)
+  sent through the inbox API.
 - **Asking in Slack.** A run with `whenNeeded` that someone [asks for](#ask-for-a-run) shows its checklist
   in their thread at once, because they wait for it (`TestWhoeverAsksSeesTheRun`). The compiler refuses
   `none` together with `allowedStarters.requests`.
@@ -1125,13 +1128,14 @@ trace of their own:
   thread who decided. A run that closed while the bridge was down gets its end in its
   thread. The bridge reads only its own bot's messages, so another app can't take over a
   run's thread.
-  - A run with [`whenNeeded`](#runs-that-start-without-a-thread) that failed while no bridge ran gets its
-    thread when the bridge is back (`TestAFailureWhileNoBridgeRan`). One that a person's no ended in
-    that time gets none, because the inbox lists it as completed.
-  - When someone deletes a thread's first message, a restarted bridge finds the thread by its replies
-    and posts the checklist there again, unless the run is over (`TestADeletedStartKeepsItsThread`). When
-    all of the thread is deleted, the bridge knows of none. An open run then gets a new thread, and so
-    does a `whenNeeded` run that failed in the last 24 hours.
+  - A run with [`whenNeeded`](#runs-that-start-without-a-thread) that failed at most 15 minutes before the
+    bridge started gets its thread then (`TestAFailureWhileNoBridgeRan`). The bridge reads each such run
+    once, so it posts nothing when the inbox fails that read (`TestOldRunsCostNoReads`). An older failure
+    gets no thread, and neither does a run that a person's no ended while no bridge ran. The bridge can't
+    tell a restart from its first start ever, which posts the failures of the last 15 minutes too.
+  - When someone deletes a thread's first message, a restarted bridge doesn't find that thread, and gives
+    an open run a new one. To find the old one, it would have to read every thread in the channel whose
+    first message someone deleted, and new runs would wait for that (`TestDeletedMessagesHideNoQuestion`).
   - The bridge polls once before it connects to Slack. It opens no thread for a run until
     it has read the channel's history for it, and it tries again at each poll. If the inbox
     or Slack fails during that first poll, the bridge connects without the thread. A reply in

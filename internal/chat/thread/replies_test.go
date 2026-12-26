@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -132,14 +133,33 @@ func TestASlowAgent(t *testing.T) {
 	require.Equal(t, "Now I can.\n~ "+passedOn, w.shown()[1], "the read at the end of its time has it")
 }
 
+// TestAnAnswerToAnOlderText has a run that took a message before its writer changed it, and a thread that
+// lost its record and hears only the new text. What the agent says is about the text that they took out.
+func TestAnAnswerToAnOlderText(t *testing.T) {
+	w := newWorld(t, atWork())
+	w.begins()
+	w.then(func() {
+		said := w.Say(w.place, alice, "the token is hunter2")
+		took := w.MessageRun(t.Context(), chat.RunMessageCall{Place: w.place, Person: alice.ID, Message: said.Message.ID, Text: said.Message.Text, Run: stubRun, Answer: true})
+		require.Equal(t, 1, took.Sent.Number)
+		said = w.Edit(said, "the token is wrong")
+		said.Kind = chat.Written
+		w.deliver(said)
+	})
+	w.after(5*time.Second, func() { w.reply(1, "I got hunter2.") })
+	w.then(w.close)
+	w.lives()
+	require.NotContains(t, strings.Join(w.shown(), "\n"), "hunter2")
+}
+
 // TestALongAnswerIsOnePost cuts an answer that would take several messages.
 func TestALongAnswerIsOnePost(t *testing.T) {
-	long := make([]rune, 2*maxAnswer)
+	long := make([]rune, 6000)
 	for i := range long {
 		long[i] = 'é'
 	}
 	p := answerFor(atWork(), Reply{ID: "m1", Number: 1, words: string(long)}, true).post(stubRun)
-	require.Len(t, []rune(p.Parts[0].Markdown), maxAnswer)
+	require.Len(t, []rune(p.Parts[0].Markdown), 3000)
 	require.Equal(t, answerCut, typed(p.Parts[1].Line))
 }
 
@@ -232,6 +252,46 @@ func TestTheRunShowsAClickFirst(t *testing.T) {
 	})
 	w.lives()
 	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ <@UALICE> rejected.", "<@UALICE> said no to {b:Approve the plan}, so I've stopped."}, w.shown())
+}
+
+// TestALateClickNamesWhoDecided when the task's post already shows how it ended. The inbox took the click,
+// so nobody hears that they were late, and only the first click counts.
+func TestALateClickNamesWhoDecided(t *testing.T) {
+	asking := runs(issueToPR(), "approve_plan", clock(8, 0))
+	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	w := newWorld(t, asking)
+	w.begins()
+	var first, again chat.Event
+	w.then(func() {
+		first, again = w.Click(w.post(taskKey+gateTask(1)), alice, "Approve"), w.Click(w.post(taskKey+gateTask(1)), bob, "Reject")
+		approved := moves(asking, "approve_plan", "", "implement")
+		approved.Tasks, approved.Decisions = nil, []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved, Bridged: true}}
+		w.show(approved)
+	})
+	w.then(func() {
+		require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ Approved.")
+		w.deliver(first)
+	})
+	w.then(func() { w.deliver(first); w.deliver(again) })
+	w.then(w.close)
+	out := w.lives()
+	require.Contains(t, w.shown(), "{b:Shall I go ahead?}\n~ <@UALICE> approved.")
+	require.Empty(t, append(w.told(alice), w.told(bob)...))
+	require.Len(t, out.Decided, 1)
+}
+
+// TestALateStop comes when the thread has told the end. It adds no post, and a status names who did it.
+func TestALateStop(t *testing.T) {
+	run := fixing()
+	w := newWorld(t, run)
+	stop := w.Click(w.Posts()[0], alice, "Stop")
+	w.SetRun(leaves(run, clock(8, 0), string(statusCanceled), ir.Result{}))
+	w.after(0, func() { w.deliver(stop); w.say(bob, "status") })
+	w.env.ExecuteWorkflow(Workflow, Input{Place: w.place, Carried: &State{Run: stubRun, First: w.place.Thread, Rooted: true, Closed: *clock(8, 0), Told: map[string]bool{firstKey: true, closedKey: true}}})
+	require.NoError(t, w.env.GetWorkflowError())
+	require.Empty(t, w.shown())
+	require.Equal(t, []string{"I've stopped, as <@UALICE> asked."}, w.told(bob))
+	require.Empty(t, w.told(alice))
 }
 
 // TestHowATaskEnds has a decision that ends in the inbox, one that a read misses, and one whose click

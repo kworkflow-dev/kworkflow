@@ -22,7 +22,7 @@ const (
 	fixed   = "The test now waits for the server to answer, up to 10 seconds, and no longer sleeps for a fixed time."
 	passed  = "The tests passed (commit 4f2a91c)."
 	// stopped ends the line about a failure.
-	stopped = " I've stopped. The run ID at the top has the details."
+	stopped = " I've stopped. The run ID at the end of this thread's first message has the details."
 )
 
 var pullRequest = []ir.Link{{Text: "View the pull request", URL: "https://github.com/o/r/pull/4"}}
@@ -327,12 +327,12 @@ func TestHowARunEnded(t *testing.T) {
 		{described(declined(engine.OutcomeRejected, true)), alice, "<@UALICE> said no to *Approve the plan*, so I've stopped."},
 		{described(run("Failed", engine.ErrRejected, "ok")), nil, "The answer to *Approve the plan* was no, so I've stopped."},
 		{described(run("Failed", engine.ErrHumanDeadline, "ok")), nil, "Nobody answered *Approve the plan* in time, so I've stopped."},
-		{described(run("Failed", engine.ErrMaxVisits, "ok")), nil, "I've tried *Approve the plan* as many times as I'm allowed, so I've stopped. The run ID at the top has the details."},
+		{described(run("Failed", engine.ErrMaxVisits, "ok")), nil, "I've tried *Approve the plan* as many times as I'm allowed, so I've stopped. The run ID at the end of this thread's first message has the details."},
 		{described(run("Failed", engine.ErrExpression, "")), nil, "I couldn't finish: a value I needed was missing or unusable, and an earlier step may have left it out." + stopped},
 		{undecided, alice, "This wasn't approved, so I've stopped."},
 		{run("Failed", engine.ErrExpression, ""), nil, "I couldn't finish: a value I needed was missing or unusable, and an earlier step may have left it out." + stopped},
 		{run("Failed", engine.ErrStepFailed, "ok"), nil, "I couldn't finish *ok*: something went wrong that I can't explain here." + stopped},
-		{run("Failed", engine.ErrMaxVisits, "ok"), nil, "I've tried *ok* as many times as I'm allowed, so I've stopped. The run ID at the top has the details."},
+		{run("Failed", engine.ErrMaxVisits, "ok"), nil, "I've tried *ok* as many times as I'm allowed, so I've stopped. The run ID at the end of this thread's first message has the details."},
 		{run("Canceled", "", ""), nil, "This was canceled, so I've stopped."},
 		{run("Terminated", "", ""), nil, "This was shut down before I could finish."},
 		{run("TimedOut", "", ""), nil, "I ran out of time before I could finish."},
@@ -357,7 +357,7 @@ func TestTheNewsOfALongRun(t *testing.T) {
 			Since: clock(9, i), Ended: clock(9, i+1), Report: fmt.Sprintf("report %d: %s", i, strings.Repeat("a", 400))})
 	}
 	run.Steps = append(run.Steps, engine.StepState{Name: "last", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: clock(9, 31), Agents: 1})
-	posts := news(run, map[string]bool{})
+	posts := news(run, time.Time{}, map[string]bool{})
 	require.Greater(t, len(posts), 1)
 	for _, p := range posts {
 		require.LessOrEqual(t, length(p.Parts), maxNews+500)
@@ -366,4 +366,22 @@ func TestTheNewsOfALongRun(t *testing.T) {
 	for i := range 30 {
 		require.Equal(t, 1, strings.Count(all, fmt.Sprintf("report %d:", i)))
 	}
+}
+
+// TestCuts has the longest first message and the longest quote.
+func TestCuts(t *testing.T) {
+	run := runs(issueToPR(), "review", clock(9, 0))
+	title := func(n int) inbox.RunDetail {
+		run.Title = ""
+		run.Title = strings.Repeat("a", n-length(firstMessage(run, nil).Parts))
+		return run
+	}
+	run = with(run, "plan", func(s *engine.StepState) { s.Status, s.Report = engine.StatusSucceeded, "Ready." })
+	for n, whole := range map[int]bool{3900: true, 4100: false} {
+		require.Equal(t, whole, strings.Contains(drawn(firstMessage(title(n), nil)), "“Ready.”"), n)
+	}
+	stop := firstMessage(runs(issueToPR(), "review", clock(9, 0)), nil).Buttons[0]
+	require.NotNil(t, stop.Confirm, "a click on Stop can't be taken back")
+	require.Equal(t, strings.Repeat("a", 80)+"…", firstLine(strings.Repeat("a", 81)))
+	require.Equal(t, strings.Repeat("a", 80), firstLine(strings.Repeat("a", 80)))
 }

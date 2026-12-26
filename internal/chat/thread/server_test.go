@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -359,6 +360,23 @@ func TestAnEditThatStartsTheThread(t *testing.T) {
 	require.Contains(t, answer(), editedAfter)
 	require.NotContains(t, answer(), "hunter2")
 	require.Equal(t, []string{"the token is hunter2", "hm"}, s.Sent(s.id), "the run gets the message once")
+}
+
+// TestTwoEditsOfAMessage each reach the thread, and Temporal takes neither for the other.
+func TestTwoEditsOfAMessage(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(fixing())
+	// A read would find what no delivery brought.
+	s.Always("ReadThread", chattest.Refused)
+	e := s.say(place, "use a chanel")
+	s.eventually(func() bool { return len(s.Posts()) == 2 })
+	require.NoError(t, s.Deliver(t.Context(), s.Edit(e, "use a channel")))
+	last := s.Edit(e, "use a mutex")
+	require.NoError(t, s.Deliver(t.Context(), last))
+	s.close(place)
+	out := s.ends(place)
+	i := slices.IndexFunc(out.Heard, func(h Heard) bool { return h.ID == e.Message.ID })
+	require.True(t, out.Heard[i].Edited.Equal(last.Message.Edited))
 }
 
 // TestAReplyThatNobodyCanPlace comes before the opener told the thread its run, to a thread that the bot

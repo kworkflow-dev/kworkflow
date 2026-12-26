@@ -212,7 +212,6 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 		return r, "already_open"
 	}
 	t.About, t.Since = w.about(), at
-	t.Shared = slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread && !strings.HasPrefix(h.ID, clickID) })
 	t.shows(ctx, Shows{Run: r.Run.ID})
 	// When this fails, a bridge that lists the run opens it (TestAnAskedRunHasOneThread).
 	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.OpenRun, Call[string]{Place: t.in.Place, Call: r.Run.ID}).Get(ctx, nil)
@@ -271,46 +270,6 @@ func (t *thread) withdraw(ctx workflow.Context, id string) {
 	} else if c.Message != "" {
 		t.want(ctx, c.Message, chat.Post{Key: overKey + id, Parts: []chat.Part{{Line: words(cardGone)}}}, "")
 	}
-}
-
-// cardClicked starts or cancels what a card proposes.
-func (t *thread) cardClicked(ctx workflow.Context, q Queued) string {
-	who, c := q.person(), t.card(q.Click.Value)
-	tell := func(l line, outcome string) string {
-		t.tellOne(ctx, who, l, q.Cause)
-		return outcome
-	}
-	settle := func(note line) {
-		t.want(ctx, q.Message.ID, chat.Post{Key: overKey + c.ID, Parts: c.body(), Note: note}, q.Cause)
-		id := c.ID
-		t.Cards = slices.DeleteFunc(t.Cards, func(c Card) bool { return c.ID == id })
-	}
-	switch {
-	case q.Click.Person.User == "":
-		return tell(words(unmapped), "unmapped")
-	case c == nil:
-		return tell(words(askOver), "already_settled")
-	case c.Person != who:
-		return tell(line{raw("Only "), person(c.Person), raw(" can answer this.")}, "not_the_asker")
-	case c.Gone:
-		return tell(words(cardGone), "message_deleted")
-	case t.Run != "":
-		settle(words("This thread has a run."))
-		return tell(words(askTaken), "thread_of_a_run")
-	case q.Click.Action == chat.Cancel:
-		settle(line{person(who), raw(" cancelled this.")})
-		return "taken"
-	}
-	r, outcome := t.start(ctx, q, c.Work, c.ID, q.Click.At)
-	if c = t.card(q.Click.Value); c == nil || outcome == notYet {
-		return outcome
-	}
-	if outcome == "started" {
-		settle(line{person(who), raw(" started this.")})
-	} else if r.Outcome != chat.Uncertain {
-		settle(words(cardOver))
-	}
-	return outcome
 }
 
 // noCard has a person start what a card would have, when the chat service doesn't take the card.

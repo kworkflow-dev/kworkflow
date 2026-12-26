@@ -2,12 +2,15 @@ package thread
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -239,4 +242,48 @@ func TestAPostWithoutAMessage(t *testing.T) {
 	w.lives()
 	require.Len(t, w.shown(), 2)
 	require.Equal(t, 4, w.Calls("Post"), "the first message, two tries and the end")
+}
+
+// TestWhichEventsAThreadTakes has events that a bridge sent by mistake, and a queue that is full in number or
+// in bytes.
+func TestWhichEventsAThreadTakes(t *testing.T) {
+	at := channel
+	at.Thread = "m1"
+	written := func(change func(*chat.Event)) chat.Event {
+		e := chat.Event{Kind: chat.Written, Place: at, Message: chat.Message{ID: "m2", Person: &alice, Text: "hello", At: *clock(9, 0)}}
+		change(&e)
+		return e
+	}
+	elsewhere := at
+	elsewhere.Thread = "m9"
+	many := func(n, size int) (out []Queued) {
+		for i := range n {
+			out = append(out, Queued{Event: chat.Event{Kind: chat.Written, Place: at, Message: chat.Message{ID: fmt.Sprint(i), Text: strings.Repeat("a", size)}}})
+		}
+		return out
+	}
+	for name, tt := range map[string]struct {
+		queue  []Queued
+		change func(*chat.Event)
+		want   string
+	}{
+		"a message":               {nil, func(*chat.Event) {}, ""},
+		"no message ID":           {nil, func(e *chat.Event) { e.Message.ID = "" }, errInvalid},
+		"another thread":          {nil, func(e *chat.Event) { e.Place = elsewhere }, errInvalid},
+		"another kind":            {nil, func(e *chat.Event) { e.Kind = "joined" }, errInvalid},
+		"a click without a click": {nil, func(e *chat.Event) { e.Kind = chat.Clicked }, errInvalid},
+		"one too many":            {many(500, 1), func(*chat.Event) {}, errFull},
+		"the last that fits":      {many(499, 1), func(*chat.Event) {}, ""},
+		"too many bytes":          {many(8, 64<<10), func(*chat.Event) {}, errFull},
+	} {
+		th := &thread{in: Input{Place: at}, loaded: true, State: State{Queue: tt.queue}}
+		err := th.validate(nil, Delivered{Event: written(tt.change)})
+		if tt.want == "" {
+			require.NoError(t, err, name)
+			continue
+		}
+		app, ok := errors.AsType[*temporal.ApplicationError](err)
+		require.True(t, ok, name)
+		require.Equal(t, tt.want, app.Type(), name)
+	}
 }

@@ -165,8 +165,8 @@ type ThreadCall struct {
 // ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
 // watched that are gone. Root says that the thread's first message was there, Called that it mentions the
 // bot, and Rootless that somebody deleted it. When the read began at the start of the thread, Run is the
-// run that the bot's posts name, First the message that shows what it does now, and Keys are those of all
-// the bot's posts. Next is set when there is more.
+// run that the bot's posts name, First the message that shows what it does now, Began the earliest time at
+// which First can have been written, and Keys are those of all the bot's posts. Next is set when there is more.
 type ThreadSeen struct {
 	chat.Result
 	New      []chat.Message `json:"new,omitempty"`
@@ -176,6 +176,7 @@ type ThreadSeen struct {
 	Rootless bool           `json:"rootless,omitempty"`
 	Run      string         `json:"run,omitempty"`
 	First    string         `json:"first,omitempty"`
+	Began    time.Time      `json:"began,omitzero"`
 	Keys     []string       `json:"keys,omitempty"`
 	Next     string         `json:"next,omitempty"`
 }
@@ -200,10 +201,10 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			if m.ID == c.Place.Thread {
 				seen.Root, seen.Called = true, m.Mention && m.Person != nil
 			}
-			if m.Run != "" && c.Call.Since.IsZero() {
+			if m.Person == nil && m.Run != "" && c.Call.Since.IsZero() {
 				seen.Run, seen.Keys = m.Run, append(seen.Keys, m.Key)
 				if m.Key == firstKey {
-					seen.First = m.ID
+					seen.First, seen.Began = m.ID, m.At.Add(-sendFor)
 				}
 			}
 			seen.Gone = slices.DeleteFunc(seen.Gone, func(id string) bool { return id == m.ID })

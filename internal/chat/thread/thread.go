@@ -62,7 +62,9 @@ const (
 	maxHeard    = 1000
 	maxCards    = 50
 	maxUnplaced = 50
-	maxWords    = 512 << 10
+	// maxDecided is for a click that comes much later than the decision.
+	maxDecided = 10
+	maxWords   = 512 << 10
 )
 
 // The types of the errors with which a thread refuses an update.
@@ -109,6 +111,8 @@ type State struct {
 	Blind    bool     `json:",omitempty"`
 	Unplaced []Queued `json:",omitempty"`
 
+	// Began is when the thread began to show the run. The first message has what the run did before.
+	Began time.Time `json:",omitzero"`
 	// Run is the run that the thread shows, or "", First the message that shows what it does now, and
 	// Closed when it closed.
 	Run    string    `json:",omitempty"`
@@ -128,6 +132,8 @@ type State struct {
 	Told map[string]bool `json:",omitempty"`
 	// Tasks are those whose end the thread doesn't show yet.
 	Tasks []Task `json:",omitempty"`
+	// Decided are tasks whose posts show how they ended and not yet by whom.
+	Decided []Task `json:",omitempty"`
 	// Rejecters are who rejected a task in the chat, by task, and Stopper is who stopped the run there.
 	Rejecters map[string]string `json:",omitempty"`
 	Stopper   string            `json:",omitempty"`
@@ -170,12 +176,13 @@ type Delivered struct {
 }
 
 // Shows tells a thread the run it shows. First is the message that shows what the run does now, or ""
-// when the thread has none and posts it. Digest is First's, or "" when nobody knows which text of it the
-// chat service has.
+// when the thread has none and posts it. Began is when First had the run as it was then. Digest is First's,
+// or "" when nobody knows which text of it the chat service has.
 type Shows struct {
 	Run    string
-	First  string `json:",omitempty"`
-	Digest string `json:",omitempty"`
+	First  string    `json:",omitempty"`
+	Began  time.Time `json:",omitzero"`
+	Digest string    `json:",omitempty"`
 }
 
 type thread struct {
@@ -278,7 +285,7 @@ func (t *thread) load(ctx workflow.Context) error {
 	}
 	// What came while the activity ran is in t, and nothing has acted on it.
 	// So all of it is judged by what the last execution knew (TestAnEditThatStartsTheThread).
-	came, shown := t.Queue, Shows{Run: t.Run, First: t.First, Digest: t.Shown[t.First]}
+	came, shown := t.Queue, Shows{Run: t.Run, First: t.First, Began: t.Began, Digest: t.Shown[t.First]}
 	t.State, t.loaded = before, true
 	t.fill()
 	for _, q := range came {
@@ -381,9 +388,10 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
 		t.Run, t.readRun, t.stirred = s.Run, true, true
+		t.Shared = s.First == "" && slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread && !strings.HasPrefix(h.ID, clickID) })
 		t.place()
 		if s.First != "" {
-			t.First, t.Rooted = s.First, true
+			t.First, t.Began, t.Rooted = s.First, s.Began, true
 			t.Told[firstKey], t.Shown[s.First] = true, s.Digest
 		}
 	}
@@ -466,6 +474,7 @@ func (t *thread) trim() {
 		t.Heard = slices.Clone(t.Heard[extra:])
 	}
 	t.Unplaced = t.Unplaced[max(0, len(t.Unplaced)-maxUnplaced):]
+	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
 	size := 0
 	for i := range slices.Backward(t.Answers) {

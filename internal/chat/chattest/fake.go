@@ -264,7 +264,7 @@ func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
 		run.Stopping = true
 		f.runs[run.ID] = run
 	}
-	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: f.now(), Action: button.Action, Value: button.Value}}
+	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: f.now(), Action: button.Action, Value: button.Value, Answer: button.Answer}}
 }
 
 // Posts are the bot's messages that the service has stored by now, oldest first.

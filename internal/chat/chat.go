@@ -34,7 +34,7 @@ const (
 	Edited  Kind = "edited"
 	Deleted Kind = "deleted"
 	// Clicked is a click on a button of the message. The bridge has the inbox take an Answer or a Stop
-	// first, and tells of it once the inbox did.
+	// first, and tells of it only once the inbox did. It tells the person itself when the inbox refused.
 	Clicked Kind = "clicked"
 )
 
@@ -51,12 +51,15 @@ type Event struct {
 	Click *Click `json:"click,omitempty"`
 }
 
-// Click is what a person did with a button that has Action and Value.
+// Click is what a person did with a button that has Action, Value and Answer.
 type Click struct {
-	Person Person    `json:"person"`
-	At     time.Time `json:"at"`
-	Action Action    `json:"action"`
-	Value  string    `json:"value"`
+	Person Person `json:"person"`
+	// At is the chat service's own time of the click, which is the same when the click comes again. The
+	// bridge's clock would make a second click of it.
+	At     time.Time   `json:"at"`
+	Action Action      `json:"action"`
+	Value  string      `json:"value,omitempty"`
+	Answer *TaskAnswer `json:"answer,omitempty"`
 }
 
 // Message is a message in a thread as the chat service has it now.
@@ -134,29 +137,39 @@ type Link struct {
 type Action string
 
 const (
-	// Answer sends Value to the inbox as the body of POST /v1/tasks/respond, for whoever clicked. A
-	// bridge that can't show all of a post with such a button shows none of its buttons, and says to
-	// answer in the inbox.
+	// Answer has the bridge answer Button.Answer's task in the inbox, for whoever clicked. A bridge that
+	// can't show all of a post with such a button shows none of its buttons, and says to answer in the
+	// inbox.
 	Answer Action = "answer"
 	// Stop stops the run that Value names.
 	Stop Action = "stop"
-	// Start starts what Value describes, and Cancel withdraws the offer.
+	// Start starts what the message with the ID Value asked for, and Cancel withdraws the offer.
 	Start  Action = "start"
 	Cancel Action = "cancel"
-	// PassOn sends the run the message that Value describes.
+	// PassOn sends the run the message with the ID Value.
 	PassOn Action = "pass_on"
-	// Open opens the page at Value.
+	// Open opens the page at Value. A bridge without such buttons writes the URL out.
 	Open Action = "open"
 )
 
 // Button is a button under a post.
 type Button struct {
-	Action  Action `json:"action"`
-	Label   string `json:"label"`
-	Value   string `json:"value"`
-	Primary bool   `json:"primary,omitempty"`
-	// Confirm, when set, is what the chat service asks before the click counts.
+	Action  Action      `json:"action"`
+	Label   string      `json:"label"`
+	Value   string      `json:"value,omitempty"`
+	Answer  *TaskAnswer `json:"answer,omitempty"`
+	Primary bool        `json:"primary,omitempty"`
+	// Confirm, when set, is what the chat service asks before the click counts. A bridge to a service that
+	// can't ask shows Confirm.Text with the button.
 	Confirm *Confirm `json:"confirm,omitempty"`
+}
+
+// TaskAnswer is a person's answer to the task with the ID Task: yes or no, or yes with one of the choices
+// of the task's question.
+type TaskAnswer struct {
+	Task     string `json:"task"`
+	Approved bool   `json:"approved,omitempty"`
+	Choice   string `json:"choice,omitempty"`
 }
 
 // Confirm is a question with the labels of its two answers.

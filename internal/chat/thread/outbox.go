@@ -261,6 +261,9 @@ func (t *thread) changeNext(ctx workflow.Context) {
 	}
 	t.Changes = slices.Delete(t.Changes, i, i+1)
 	if isTask {
+		if j := t.task(id); j >= 0 && t.Tasks[j].By == "" {
+			t.Decided = append(t.Decided, t.Tasks[j])
+		}
 		t.Tasks = slices.DeleteFunc(t.Tasks, func(task Task) bool { return task.ID == id })
 	}
 }

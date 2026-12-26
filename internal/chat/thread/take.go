@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -181,7 +180,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.Told[key] = true
 		}
 		if seen.Run != "" && t.Run == "" {
-			first := Shows{Run: seen.Run, First: seen.First}
+			first := Shows{Run: seen.Run, First: seen.First, Began: seen.Began}
 			if first.First == "" {
 				// Somebody deleted it.
 				first.First, first.Digest = t.in.Place.Thread, gone
@@ -451,78 +450,4 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 		}
 	}
 	return "taken"
-}
-
-func (t *thread) clicked(ctx workflow.Context, q Queued) string {
-	who := q.Click.Person.ID
-	switch q.Click.Action {
-	case chat.Stop:
-		if t.Stopper == "" && !t.over() {
-			t.Stopper = who
-			t.readRun = true
-		}
-	case chat.Answer:
-		var a answer
-		if json.Unmarshal([]byte(q.Click.Value), &a) != nil {
-			return "invalid"
-		}
-		i := t.task(a.ID)
-		if i < 0 || len(t.Tasks[i].Note) > 0 {
-			t.tellOne(ctx, who, words(decided), q.Cause)
-			return "decided"
-		}
-		task := &t.Tasks[i]
-		task.Note, task.Cause = answered(who, a), q.Cause
-		if !a.Approved {
-			t.Rejecters[a.ID] = who
-		}
-		t.readRun = true
-	case chat.PassOn:
-		return t.passOn(ctx, q)
-	case chat.Start, chat.Cancel:
-		return t.cardClicked(ctx, q)
-	default:
-		return "ignored"
-	}
-	return "taken"
-}
-
-// passOn sends the run a message that an approval kept back, for its writer and as it reads now
-// (TestAskingForChanges).
-func (t *thread) passOn(ctx workflow.Context, q Queued) string {
-	who, a := q.Click.Person.ID, t.answer(q.Click.Value)
-	var why line
-	switch {
-	case a == nil || a.Did == deleted:
-		why = words(messageGone)
-	case a.Person != who:
-		why = line{raw("Only "), person(a.Person), raw(" can pass that message on. Reply with your own.")}
-	case a.Number > 0:
-		return "ignored"
-	case a.Final:
-		why = words(decisionIsOver)
-	default:
-		r := a.Reply
-		r.Cause = q.Cause
-		sent := t.message(ctx, retried, r, chat.RunMessageCall{Approval: a.Held})
-		t.readRun = true
-		// Others can have answered meanwhile, which moves the answers.
-		a = t.answer(q.Click.Value)
-		switch {
-		case sent.Outcome == chat.Done:
-			if a != nil {
-				a.Number, a.Final = sent.Sent.Number, false
-			}
-			t.Kept = slices.DeleteFunc(t.Kept, func(id string) bool { return id == r.ID })
-			return "taken"
-		case sent.Reason == chat.Over:
-			why = words(noMore)
-		case sent.Reason == chat.ApprovalOver:
-			why = words(decisionIsOver)
-		default:
-			why = words(messageRefusal(sent.Result))
-		}
-	}
-	t.tellOne(ctx, who, why, q.Cause)
-	return "refused"
 }

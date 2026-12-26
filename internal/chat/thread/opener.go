@@ -42,6 +42,8 @@ type Opening struct {
 	// when nobody knows.
 	First  string `json:",omitempty"`
 	Digest string `json:",omitempty"`
+	// Began is when the opener read the run that First shows.
+	Began time.Time `json:",omitzero"`
 	// Post is the first message on its way, when the opener continues as new before it is there.
 	Post *Sending `json:",omitempty"`
 }
@@ -113,7 +115,7 @@ func (o *opener) tell(ctx workflow.Context) error {
 		return err
 	}
 	var a *Activities
-	call := Call[Shows]{Place: o.in.Place, Call: Shows{Run: o.in.Run, First: o.in.First, Digest: o.in.Digest}}
+	call := Call[Shows]{Place: o.in.Place, Call: Shows{Run: o.in.Run, First: o.in.First, Began: o.in.Began, Digest: o.in.Digest}}
 	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil)
 }
 
@@ -173,6 +175,7 @@ func (o *opener) begin(ctx workflow.Context) error {
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			return workflow.NewContinueAsNewError(ctx, OpenerName, o.in)
 		}
+		reads := workflow.Now(ctx)
 		run, err := o.read(ctx)
 		if err != nil || o.lost {
 			return err
@@ -198,7 +201,9 @@ func (o *opener) begin(ctx workflow.Context) error {
 			}
 			continue
 		}
-		s.Post = firstMessage(*run, nil)
+		if s.Post = firstMessage(*run, nil); s.Unsure.IsZero() {
+			o.in.Began = reads
+		}
 		call := chat.PostCall{Attempt: s.attempt(ctx), Place: o.in.Place, Post: s.Post}
 		var out chat.Posted
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.PostMessage, Call[chat.PostCall]{Place: o.in.Place, Call: call}).Get(ctx, &out); err != nil {

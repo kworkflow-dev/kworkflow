@@ -37,7 +37,8 @@ type Handler struct {
 	Tokens tokenReview
 	// Worker is the username of the ServiceAccount that may call, such as
 	// system:serviceaccount:kworkflow:kworkflow-worker. Whoever has its token can post as the bot, read
-	// the channels the bot reads, and act for each person the bridge knows.
+	// the channels the bot reads, and act for each person the bridge knows. Without it, nobody may call
+	// (TestABridgeWithoutAWorker).
 	Worker string
 	Logger *slog.Logger
 	// Now is the clock for Attempt, or nil for time.Now.
@@ -106,7 +107,7 @@ func (h *Handler) admit(ctx context.Context, r *http.Request) (status int, refus
 		h.Logger.ErrorContext(ctx, "review a chat caller's token", "error", err)
 		return http.StatusServiceUnavailable, Result{Outcome: Later, Reason: Unavailable}
 	}
-	if user.Username != h.Worker {
+	if h.Worker == "" || user.Username != h.Worker {
 		h.Logger.WarnContext(ctx, "refused a caller that isn't the worker", "caller", user.Username)
 		return http.StatusForbidden, Result{Outcome: Refused, Reason: Caller}
 	}
@@ -151,9 +152,12 @@ func (h *Handler) post(ctx context.Context, call PostCall) Posted {
 	}
 	out := h.Bridge.Post(ctx, call, have)
 	out.Messages = slices.Concat(have, out.Messages)
-	if out.Outcome != Done && len(out.Messages) > 0 {
+	switch {
+	case out.Outcome != Done && len(out.Messages) > 0:
 		// Part of it is there, so the next try has to look (TestALongPostGoesOn).
 		out.Outcome = Uncertain
+	case out.Outcome == Done && len(out.Messages) == 0:
+		out.Result = Result{Outcome: Uncertain, Reason: NoAnswer}
 	}
 	h.end(call.Attempt, &out.Result)
 	return out
@@ -188,7 +192,7 @@ func (h *Handler) find(ctx context.Context, call PostCall) ([]string, Result) {
 			return nil, Result{Outcome: Later, Reason: Unreadable, Wait: page.Wait}
 		}
 		for _, m := range page.Messages {
-			if m.Key == call.Post.Key && m.Run == call.Post.Run {
+			if m.Person == nil && m.Key == call.Post.Key && m.Run == call.Post.Run {
 				found = append(found, m)
 			}
 		}

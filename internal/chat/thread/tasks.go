@@ -27,18 +27,12 @@ type Task struct {
 	Body []chat.Part
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
-	// Note says how the task ended, and Cause is the trace of the click that ended it.
+	// Note says how the task ended, By whose click ended it, and Cause is the trace of that.
 	Note  []chat.Piece `json:",omitempty"`
+	By    string       `json:",omitempty"`
 	Cause string       `json:",omitempty"`
 	// Missed is when a read of the run first left the task out without saying how it ended.
 	Missed time.Time `json:",omitzero"`
-}
-
-// answer is a body of POST /v1/tasks/respond, which a button carries as its value.
-type answer struct {
-	ID       string     `json:"id"`
-	Approved bool       `json:"approved"`
-	Answers  [][]string `json:"answers,omitempty"`
 }
 
 // taskPost shows a task with a button for each answer it takes from one click: Approve and Reject, or
@@ -54,19 +48,19 @@ func taskPost(run inbox.RunDetail, task inbox.TaskItem) (p post, body []chat.Par
 		args, _ := json.Marshal(tool.Args)
 		body = append(body, chat.Part{Line: line{raw("Tool "), code(tool.Name), raw(" with "), code(string(args))}})
 	}
-	add := func(label string, a answer) {
-		value, _ := json.Marshal(a)
-		p.Buttons = append(p.Buttons, chat.Button{Action: chat.Answer, Label: label, Value: string(value)})
+	add := func(label string, a chat.TaskAnswer) {
+		a.Task = task.ID
+		p.Buttons = append(p.Buttons, chat.Button{Action: chat.Answer, Label: label, Answer: &a})
 	}
 	p.Parts = slices.Clone(body)
 	switch {
 	case task.Kind == engine.KindApproval || task.Kind == engine.KindToolApproval:
-		add("Approve", answer{ID: task.ID, Approved: true})
-		add("Reject", answer{ID: task.ID})
+		add("Approve", chat.TaskAnswer{Approved: true})
+		add("Reject", chat.TaskAnswer{})
 		p.Buttons[0].Primary = true
 	case len(task.Questions) == 1 && !task.Questions[0].Multiple && len(task.Questions[0].Choices) > 0 && !slices.Contains(task.Questions[0].Choices, ""):
 		for _, choice := range task.Questions[0].Choices {
-			add(choice, answer{ID: task.ID, Approved: true, Answers: [][]string{{choice}}})
+			add(choice, chat.TaskAnswer{Approved: true, Choice: choice})
 		}
 	default:
 		p.Parts = append(p.Parts, chat.Part{Line: words("Answer this in the inbox."), Small: true})
@@ -114,15 +108,11 @@ func howItEnded(task string, run inbox.RunDetail) string {
 }
 
 // answered is the note on a task that who answered with a.
-func answered(who string, a answer) line {
+func answered(who string, a chat.TaskAnswer) line {
 	verb := " rejected."
 	switch {
-	case len(a.Answers) > 0:
-		var picked []string
-		for _, values := range a.Answers {
-			picked = append(picked, strings.Join(values, ", "))
-		}
-		verb = " answered " + strings.Join(picked, "; ") + "."
+	case a.Choice != "":
+		verb = " answered " + a.Choice + "."
 	case a.Approved:
 		verb = " approved."
 	}

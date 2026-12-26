@@ -319,6 +319,31 @@ func TestWhatTheThreadSaysOnce(t *testing.T) {
 	})
 }
 
+// TestAThreadThatOpensLate leaves what the run did before to the first message's checklist.
+func TestAThreadThatOpensLate(t *testing.T) {
+	asking := moves(runs(issueToPR(), "plan", clock(7, 0)), "plan", "", "approve_plan")
+	asking = with(asking, "approve_plan", func(s *engine.StepState) { s.Since = clock(7, 30) })
+	asking = with(asking, "plan", func(s *engine.StepState) { s.Ended = clock(7, 30) })
+	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	w := newWorld(t, asking)
+	w.after(0, func() {
+		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},
+			Shows{Run: stubRun, First: w.place.Thread, Began: *clock(8, 0)})
+	})
+	w.then(func() { require.Equal(t, []string{"{b:Shall I go ahead?}\n[Approve]\n[Reject]"}, w.shown()) })
+	w.then(func() {
+		approved := moves(asking, "approve_plan", "", "implement")
+		approved = with(approved, "approve_plan", func(s *engine.StepState) { s.Ended = clock(8, 2) })
+		approved = with(approved, "implement", func(s *engine.StepState) { s.Since = clock(8, 2) })
+		approved.Tasks, approved.Decisions = nil, []engine.TaskDecision{{Task: gateTask(1), Step: "approve_plan", Outcome: engine.OutcomeApproved}}
+		w.show(approved)
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{"{b:Shall I go ahead?}\n~ Approved in the inbox.", "Approved. I'm on to the next step: {b:Write the fix}.", "I'm done."}, w.shown())
+	require.Contains(t, w.first(), "✓ Write a plan")
+}
+
 // TestWhichStepsMakeNews has steps that a run skips, repeats, fans out or leaves out of the checklist.
 func TestWhichStepsMakeNews(t *testing.T) {
 	skipped := func(run inbox.RunDetail, name string) inbox.RunDetail {
@@ -349,7 +374,7 @@ func TestWhichStepsMakeNews(t *testing.T) {
 		"no answer that the run goes on from": {late, "Nobody answered Approve the plan. I'm on to the next step: Write the fix."},
 		"a wait without a description":        {unnamed, "implement is done. I'm waiting for ci. I'll wait until Jan 2 12:01 UTC at the latest."},
 	} {
-		require.Equal(t, tt.want, plain(news(tt.run, nil)), name)
+		require.Equal(t, tt.want, plain(news(tt.run, time.Time{}, nil)), name)
 	}
 }
 
@@ -375,10 +400,10 @@ func TestSetbacks(t *testing.T) {
 		"": {From: "approve_plan", Status: engine.StatusReplied},
 	} {
 		run := with(runs(issueToPR(), "implement", clock(9, 0)), "implement", func(s *engine.StepState) { s.Back = &back })
-		require.Equal(t, want, plain(news(run, nil)))
+		require.Equal(t, want, plain(news(run, time.Time{}, nil)))
 	}
 	failed := runs(ends(runs(issueToPR(), "review", clock(9, 0)), "review", engine.StatusFailed), "newer", clock(9, 30))
-	require.Equal(t, "Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 12:30 UTC at the latest.", plain(news(failed, nil)))
+	require.Equal(t, "Review the fix failed. I'm on to the next step: Check for a newer commit. I'll wait until Jan 2 12:30 UTC at the latest.", plain(news(failed, time.Time{}, nil)))
 }
 
 // TestTheLastMessage has the ways to say what a run leaves.
@@ -399,6 +424,7 @@ func TestTheLastMessage(t *testing.T) {
 	} {
 		require.Equal(t, tt.want, drawn(closingPost(tt.run, ending(tt.run, nil, ""), nil).Post), name)
 	}
+	require.Equal(t, []chat.Button{{Action: chat.Open, Label: "View the pull request · github.com", Value: "https://github.com/o/r/pull/4"}}, closingPost(failed, nil, nil).Buttons)
 }
 
 // TestADecisionTheThreadCannotTake says where the decision is, since the thread shows no task.

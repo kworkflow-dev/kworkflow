@@ -37,9 +37,9 @@ type happening struct {
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
 
-// news are posts with all that run did and the thread hasn't told, oldest first. They are one
+// news are posts with all that run did since and the thread hasn't told, oldest first. They are one
 // post up to maxNews characters (TestTheNewsOfALongRun).
-func news(run inbox.RunDetail, told map[string]bool) []post {
+func news(run inbox.RunDetail, since time.Time, told map[string]bool) []post {
 	now := run.Current()
 	// Between two steps, the next read knows what comes next. An open decision's own post can say what
 	// came out of the step before it, so the news waits for that post.
@@ -48,11 +48,11 @@ func news(run inbox.RunDetail, told map[string]bool) []post {
 	}
 	var all []happening
 	add := func(at *time.Time, says string, l line, quote string) {
-		if at != nil && !told[says] {
+		if at != nil && !at.Before(since) && !told[says] {
 			all = append(all, happening{*at, says, l, quote})
 		}
 	}
-	moved, went := movedOn(run, told), ", and I went on."
+	moved, went := movedOn(run, since, told), ", and I went on."
 	if len(moved) > 0 {
 		went = "."
 	}
@@ -113,13 +113,12 @@ func news(run inbox.RunDetail, told map[string]bool) []post {
 // movedOn says what run is on, after what brought it there that no report says. It is nothing for a
 // step back or a decision, whose own posts say it, and for the first step, which the first message
 // has. A step that the checklist leaves out counts only after one that people follow.
-func movedOn(run inbox.RunDetail, told map[string]bool) []happening {
+func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happening {
 	now := run.Current()
-	if now == nil || now.Since == nil || now.Back != nil || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
+	if now == nil || now.Since == nil || now.Since.Before(since) || now.Back != nil || now.Kind == ir.KindApproval || run.Stopping || told[isOn(now)] {
 		return nil
 	}
 	// What ended before the last step that the thread said the run was on isn't news.
-	var since time.Time
 	for _, s := range run.Steps {
 		if s.Since != nil && s.Name != now.Name && (s.Kind == ir.KindApproval || told[isOn(&s)]) && s.Since.After(since) {
 			since = *s.Since

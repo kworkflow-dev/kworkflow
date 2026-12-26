@@ -203,9 +203,9 @@ func TestALongPostGoesOn(t *testing.T) {
 	th := newThread(t)
 	th.fake.Split(1)
 	long := chat.Post{Key: "reply/1", Parts: append(append(says("a").Parts, says("b").Parts...), says("c").Parts...)}
-	th.fake.Fail("Post", chattest.Fault{}, chattest.Limited(time.Hour))
+	th.fake.Fail("Post", chattest.Fault{}, chattest.Limited(10*time.Minute))
 	first, unsure := th.try(th.client, long, time.Time{})
-	require.Equal(t, chat.Result{Outcome: chat.Uncertain, Reason: chat.Limited, Wait: time.Hour}, first.Result)
+	require.Equal(t, chat.Result{Outcome: chat.Uncertain, Reason: chat.Limited, Wait: 10 * time.Minute}, first.Result)
 	th.pass(first.Wait)
 	again, _ := th.try(th.client, long, unsure)
 	require.Equal(t, chat.Done, again.Outcome)
@@ -344,6 +344,9 @@ func TestAnAnswerIsBounded(t *testing.T) {
 			http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
 		}, uncertain, later},
 		"an unknown outcome": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"outcome":"maybe"}`)) }, uncertain, uncertain},
+		"a wait of a year": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"outcome":"later","reason":"limited","wait":31536000000000000}`))
+		}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 15 * time.Minute}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 15 * time.Minute}},
 		"an unknown reason": {func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"outcome":"refused","reason":"hunter2","wait":-1}`))
 		}, chat.Result{Outcome: chat.Refused, Reason: chat.Other}, chat.Result{Outcome: chat.Refused, Reason: chat.Other}},

@@ -269,7 +269,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 				t.Told[key] = true
 			}
 		}
-		did = news(run, t.Told)
+		did = news(run, t.Began, t.Told)
 	}
 	var own []Reply
 	if run.Close == nil || over {
@@ -380,7 +380,7 @@ func (t *thread) answerable(run inbox.RunDetail) []Reply {
 
 // settle takes the agent's answer to r, and says whether there is nothing more to wait for. When the run
 // is stopping, an answer from before would say that it goes on (TestAnAnswerAfterAStop). An answer to a
-// text that its writer changed can repeat what they took out (TestWhatAPersonDeletesGoes).
+// text that its writer changed can repeat what they took out (TestAnAnswerToAnOlderText).
 func (t *thread) settle(r *Reply, stopping bool) bool {
 	if r.Turn == 0 || stopping {
 		return true

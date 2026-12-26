@@ -1,6 +1,7 @@
 package chat_test
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -38,6 +39,23 @@ func call(t *testing.T, url, token, body string) (status int, answer string) {
 	data, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(data)
+}
+
+type nobody struct{}
+
+func (nobody) Review(context.Context, string) (authenticationv1.UserInfo, error) {
+	return authenticationv1.UserInfo{}, nil
+}
+
+// TestABridgeWithoutAWorker refuses everyone, also a caller without a name.
+func TestABridgeWithoutAWorker(t *testing.T) {
+	fake := chattest.New(time.Now)
+	srv := httptest.NewServer((&chat.Handler{Bridge: fake, Tokens: nobody{}, Logger: slog.New(slog.DiscardHandler)}).Routes())
+	defer srv.Close()
+	status, answer := call(t, srv.URL, "token", `{}`)
+	require.Equal(t, http.StatusForbidden, status)
+	require.JSONEq(t, `{"outcome":"refused","reason":"caller"}`, answer)
+	require.Zero(t, fake.Calls("Tell"))
 }
 
 // The API server says who a token belongs to, with and without the signing keys in the bridge.

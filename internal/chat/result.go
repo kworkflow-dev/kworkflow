@@ -96,6 +96,10 @@ func (r *Result) result() *Result { return r }
 // answer is a type that embeds Result.
 type answer interface{ result() *Result }
 
+// maxWait is the longest that an answer may have the workflow wait, because all posts of a thread wait for
+// the first (TestAnAnswerIsBounded).
+const maxWait = 15 * time.Minute
+
 // bound keeps r to the outcomes and reasons above, whatever sent it (TestAnAnswerIsBounded).
 func (r *Result) bound() {
 	if !slices.Contains(outcomes, r.Outcome) {
@@ -107,7 +111,7 @@ func (r *Result) bound() {
 	if r.Outcome == Done {
 		r.Reason = ""
 	}
-	r.Wait = max(r.Wait, 0)
+	r.Wait = min(max(r.Wait, 0), maxWait)
 }
 
 const scope = "github.com/kworkflow-dev/kworkflow/internal/chat"

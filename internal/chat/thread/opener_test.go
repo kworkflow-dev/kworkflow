@@ -87,7 +87,7 @@ func TestAnOpenerStaysUntilTheRunIsOver(t *testing.T) {
 	w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
 	told := w.opens(channel, nil)
 	require.Len(t, w.Posts(), 1)
-	require.Equal(t, []Call[Shows]{{Place: w.Posts()[0].Place, Call: Shows{Run: stubRun, First: w.Posts()[0].ID}}}, told)
+	require.Equal(t, []Call[Shows]{{Place: w.Posts()[0].Place, Call: Shows{Run: stubRun, First: w.Posts()[0].ID, Began: began.Add(5 * time.Minute).UTC()}}}, told, "from before the try that got through")
 	require.GreaterOrEqual(t, w.env.Now().Sub(began), 5*time.Hour)
 }
 

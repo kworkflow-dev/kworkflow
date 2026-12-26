@@ -98,7 +98,7 @@ func ending(run inbox.RunDetail, rejecters map[string]string, stopper string) li
 	case run.Status != statusFailed:
 		return words(cmp.Or(endings[engine.ExecutionStatus(run.Status)], "I've stopped."))
 	}
-	const details = "The run ID at the top has the details."
+	const details = "The run ID at the end of this thread's first message has the details."
 	if run.FailureType == engine.ErrMaxVisits {
 		return line{raw("I've tried "), name, raw(" as many times as I'm allowed, so I've stopped. " + details)}
 	}

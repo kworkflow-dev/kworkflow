@@ -1178,7 +1178,7 @@ func TestAMessageAndItsReplyAreOneTrace(t *testing.T) {
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 	s, _, b, fs, logs := newTalkStub(t)
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	root := adds(fs, "", "UBOB", "hunter1")
 	for range 8 {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -12,21 +13,38 @@ import (
 	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // Run polls the inbox and takes Slack's events over Socket Mode until ctx ends. It polls
 // once before it connects, so after a restart a reply in a run's thread finds the thread,
 // as TestBridgeRestart shows.
 func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
+	defer b.crashed(ctx)
+	// A count that starts at 0 lets an alert see the first one.
+	for _, kind := range gaveUpKinds {
+		gaveUp.Add(ctx, 0, metric.WithAttributes(attribute.String("kind", kind)))
+	}
+	connected.Record(ctx, 0)
+	roundDone(ctx, runsLoop)
+	roundDone(ctx, conversationsLoop)
 	b.pollOnce(ctx)
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return b.every(ctx, b.polls, b.pollOnce) })
-	g.Go(func() error { return b.every(ctx, nil, b.followOnce) })
-	g.Go(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
-	g.Go(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
-	g.Go(func() error {
+	run := func(f func() error) {
+		g.Go(func() error {
+			defer b.crashed(ctx)
+			return f()
+		})
+	}
+	run(func() error { return b.every(ctx, b.polls, runsLoop, b.pollOnce) })
+	run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
+	run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
+	run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
+	run(func() error {
 		// A refused token ends the client, which sends no event for most of the reasons.
 		err := sm.RunContext(ctx)
 		if !errors.Is(err, context.Canceled) {
@@ -34,8 +52,8 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		}
 		return err
 	})
-	g.Go(func() error {
-		var conn connection
+	run(func() error {
+		conn := connection{logger: b.logger}
 		for {
 			select {
 			case <-ctx.Done():
@@ -49,10 +67,14 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 	return g.Wait()
 }
 
+var connected, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_connected",
+	metric.WithDescription("1 while the bridge has a Socket Mode connection to Slack, or 0."))
+
 const connectSpan = "slack connect"
 
 // connection is what the bridge knows of its Socket Mode connection from the client's events.
 type connection struct {
+	logger *slog.Logger
 	// since is when the client began the try to connect, and lost why the last connection broke.
 	since time.Time
 	lost  string
@@ -71,19 +93,42 @@ func (c *connection) trace(ctx context.Context, evt socketmode.Event) {
 			c.lost = ""
 		}
 		c.since = time.Now()
+		connected.Record(ctx, 0)
 	case *socketmode.ConnectedEvent:
+		connected.Record(ctx, 1)
 		c.tried(ctx, nil)
 	case *slack.ConnectionErrorEvent:
 		c.tried(ctx, data.ErrorObj)
 	case *slack.IncomingEventError:
+		if _, garbled := errors.AsType[*json.SyntaxError](data.ErrorObj); garbled {
+			// The connection goes on.
+			c.unread(ctx, "not_json", data.ErrorObj)
+			return
+		}
 		c.lost = causeOf(data.ErrorObj)
 	case *socketmode.ErrorWriteFailed:
-		mark(ctx, "slack envelope", causeOf(data.Cause), attribute.String("slack.reason", string(evt.Type)))
+		notAcknowledged(ctx, c.logger, string(evt.Type), data.Cause)
 	case *socketmode.ErrorBadMessage:
 		var envelope struct{ Type string }
 		_ = json.Unmarshal(data.Message, &envelope)
-		mark(ctx, "slack envelope", causeOf(data.Cause), attribute.String("slack.reason", string(evt.Type)), attribute.String("slack.envelope", envelope.Type))
+		c.unread(ctx, string(evt.Type), data.Cause, attribute.String("slack.envelope", envelope.Type))
 	}
+}
+
+const envelopeSpan = "slack envelope"
+
+// unread records an envelope that the bridge can't read, so what someone did in Slack has no effect.
+func (c *connection) unread(ctx context.Context, reason string, err error, attrs ...attribute.KeyValue) {
+	attrs = append(attrs, attribute.String("slack.reason", reason))
+	mark(ctx, envelopeSpan, causeOf(err), attrs...)
+	giveUp(ctx, c.logger, lostEvent, causeOf(err), attrs...)
+}
+
+// notAcknowledged records an acknowledgement that Slack didn't get. Slack then sends the event again.
+func notAcknowledged(ctx context.Context, logger *slog.Logger, reason string, err error) {
+	logger.ErrorContext(ctx, "acknowledge a slack event", "error", err)
+	mark(ctx, envelopeSpan, causeOf(err), attribute.String("slack.reason", reason))
+	countCall(ctx, slackCalls, err, attribute.String("method", "socket.ack"))
 }
 
 // tried is the span of the try to connect that ends now.
@@ -114,9 +159,11 @@ func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socket
 	}
 	if evt.Request != nil {
 		if err := sm.Ack(*evt.Request); err != nil {
-			b.logger.ErrorContext(ctx, "acknowledge a slack event", "type", evt.Type, "error", err)
-			mark(ctx, "slack envelope", causeOf(err), attribute.String("slack.reason", "not_acknowledged"))
+			notAcknowledged(ctx, b.logger, "not_acknowledged", err)
 		}
 	}
-	go handle()
+	go func() {
+		defer b.crashed(ctx)
+		handle()
+	}()
 }

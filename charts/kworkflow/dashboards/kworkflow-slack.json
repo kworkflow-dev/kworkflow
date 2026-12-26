@@ -1,0 +1,390 @@
+{
+  "uid": "kw-slack",
+  "title": "kworkflow / Slack",
+  "tags": [
+    "kworkflow"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      },
+      {
+        "name": "loki",
+        "label": "Loki",
+        "type": "datasource",
+        "query": "loki",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      },
+      {
+        "name": "namespace",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(up{job=\"kworkflow\"}, namespace)",
+          "refId": "namespace"
+        },
+        "definition": "label_values(up{job=\"kworkflow\"}, namespace)",
+        "hide": 2,
+        "refresh": 1
+      },
+      {
+        "name": "tempo",
+        "label": "Tempo",
+        "type": "datasource",
+        "query": "tempo",
+        "current": {
+          "text": "default",
+          "value": "default"
+        }
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "kworkflow",
+      "tags": [
+        "kworkflow"
+      ],
+      "asDropdown": true,
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Connected to Slack",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(kw_slack_connected)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Oldest finished round",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(time() - kw_slack_loop_finished_timestamp_seconds)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "How long ago the slower of the bridge's loops finished a round. Expect about slack.pollInterval. More means that the loop hangs, and Slack shows no news.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Given up (24h)",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(sum by (kind) ((last_over_time(kw_slack_gave_up_total[24h]) unless last_over_time(kw_slack_gave_up_total[1d] offset 24h)) or increase(kw_slack_gave_up_total[24h])) > 0) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "What the bridge stopped trying to do in Slack. The panel below has the kinds.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Failed calls to Slack (1h)",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(sum by (method) ((last_over_time(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h]) unless last_over_time(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1d] offset 1h)) or increase(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h])) > 0) or vector(0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Calls that Slack refused, limited or didn't answer. The bridge tries most of them again.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed calls to Slack",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (method, error) ((last_over_time(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h]) unless last_over_time(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1d] offset 1h)) or increase(kw_slack_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{method}} {{error}}"
+        }
+      ],
+      "description": "Per hour, by Web API method and Slack's error. response_url is an answer to /kw, and socket.ack an acknowledgement of an event."
+    },
+    {
+      "type": "timeseries",
+      "title": "Given up",
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind) ((last_over_time(kw_slack_gave_up_total[1h]) unless last_over_time(kw_slack_gave_up_total[1d] offset 1h)) or increase(kw_slack_gave_up_total[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "description": "Per hour. checklist and buttons are messages that no longer change. Each other kind is something that a person needed and never got."
+    },
+    {
+      "type": "timeseries",
+      "title": "Calls to Slack",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (method) (rate(kw_slack_calls_total[5m]))",
+          "refId": "A",
+          "legendFormat": "{{method}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed calls to the inbox",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (error) ((last_over_time(kw_slack_inbox_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h]) unless last_over_time(kw_slack_inbox_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1d] offset 1h)) or increase(kw_slack_inbox_calls_total{outcome!=\"ok\", error!=\"canceled\"}[1h])) > 0",
+          "refId": "A",
+          "legendFormat": "{{error}}"
+        }
+      ],
+      "description": "Per hour. inbox_403 and inbox_409 can be a refusal of what one person asked for."
+    },
+    {
+      "type": "table",
+      "title": "Recent errors",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "tempo",
+        "uid": "${tempo}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${tempo}"
+          },
+          "refId": "A",
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"kworkflow-slack\" && status = error } | select(span.error.type, span.slack.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)",
+          "tableType": "spans",
+          "limit": 50,
+          "spss": 10
+        }
+      ],
+      "description": "A row's span ID opens the trace of the event, click, command or poll that the error is in."
+    },
+    {
+      "type": "logs",
+      "title": "Warnings and errors",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "{namespace=\"$namespace\", container=\"slack\"} | json | level=~\"WARN|ERROR\"",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

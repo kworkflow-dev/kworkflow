@@ -21,11 +21,13 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 // Bridge keeps one Slack thread per run and acts on the inbox for the people who reply or
@@ -186,8 +188,25 @@ func newThread(run, channel, ts string) *thread {
 		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}, kept: map[string]bool{}}
 }
 
+var loopFinished, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_loop_finished_timestamp_seconds",
+	metric.WithDescription("When each of the bridge's loops last finished a round."))
+
+// The loops of kw_slack_loop_finished_timestamp_seconds.
+const (
+	runsLoop          = "runs"
+	conversationsLoop = "conversations"
+)
+
+func roundDone(ctx context.Context, loop string) {
+	loopFinished.Record(ctx, time.Now().Unix(), loopIs(loop))
+}
+
+func loopIs(loop string) metric.MeasurementOption {
+	return metric.WithAttributes(attribute.String("loop", loop))
+}
+
 // every calls f every interval, and when w wakes it, until ctx ends.
-func (b *Bridge) every(ctx context.Context, w wake, f func(context.Context)) error {
+func (b *Bridge) every(ctx context.Context, w wake, loop string, f func(context.Context)) error {
 	tick := time.NewTicker(b.interval)
 	defer tick.Stop()
 	for {
@@ -198,6 +217,7 @@ func (b *Bridge) every(ctx context.Context, w wake, f func(context.Context)) err
 		case <-tick.C:
 		}
 		f(ctx)
+		roundDone(ctx, loop)
 	}
 }
 
@@ -465,7 +485,7 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 			}
 			b.mu.Lock()
 			if t.misses++; t.misses >= maxMisses {
-				mark(ctx, giveUp, causeOf(err), t.attributes()...)
+				b.giveUp(ctx, lostRun, causeOf(err), t.attributes()...)
 				b.forget(ctx, run, t)
 				// The bridge looks for a listed run's thread again, as
 				// TestPollFindsAForgottenThread shows.
@@ -487,17 +507,13 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 	return nil
 }
 
-// forget drops run's thread t, and logs the notes it never posted. The caller holds b.mu.
+// forget drops run's thread t, and gives up on what it never posted. The caller holds b.mu.
 func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
-	if len(t.notes) > 0 {
-		b.logger.ErrorContext(ctx, "gave up on notes", "run", run, "tasks", slices.Collect(maps.Keys(t.notes)))
-	}
 	for task := range t.notes {
-		mark(ctx, giveUp, "note_not_posted", append(t.attributes(), attribute.String("kworkflow.task", task))...)
+		b.giveUp(ctx, lostNote, "note_not_posted", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 	}
 	if len(b.owed[run]) > 0 {
-		b.logger.ErrorContext(ctx, "gave up on replies", "run", run, "replies", len(b.owed[run]))
-		mark(ctx, giveUp, "reply_not_answered", t.attributes()...)
+		b.giveUp(ctx, lostReply, "reply_not_answered", t.attributes()...)
 	}
 	delete(b.owed, run)
 	delete(b.threads, run)
@@ -507,8 +523,7 @@ func (b *Bridge) forget(ctx context.Context, run string, t *thread) {
 	}
 	b.statuses.want(ctx, t, "")
 	if b.updates.forget(t) {
-		b.logger.ErrorContext(ctx, "gave up on changing a message", "run", run)
-		mark(ctx, giveUp, "message_not_updated", t.attributes()...)
+		b.giveUp(ctx, staleChecklist, "message_not_updated", t.attributes()...)
 	}
 }
 
@@ -762,11 +777,10 @@ func (b *Bridge) certain(ctx context.Context, t *thread) bool {
 	return true
 }
 
-// mayHaveWorked says whether Slack may have done what a call that failed with err asked for. Its
-// reference says so of these codes.
+// mayHaveWorked says whether Slack may have done what a call that failed with err asked for.
 func mayHaveWorked(err error) bool {
 	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
-		return slices.Contains([]string{"internal_error", "fatal_error", "service_unavailable"}, e.Err)
+		return slices.Contains(unsureCodes, e.Err)
 	}
 	_, limited := errors.AsType[*slack.RateLimitedError](err)
 	return !limited && !errors.Is(err, errNoMetadata)
@@ -963,7 +977,7 @@ func (b *Bridge) sync(ctx context.Context, channel, run string, t *thread, detai
 	// answered reads t.closed and t.tasks together, so they change in one b.mu section.
 	b.mu.Lock()
 	if !detail.Truncated {
-		b.decidedElsewhere(t, detail)
+		b.decidedElsewhere(ctx, t, detail)
 	}
 	stopper := t.stopper
 	// The run may have been read before the person stopped it (TestAStopAfterTheRunIsRead).
@@ -1217,6 +1231,9 @@ func (b *Bridge) send(ctx context.Context, t *thread, p threadPost) (ts string, 
 	return ts, err
 }
 
+// unsureCodes are Slack's errors that leave open whether it did what a call asked for.
+var unsureCodes = []string{"internal_error", "fatal_error", "service_unavailable"}
+
 // contentRefusals are Slack's errors about what a message holds. blocks.validate, which checks blocks
 // without posting them, answers invalid_arguments when it can't read them.
 var contentRefusals = []string{"invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long", "msg_too_long", "block_mismatch", "invalid_arguments"}
@@ -1241,7 +1258,7 @@ func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost, blocks []s
 	}
 	_, ts, err := b.slack.PostMessageContext(ctx, t.channel, opts...)
 	b.statuses.posted(ctx, t)
-	if err = called(ctx, span, err); err != nil {
+	if err = called(span, err); err != nil {
 		b.mu.Lock()
 		t.unsure = t.unsure || mayHaveWorked(err)
 		b.mu.Unlock()
@@ -1311,8 +1328,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 			t.closeTries++
 			if t.closeTries >= maxCloseTries {
 				t.posted[closedKey] = true
-				b.logger.ErrorContext(ctx, "gave up on the closed note", "run", t.run, "error", err)
-				mark(ctx, giveUp, causeOf(err), append(t.attributes(), attribute.String("slack.post", closedKey))...)
+				b.giveUp(ctx, lostEnd, causeOf(err), append(t.attributes(), attribute.String("slack.post", closedKey))...)
 			}
 		}
 		b.mu.Unlock()
@@ -1325,7 +1341,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 // still answering waits for the next poll, or for answered when the run closed. The inbox
 // reads the run before its tasks, so a poll can miss a task before the run says how it ended.
 // Such a task waits for one more poll, as TestADecisionAPollLate shows. The caller holds b.mu.
-func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
+func (b *Bridge) decidedElsewhere(ctx context.Context, t *thread, run inbox.RunDetail) {
 	for task, p := range t.tasks {
 		missed := p.missed
 		p.missed = false
@@ -1337,7 +1353,7 @@ func (b *Bridge) decidedElsewhere(t *thread, run inbox.RunDetail) {
 			p.missed = true
 			continue
 		}
-		gone(t, task, text)
+		b.taskGone(ctx, t, task, text)
 	}
 }
 
@@ -1372,10 +1388,15 @@ func howItEnded(task string, run inbox.RunDetail) string {
 	return noLongerOpen
 }
 
-// gone notes how task ended, unless a note waits. The caller holds b.mu.
-func gone(t *thread, task, text string) {
-	if t.notes[task] == "" {
-		t.notes[task] = text
+// taskGone notes how task ended, unless a note waits. Nobody saw a task that Slack never took
+// (TestATaskSlackNeverTook). The caller holds b.mu.
+func (b *Bridge) taskGone(ctx context.Context, t *thread, task, text string) {
+	if t.notes[task] != "" {
+		return
+	}
+	t.notes[task] = text
+	if !t.posted["task/"+task] {
+		b.giveUp(ctx, lostQuestion, "task_not_posted", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 	}
 }
 
@@ -1435,7 +1456,7 @@ func (b *Bridge) postNote(ctx context.Context, t *thread, task string) error {
 	}
 	if len(at) == 0 || tries >= maxUpdates {
 		if noted {
-			mark(ctx, giveUp, "task_not_updated", append(t.attributes(), attribute.String("kworkflow.task", task))...)
+			b.giveUp(ctx, staleButtons, "task_not_updated", append(t.attributes(), attribute.String("kworkflow.task", task))...)
 			err = nil
 		} else {
 			note.blocks = nil
@@ -1487,7 +1508,7 @@ func (b *Bridge) updateAs(ctx context.Context, t *thread, ts string, p threadPos
 	// Without parse, an update makes links of the names in the text, which a post doesn't.
 	opts := append(p.options(t.run, blocks), slack.MsgOptionParse(false))
 	_, _, _, err := b.slack.UpdateMessageContext(ctx, t.channel, ts, opts...) //nolint:dogsled // slack-go returns three values the bridge knows
-	return called(ctx, span, err)
+	return called(span, err)
 }
 
 // answer is a /v1/tasks/respond body. Each button carries one as its value.
@@ -1742,7 +1763,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 	b.mu.Unlock()
 	if err := b.inbox.call(ctx, http.MethodPost, "/v1/tasks/respond", person, a, &decision); err != nil {
 		b.mu.Lock()
-		b.answered(a.ID)
+		b.answered(ctx, a.ID)
 		b.mu.Unlock()
 		if unconfirmedBy(err) {
 			conclude(ctx, unconfirmed, causeOf(err))
@@ -1781,7 +1802,7 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 			t.rejecters[a.ID] = who
 		}
 	}
-	b.answered(a.ID)
+	b.answered(ctx, a.ID)
 	b.mu.Unlock()
 	conclude(ctx, accepted, "")
 	switch {
@@ -1798,14 +1819,14 @@ func (b *Bridge) HandleInteraction(ctx context.Context, cb slack.InteractionCall
 // answered ends a click's wait on the inbox for task. A closed run isn't read again, so the
 // last click on its task notes what decidedElsewhere skipped, as
 // TestModelRunClosesWhileAClickWaits shows. The caller holds b.mu.
-func (b *Bridge) answered(task string) {
+func (b *Bridge) answered(ctx context.Context, task string) {
 	if b.answering[task]--; b.answering[task] > 0 {
 		return
 	}
 	delete(b.answering, task)
 	if t := b.taskThread(task); t != nil && !t.closed.IsZero() {
 		if _, open := t.tasks[task]; open {
-			gone(t, task, endedWithRun)
+			b.taskGone(ctx, t, task, endedWithRun)
 		}
 	}
 }
@@ -1841,6 +1862,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
 			fail(post, causeOf(err))
 			fail(span, causeOf(err))
+			b.giveUp(ctx, lostPrivate, causeOf(err), attribute.String("slack.channel", cmd.ChannelID))
 		}
 	}
 	verb, rest, _ := strings.Cut(strings.TrimSpace(cmd.Text), " ")
@@ -1946,9 +1968,11 @@ func refusal(what string, err error) string {
 }
 
 // tell posts text that only user sees, in the thread, or in the channel when thread is
-// empty.
+// empty. It tries once.
 func (b *Bridge) tell(ctx context.Context, channel, thread, user, text string) {
-	_ = b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false))
+	if err := b.tellWith(ctx, channel, thread, user, slack.MsgOptionText(text, false)); err != nil {
+		b.giveUp(ctx, lostPrivate, causeOf(err), inThread(channel, thread)...)
+	}
 }
 
 func (b *Bridge) tellWith(ctx context.Context, channel, thread, user string, opts ...slack.MsgOption) error {
@@ -1963,10 +1987,6 @@ func (b *Bridge) tellWith(ctx context.Context, channel, thread, user string, opt
 	}
 	return err
 }
-
-// webhook answers /kw. It isn't an HTTPClient, because otelhttp records the full URL and a
-// response URL is a credential, as TestCommandSpansHideTheResponseURL shows.
-var webhook = &http.Client{Timeout: 30 * time.Second}
 
 // runPath is the inbox path of run, whose ID starts with run/.
 func runPath(run string) string { return "/v1/runs/" + strings.TrimPrefix(run, "run/") }

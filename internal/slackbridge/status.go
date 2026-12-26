@@ -10,14 +10,8 @@ import (
 
 	"github.com/slack-go/slack"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
-
-	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
-
-var statusCalls, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_slack_statuses_total",
-	metric.WithDescription("Calls that set, refreshed or cleared the status in a Slack thread, by outcome."))
 
 const (
 	// statusLasts is how long Slack shows a status after the app set it.
@@ -216,17 +210,9 @@ func (s *statuses) call(ctx context.Context, st *threadStatus) {
 	if ctx.Err() != nil {
 		return
 	}
-	outcome := "refreshed"
-	switch {
-	case err != nil:
-		outcome = failed
+	if err != nil {
 		s.logger.WarnContext(ctx, "set a thread's status", "channel", st.channel, "thread", st.ts, "error", err)
-	case text == "":
-		outcome = "cleared"
-	case changed:
-		outcome = "set"
 	}
-	countOutcome(ctx, statusCalls, outcome)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

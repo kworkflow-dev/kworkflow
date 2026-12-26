@@ -39,7 +39,8 @@ func statusOf(err error) int {
 }
 
 // call sends body as JSON to path, acting for as, and decodes the answer into out.
-func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) error {
+func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) (err error) {
+	defer func() { countCall(ctx, inboxCalls, err) }()
 	token, err := os.ReadFile(c.TokenFile)
 	if err != nil {
 		return err

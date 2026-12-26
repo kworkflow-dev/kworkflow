@@ -67,6 +67,11 @@ type fakeSlack struct {
 	// path. openError, when set, is Slack's refusal of that one.
 	traceparents []string
 	openError    string
+	// methods counts the calls by Web API method, or response_url. broken, when set, answers a call
+	// in Slack's place, unless it returns false.
+	methods  map[string]int
+	patience time.Duration
+	broken   func(method string, w http.ResponseWriter, r *http.Request) bool
 }
 
 // manifestScopes are the bot scopes in the manifest docs/slack.md has people use.
@@ -122,11 +127,14 @@ const (
 )
 
 func newFakeSlack(t *testing.T) *fakeSlack {
-	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, calls: map[string]int{}, pageCap: 1000, scopes: manifestScopes(t)}
+	f := &fakeSlack{t: t, acks: map[string]bool{}, statuses: map[string]string{}, calls: map[string]int{}, methods: map[string]int{}, patience: time.Minute, pageCap: 1000, scopes: manifestScopes(t)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps.connections.open", func(w http.ResponseWriter, _ *http.Request) {
-		if f.openError != "" {
-			writeJSON(w, map[string]any{"ok": false, "error": f.openError})
+		f.mu.Lock()
+		refusal := f.openError
+		f.mu.Unlock()
+		if refusal != "" {
+			writeJSON(w, map[string]any{"ok": false, "error": refusal})
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "url": "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws"})
@@ -152,10 +160,21 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		_, _ = w.Write([]byte("ok"))
 	})
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/apps.connections.open" {
+		if r.URL.Path != "/ws" {
+			method, api := strings.CutPrefix(r.URL.Path, "/api/")
+			if !api {
+				method = "response_url"
+			}
 			f.mu.Lock()
-			f.traceparents = append(f.traceparents, r.URL.Path+" "+r.Header.Get("traceparent"))
+			f.methods[method]++
+			if api && method != "apps.connections.open" {
+				f.traceparents = append(f.traceparents, r.URL.Path+" "+r.Header.Get("traceparent"))
+			}
+			broken := f.broken
 			f.mu.Unlock()
+			if broken != nil && broken(method, w, r) {
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
 	}))
@@ -163,9 +182,19 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	return f
 }
 
+// web is a client of the fake that waits for an answer as long as f.patience.
+func (f *fakeSlack) web() *slack.Client {
+	return slack.New("xoxb-hunter", slack.OptionAppLevelToken("xapp-hunter"), slack.OptionAPIURL(f.server.URL+"/api/"), slack.OptionHTTPClient(SlackClient(f.patience)))
+}
+
 // client is a Socket Mode client of the fake.
-func (f *fakeSlack) client() *socketmode.Client {
-	return socketmode.New(slack.New("xoxb-test", slack.OptionAppLevelToken("xapp-test"), slack.OptionAPIURL(f.server.URL+"/api/")))
+func (f *fakeSlack) client() *socketmode.Client { return socketmode.New(f.web()) }
+
+// connects is how many Socket Mode connections the bridge has asked for.
+func (f *fakeSlack) connects() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.methods["apps.connections.open"]
 }
 
 func (f *fakeSlack) socket(w http.ResponseWriter, r *http.Request) {

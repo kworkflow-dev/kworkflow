@@ -25,3 +25,5 @@ tests:
           path: data["kworkflow-workflows.json"]
       - exists:
           path: data["kworkflow-gateway.json"]
+      - exists:
+          path: data["kworkflow-slack.json"]

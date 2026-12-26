@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -32,6 +30,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
@@ -90,7 +89,7 @@ func TestCommandSpansHideTheResponseURL(t *testing.T) {
 	t.Cleanup(func() { otel.SetTracerProvider(tp) })
 
 	_, b, fs, _ := newStub(t)
-	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.slack = slack.New("xoxb-test", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
 	b.inbox.HTTP = HTTPClient(time.Minute)
 	var cmd slack.SlashCommand
 	cmd.TeamID, cmd.UserID, cmd.Text, cmd.Command = "T1", "UALICE", "runs", "/kw"
@@ -165,7 +164,7 @@ func newTraced(t *testing.T) *traced {
 	e := &traced{T: t, Bridge: b, rec: rec, runs: runs, talks: talks, slack: fs, logs: logs, status: func(*http.Request) int { return 0 }}
 	wrapInbox(t, b, func(r *http.Request) int { return e.status(r) })
 	b.inbox.HTTP = HTTPClient(time.Minute)
-	b.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(fs.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+	b.slack = fs.web()
 	b.statuses.slack = b.slack
 	b.relisted = nil
 	return e
@@ -232,7 +231,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 	click := func(e *traced) { clickApprove(e.T, e.Bridge, e.slack, "hunter title") }
 	socket := func(e *traced, f func(sm *socketmode.Client)) error {
 		ctx, cancel := context.WithCancel(e.Context())
-		sm := socketmode.New(slack.New("xoxb-hunter", slack.OptionAppLevelToken("xapp-hunter"), slack.OptionAPIURL(e.slack.server.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute))))
+		sm := e.slack.client()
 		done := make(chan error, 1)
 		go func() { done <- e.Bridge.Run(ctx, sm) }()
 		if f == nil {
@@ -462,7 +461,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			do: func(e *traced) {
 				down := httptest.NewServer(http.NotFoundHandler())
 				e.Cleanup(down.Close)
-				e.Bridge.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(down.URL+"/api/"), slack.OptionHTTPClient(HTTPClient(time.Minute)))
+				e.Bridge.slack = slack.New("xoxb-hunter", slack.OptionAPIURL(down.URL+"/api/"), slack.OptionHTTPClient(SlackClient(time.Minute)))
 				write(e.T, e.Bridge, e.slack, "D1", "", "UALICE", "hunter2")
 			},
 			want: [][]string{{"slack event", "error=slack_404", "slack.outcome=failed"}},
@@ -670,8 +669,7 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 					},
 						testutil.Scale(10*time.Second), time.Millisecond)
 				}()
-				sm := socketmode.New(slack.New("xoxb-hunter", slack.OptionAppLevelToken("xapp-hunter"), slack.OptionAPIURL(e.slack.server.URL+"/api/")))
-				require.ErrorIs(e, e.Bridge.Run(ctx, sm), context.Canceled)
+				require.ErrorIs(e, e.Bridge.Run(ctx, e.slack.client()), context.Canceled)
 			},
 			want: [][]string{{"slack connect", "error=internal_error"}},
 		},
@@ -692,11 +690,17 @@ func TestEveryPathIsTracedWithoutItsText(t *testing.T) {
 			}
 
 			ends := []string{"slack event", "slack interaction", "slack command"}
+			secrets := []string{"hunter", "xoxb", "xapp", "bridge-token", "/response", "UALICE", "UBOB", "UEVE", "alice", "bob", "watcher", "raw words", "overridden"}
+			families, err := metrics.Registry.Gather()
+			require.NoError(t, err)
+			for _, secret := range secrets {
+				assert.NotContains(t, fmt.Sprint(families), secret)
+			}
 			byID := map[string]sdktrace.ReadOnlySpan{}
 			for _, span := range e.rec.Ended() {
 				byID[span.SpanContext().SpanID().String()] = span
 				text := fmt.Sprint(span.Name(), span.Attributes(), span.Events(), span.Links(), span.Status())
-				for _, secret := range []string{"hunter", "xoxb", "xapp", "bridge-token", "/response", "UALICE", "UBOB", "UEVE", "alice", "bob", "watcher", "raw words", "overridden"} {
+				for _, secret := range secrets {
 					assert.NotContains(t, text, secret)
 				}
 				if slices.Contains(ends, span.Name()) {
@@ -729,32 +733,6 @@ func TestAnIdlePollIsOneSpanAndItsReads(t *testing.T) {
 		names = append(names, facts[0])
 	}
 	require.Equal(t, []string{"GET", "GET", "slack poll"}, names, "one list for the channel and one read for its run")
-}
-
-// TestARefusalIsFoundInAnyAnswer reads answers in pieces, as they come, and gets each whole.
-func TestARefusalIsFoundInAnyAnswer(t *testing.T) {
-	for name, tc := range map[string]struct {
-		body, want string
-	}{
-		"refused":           {`{"ok":false,"error":"channel_not_found"}`, "channel_not_found"},
-		"refused, reversed": {`{"error":"missing_scope","needed":"chat:write","ok":false}`, "missing_scope"},
-		"taken":             {`{"ok":true,"error":""}`, ""},
-		"the inbox":         {`{"runs":[]}`, ""},
-		"not JSON":          {"ok", ""},
-		"large":             {`{"ok":true,"messages":["` + strings.Repeat("x", 4*maxRefusal) + `"]}`, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec := tracetest.NewSpanRecorder()
-			_, span := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)).Tracer("").Start(t.Context(), "POST")
-			body := &refusalBody{ReadCloser: io.NopCloser(iotest.HalfReader(strings.NewReader(tc.body))), span: span}
-			got, err := io.ReadAll(body)
-			require.NoError(t, err)
-			require.Equal(t, tc.body, string(got))
-			require.LessOrEqual(t, len(body.head), maxRefusal)
-			span.End()
-			require.Equal(t, tc.want, rec.Ended()[0].Status().Description)
-		})
-	}
 }
 
 // TestAClickReachesItsTask follows a click through the real inbox and engine. The task takes

@@ -909,7 +909,7 @@ Tests: `TestARunWhoseBlocksSlackRefuses`, `TestARefusedChangeOfTheFirstMessage`,
 For each message or change that people see this way, the bridge logs `post without formatting` once. The
 line has Slack's error and the places in the message that Slack names, such as
 `invalid_blocks at /1/elements/0/text/text`, and none of the message's text
-(`TestARefusalIsLoggedWithoutItsText`). `kw_slack_posts_total` counts the refusals.
+(`TestARefusalIsLoggedWithoutItsText`). `kw_slack_calls_total` counts the refusals.
 
 After any other error, such as for an archived channel or a missing scope, the bridge tries the message
 again as it was (`TestOtherRefusalsKeepTheBlocks`). When Slack may have stored the message, the bridge
@@ -1079,7 +1079,8 @@ timestamp.
 | `/kw` failed or gave no answer | `{ name = "slack command" && span.slack.channel = "<channel>" }` |
 | Slack refuses the bridge's calls | `{ span.error.type = "channel_not_found" }`, or another of Slack's error codes |
 | The bridge reacts to nothing | `{ name =~ "slack connect\|slack disconnect\|slack envelope" }` |
-| The bridge stopped trying something | `{ name = "slack give up" }` |
+| The bridge stopped trying something | `{ name = "slack give up" }`. `slack.gave_up` is [what](operations.md#slack-alerts) |
+| The bridge crashed | `{ name = "slack panic" }` |
 
 In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.
 [Traces](operations.md#traces) lists the spans and what each value means. Four things leave no
@@ -1091,6 +1092,16 @@ trace of their own:
   poll.
 - A run that no channel in `slack.channels` takes. The bridge never reads it.
 - An event, a click or a command that Slack didn't deliver.
+
+### Get an alert when the bridge fails
+
+The chart has alerts for a bridge that lost Slack or the inbox, that Slack refuses, that hangs, or that
+gave up on something a person needed. Turn on `podMonitor.enabled`, `prometheusRule.enabled` and
+`dashboards.enabled`. [Slack alerts](operations.md#slack-alerts) says what to do for each, and "kworkflow /
+Slack" is the dashboard.
+
+Don't deliver these alerts only through Slack. When the bridge can't reach Slack, an alert there may not
+arrive either.
 
 ## Limits
 
@@ -1246,7 +1257,7 @@ trace of their own:
     change (`TestAStuckUpdateHoldsUpNothing`). When Slack refuses only the blocks, the message
     changes to [text](#when-slack-refuses-what-a-message-holds). While Slack refuses that too, the bridge tries again
     ever less often, up to about 10 minutes apart, and the thread still gets its posts
-    (`TestAChangeSlackRefuses`). `kw_slack_checklist_updates_total` counts the changes.
+    (`TestAChangeSlackRefuses`). `kw_slack_calls_total` counts the changes under `chat.update`.
   - A restarted bridge knows from the message's metadata whether it is up to date, and changes
     it only when it isn't.
   - A thread gets no post about a failure or a step back from before the bridge that opened it

@@ -640,3 +640,190 @@ tests:
         exp_samples:
           - {labels: '{workflow="issue-to-pr", step="plan", failure_type="AgentFailed", status="failed"}', value: 1}
           - {labels: '{workflow="issue-to-pr", step="plan", failure_type="AgentFailed", status="retried"}', value: 1}
+  # The Slack bridge's series carry the labels that the chart's PodMonitor and the Prometheus
+  # Operator give its pod.
+  # A bridge at work, with a reconnect, some rate limits, an inbox that refuses one person, and a run
+  # whose thread shows old buttons. Nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x60'
+      - series: 'kw_slack_connected{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x20 0x3 1x40'
+      - series: 'process_start_time_seconds{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '100x60'
+      - series: 'kw_slack_loop_finished_timestamp_seconds{loop="runs",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+60x60'
+      - series: 'kw_slack_loop_finished_timestamp_seconds{loop="conversations",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+60x60'
+      - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="ok",error="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+10x60'
+      - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="limited",error="ratelimited",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x30 1 3 5 5x30'
+      - series: 'kw_slack_calls_total{method="chat.postMessage",outcome="failed",error="canceled",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+1x60'
+      - series: 'kw_slack_inbox_calls_total{outcome="ok",error="",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+10x60'
+      - series: 'kw_slack_inbox_calls_total{outcome="refused",error="inbox_409",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+1x60'
+      - series: 'kw_slack_gave_up_total{kind="question",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x60'
+      - series: 'kw_slack_gave_up_total{kind="buttons",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x30 1x30'
+    alert_rule_test:
+      - {eval_time: 28m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackInboxFailing, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackInboxFailing, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackInboxFailing, exp_alerts: []}
+      - {eval_time: 28m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+      - {eval_time: 33m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+      - {eval_time: 45m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+  # Without the bridge, no Slack alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'kw_events_total{source="a",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x60'
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-server-a",container="server"}'
+        values: '1x60'
+    alert_rule_test:
+      - {eval_time: 40m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackInboxFailing, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+  # A lost connection fires after 5 minutes, and stops when the bridge has a new one.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x60'
+      - series: 'kw_slack_connected{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '1x20 0x20 1x20'
+    alert_rule_test:
+      - {eval_time: 25m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+      - eval_time: 27m
+        alertname: KworkflowSlackDisconnected
+        exp_alerts:
+          - exp_labels: {severity: critical, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
+            exp_annotations: {summary: "The Slack bridge has had no connection to Slack for 5 minutes", description: "Messages, buttons and /kw do nothing in Slack. Posts about runs may still arrive. In Tempo, search { name = \"slack connect\" && status = error }. A bridge that can't start says why in its log. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 43m, alertname: KworkflowSlackDisconnected, exp_alerts: []}
+  # Slack refuses the app token. The process ends before a scrape, so its container is up in some
+  # scrapes at most, and has no other series.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x4 1 0x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KworkflowSlackDisconnected
+        exp_alerts:
+          - exp_labels: {severity: critical, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
+            exp_annotations: {summary: "The Slack bridge has had no connection to Slack for 5 minutes", description: "Messages, buttons and /kw do nothing in Slack. Posts about runs may still arrive. In Tempo, search { name = \"slack connect\" && status = error }. A bridge that can't start says why in its log. See \"Slack alerts\" in docs/operations.md."}
+  # The first refusal of a scope fires at once, for 15 minutes. So does the next.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_calls_total{method="reactions.add",outcome="refused",error="missing_scope",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x20 1x40 2x40'
+    alert_rule_test:
+      - {eval_time: 19m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - eval_time: 21m
+        alertname: KworkflowSlackAccessRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, method: reactions.add, error: missing_scope}
+            exp_annotations: {summary: "Slack refuses reactions.add with missing_scope", description: "Whatever the bridge calls reactions.add for is missing in Slack until someone fixes the app, its token or the channel. In Tempo, search { span.error.type = \"missing_scope\" }. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 40m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+      - {eval_time: 40m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - eval_time: 63m
+        alertname: KworkflowSlackAccessRefused
+        exp_alerts:
+          - exp_labels: {severity: critical, method: reactions.add, error: missing_scope}
+            exp_annotations: {summary: "Slack refuses reactions.add with missing_scope", description: "Whatever the bridge calls reactions.add for is missing in Slack until someone fixes the app, its token or the channel. In Tempo, search { span.error.type = \"missing_scope\" }. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 80m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+  # Slack fails for an hour, once a minute.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_calls_total{method="chat.update",outcome="failed",error="slack_503",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x20 1+1x60'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowSlackCallsFailing, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowSlackCallsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, method: chat.update, error: slack_503}
+            exp_annotations: {summary: "The bridge's calls to Slack's chat.update keep failing with slack_503", description: "Posts, buttons or status lines in Slack are late, missing or without formatting. In Tempo, search { resource.service.name = \"kworkflow-slack\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 40m, alertname: KworkflowSlackAccessRefused, exp_alerts: []}
+  # One lost question fires, and one that was lost before the first scrape does too.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_gave_up_total{kind="question",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x30 1x60'
+      - series: 'kw_slack_gave_up_total{kind="event",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '_x30 1x60'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+      - eval_time: 33m
+        alertname: KworkflowSlackGaveUp
+        exp_alerts:
+          - exp_labels: {severity: warning, kind: question}
+            exp_annotations: {summary: "The Slack bridge gave up on something people needed (question)", description: "It doesn't show in Slack, and the bridge won't try again. In Tempo, search { span.slack.gave_up = \"question\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
+          - exp_labels: {severity: warning, kind: event}
+            exp_annotations: {summary: "The Slack bridge gave up on something people needed (event)", description: "It doesn't show in Slack, and the bridge won't try again. In Tempo, search { span.slack.gave_up = \"event\" } for the thread and the cause. \"Slack alerts\" in docs/operations.md says what each kind is."}
+      - {eval_time: 50m, alertname: KworkflowSlackGaveUp, exp_alerts: []}
+  # One loop hangs while the other goes on.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_loop_finished_timestamp_seconds{loop="runs",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+60x20 1200x40'
+      - series: 'kw_slack_loop_finished_timestamp_seconds{loop="conversations",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowSlackLoopStalled, exp_alerts: []}
+      - eval_time: 31m
+        alertname: KworkflowSlackLoopStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, loop: runs, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
+            exp_annotations: {summary: "The Slack bridge's loop for runs hasn't finished a round for 10 minutes", description: "Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod. See \"Slack alerts\" in docs/operations.md."}
+  # The inbox is gone, or refuses the bridge's reader.
+  - interval: 1m
+    input_series:
+      - series: 'kw_slack_inbox_calls_total{outcome="failed",error="connection",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x20 1+10x60'
+      - series: 'kw_slack_inbox_calls_total{outcome="refused",error="inbox_403",job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '0x20 1+10x60'
+    alert_rule_test:
+      - {eval_time: 29m, alertname: KworkflowSlackInboxFailing, exp_alerts: []}
+      - eval_time: 40m
+        alertname: KworkflowSlackInboxFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, error: connection}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with connection", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+          - exp_labels: {severity: warning, error: inbox_403}
+            exp_annotations: {summary: "The Slack bridge's calls to the inbox keep failing with inbox_403", description: "Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search { name = \"slack poll\" && status = error }. See \"Slack alerts\" in docs/operations.md."}
+  # The container restarts in place.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="kworkflow",instance="10.0.0.9:9090",namespace="kw",pod="kw-slack-a",container="slack"}'
+        values: '100x30 1900x40'
+    alert_rule_test:
+      - {eval_time: 30m, alertname: KworkflowSlackRestarted, exp_alerts: []}
+      - eval_time: 32m
+        alertname: KworkflowSlackRestarted
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kworkflow, instance: "10.0.0.9:9090", namespace: kw, pod: kw-slack-a, container: slack}
+            exp_annotations: {summary: "The Slack bridge's container restarted", description: "A message, a click or a command that it had just taken from Slack may have done nothing. In Tempo, search { name = \"slack panic\" }, and read the end of the last container's log. See \"Slack alerts\" in docs/operations.md."}
+      - {eval_time: 50m, alertname: KworkflowSlackRestarted, exp_alerts: []}

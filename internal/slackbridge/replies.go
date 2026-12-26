@@ -594,7 +594,7 @@ func (b *Bridge) afterClose(ctx context.Context, t *thread) {
 			b.mu.Lock()
 			if t.closeTries++; t.closeTries >= maxCloseTries {
 				delete(b.owed, t.run)
-				mark(ctx, giveUp, causeOf(err), t.attributes()...)
+				b.giveUp(ctx, lostReply, causeOf(err), t.attributes()...)
 			}
 			b.mu.Unlock()
 		}

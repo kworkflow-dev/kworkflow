@@ -150,3 +150,110 @@ groups:
             won't send it again. Find the event ID and namespace in the worker's ERROR line
             "event dropped". A dropped start's run can still exist when the start landed and
             every reply was lost, so check for the run before you send the event again.
+
+      # An alert about the Slack bridge needs a receiver other than Slack. docs/operations.md
+      # ("Slack alerts") says what to do for each.
+      - alert: KworkflowSlackDisconnected
+        # A bridge whose app token Slack refuses exits before its first scrape, so this looks for
+        # the pod and not for a 0. The reconnects that Slack asks for take seconds.
+        expr: up{job="kworkflow", container="slack"} unless on (namespace, pod) (kw_slack_connected == 1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The Slack bridge has had no connection to Slack for 5 minutes
+          description: >-
+            Messages, buttons and /kw do nothing in Slack. Posts about runs may still arrive. In
+            Tempo, search { name = "slack connect" && status = error }. A bridge that can't start
+            says why in its log. See "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackAccessRefused
+        # The errors that last until a person changes something. The first refusal starts a new
+        # series, as in KworkflowStepsFailing.
+        expr: >-
+          sum by (method, error) (
+            (last_over_time(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[15m])
+              unless last_over_time(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[1d] offset 15m))
+            or increase(kw_slack_calls_total{error=~"access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[15m])
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Slack refuses {{ $labels.method }} with {{ $labels.error }}"
+          description: >-
+            Whatever the bridge calls {{ $labels.method }} for is missing in Slack until someone
+            fixes the app, its token or the channel. In Tempo, search
+            { span.error.type = "{{ $labels.error }}" }. See "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackCallsFailing
+        # KworkflowSlackDisconnected is for apps.connections.open. A canceled call is one that the
+        # bridge's own end cut off.
+        expr: >-
+          sum by (method, error) (
+            increase(kw_slack_calls_total{outcome!="ok", method!="apps.connections.open", error!~"canceled|access_denied|account_inactive|channel_not_found|ekm_access_denied|invalid_auth|is_archived|missing_scope|no_permission|not_allowed_token_type|not_authed|not_in_channel|org_login_required|restricted_action|team_access_not_granted|token_expired|token_revoked"}[10m])
+          ) > 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The bridge's calls to Slack's {{ $labels.method }} keep failing with {{ $labels.error }}"
+          description: >-
+            Posts, buttons or status lines in Slack are late, missing or without formatting. In
+            Tempo, search { resource.service.name = "kworkflow-slack" && status = error }. See
+            "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackGaveUp
+        # The bridge exports each kind at 0 from its start. The first line catches one that came
+        # before the first scrape.
+        expr: >-
+          sum by (kind) (
+            (last_over_time(kw_slack_gave_up_total{kind!~"checklist|buttons"}[15m])
+              unless last_over_time(kw_slack_gave_up_total{kind!~"checklist|buttons"}[1d] offset 15m))
+            or increase(kw_slack_gave_up_total{kind!~"checklist|buttons"}[15m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Slack bridge gave up on something people needed ({{ $labels.kind }})"
+          description: >-
+            It doesn't show in Slack, and the bridge won't try again. In Tempo, search
+            { span.slack.gave_up = "{{ $labels.kind }}" } for the thread and the cause. "Slack
+            alerts" in docs/operations.md says what each kind is.
+
+      - alert: KworkflowSlackLoopStalled
+        expr: time() - kw_slack_loop_finished_timestamp_seconds > 600
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Slack bridge's loop for {{ $labels.loop }} hasn't finished a round for 10 minutes"
+          description: >-
+            Slack shows no news, questions or replies, and no call fails. Restart the bridge's pod.
+            See "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackInboxFailing
+        # Other 4xx answer what one person asked for.
+        expr: >-
+          sum by (error) (
+            increase(kw_slack_inbox_calls_total{outcome="failed", error!="canceled"}[10m])
+            or increase(kw_slack_inbox_calls_total{error=~"inbox_40[134]"}[10m])
+          ) > 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Slack bridge's calls to the inbox keep failing with {{ $labels.error }}"
+          description: >-
+            Slack shows no news of runs, and messages, buttons and /kw get an error. In Tempo, search
+            { name = "slack poll" && status = error }. See "Slack alerts" in docs/operations.md.
+
+      - alert: KworkflowSlackRestarted
+        # A panic takes the counts of its last seconds with it.
+        expr: changes(process_start_time_seconds{job="kworkflow", container="slack"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: The Slack bridge's container restarted
+          description: >-
+            A message, a click or a command that it had just taken from Slack may have done nothing.
+            In Tempo, search { name = "slack panic" }, and read the end of the last container's log.
+            See "Slack alerts" in docs/operations.md.

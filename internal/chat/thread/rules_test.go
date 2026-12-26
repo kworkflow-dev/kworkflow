@@ -140,12 +140,22 @@ func TestALostSignal(t *testing.T) {
 	w := newWorld(t, fixing())
 	w.begins()
 	w.then(func() { w.SetRun(moves(fixing(), "implement", "", "review")) })
-	w.after(slowRead, func() { require.Len(t, w.shown(), 1) })
+	w.after(5*time.Minute, func() { require.Len(t, w.shown(), 1) })
 	w.then(func() {
 		w.SetRun(leaves(w.Run(stubRun), new(w.env.Now()), statusCompleted, ir.Result{}))
 	})
 	w.lives()
 	require.Equal(t, "I'm done.", w.shown()[1])
+}
+
+// TestTheOpenerRepeatsTheRun when it couldn't pass a signal on, and the thread reads the run again.
+func TestTheOpenerRepeatsTheRun(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	w.then(func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.hearsOfItsRun() })
+	w.after(5*time.Second, func() { require.Len(t, w.shown(), 1) })
+	w.then(w.close)
+	w.lives()
 }
 
 // TestASignalDuringARead makes another read, because the first may have missed what it was for. Model:

@@ -118,10 +118,12 @@ func (w *world) lives() State {
 
 // begins has the opener give the thread its run.
 func (w *world) begins() {
-	w.after(0, func() {
-		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}},
-			Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
-	})
+	w.after(0, w.hearsOfItsRun)
+}
+
+func (w *world) hearsOfItsRun() {
+	w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}},
+		Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
 }
 
 // posts are the bot's messages after the first, that everyone sees.

@@ -161,7 +161,15 @@ func TestACardThatTheServiceRefuses(t *testing.T) {
 	w.Always("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Content}})
 	w.after(0, func() { w.deliver(e) })
 	require.Empty(t, w.lives().Cards)
-	require.Equal(t, []string{askNoCard + "{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}"}, w.told(alice))
+	command := []string{askNoCard + "{c:/kw start team-a/fix {\"issue\":78,\"repo\":\"a/b\"}}"}
+	require.Equal(t, command, w.told(alice))
+
+	w, e = newAsk(t, bot+"can you fix issue 78?")
+	w.Always("Post", chattest.Refused)
+	w.after(0, func() { w.deliver(e) })
+	w.after(23*time.Hour, func() { require.Empty(t, w.told(alice), "an operator can still let the bot in") })
+	w.after(2*time.Hour, func() { require.Equal(t, command, w.told(alice)) })
+	w.lives()
 }
 
 // TestWhatWasSaidBefore the bot was called isn't a request, and what was said before a run began isn't for
@@ -170,6 +178,7 @@ func TestWhatWasSaidBefore(t *testing.T) {
 	w, _ := newAsk(t, "the build is red")
 	w.Say(w.place, bob, "fix issue 77")
 	w.Lag(20 * time.Second)
+	w.AgentAnswers()
 	w.env.SetStartTime(w.env.Now().Add(time.Minute))
 	w.Say(w.place, bob, "a typo in the test")
 	w.env.SetStartTime(w.env.Now().Add(10 * time.Second))

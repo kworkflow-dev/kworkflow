@@ -40,7 +40,6 @@ const (
 	// askOther answers a request in a run's thread.
 	askOther = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread. The run here didn't get your message. If you meant it for this run, say it in other words."
 	joined   = "From here on, replies in this thread go to this run."
-	noAgent  = "no_agent"
 )
 
 // Card is a question whether to start Work, which the message ID asked for.
@@ -51,7 +50,7 @@ type Card struct {
 	At     time.Time
 	// Left says what of the message the card leaves out.
 	Left string `json:",omitempty"`
-	// Message is the post's, once it is there. Gone says that its writer changed or deleted the message.
+	// Message is the ID of the message that shows the card, once it is there. Gone says that its writer changed or deleted the message.
 	Message string `json:",omitempty"`
 	Gone    bool   `json:",omitempty"`
 }
@@ -149,7 +148,7 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case asked.Need != "":
 		return refuse(line{raw("I need " + asked.Need + ", so I started nothing. Write it like this: "), code(asked.Phrase)}, "lacks_a_value")
 	case asked.Agent || len(asked.Phrases) == 0:
-		return noAgent
+		return "no_agent"
 	}
 	said := words("I don't know what to start for that. You can ask me one of these:")
 	for _, p := range asked.Phrases {
@@ -182,7 +181,7 @@ func (t *thread) request(ctx workflow.Context, m chat.Message, q Queued) (out As
 }
 
 // start starts w for whoever did q, and says what they have to know. The message that asked for the run
-// names it, so another try or another click gets the same run (TestOneAskStartsOneRun). While nobody knows
+// names it, so another try or another click gets the same run (TestAStartWhoseAnswerIsLost). While nobody knows
 // whether it started, the tries go on, and what others ask in the thread waits. From at on, the thread is
 // the run's.
 func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, at time.Time) (r chat.Started, outcome string) {
@@ -215,7 +214,7 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 	t.About, t.Since = w.about(), at
 	t.Shared = slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread && !strings.HasPrefix(h.ID, clickID) })
 	t.shows(ctx, Shows{Run: r.Run.ID})
-	// Until this worked, a bridge that lists the run does the same.
+	// When this fails, a bridge that lists the run opens it (TestAnAskedRunHasOneThread).
 	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.OpenRun, Call[string]{Place: t.in.Place, Call: r.Run.ID}).Get(ctx, nil)
 	return r, "started"
 }
@@ -231,7 +230,7 @@ func (t *thread) alreadyOpen(ctx workflow.Context, run string) line {
 }
 
 // propose posts a card with exactly what f would start, for a message that says more than that or leaves a
-// doubt whether its writer means it.
+// doubt whether its writer means it (TestWhatAnAskGets).
 func (t *thread) propose(ctx workflow.Context, q Queued, f Fit, attached bool) string {
 	m := q.Message
 	c := Card{Work: f.Work, ID: m.ID, Person: m.Person.ID, At: m.At}

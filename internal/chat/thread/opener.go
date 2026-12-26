@@ -24,8 +24,8 @@ const (
 	// Workflow, and loadEvery how often the opener looks for them.
 	loadFor   = time.Minute
 	loadEvery = 5 * time.Second
-	// overEvery is how often an opener whose thread has begun looks whether the run is over. It may stay
-	// longer than the run.
+	// overEvery is how often an opener whose thread has begun looks whether the run is over, for when it
+	// got no signal. Nothing waits for that.
 	overEvery = 24 * time.Hour
 	// threadMemo is the memo with the place of the run's thread.
 	threadMemo = "thread"

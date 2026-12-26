@@ -164,9 +164,9 @@ type ThreadCall struct {
 
 // ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
 // watched that are gone. Root says that the thread's first message was there, Called that it mentions the
-// bot, and Rootless that somebody deleted it. Run is the run that the
-// bot's posts name, First the message that shows what it does now, and Keys are those of all the bot's
-// posts, when the read began at the start of the thread. Next is set when there is more.
+// bot, and Rootless that somebody deleted it. When the read began at the start of the thread, Run is the
+// run that the bot's posts name, First the message that shows what it does now, and Keys are those of all
+// the bot's posts. Next is set when there is more.
 type ThreadSeen struct {
 	chat.Result
 	New      []chat.Message `json:"new,omitempty"`

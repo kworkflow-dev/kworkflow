@@ -1,8 +1,10 @@
 package engine_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
@@ -19,8 +22,10 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
 const (
@@ -313,6 +318,36 @@ func TestAColleagueGetsThreeQuestionsAnAttempt(t *testing.T) {
 			t.Errorf("the colleague got %d questions and people %d, want 6 and 2 in two attempts", a, p)
 		}
 	})
+	t.Run("over two turns for messages", func(t *testing.T) {
+		fake := fakea2a.New(nil)
+		talks(fake, nil, side)
+		plan := fake.PlanText
+		fake.PlanText = func(text string) []fakea2a.Stage {
+			switch {
+			case strings.HasPrefix(text, "Work."):
+				return []fakea2a.Stage{{State: working, Polls: 3}, reply("done")}
+			case strings.HasPrefix(text, "People sent you"):
+				return []fakea2a.Stage{{State: working, Polls: 3}, asks("r1", "A", "B"), asks("r2", "A", "B"), reply("done")}
+			}
+			return plan(text)
+		}
+		env := newEnv(t, fake)
+		got := people(env)
+		first := true
+		env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+			if strings.HasSuffix(info.WorkflowExecution.ID, "/t2") && first {
+				first = false
+				tell(env, time.Second, "and the docs")
+			}
+		})
+		tell(env, 3*time.Second, "use the helper")
+		if _, err := run(t, env, definition(planStep(), askingStep("work", "plan")), nil); err != nil {
+			t.Fatal(err)
+		}
+		if a, p := len(sideTurns(fake)), len(*got); a != 3 || p != 1 {
+			t.Errorf("the colleague got %d questions and people %d, want 3 and 1; the agents got %q", a, p, messages(fake))
+		}
+	})
 	t.Run("over two turns", func(t *testing.T) {
 		fake := fakea2a.New(nil)
 		talks(fake, []fakea2a.Stage{{State: working, Polls: 3}, asks("r1", "A", "B"), asks("r2", "A", "B"), reply("done")}, side)
@@ -327,6 +362,91 @@ func TestAColleagueGetsThreeQuestionsAnAttempt(t *testing.T) {
 		}
 		wantEqual(t, "the run's record", agentAnswers(queryStatus(t, env)), []string{"work/1: plan answered 3 for work"})
 	})
+}
+
+// The colleague stays busy, so a person gets the question after half of the step's 20 minutes.
+func TestAPersonHasHalfOfTheStepsTime(t *testing.T) {
+	fake := fakea2a.New(nil)
+	talks(fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, nil)
+	fake.Config.Handler = busyFor(fake.Config.Handler, sideTurn)
+	env := newEnv(t, fake)
+	got := people(env)
+	work := askingStep("work", "plan")
+	work.Timeout, work.Agent.AskFirst.Timeout = 20*time.Minute, time.Hour
+	if _, err := run(t, env, definition(planStep(), work), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 || (*got)[0].Deadline < 9*time.Minute || (*got)[0].Deadline > 11*time.Minute {
+		t.Errorf("people got %+v, want the question with about 10 minutes", *got)
+	}
+}
+
+// busyFor refuses each message that contains text, as kagent does while the session has another turn.
+func busyFor(gateway http.Handler, text string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"SendMessage"`)) && bytes.Contains(body, []byte(text)) {
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","error":{"code":-32004,"message":"resource conflict"}}`)
+			return
+		}
+		gateway.ServeHTTP(w, r)
+	})
+}
+
+func TestAQuestionGoesAsTheIdentityOfTheColleaguesSession(t *testing.T) {
+	fake := fakea2a.New(nil)
+	t.Cleanup(fake.Close)
+	talks(fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, []fakea2a.Stage{reply(`{"answer": "B"}`)})
+	var users []string
+	gateway := fake.Config.Handler
+	fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(sideTurn)) {
+			users = append(users, r.Header.Get("X-User-Id"))
+		}
+		gateway.ServeHTTP(w, r)
+	})
+	env := newSuite().NewTestWorkflowEnvironment()
+	engine.Register(env, &engine.Activities{
+		Kagent:       &kagent.Client{BaseURL: fake.URL, UserID: "worker"},
+		TenantKagent: &kagent.Client{BaseURL: fake.URL, UserID: "invoker"},
+	}, inboxkey.Keys)
+	if _, err := run(t, env, definition(planStep(), askingStep("work", "plan")), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "identities of the question", users, []string{"invoker"})
+}
+
+// Each visit of a step has its own record, and the run keeps the latest 20. An attempt that failed
+// isn't in it.
+func TestTheRecordOfAgentsAnswers(t *testing.T) {
+	const visits = 22
+	fake := fakea2a.New(nil)
+	works := 0
+	talks(fake, nil, []fakea2a.Stage{reply(`{"answer": "B"}`)})
+	plan := fake.PlanText
+	fake.PlanText = func(text string) []fakea2a.Stage {
+		if !strings.HasPrefix(text, "Work.") {
+			return plan(text)
+		}
+		if works++; works == visits {
+			return []fakea2a.Stage{asks("r1", "A", "B"), asks("r2", "A", "B"), {State: failed}}
+		}
+		return []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}
+	}
+	env := newEnv(t, fake)
+	work := askingStep("work", "plan")
+	work.MaxAttempts = 2
+	if _, err := run(t, env, graph("plan", stage(planStep(), 1, to("work")), stage(work, visits, when(fmt.Sprintf("steps.work.visits < %d", visits), "work"), to(ir.End))), nil); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for v := visits - 19; v <= visits; v++ {
+		want = append(want, fmt.Sprintf("work/%d: plan answered 1 for work", v))
+	}
+	wantEqual(t, "the run's record", agentAnswers(queryStatus(t, env)), want)
 }
 
 // A colleague's session takes one turn at a time, and none of the questions is lost for that.

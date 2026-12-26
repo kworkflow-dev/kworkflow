@@ -659,7 +659,7 @@ implement:
 ```yaml
 implement:
   agent: {agentRef: {name: coder}, message: Fix it., policy: maintainers, continueFrom: implement, askFirst: {step: implement}}
-  next: [{to: ci}]
+  next: [{when: steps.implement.visits < 3, to: implement}, {to: ci}]
 # stage "implement": askFirst "implement" is the step whose conversation this one continues, so the agent would ask itself
 ```
 

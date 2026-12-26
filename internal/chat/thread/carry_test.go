@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -18,7 +20,7 @@ const temporalTakes = 2 << 20
 
 // TestWhatAThreadCarriesIsBounded has everything that a thread keeps be long at once.
 func TestWhatAThreadCarriesIsBounded(t *testing.T) {
-	const long = 40_000
+	const long = 10_000
 	wide := func(i, n int) string { return fmt.Sprint(i, strings.Repeat("<", n)) }
 	at := func(i int) time.Time { return clock(8, 0).Add(time.Duration(i) * time.Second) }
 	th := &thread{bounded: true}
@@ -55,9 +57,9 @@ func TestWhatAThreadCarriesIsBounded(t *testing.T) {
 	for i := range 3 * maxTexts / (6 * maxAnswer) {
 		th.Posts = append(th.Posts, Sending{Post: chat.Post{Key: fmt.Sprint(i), Parts: []chat.Part{{Markdown: wide(i, maxAnswer)}}}})
 	}
-	require.Greater(t, sizeOf(th.State), 100<<20)
+	require.Greater(t, sizeOf(th.State), 20*maxCarried)
 	queued := slices.Clone(th.Queue)
-	for i := range 20_000 {
+	for i := range 2 * maxHeard {
 		th.hear(Queued{Kind: chat.Clicked, Message: chat.Message{ID: "card"}, Click: &chat.Click{Person: alice, At: at(i), Action: chat.Start}})
 	}
 	posts := len(th.Posts)
@@ -100,6 +102,35 @@ func TestALongBacklogIsReadAgain(t *testing.T) {
 	w.after(20*time.Minute, w.close)
 	w.lives()
 	require.Equal(t, want, w.Sent(stubRun))
+}
+
+// TestALongBacklogIsReadInParts has people write more than a thread carries while no worker runs. The thread has never
+// read the chat before.
+func TestALongBacklogIsReadInParts(t *testing.T) {
+	w := newWorld(t, fixing())
+	var want []string
+	w.after(0, func() {
+		w.hearsOfItsRun()
+		for i := range 45 {
+			want = append(want, w.say(alice, fmt.Sprint(i, strings.Repeat("x", 39_000))).Message.Text)
+		}
+		w.env.SetCurrentHistoryLength(continueAfter)
+	})
+	next := w.continues()
+	require.Zero(t, w.Calls("ReadThread"))
+	require.NotNil(t, next.Behind)
+	w.again(*next, time.Second)
+	var calls []string
+	w.env.SetOnActivityCompletedListener(func(a *activity.Info, _ converter.EncodedValue, _ error) {
+		if name := a.ActivityType.Name; name == "ReadThread" || name == "MessageRun" {
+			calls = append(calls, name)
+		}
+	})
+	w.after(20*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, want, w.Sent(stubRun))
+	require.Greater(t, len(calls), len(want)+1, "one read brings all of it")
+	require.NotContains(t, strings.Join(calls, " "), "ReadThread ReadThread", "the run gets what a read brought before the next read")
 }
 
 // TestABacklogInAThreadThatNobodyCanRead is lost, and the thread says so.

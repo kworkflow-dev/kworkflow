@@ -244,8 +244,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.Behind = nil
 			break
 		}
-		if last := len(seen.New) - 1; last >= 0 && !call.Since.IsZero() {
-			// The rest comes with a later read when there is no room for it or this one fails.
+		if last := len(seen.New) - 1; last >= 0 && (t.Run != "" || !call.Since.IsZero()) {
+			// The rest comes with a later read when there is no room for it or this one fails
+			// (TestALongBacklogIsReadInParts). A thread without a run looks for one in all of its first read.
 			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Message: chat.Message{ID: seen.New[last].ID, At: seen.New[last].At}, Came: came, Cause: first.Cause}
 			if t.Ordered = began; t.bounded && !t.room() {
 				break

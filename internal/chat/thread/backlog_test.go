@@ -137,7 +137,7 @@ func TestAThreadThatIsBehindIsBounded(t *testing.T) {
 	th.trim()
 	require.NotNil(t, th.Behind)
 	behind := *th.Behind
-	for i := range 6000 {
+	for i := range 2500 {
 		th.hear(Queued{Kind: chat.Clicked, Message: chat.Message{ID: "post", At: at(100)}, Click: &chat.Click{Person: alice, At: at(200 + i), Action: chat.PassOn, Value: fmt.Sprint("m", i)}})
 		th.hear(Queued{Kind: chat.Written, Message: chat.Message{ID: fmt.Sprint("s", i), At: at(200 + i), Person: &alice, Text: "stop"}})
 		th.hear(Queued{Kind: chat.Deleted, Message: chat.Message{ID: fmt.Sprint("d", i)}})

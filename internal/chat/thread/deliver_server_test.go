@@ -61,11 +61,7 @@ func TestEventsWithoutAWorker(t *testing.T) {
 			run := s.Started()[0]
 			shown := func() string { return strings.Join(s.shown(place), "\n") }
 			s.eventually(func() bool { return strings.Contains(shown(), "<@UALICE> cancelled this.") })
-			// A call that a stopped worker leaves holds up the thread until it times out.
-			s.eventually(func() bool {
-				d, err := s.Client.DescribeWorkflow(s.t.Context(), place.ThreadID(), "")
-				return err == nil && len(d.RawResponse.PendingActivities) == 0 && d.RawResponse.PendingWorkflowTask == nil
-			})
+			s.idle(place)
 			stop()
 
 			last := s.Say(place, bob, "use a channel")
@@ -93,6 +89,7 @@ func TestABurstWithoutAWorker(t *testing.T) {
 	stop := s.work()
 	place := s.begin(fixing())
 	s.Always("ReadThread", chattest.Refused)
+	s.idle(place)
 	stop()
 	var events []chat.Event
 	var want []string
@@ -117,6 +114,7 @@ func TestMoreThanAThreadCarries(t *testing.T) {
 	stop := s.work()
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 2 })
+	s.idle(place)
 	stop()
 	want := s.fill(place, strings.Repeat("a", MaxEvent-(1<<10)))
 	require.Greater(t, len(want), maxQueued/MaxEvent)
@@ -132,7 +130,8 @@ func TestMoreThanAThreadCarries(t *testing.T) {
 	require.Equal(t, want, s.Sent(s.id))
 }
 
-// fill delivers messages with text to the thread at place until it is full, and returns those that Temporal took.
+// fill delivers messages with text to the thread at place until it is full, and returns those that Temporal took. Each
+// comes twice, which fills the history with half as many to act on.
 func (s *service) fill(place chat.Place, text string) (took []string) {
 	s.t.Helper()
 	for {
@@ -144,6 +143,9 @@ func (s *service) fill(place chat.Place, text string) (took []string) {
 		}
 		require.NoError(s.t, err)
 		took = append(took, e.Message.Text)
+		if err := s.Deliver(s.t.Context(), e); !errors.Is(err, ErrFull) {
+			require.NoError(s.t, err)
+		}
 	}
 }
 
@@ -151,7 +153,7 @@ func (s *service) fill(place chat.Place, text string) (took []string) {
 func TestManySmallEvents(t *testing.T) {
 	s := newIdleService(t, 0)
 	e := s.write(s.channel, alice, bot+"why is it red?")
-	require.InDelta(t, maxHistory, len(s.fill(e.Place, "a")), 10)
+	require.InDelta(t, maxHistory/2, len(s.fill(e.Place, "a")), 10)
 	require.NoError(t, s.Client.TerminateWorkflow(t.Context(), e.Place.ThreadID(), "", "an operator gave up on it"))
 	s.write(e.Place, alice, bot+"and now?")
 }

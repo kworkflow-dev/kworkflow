@@ -84,8 +84,9 @@ type wholePath struct {
 	asked []string
 	// broken, when set, answers a request in the server's place, unless it returns false.
 	broken atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	// slow has the inbox take a click at once, and say so when slow is false again.
-	slow atomic.Bool
+	// slow has the inbox take a click at once, and say so when slow is false again. clicks counts those that it has.
+	slow   atomic.Bool
+	clicks atomic.Int32
 	// issue makes each ask one for its own run.
 	issue int
 }
@@ -189,6 +190,9 @@ spec:
 		if clicks := r.URL.Path == "/v1/tasks/respond" || strings.HasSuffix(r.URL.Path, "/cancel"); clicks && p.slow.Load() {
 			answer := httptest.NewRecorder()
 			mux.ServeHTTP(answer, r)
+			if answer.Code < http.StatusMultipleChoices {
+				p.clicks.Add(1)
+			}
 			for p.slow.Load() {
 				time.Sleep(20 * time.Millisecond)
 			}
@@ -765,16 +769,13 @@ func TestABridgeThatStopsDuringAClick(t *testing.T) {
 	m := p.ask()
 	p.untilAcked(m)
 	card := p.shown(m)
+	p.eventually("a thread at rest", func() bool { return testutil.Idle(t.Context(), p.client, p.place(m.ts).ThreadID()) })
 	raw, err := json.Marshal(pressed(t, card, "UALICE", "Approve"))
 	require.NoError(t, err)
 	p.slow.Store(true)
 	gaveUp := strings.Count(p.logs.String(), `"msg":"gave up"`)
 	p.fs.send("interactive", json.RawMessage(raw))
-	p.eventually("the click at the inbox", func() bool {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return slices.Contains(p.asked, "/v1/tasks/respond")
-	})
+	p.eventually("the click in the inbox", func() bool { return p.clicks.Load() == 1 })
 	stopBridge()
 	stopWork()
 	p.slow.Store(false)

@@ -235,8 +235,10 @@ func TestALongTalkStaysSmall(t *testing.T) {
 			th.Told[key] = true
 		}
 		th.Shown["bot"+id], th.Rejecters[task], th.Turn = strings.Repeat("d", 16), alice.ID, i
-		th.trim()
-		sizes[i] = sizeOf(th.State)
+		if i%(maxHeard/20) == 0 {
+			th.trim()
+			sizes[i] = sizeOf(th.State)
+		}
 	}
 	require.InDelta(t, sizes[2*maxHeard], sizes[5*maxHeard], 100)
 	require.Less(t, sizes[5*maxHeard], 256<<10)

@@ -46,6 +46,7 @@ func (s *service) work() (stop func()) { return s.workWith(worker.Options{}) }
 func (s *service) workWith(options worker.Options) (stop func()) {
 	s.t.Helper()
 	options.WorkerStopTimeout = time.Second
+	options.DeadlockDetectionTimeout = 5 * time.Second // As in cmd/kworkflow.
 	w := worker.New(s.Client, s.Queue, options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
 	require.NoError(s.t, w.Start())
@@ -88,6 +89,11 @@ func (s *service) begin(run inbox.RunDetail) chat.Place {
 func (s *service) eventually(is func() bool) {
 	s.t.Helper()
 	require.Eventually(s.t, is, testutil.Scale(30*time.Second), 20*time.Millisecond)
+}
+
+func (s *service) idle(place chat.Place) {
+	s.t.Helper()
+	s.eventually(func() bool { return testutil.Idle(s.t.Context(), s.Client, place.ThreadID()) })
 }
 
 func (s *service) say(place chat.Place, text string) chat.Event {
@@ -329,6 +335,7 @@ func TestARestartRepeatsNothing(t *testing.T) {
 			require.NoError(t, s.Deliver(t.Context(), e))
 		}
 	}
+	s.idle(place)
 	stop()
 	t.Cleanup(s.work())
 	again()

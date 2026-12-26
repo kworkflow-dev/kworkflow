@@ -1258,23 +1258,22 @@ func TestJetStreamStoppingMidStreamSettlesEveryMessage(t *testing.T) {
 	b := newBus(t, starter, nil, trigger("on-bus", busName(t), "review"))
 	src := &v1alpha1.EventSource{}
 	require.NoError(t, b.kube.Get(t.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: busName(t)}, src))
-	const total = 400
-	published := make(chan struct{})
-	go func() {
-		defer close(published)
-		for range total {
-			b.publish("events.created", `{}`)
-			time.Sleep(2 * time.Millisecond)
-		}
-	}()
-	for range 12 {
+	const restarts, burst = 12, 10
+	var published sync.WaitGroup
+	for range restarts {
 		require.Eventually(t, func() bool { return b.server.NumClients() == 2 }, wait, tick, "the consumer to connect")
+		published.Go(func() {
+			for range burst {
+				b.publish("events.created", `{}`)
+				time.Sleep(2 * time.Millisecond)
+			}
+		})
 		require.NoError(t, b.kube.Delete(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t)}))
 		require.Eventually(t, func() bool { return b.server.NumClients() == 1 }, wait, tick, "the consumer to disconnect")
 		require.NoError(t, b.kube.Create(t.Context(), &v1alpha1.EventSource{Namespace: ns, Name: busName(t), Spec: src.Spec}))
 	}
-	<-published
-	b.settled(total)
+	published.Wait()
+	b.settled(restarts * burst)
 }
 
 // Stopping a source waits for the message in hand to settle, but not inline: the other

@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,22 +17,41 @@ const (
 		"it reads your message now and then goes on with its work."
 	interrupting   = "I'm interrupting the agent. It gets your message next, and then goes on with its work."
 	notInterrupted = "I didn't interrupt anything."
-	mayNotCutIn    = "I can't interrupt the agent for you."
+	mayNotCutIn    = "I can't interrupt the agent for you. Only people who may send messages here can."
+	nobodyToCutIn  = "I couldn't interrupt the agent: this is long over, or you don't have access to it."
+	wontInterrupt  = "I couldn't interrupt the agent."
 	cantInterrupt  = "I couldn't interrupt the agent right now. Try again in a minute."
 )
 
-// offer shows the writer of each message that waits for the end of an agent's turn a button to end it now.
+// Offer is a message whose writer gets a button while it waits for the end of an agent's turn.
+type Offer struct {
+	Number int
+	Person string
+	Cause  string `json:",omitempty"`
+
+	sending bool
+}
+
+// offer shows the writer of each message that waits for the end of an agent's turn a button to end it now. One that
+// the chat service didn't take goes out again after a later read (TestAButtonOutlivesAnOutage).
 func (t *thread) offer(ctx workflow.Context, run inbox.RunDetail) {
-	for i := range t.Owed {
-		r := &t.Owed[i]
-		if r.Offered || r.Number > run.Messages || run.Fate(r.Number, "") != engine.FateTurnEnd {
+	t.Offers = slices.DeleteFunc(t.Offers, func(o Offer) bool {
+		return !o.sending && o.Number <= run.Messages && run.Fate(o.Number, "") != engine.FateTurnEnd
+	})
+	for i := range t.Offers {
+		o := &t.Offers[i]
+		if o.sending || o.Number > run.Messages {
 			continue
 		}
-		r.Offered = true
-		who, cause, button := r.Person, r.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(r.Number)}
+		o.sending = true
+		sent := *o
 		t.busy++
 		workflow.Go(ctx, func(ctx workflow.Context) {
-			t.tellOne(ctx, who, words(canInterrupt), cause, button)
+			ok := t.tellOne(ctx, sent.Person, words(canInterrupt), sent.Cause, chat.Button{Action: chat.Interrupt, Label: "Interrupt now", Value: strconv.Itoa(sent.Number)})
+			at := slices.IndexFunc(t.Offers, func(o Offer) bool { return o.Number == sent.Number })
+			if t.Offers[at].sending = false; ok {
+				t.Offers = slices.Delete(t.Offers, at, at+1)
+			}
 			t.busy--
 		})
 	}
@@ -54,15 +74,19 @@ func (t *thread) interrupt(ctx workflow.Context, q Queued) string {
 	said, outcome := words(interrupting), "taken"
 	if out.Outcome != chat.Done {
 		outcome = "refused"
-		switch out.Reason {
-		case chat.Unmapped:
+		switch {
+		case out.Outcome != chat.Refused:
+			said = words(cantInterrupt)
+		case out.Reason == chat.Unmapped:
 			said = words(unmapped)
-		case chat.Forbidden, chat.Gone:
+		case out.Reason == chat.Forbidden:
 			said = words(mayNotCutIn)
-		case chat.Over:
+		case out.Reason == chat.Gone:
+			said = words(nobodyToCutIn)
+		case out.Reason == chat.Over:
 			said = t.missedTurn(ctx, options, number)
 		default:
-			said = words(cantInterrupt)
+			said = words(wontInterrupt)
 		}
 	}
 	t.tellOne(ctx, q.person(), said, q.Cause)

@@ -99,8 +99,6 @@ type Reply struct {
 	By   time.Time `json:",omitzero"`
 	Held string    `json:",omitempty"`
 	Did  change    `json:",omitempty"`
-	// Offered says that Person got the button that interrupts the agent for the message.
-	Offered bool `json:",omitempty"`
 	// Cause is the trace of the message.
 	Cause string `json:",omitempty"`
 

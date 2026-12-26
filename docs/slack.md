@@ -222,12 +222,15 @@ Whoever pressed gets one private answer:
 | "I'm interrupting the agent. It gets your message next, and then goes on with its work." | The run took the press. When the agent finishes in the same moment, its result counts, and it gets the message as well |
 | "The agent has your message." | The agent got the message first, by itself or because someone else pressed |
 | "I didn't interrupt anything." and where the message goes | No agent works that would get the message when it finishes, such as after a stop |
-| "I can't interrupt the agent for you." | The person may not send the run a message |
+| "I can't interrupt the agent for you. Only people who may send messages here can." | The person may not send the run a message |
+| "I couldn't interrupt the agent: this is long over, or you don't have access to it." | The inbox shows this person no such run |
 | "I couldn't interrupt the agent right now. Try again in a minute." | The server didn't answer within a minute. A second press is safe |
+| "I couldn't interrupt the agent." | The inbox refuses the bridge, such as for a bad token. The bridge's log has the cause |
 
 A message that waits for the next agent gets no button, because no agent works that could be interrupted for it.
-Tests: `TestAPersonInterruptsTheAgent`, `TestAPressThatInterruptsNothing` and
-`TestOnlyAMessageForTheTurnsEndGetsTheButton`.
+When Slack refuses the note for over a minute, the thread sends it again after it next reads the run. Tests:
+`TestAPersonInterruptsTheAgent`, `TestAPressThatInterruptsNothing`,
+`TestOnlyAMessageForTheTurnsEndGetsTheButton` and `TestAButtonOutlivesAnOutage`.
 
 ### An agent that answers
 

@@ -34,7 +34,8 @@ const (
 )
 
 // urgent says that q needs nothing of what came before it. A status, a stop or an interrupt has to work also behind a
-// message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait).
+// message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait,
+// TestAnInterruptDoesNotWait).
 func (t *thread) urgent(q Queued) bool {
 	if q.Kind == chat.Clicked {
 		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop || q.Click.Action == chat.Interrupt
@@ -467,6 +468,9 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
+		if r.Number > 0 {
+			t.Offers = append(t.Offers, Offer{Number: r.Number, Person: r.Person, Cause: r.Cause})
+		}
 		t.expect(ctx, r)
 		return "taken"
 	case sent.Reason == chat.Unmapped:

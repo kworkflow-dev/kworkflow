@@ -321,7 +321,8 @@ type RunMessaged struct {
 }
 
 // InterruptCall ends the turn of the agent that works in Run, so that it gets the message with the number
-// Message now. Over means that there is nothing to interrupt. So a repeat does nothing more.
+// Message now. Over means that there is nothing to interrupt. A repeat does nothing
+// more (TestInterruptRun).
 type InterruptCall struct {
 	Place   Place  `json:"place"`
 	Person  string `json:"person"`

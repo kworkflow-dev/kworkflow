@@ -1169,6 +1169,9 @@ The first release after 0.39.0-alpha.4 makes a step [wait before it tries again]
 An open run in which a step already started a second attempt can't replay, so it stays `Running` with
 `[TMPRL1100]`. Let such runs finish or cancel them first. The same goes for a rollback.
 
+The same release sends one more private note in threads that Temporal keeps, which exist only with `slack.serveWorker`
+on. Let each open `ChatThread_v1` workflow end, or terminate it, before the upgrade.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.

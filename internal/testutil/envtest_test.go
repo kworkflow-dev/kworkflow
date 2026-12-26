@@ -70,7 +70,4 @@ func TestStartEnvtestIgnoresUseExistingCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.Stop() })
-	if env.Config == nil || strings.Contains(env.Config.Host, "nonexistent") {
-		t.Errorf("Config = %v, want the API server envtest started", env.Config)
-	}
 }

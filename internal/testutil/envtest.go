@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"testing"
@@ -22,11 +23,15 @@ func Envtest(t testing.TB, opts envtest.Environment) *envtest.Environment {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stop envtest: %v", err)
+		}
+	})
 	return env
 }
 
-// StartEnvtest starts again from a fresh copy of opts, with new ports, when the control plane
+// StartEnvtest starts again from opts, on new ports unless opts sets them, when the control plane
 // doesn't come up, because envtest's own tries keep the port that a process took in between
 // (TestStartEnvtestMovesOffATakenPort). Other errors return at once
 // (TestStartEnvtestReturnsOtherErrorsAtOnce). The caller stops the result.
@@ -49,6 +54,7 @@ func startEnvtest(opts func(try int) envtest.Environment) (*envtest.Environment,
 		if !strings.Contains(err.Error(), "failed to start the controlplane") {
 			break
 		}
+		log.Printf("envtest try %d of %d: %v", try+1, envtestTries, err)
 	}
 	return nil, fmt.Errorf("start envtest: %w", err)
 }

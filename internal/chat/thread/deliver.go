@@ -62,7 +62,8 @@ func (s Threads) updateOnce(ctx context.Context, place chat.Place, name, id stri
 	// The execution before a new one has the record that the new one loads. When this names one that
 	// still runs, no new one starts, or it ends first and leaves the record.
 	// shortcut: a thread that starts and ends between this and the start isn't seen, so its messages can
-	// be taken again. Compare with the visibility store if that ever happens.
+	// be taken again. The writer then hears twice that the run is over. The run gets no message twice,
+	// because it takes each ID once. Compare with the visibility store if that ever happens.
 	d, err := s.Client.DescribeWorkflow(ctx, ID(place), "")
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); err != nil && !gone {
 		return err

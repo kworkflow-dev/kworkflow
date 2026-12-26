@@ -42,6 +42,8 @@ type Opening struct {
 	// when nobody knows.
 	First  string `json:",omitempty"`
 	Digest string `json:",omitempty"`
+	// Post is the first message on its way, when the opener continues as new before it is there.
+	Post *Sending `json:",omitempty"`
 }
 
 // Open begins the thread of run at place, once. A second call for the same run does nothing. When
@@ -81,6 +83,7 @@ func Open(ctx workflow.Context, in Opening) error {
 		if err := o.begin(ctx); err != nil || o.in.Place.Thread == "" {
 			return err
 		}
+		o.in.Post = nil
 	}
 	if err := o.tell(ctx); err != nil {
 		return err
@@ -159,14 +162,23 @@ type opener struct {
 // begin posts the first message, which begins the thread, unless the run gets none.
 func (o *opener) begin(ctx workflow.Context) error {
 	var a *Activities
-	s := Sending{Since: workflow.Now(ctx)}
-	for {
-		run, err := o.read(ctx)
-		switch {
-		case err != nil || o.lost:
+	if o.in.Post == nil {
+		o.in.Post = &Sending{Since: workflow.Now(ctx)}
+	}
+	s := o.in.Post
+	for every := slowRead; ; {
+		if err := workflow.Sleep(ctx, s.Next.Sub(workflow.Now(ctx))); err != nil {
 			return err
-		case run == nil:
-			if err := o.wait(ctx, time.Minute); err != nil {
+		}
+		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+			return workflow.NewContinueAsNewError(ctx, OpenerName, o.in)
+		}
+		run, err := o.read(ctx)
+		if err != nil || o.lost {
+			return err
+		}
+		if run == nil {
+			if _, err = o.wait(ctx, slowRead); err != nil {
 				return err
 			}
 			continue
@@ -176,11 +188,12 @@ func (o *opener) begin(ctx workflow.Context) error {
 			return nil
 		}
 		if s.Tries == 0 && !opens {
-			wait := slowRead
 			if loads(*run, workflow.Now(ctx)) {
-				wait = loadEvery
+				_, err = o.wait(ctx, loadEvery)
+			} else {
+				every, err = o.wait(ctx, every)
 			}
-			if err := o.wait(ctx, wait); err != nil {
+			if err != nil {
 				return err
 			}
 			continue
@@ -208,9 +221,6 @@ func (o *opener) begin(ctx workflow.Context) error {
 			}
 			return nil
 		}
-		if err := workflow.Sleep(ctx, s.Next.Sub(workflow.Now(ctx))); err != nil {
-			return err
-		}
 	}
 }
 
@@ -228,6 +238,8 @@ func (o *opener) read(ctx workflow.Context) (*inbox.RunDetail, error) {
 	case seen.Outcome == chat.Done:
 		o.refusedAt = time.Time{}
 		return seen.Run, nil
+	case !final(seen.Reason):
+		workflow.GetLogger(ctx).Warn("an opener can't read its run", "run", o.in.Run, "reason", seen.Reason)
 	case o.refusedAt.IsZero():
 		o.refusedAt = began
 	case !began.Before(o.refusedAt.Add(loseAfter)):
@@ -237,13 +249,14 @@ func (o *opener) read(ctx workflow.Context) (*inbox.RunDetail, error) {
 	return nil, nil
 }
 
-// wait waits for the run to change, and not longer than d. One wait covers all signals until then.
-func (o *opener) wait(ctx workflow.Context, d time.Duration) error {
-	if _, err := workflow.AwaitWithTimeout(ctx, d, func() bool { return o.signals.Len() > 0 }); err != nil {
-		return err
+// wait waits for the run to change, and not longer than d. One wait covers all signals until then. next is
+// how long to wait after it: as a thread does, an opener reads less often while nothing changes.
+func (o *opener) wait(ctx workflow.Context, d time.Duration) (next time.Duration, err error) {
+	changed, err := workflow.AwaitWithTimeout(ctx, d, func() bool { return o.signals.Len() > 0 })
+	if drain(o.signals); changed {
+		return slowRead, err
 	}
-	drain(o.signals)
-	return nil
+	return min(2*d, slowestRead), err
 }
 
 func loads(run inbox.RunDetail, now time.Time) bool {

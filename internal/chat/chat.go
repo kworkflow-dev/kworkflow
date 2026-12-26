@@ -83,7 +83,7 @@ type Message struct {
 // Post is a message from the bot. The bridge keeps Key, Run, Kind and Answers with the message in the
 // chat service.
 type Post struct {
-	// Key names the post in its thread.
+	// Key names the post among those of its Run at its Place. Both stay the same in every try.
 	Key string `json:"key"`
 	// Run is the run that the post is about, or "".
 	Run string `json:"run,omitempty"`
@@ -179,7 +179,7 @@ type Attempt struct {
 	Unsure time.Time `json:"unsure,omitzero"`
 }
 
-// PostCall posts Post at Place. Handler says what a repeated Key does.
+// PostCall posts Post at Place. Handler says what a second try does.
 type PostCall struct {
 	Attempt
 	Place Place `json:"place"`
@@ -187,7 +187,8 @@ type PostCall struct {
 }
 
 // Posted has the IDs of the messages that show a post, which are several for a long text. A post that
-// begins a thread is one message.
+// begins a thread is one message. Done without a message counts as no answer
+// (TestAPostWithoutAMessage).
 type Posted struct {
 	Result
 	Messages []string `json:"messages,omitempty"`

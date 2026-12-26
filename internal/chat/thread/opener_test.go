@@ -8,6 +8,9 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -50,6 +53,13 @@ func TestWhenARunGetsAThread(t *testing.T) {
 // signals that it passes on, unless it is nil.
 func (w *world) opens(place chat.Place, forward func(signal string) error) []Call[Shows] {
 	w.t.Helper()
+	told := w.runs(Opening{Run: stubRun, Place: place}, forward)
+	require.NoError(w.t, w.env.GetWorkflowError())
+	return told
+}
+
+func (w *world) runs(in Opening, forward func(signal string) error) []Call[Shows] {
+	w.t.Helper()
 	w.env.OnSignalExternalWorkflow(mock.Anything, mock.Anything, "", mock.Anything, mock.Anything).Return(func(_, id, _, signal string, _ any) error {
 		require.Contains(w.t, id, "chat/fake/T1/C1/")
 		if forward == nil {
@@ -62,8 +72,7 @@ func (w *world) opens(place chat.Place, forward func(signal string) error) []Cal
 		told = append(told, c)
 		return nil
 	})
-	w.env.ExecuteWorkflow(Open, Opening{Run: stubRun, Place: place})
-	require.NoError(w.t, w.env.GetWorkflowError())
+	w.env.ExecuteWorkflow(Open, in)
 	return told
 }
 
@@ -115,4 +124,78 @@ func TestTheOpenerForwardsSignals(t *testing.T) {
 	}), "at the start, and when the second signal found nobody")
 	require.Equal(t, []string{RunChangedSignal, TurnEndedSignal, TurnEndedSignal, RunChangedSignal}, got, "the last one once the run is over")
 	require.Len(t, w.Posts(), 1, "somebody asked for the run in the thread, so the opener posts nothing")
+}
+
+// TestTwoRunsInOneChannel has the second run lose the answer to its first post, or the post.
+func TestTwoRunsInOneChannel(t *testing.T) {
+	for name, fault := range map[string]chattest.Fault{"the answer is lost": {Lost: true}, "the post never lands": {Late: 1000 * time.Hour}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, fixing())
+			other := fixing()
+			other.ID = "run/team-a/other"
+			w.SetRun(other)
+			w.Fail("Post", fault)
+			w.after(5*time.Hour, func() { w.SetRun(leaves(other, new(w.env.Now()), statusCompleted, ir.Result{})) })
+			told := w.runs(Opening{Run: other.ID, Place: channel}, nil)
+			require.NoError(t, w.env.GetWorkflowError())
+			require.Len(t, told, 1)
+			require.NotEqual(t, w.place.Thread, told[0].Place.Thread)
+			require.Equal(t, other.ID, w.Posts()[1].Run)
+			require.Equal(t, w.Posts()[1].ID, told[0].Place.Thread)
+		})
+	}
+}
+
+// TestAnOpenerWaitsOutARefusal that an operator can end, and gives up what stays refused.
+func TestAnOpenerWaitsOutARefusal(t *testing.T) {
+	for reason, opens := range map[chat.Reason]bool{chat.Access: true, chat.Caller: true, chat.Forbidden: false} {
+		t.Run(string(reason), func(t *testing.T) {
+			run := fixing()
+			w := newWorld(t, run)
+			w.Delete(w.place, w.place.Thread)
+			w.Always("ReadRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: reason}})
+			w.after(20*time.Hour, func() { w.Always("ReadRun", chattest.Fault{}) })
+			w.after(5*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
+			require.Equal(t, opens, len(w.opens(channel, nil)) == 1)
+		})
+	}
+}
+
+// TestAnOpenerContinuesBeforeItsThread while its run needs nobody, and while the answer to its post is
+// lost.
+func TestAnOpenerContinuesBeforeItsThread(t *testing.T) {
+	needed, idle := fixing(), fixing()
+	idle.Place = ir.PlaceWhenNeeded
+	for name, run := range map[string]inbox.RunDetail{"no thread yet": idle, "a lost answer": needed} {
+		t.Run(name, func(t *testing.T) {
+			suite := &testsuite.WorkflowTestSuite{}
+			w := newWorldIn(t, suite, run)
+			w.Delete(w.place, w.place.Thread)
+			w.Fail("Post", chattest.Fault{Lost: true})
+			w.env.SetContinueAsNewSuggested(false)
+			w.after(time.Second, func() { w.env.SetContinueAsNewSuggested(true) })
+			require.Empty(t, w.runs(Opening{Run: stubRun, Place: channel}, nil))
+			next, ok := errors.AsType[*workflow.ContinueAsNewError](w.env.GetWorkflowError())
+			require.True(t, ok)
+			var in Opening
+			require.NoError(t, converter.GetDefaultDataConverter().FromPayloads(next.Input, &in))
+
+			w.starts(suite, w.env.Now())
+			w.then(func() { run.Tasks = []inbox.TaskItem{approval("t", "Merge?")}; w.show(run) })
+			w.after(time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
+			require.Len(t, w.runs(in, nil), 1)
+			require.NoError(t, w.env.GetWorkflowError())
+			require.Len(t, w.Posts(), 1)
+		})
+	}
+}
+
+// TestAnIdleOpenerReadsLessOften, like a thread.
+func TestAnIdleOpenerReadsLessOften(t *testing.T) {
+	run := fixing()
+	run.Place = ir.PlaceWhenNeeded
+	w := newWorld(t, run)
+	w.after(7*24*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
+	w.opens(channel, nil)
+	require.InDelta(t, 7*48, w.Calls("ReadRun"), 5)
 }

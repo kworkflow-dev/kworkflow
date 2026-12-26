@@ -48,13 +48,18 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 	return true
 }
 
+// final says that a read that is refused for why stays refused. An operator can change the other reasons.
+func final(why chat.Reason) bool {
+	return why == chat.Gone || why == chat.Forbidden || why == chat.NotShown
+}
+
 // refused notes that the thread may not read its run. One that ended long ago isn't listed any more,
 // and people still write in its thread.
 func (t *thread) refused(ctx workflow.Context, why chat.Reason, at time.Time) {
 	if t.refusedAt.IsZero() {
 		t.refusedAt = at
 	}
-	lost := (why == chat.Gone || why == chat.Forbidden || why == chat.NotShown) && !at.Before(t.refusedAt.Add(loseAfter))
+	lost := final(why) && !at.Before(t.refusedAt.Add(loseAfter))
 	if lost && !t.over() {
 		giveUp(ctx, t.in.Place, lostRun, why, "", "")
 		t.Told[closedKey], t.Closed = true, at

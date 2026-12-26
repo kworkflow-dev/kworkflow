@@ -40,17 +40,23 @@ func newWorld(t *testing.T, run inbox.RunDetail) *world {
 }
 
 func newWorldIn(t *testing.T, suite *testsuite.WorkflowTestSuite, run inbox.RunDetail) *world {
-	env := suite.NewTestWorkflowEnvironment()
-	env.SetStartTime(time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC))
-	env.SetTestTimeout(time.Minute)
-	fake := chattest.New(env.Now)
-	w := &world{t: t, Fake: fake, env: env, activities: &Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Retention: 24 * time.Hour}}
-	Register(env, w.activities)
+	w := &world{t: t}
+	fake := chattest.New(func() time.Time { return w.env.Now() })
+	w.Fake, w.activities = fake, &Activities{Bridges: map[string]*chat.Client{"fake": fake.Serve(t)}, Retention: 24 * time.Hour}
+	w.starts(suite, time.Date(2030, 1, 2, 8, 0, 0, 0, time.UTC))
 	fake.SetRun(run)
 	out := fake.Post(t.Context(), chat.PostCall{Place: channel, Post: firstMessage(run, nil)}, nil)
 	w.place = channel
 	w.place.Thread = out.Messages[0]
 	return w
+}
+
+// starts has the next workflow run at the time at, in the same chat service.
+func (w *world) starts(suite *testsuite.WorkflowTestSuite, at time.Time) {
+	w.env, w.now = suite.NewTestWorkflowEnvironment(), 0
+	w.env.SetStartTime(at)
+	w.env.SetTestTimeout(time.Minute)
+	Register(w.env, w.activities)
 }
 
 // then has do happen a minute after the step before.

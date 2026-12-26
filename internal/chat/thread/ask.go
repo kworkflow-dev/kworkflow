@@ -28,14 +28,15 @@ const (
 	askUnread  = "I couldn't look up what I can start, so I did nothing with your message. Send it again in a minute."
 	askTooLong = "That's too long for me to show you before I start it, so I started nothing. Ask with less in it."
 	// askNoCard goes before the command that starts what the card would have.
-	askNoCard  = "I can't show my question here, so I started nothing. To start this, write "
-	askUnsure  = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
-	askOver    = "This is already settled. To start something, ask again."
-	askTaken   = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
-	cardOver   = "This can't be started any more."
-	cardGone   = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
-	notHere    = "This channel no longer shows this workflow's runs, so I started nothing."
-	threadGone = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
+	askNoCard   = "I can't show my question here, so I started nothing. To start this, write "
+	askUnsure   = "I don't know yet whether that started. If it did, its checklist shows up in your message's thread. Give it a few minutes before you ask again."
+	askOver     = "This is already settled. To start something, ask again."
+	askTaken    = "This thread already has a run, so I started nothing. To start another, ask outside this thread."
+	cardOver    = "This can't be started any more."
+	cardGone    = "The message that asked for this was changed or deleted, so I took my question back. To start something, ask again."
+	notHere     = "This channel no longer shows this workflow's runs, so I started nothing."
+	askNoThread = "I couldn't read this thread, so I did nothing. Try again in a minute."
+	threadGone  = "This thread's first message is gone, so I can't tell what the thread is about, and your message went nowhere. Start a new thread to talk to the agent."
 	// askOther answers a request in a run's thread.
 	askOther = "I started nothing for that, because this thread already has a run. To start something new, ask outside this thread. The run here didn't get your message. If you meant it for this run, say it in other words."
 	joined   = "From here on, replies in this thread go to this run."
@@ -57,7 +58,7 @@ type Card struct {
 
 // body is what the card asks, with exactly what a click on Start starts.
 func (c Card) body() []chat.Part {
-	return []chat.Part{{Line: line{person(c.Person), raw(", shall I start this?")}}, {Typed: c.Work.text()}}
+	return []chat.Part{{Line: line{person(c.Person), raw(", shall I start this?")}}, {Typed: c.text()}}
 }
 
 func (w Work) text() string {
@@ -93,6 +94,9 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case m.Person == nil:
 		return "no_person"
 	case forBot:
+	case t.Blind:
+		t.Unplaced = append(t.Unplaced, q)
+		return "unplaced"
 	case m.Others:
 		return "mentions_others"
 	case !t.Called || m.Person.User == "":
@@ -111,6 +115,10 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	case asked.Outcome != chat.Done:
 		t.tellOne(ctx, m.Person.ID, words(askUnread), q.Cause)
 		return "refused"
+	case t.Blind:
+		// It can be a run's.
+		t.tellOne(ctx, m.Person.ID, words(askNoThread), q.Cause)
+		return "unreadable"
 	case t.Rootless:
 		// It can have been a run's.
 		t.tellOne(ctx, m.Person.ID, words(threadGone), q.Cause)

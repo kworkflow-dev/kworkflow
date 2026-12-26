@@ -158,6 +158,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 				reason = chat.Unreadable
 			}
 			giveUp(ctx, t.in.Place, unordered, reason, "", first.Cause)
+			t.Blind = !t.Rooted
 			t.Rooted = true
 			return
 		}
@@ -192,6 +193,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		}
 	}
 	t.Read = began
+	if root {
+		t.place()
+	}
 	slices.SortStableFunc(t.Queue, func(a, b Queued) int { return a.when().Compare(b.when()) })
 	if t.Run != "" || t.Rooted || root {
 		t.Rooted = true
@@ -200,13 +204,18 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	// A thread that doesn't know its first message can't say what a reply is about
 	// (TestAReplyComesBeforeTheOpener).
 	if began.After(first.Came.Add(holdFor)) {
-		t.Rooted = true
+		t.Rooted, t.Blind = true, true
 		return
 	}
 	for i := range t.Queue {
 		t.Queue[i].Read = false
 	}
 	_, _ = workflow.AwaitWithTimeout(ctx, rootEvery, func() bool { return t.Run != "" })
+}
+
+// place has the thread act on the messages that it couldn't place before.
+func (t *thread) place() {
+	t.Blind, t.Queue, t.Unplaced = false, append(t.Unplaced, t.Queue...), nil
 }
 
 // asks is the message that a click is for, and when it was written.
@@ -423,6 +432,12 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 		did = deleted
 		t.Owed = slices.DeleteFunc(t.Owed, func(r Reply) bool { return r.ID == id })
 		t.Kept = slices.DeleteFunc(t.Kept, func(kept string) bool { return kept == id })
+		t.Unplaced = slices.DeleteFunc(t.Unplaced, func(u Queued) bool { return u.Message.ID == id })
+	}
+	for i := range t.Unplaced {
+		if u := &t.Unplaced[i]; u.Message.ID == id {
+			u.Message = q.Message
+		}
 	}
 	for i := range t.Owed {
 		if r := &t.Owed[i]; r.ID == id && r.Text != q.Message.Text {

@@ -44,6 +44,9 @@ func NewClient(url, tokenFile string, timeout time.Duration) *Client {
 
 func (c *Client) Post(ctx context.Context, call PostCall) (out Posted) {
 	c.act(ctx, "post", call, &out)
+	if out.Outcome == Done && len(out.Messages) == 0 {
+		out.Result = Result{Outcome: Uncertain, Reason: NoAnswer}
+	}
 	return out
 }
 

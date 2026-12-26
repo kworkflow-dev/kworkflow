@@ -213,3 +213,30 @@ func TestAnIdleThreadReadsLessOften(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 }
+
+// TestAnEditFromBeforeTheCut isn't a message to the run, as the one it changes isn't.
+func TestAnEditFromBeforeTheCut(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.activities.Retention = time.Hour
+	old := w.Say(w.place, alice, "long ago")
+	w.env.SetStartTime(w.env.Now().Add(2 * time.Hour))
+	w.begins()
+	w.then(func() { w.deliver(old) })
+	w.then(func() { w.deliver(w.Edit(old, "long ago, with a typo fixed")) })
+	w.then(w.close)
+	w.lives()
+	require.Empty(t, w.Sent(stubRun))
+}
+
+// TestAPostWithoutAMessage has a bridge say Done and name none. The thread looks for it before it posts
+// again.
+func TestAPostWithoutAMessage(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	w.Fail("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Done}})
+	w.then(func() { w.show(moves(fixing(), "implement", "", "review")) })
+	w.after(20*time.Minute, w.close)
+	w.lives()
+	require.Len(t, w.shown(), 2)
+	require.Equal(t, 4, w.Calls("Post"), "the first message, two tries and the end")
+}

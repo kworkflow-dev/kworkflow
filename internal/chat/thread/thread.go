@@ -58,10 +58,11 @@ const (
 	maxQueued = 512 << 10
 	maxEvent  = 128 << 10
 	// maxHeard is how many messages a thread remembers, and maxWords how many bytes of agents' answers.
-	// maxCards is how many open cards it remembers.
-	maxHeard = 1000
-	maxCards = 50
-	maxWords = 512 << 10
+	// maxCards is how many open cards it remembers, and maxUnplaced how many messages that it can't place.
+	maxHeard    = 1000
+	maxCards    = 50
+	maxUnplaced = 50
+	maxWords    = 512 << 10
 )
 
 // The types of the errors with which a thread refuses an update.
@@ -103,6 +104,10 @@ type State struct {
 	// its first message, or gave up on it.
 	Read   time.Time `json:",omitzero"`
 	Rooted bool      `json:",omitempty"`
+	// Blind says that it gave up, and Unplaced are the messages that came then. Nobody can say whom they
+	// are for until the thread knows its run or its first message.
+	Blind    bool     `json:",omitempty"`
+	Unplaced []Queued `json:",omitempty"`
 
 	// Run is the run that the thread shows, or "", First the message that shows what it does now, and
 	// Closed when it closed.
@@ -272,6 +277,7 @@ func (t *thread) load(ctx workflow.Context) error {
 		return err
 	}
 	// What came while the activity ran is in t, and nothing has acted on it.
+	// So all of it is judged by what the last execution knew (TestAnEditThatStartsTheThread).
 	came, shown := t.Queue, Shows{Run: t.Run, First: t.First, Digest: t.Shown[t.First]}
 	t.State, t.loaded = before, true
 	t.fill()
@@ -375,6 +381,7 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
 		t.Run, t.readRun, t.stirred = s.Run, true, true
+		t.place()
 		if s.First != "" {
 			t.First, t.Rooted = s.First, true
 			t.Told[firstKey], t.Shown[s.First] = true, s.Digest
@@ -406,6 +413,8 @@ func (t *thread) heard(id string) *Heard {
 func (t *thread) knows(e chat.Event) bool {
 	h := t.heard(idOf(e))
 	switch {
+	case !t.loaded:
+		return false
 	case h == nil:
 		return e.Kind == chat.Written && e.Message.At.Before(t.Cut)
 	case h.Deleted, e.Kind == chat.Written, e.Kind == chat.Clicked:
@@ -416,6 +425,10 @@ func (t *thread) knows(e chat.Event) bool {
 
 // hear puts q in the queue, unless the thread has it.
 func (t *thread) hear(q Queued) {
+	if !t.loaded {
+		t.Queue = append(t.Queue, q)
+		return
+	}
 	if t.knows(q.Event) {
 		return
 	}
@@ -424,8 +437,9 @@ func (t *thread) hear(q Queued) {
 	if h == nil {
 		t.Heard = append(t.Heard, Heard{ID: id, At: q.Message.At})
 		h = &t.Heard[len(t.Heard)-1]
-		if q.Kind == chat.Edited {
-			// The edit came before the message, which nobody has acted on.
+		if q.Kind == chat.Edited && !q.Message.At.Before(t.Cut) {
+			// The edit came before the message, which nobody has acted on. One from before the cut
+			// counts as taken (TestAnEditFromBeforeTheCut).
 			q.Kind = chat.Written
 		}
 	}
@@ -451,6 +465,7 @@ func (t *thread) trim() {
 		}
 		t.Heard = slices.Clone(t.Heard[extra:])
 	}
+	t.Unplaced = t.Unplaced[max(0, len(t.Unplaced)-maxUnplaced):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
 	size := 0
 	for i := range slices.Backward(t.Answers) {

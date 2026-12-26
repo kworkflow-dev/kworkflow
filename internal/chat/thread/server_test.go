@@ -331,3 +331,56 @@ func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
 	s.ends(place)
 	require.Contains(t, drawn(s.Posts()[0].Post), "\nDone, ")
 }
+
+// TestAnEditThatStartsTheThread reaches the answer that quotes the message, though the thread ended.
+func TestAnEditThatStartsTheThread(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(atWork())
+	e := s.say(place, "the token is hunter2")
+	// With a second message, the answer has to quote the first.
+	s.say(place, "hm")
+	s.eventually(func() bool { return len(s.Sent(s.id)) == 2 })
+	s.Reply(place, s.id, 1, "I got it.")
+	require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnEndedSignal, nil))
+	answer := func() string {
+		for _, m := range s.Posts() {
+			if m.Key == heardKey+e.Message.ID {
+				return drawn(m.Post)
+			}
+		}
+		return ""
+	}
+	s.eventually(func() bool { return strings.Contains(answer(), "I got it.") })
+	require.Contains(t, answer(), "hunter2")
+	s.close(place)
+	s.ends(place)
+	require.NoError(t, s.Deliver(t.Context(), s.Edit(e, "the token is wrong")))
+	s.ends(place)
+	require.Contains(t, answer(), editedAfter)
+	require.NotContains(t, answer(), "hunter2")
+	require.Equal(t, []string{"the token is hunter2", "hm"}, s.Sent(s.id), "the run gets the message once")
+}
+
+// TestAReplyThatNobodyCanPlace comes before the opener told the thread its run, to a thread that the bot
+// may not read. The thread keeps it until it knows its run, also when it ended meanwhile.
+func TestAReplyThatNobodyCanPlace(t *testing.T) {
+	s := newService(t, 0)
+	run := fixing()
+	run.ID = s.id
+	s.SetRun(run)
+	place := s.channel
+	place.Thread = s.Post(t.Context(), chat.PostCall{Place: s.channel, Post: firstMessage(run, nil)}, nil).Messages[0]
+	t.Cleanup(func() { _ = s.Client.TerminateWorkflow(context.Background(), ID(place), "", "the test is over") })
+	s.Always("ReadThread", chattest.Refused)
+	e := s.say(place, "yes, go on, the token is hunter2")
+	gone := s.say(place, "wait")
+	s.ends(place)
+	require.NoError(t, s.Deliver(t.Context(), s.Edit(e, "yes, go on")))
+	require.NoError(t, s.Deliver(t.Context(), s.Delete(place, gone.Message.ID)))
+	s.ends(place)
+	require.NoError(t, s.update(t.Context(), place, showUpdate, "show/"+s.id, Shows{Run: s.id}))
+	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
+	s.close(place)
+	s.ends(place)
+	require.Equal(t, []string{"yes, go on"}, s.Sent(s.id))
+}

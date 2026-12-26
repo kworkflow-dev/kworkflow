@@ -21,14 +21,15 @@ import (
 //
 //   - A Post whose Attempt has no Unsure goes out without a look at the thread.
 //   - A Post with Unsure is Unsettled until Bridge.Settle after that. The workflow waits, and no call
-//     does. Then the handler reads the thread, and posts only what the key has no message for
-//     (TestALostAnswerPostsOnce).
+//     does. Then the handler reads the thread, and posts only what no message shows yet
+//     (TestALostAnswerPostsOnce). Messages with its Key and its Run show a post. Those of two runs
+//     share their Keys, and can share a channel (TestTwoRunsInOneChannel).
 //   - A Change with Unsure is Unsettled for as long, or an older text could replace a newer one
 //     (TestAnOlderChangeDoesNotWin).
 //   - A thread that can't be read gets no such post (TestAnUnreadableThreadWaits).
-//   - Two bridges that get one key at once stay apart by the Attempts' times alone, so each try has to
+//   - Two bridges that get one post at once stay apart by the Attempts' times alone, so each try has to
 //     name the one before (TestTwoBridgesGetOneKey). Two tries that don't know of each other both post,
-//     so one workflow owns a key and makes one try at a time.
+//     so one workflow owns a post and makes one try at a time.
 //   - A post that somebody deleted before the look goes out again.
 type Handler struct {
 	Bridge Bridge
@@ -169,7 +170,7 @@ func (h *Handler) end(a Attempt, r *Result) {
 // begins a thread.
 const lookBack = time.Hour
 
-// find returns the messages at call.Place that have its key, oldest first.
+// find returns the messages at call.Place that show its post, oldest first.
 func (h *Handler) find(ctx context.Context, call PostCall) ([]string, Result) {
 	read := ReadCall{Place: call.Place}
 	if call.Place.Thread == "" {
@@ -187,7 +188,7 @@ func (h *Handler) find(ctx context.Context, call PostCall) ([]string, Result) {
 			return nil, Result{Outcome: Later, Reason: Unreadable, Wait: page.Wait}
 		}
 		for _, m := range page.Messages {
-			if m.Key == call.Post.Key {
+			if m.Key == call.Post.Key && m.Run == call.Post.Run {
 				found = append(found, m)
 			}
 		}

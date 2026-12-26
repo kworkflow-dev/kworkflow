@@ -347,6 +347,7 @@ Each rule prevents a failure that the schema alone does not catch.
    then gets the message, its task and its `data` again in the same session, and its reply to that is
    the step's result. The tool call that was running is cut off, and the agent can skip that part of its
    task afterwards. When a part has to happen, check it in a later step, such as a wait for CI.
+   Nobody can interrupt an agent in a `parallel` or `forEach`, or one that people talk to in a conversation.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
    `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is

@@ -44,6 +44,9 @@ func (b *Inbox) interrupt(ctx context.Context, c Caller, ns, runID string, messa
 		if err == nil {
 			err = handle.Get(ctx, nil)
 		}
+		if engine.ErrorType(err) == engine.ErrInterrupting {
+			err = nil // The agent gets this message as well.
+		}
 		if err != nil {
 			se := classify(err)
 			if se.Status >= http.StatusInternalServerError {

@@ -1546,7 +1546,8 @@ With [`slack.serveWorker`](auth.md#who-may-call-the-slack-bridge) on, the writer
 The answer is 202 with the run's ID when the agent gets the message next. It is 409 when there is nothing to
 interrupt. That is so when an agent has the message already, no agent works, the agent works in a `parallel` or
 `forEach`, the run stops, or the agent has no turn left for messages. A second press does nothing more, whoever
-it comes from. Tests: `TestInterruptRun`, `TestAnInterruptWithoutATurnToEndIsRefused`.
+it comes from. While the first one still ends the turn, the second gets a 202 too. Tests: `TestInterruptRun`,
+`TestAnInterruptWithoutATurnToEndIsRefused`, `TestRepeatedPressesAddNothingToTheHistory`.
 
 The step cancels the agent's kagent task and starts the next turn in the same session. That turn gets the
 interrupted turn's message and `data` again, with every message that waits. Fixed text before it says
@@ -1560,8 +1561,8 @@ session empty. Tests: `TestAnInterruptGivesTheAgentItsMessageNow`, `TestAnInterr
 - **An agent that finishes first.** Its reply counts, and it gets the message as it would without an interrupt.
   Test: `TestAReplyThatBeatsTheInterrupt`.
 - **An open question or tool approval.** It closes without an answer, and the agent is told to ask again if it
-  still needs one. An answer that somebody gives in the same moment can be lost, and then the agent asks again. Test:
-  `TestAnInterruptWithdrawsAnOpenQuestion`.
+  still needs one. An answer that somebody gives in the same moment can be lost, and then the agent can ask again.
+  Tests: `TestAnInterruptWithdrawsAnOpenQuestion`, `TestAnAnswerToATaskThatAnInterruptCanceled`.
 - **A command that was running.** The agent's tool call is cut off, but a program that it started can run on
   in the sandbox. kworkflow can't see or stop it. The text tells the agent to check for one.
 - **A step that the agent skips.** An agent can read the cut-off call as one that it shouldn't make, and leave out

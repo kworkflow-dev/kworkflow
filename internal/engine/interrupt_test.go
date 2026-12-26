@@ -1,11 +1,14 @@
 package engine_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
 	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
@@ -23,7 +27,7 @@ import (
 func interrupt(env *testsuite.TestWorkflowEnvironment, at time.Duration, number int) *outcome {
 	out := &outcome{}
 	env.RegisterDelayedCallback(func() {
-		env.UpdateWorkflow(engine.InterruptUpdate, fmt.Sprint(at, number), capture{out}, number)
+		env.UpdateWorkflow(engine.InterruptUpdate, fmt.Sprintf("%p", out), capture{out}, number)
 	}, at)
 	return out
 }
@@ -73,9 +77,12 @@ func TestAnInterruptGivesTheAgentItsMessageNow(t *testing.T) {
 	if got := messages(fake)[1]; !strings.Contains(got, "They did not refuse any tool call.") || !strings.Contains(got, "Fix the bug.") {
 		t.Errorf("the agent was told %q, want that nobody refused a call, and its task", got)
 	}
-	for name, press := range map[string]*outcome{"the first press": first, "the same once more": again, "a press for the other message": other} {
-		if press.rejected != nil {
-			t.Errorf("%s was refused: %v", name, press.rejected)
+	if first.rejected != nil {
+		t.Errorf("the first press was refused: %v", first.rejected)
+	}
+	for name, press := range map[string]*outcome{"the same once more": again, "a press for the other message": other} {
+		if got := rejectionType(t, press); got != engine.ErrInterrupting {
+			t.Errorf("%s: %s, want it to change nothing", name, got)
 		}
 	}
 	wantCancels(t, fake, "task-0")
@@ -137,38 +144,46 @@ func TestAnInterruptWithoutATurnToEndIsRefused(t *testing.T) {
 	}
 }
 
-// kagent answers the cancel with nothing to cancel, and the reply is there.
+// The agent finishes as the cancel arrives. kagent then says that there is nothing to cancel, or takes the
+// cancel without an error, as cancelTask in go/core/internal/a2agateway/interactions.go does at kagent v1.1.0.
 func TestAReplyThatBeatsTheInterrupt(t *testing.T) {
-	fake := fakea2a.New(nil)
-	done := false
-	fake.Plan = func(i int) []fakea2a.Stage {
-		if i > 0 {
-			return []fakea2a.Stage{reply("now with the helper")}
-		}
-		return []fakea2a.Stage{{State: working, Until: func() bool { return done }}, reply("fixed")}
-	}
-	onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
-		done = true
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32002,"message":"task is terminal"}}`))
-		return true
-	})
-	env := newEnv(t, fake)
-	tell(env, time.Second, "use the helper")
-	press := interrupt(env, 2*time.Second, 1)
-	counted := countInterrupts(t, "too_late")
-	res, err := run(t, env, definition(agentStep("a", "Fix the bug.")), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantOpenings(t, fake, "", "ctx-0 use the helper")
-	if got := messages(fake)[1]; strings.Contains(got, "Fix the bug.") {
-		t.Errorf("an agent that had finished was told %q, want no task", got)
-	}
-	if got := res.Steps["a"].Output["text"]; got != "fixed\n\nnow with the helper" {
-		t.Errorf("text = %q, want both replies", got)
-	}
-	if press.rejected != nil || counted() != 1 {
-		t.Errorf("the press: %v, counted %v, want it accepted and counted as too late", press.rejected, counted())
+	for name, answer := range map[string]string{
+		"refused":  `{"jsonrpc":"2.0","error":{"code":-32002,"message":"task is terminal"}}`,
+		"answered": `{"jsonrpc":"2.0","result":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakea2a.New(nil)
+			done := false
+			fake.Plan = func(i int) []fakea2a.Stage {
+				if i > 0 {
+					return []fakea2a.Stage{reply("now with the helper")}
+				}
+				return []fakea2a.Stage{{State: working, Until: func() bool { return done }}, reply("fixed")}
+			}
+			onCall(fake, "CancelTask", func(_ int32, w http.ResponseWriter, _ *http.Request) bool {
+				done = true
+				_, _ = w.Write([]byte(answer))
+				return true
+			})
+			env := newEnv(t, fake)
+			tell(env, time.Second, "use the helper")
+			press := interrupt(env, 2*time.Second, 1)
+			counted := countInterrupts(t, "too_late")
+			res, err := run(t, env, definition(agentStep("a", "Fix the bug.")), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOpenings(t, fake, "", "ctx-0 use the helper")
+			if got := messages(fake)[1]; strings.Contains(got, "Fix the bug.") {
+				t.Errorf("an agent that had finished was told %q, want no task", got)
+			}
+			if got := res.Steps["a"].Output["text"]; got != "fixed\n\nnow with the helper" {
+				t.Errorf("text = %q, want both replies", got)
+			}
+			if press.rejected != nil || counted() != 1 {
+				t.Errorf("the press: %v, counted %v, want it accepted and counted as too late", press.rejected, counted())
+			}
+		})
 	}
 }
 
@@ -178,6 +193,47 @@ func TestAnInterruptThatKagentTakesLate(t *testing.T) {
 		fake := fakea2a.New(hangsThen(1, "ok"))
 		onCall(fake, "CancelTask", func(n int32, w http.ResponseWriter, r *http.Request) bool { return n <= 5 && unavailable(n, w, r) })
 		env := newEnv(t, fake)
+		tell(env, time.Second, "use the helper")
+		interrupt(env, 2*time.Second, 1)
+		if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+			t.Fatal(err)
+		}
+		wantOpenings(t, fake, "", "ctx-0 use the helper")
+	})
+	t.Run("its answer never comes", func(t *testing.T) {
+		fake := fakea2a.New(hangsThen(1, "ok"))
+		gateway := fake.Config.Handler
+		onCall(fake, "CancelTask", func(n int32, w http.ResponseWriter, r *http.Request) bool {
+			gateway.ServeHTTP(httptest.NewRecorder(), r)
+			return unavailable(n, w, r)
+		})
+		env := newEnv(t, fake)
+		tell(env, time.Second, "use the helper")
+		interrupt(env, 2*time.Second, 1)
+		if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+			t.Fatal(err)
+		}
+		wantOpenings(t, fake, "", "ctx-0 use the helper")
+	})
+	t.Run("after five minutes", func(t *testing.T) {
+		// The agent waits for a person, because the test environment ends an activity's retries, such as those
+		// of the read of a task that works, after ten.
+		fake := fakea2a.New(func(i int) []fakea2a.Stage {
+			if i == 0 {
+				return []fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Which?", "A", "B")}}
+			}
+			return []fakea2a.Stage{reply("ok")}
+		})
+		env := newEnv(t, fake)
+		var a *engine.Activities
+		kagents, began := &engine.Activities{Kagent: &kagent.Client{BaseURL: fake.URL}}, env.Now()
+		env.OnActivity(a.CancelTask, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).After(time.Minute).Return(
+			func(ctx context.Context, namespace, agent, task string, tenant bool) error {
+				if env.Now().Sub(began) < 5*time.Minute {
+					return errors.New("unavailable")
+				}
+				return kagents.CancelTask(ctx, namespace, agent, task, tenant)
+			})
 		tell(env, time.Second, "use the helper")
 		interrupt(env, 2*time.Second, 1)
 		if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
@@ -245,8 +301,14 @@ func TestAnInterruptWithdrawsAnOpenQuestion(t *testing.T) {
 			env := newEnv(t, fake)
 			tell(env, time.Minute, "use the helper")
 			interrupt(env, 2*time.Minute, 1)
+			var closed []string
+			env.SetOnChildWorkflowCanceledListener(func(info *workflow.Info) { closed = append(closed, info.WorkflowType.Name) })
+			began := env.Now()
 			if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
 				t.Fatal(err)
+			}
+			if took := env.Now().Sub(began); took > 3*time.Minute || !slices.Equal(closed, []string{engine.HumanTaskWorkflowName}) {
+				t.Errorf("after %s the workflows %v were canceled, want the question's as the press lands", took, closed)
 			}
 			wantOpenings(t, fake, "", "ctx-0 use the helper")
 			if got := fake.Answers(); len(got) != 0 {
@@ -254,6 +316,66 @@ func TestAnInterruptWithdrawsAnOpenQuestion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// kagent has canceled the paused task, its answer is late, and a person decides meanwhile.
+func TestAnAnswerToATaskThatAnInterruptCanceled(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("t1", "deploy")}, reply("answered")}
+		}
+		return []fakea2a.Stage{reply("ok")}
+	})
+	gateway := fake.Config.Handler
+	onCall(fake, "CancelTask", func(n int32, w http.ResponseWriter, r *http.Request) bool {
+		gateway.ServeHTTP(httptest.NewRecorder(), r)
+		return unavailable(n, w, r)
+	})
+	env := newEnv(t, fake)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(2*time.Minute+3*time.Second).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	tell(env, time.Minute, "use the helper")
+	interrupt(env, 2*time.Minute, 1)
+	counted := countInterrupts(t, "interrupted")
+	res, err := run(t, env, definition(agentStep("a", "go")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOpenings(t, fake, "", "ctx-0 use the helper")
+	if got := res.Steps["a"].Output["text"]; got != "ok" || len(fake.Answers()) != 0 || counted() != 1 {
+		t.Errorf("text = %q, answers = %v, want the next turn's reply and no answer", got, fake.Answers())
+	}
+}
+
+// kagent took the approval just before the press, so nothing was withdrawn.
+func TestAnAnswerJustBeforeTheInterrupt(t *testing.T) {
+	fake := fakea2a.New(func(i int) []fakea2a.Stage {
+		if i == 0 {
+			return []fakea2a.Stage{{State: paused, Request: fakea2a.ToolApproval("t1", "deploy")}, {State: working}}
+		}
+		return []fakea2a.Stage{reply("ok")}
+	})
+	env := newEnv(t, fake)
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).After(2*time.Minute-time.Second).Return(&engine.Decision{Responder: "alice", Approved: true}, nil)
+	tell(env, time.Minute, "use the helper")
+	interrupt(env, 2*time.Minute, 1)
+	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantOpenings(t, fake, "", "ctx-0 use the helper")
+	if got := messages(fake)[1]; len(fake.Answers()) != 1 || !strings.Contains(got, "and got no answer, that was withdrawn") {
+		t.Errorf("after the answers %v the agent was told %q, want only an unanswered question withdrawn", fake.Answers(), got)
+	}
+}
+
+// Nobody pressed, although a message waits, so the canceled task is a failure.
+func TestATaskThatSomethingElseCanceledFails(t *testing.T) {
+	fake := fakea2a.New(always(fakea2a.Stage{State: working, Polls: 3}, fakea2a.Stage{State: string(kagent.StateCanceled)}))
+	env := newEnv(t, fake)
+	tell(env, time.Second, "use the helper")
+	if _, err := run(t, env, definition(agentStep("a", "go")), nil); err == nil || !strings.Contains(err.Error(), "ended in TASK_STATE_CANCELED") {
+		t.Errorf("err = %v, want the canceled task", err)
+	}
+	wantOpenings(t, fake, "")
 }
 
 // The session is still busy when the person presses, so there is no task to cancel yet.
@@ -495,4 +617,72 @@ func TestACrashDuringAnInterrupt(t *testing.T) {
 	l.record(turn, "agent_step_interrupted_v1")
 	l.ended("RunWorkflow:"+engine.AgentStepWorkflowName, map[string]string{"kworkflow.step": "a", "kworkflow.attempt": "1", "kworkflow.turn": "", "kworkflow.interrupted": "true"})
 	l.ended("RunWorkflow:"+engine.AgentStepWorkflowName, map[string]string{"kworkflow.step": "a", "kworkflow.attempt": "1", "kworkflow.turn": "2", "kworkflow.interrupted": ""})
+}
+
+// A person presses again and again while kagent can't cancel.
+func TestRepeatedPressesAddNothingToTheHistory(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, nil)
+	l.fake.PlanText, l.fake.Plan = nil, hangs
+	onCall(l.fake, "CancelTask", unavailable)
+	l.worker()
+	run := l.start(definition(agentStep("a", "Fix the bug.")), nil)
+	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
+	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.update(run.GetID(), "i0", engine.InterruptUpdate, 1); err != nil {
+		t.Fatal(err)
+	}
+	signals := func() int {
+		n := 0
+		for _, e := range l.history(run.GetID() + "/s/a/a1").Events {
+			if e.GetWorkflowExecutionSignaledEventAttributes() != nil {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, "the signal", func() bool { return signals() == 1 })
+	before := len(l.history(run.GetID()).Events)
+	for i := range 10 {
+		if err := l.update(run.GetID(), fmt.Sprint("again", i), engine.InterruptUpdate, 1); engine.ErrorType(err) != engine.ErrInterrupting {
+			t.Fatalf("press %d: %v", i, err)
+		}
+	}
+	// An accepted press adds five events or more. Those of the first one can still come.
+	if after := len(l.history(run.GetID()).Events); after >= before+10 || signals() != 1 {
+		t.Errorf("ten more presses took the run's history from %d to %d events, and the turn got %d signals", before, after, signals())
+	}
+	l.cancel(run.GetID())
+	_ = run.Get(t.Context(), nil)
+}
+
+// The run has a chat thread, which an earlier version told nothing as such a turn began. The recorded
+// history shows that open runs of that version go on.
+func TestAMessageTurnOfARunWithAThread(t *testing.T) {
+	t.Parallel()
+	l := newCallLab(t, nil)
+	l.chat, l.opener = true, listens
+	var said atomic.Bool
+	l.fake.PlanText, l.fake.Plan = nil, func(i int) []fakea2a.Stage {
+		if i > 0 {
+			return []fakea2a.Stage{reply("with the helper")}
+		}
+		return until(&said)(i)
+	}
+	l.worker()
+	run := l.start(definition(agentStep("a", "go")), nil)
+	l.terminates(engine.OpenerID(run.GetID()))
+	eventually(t, "the agent's task", func() bool { return len(l.fake.Opens()) == 1 })
+	if err := l.message(run.GetID(), "m1", "use the helper"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(8 * time.Second) // The run signals its thread at once only after a quiet time.
+	said.Store(true)
+	if got := l.result(run).Steps["a"].Output["text"]; got != "ok\n\nwith the helper" {
+		t.Errorf("text = %q, want both turns'", got)
+	}
+	l.replay(run.GetID())
+	l.record(run.GetID(), "workflow_run_thread_message_turn_v1")
 }

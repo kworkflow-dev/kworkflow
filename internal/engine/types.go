@@ -210,6 +210,9 @@ const (
 	ErrQueueFull = "QueueFull"
 	// ErrNothingToInterrupt refuses an interrupt for a message that no agent would get when its turn ends.
 	ErrNothingToInterrupt = "NothingToInterrupt"
+	// ErrInterrupting refuses an interrupt that comes while another one ends the same turn. A refused
+	// update adds nothing to the run's history.
+	ErrInterrupting = "Interrupting"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"

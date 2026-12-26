@@ -1007,7 +1007,8 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 	// (TestAnInterruptAtTheLastMinuteGetsItsTurn).
 	for len(r.messages.queued) > 0 && (r.messages.pressed || !workflow.Now(ctx).After(r.now.messagesUntil)) && ctx.Err() == nil {
 		began := workflow.Now(ctx)
-		in.Turn, in.Data = max(in.Turn, 1)+1, r.takeMessages(ctx, nil)
+		in.Turn, in.Data = max(in.Turn, 1)+1, map[string]any{ir.MessagesKey: r.messages.queued}
+		r.messages.queued = nil
 		res, err := r.turn(ctx, id, &in)
 		if err != nil && ctx.Err() != nil {
 			return err

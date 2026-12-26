@@ -319,7 +319,7 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 		key := snap.Request.Key()
 		answer, err := asks.ask(turn.ctx, id, in, snap.Request, key, opened.ContextID, deadline)
 		if err == nil {
-			err = workflow.ExecuteActivity(workflow.WithActivityOptions(turn.ctx, deliverAnswerOptions), a.DeliverAnswer, DeliverInput{
+			err = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, deliverAnswerOptions), a.DeliverAnswer, DeliverInput{
 				Namespace:  in.Namespace,
 				Agent:      in.Agent,
 				TaskID:     opened.TaskID,
@@ -330,7 +330,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				Answer:     answer,
 			}).Get(ctx, nil)
 		}
-		if turn.cut(ctx) {
+		// The answer can find the task canceled before the cancel's own answer comes
+		// (TestAnAnswerToATaskThatAnInterruptCanceled).
+		if turn.cut(ctx) || turn.heard && ErrorType(err) == ErrTaskEnded {
 			continue
 		}
 		if err != nil {

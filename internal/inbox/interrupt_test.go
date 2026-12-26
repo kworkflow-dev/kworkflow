@@ -3,9 +3,11 @@ package inbox
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,17 @@ func TestInterruptRun(t *testing.T) {
 		return []fakea2a.Stage{{State: "TASK_STATE_COMPLETED", Text: "with the helper"}}
 	})
 	t.Cleanup(agent.Close)
+	var up atomic.Bool
+	kagents := agent.Config.Handler
+	agent.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !up.Load() && bytes.Contains(body, []byte(`"CancelTask"`)) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		kagents.ServeHTTP(w, r)
+	})
 	r := newCallRig(t, &engine.Activities{Kagent: &kagent.Client{BaseURL: agent.URL}}, parsed(t, "team-a", "fix", `
 allowedStarters: {users: [alice]}
 conversation: {allowedSenders: {starter: true, users: [eve]}}
@@ -52,6 +65,8 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Fix the bug.}}]
 	require.Empty(t, agent.Cancels())
 
 	require.Equal(t, http.StatusAccepted, post("/interrupt", "eve-token", `{"message": 1}`), "whoever may write may interrupt for another's message")
+	require.Equal(t, http.StatusAccepted, post("/interrupt", "alice-token", `{"message": 1}`), "the agent is being interrupted already")
+	up.Store(true)
 	require.Eventually(t, func() bool { return len(agent.Opens()) == 2 }, testutil.Scale(30*time.Second), 50*time.Millisecond)
 	require.Equal(t, http.StatusConflict, post("/interrupt", "alice-token", `{"message": 1}`), "the agent has the message")
 	var res engine.RunResult
@@ -70,5 +85,5 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Fix the bug.}}]
 			said = append(said, l.Person+": "+l.Msg)
 		}
 	}
-	require.Equal(t, []string{"alice: agent not interrupted", "bob: agent not interrupted", "carol: agent not interrupted", "eve: agent interrupted", "alice: agent not interrupted"}, said)
+	require.Equal(t, []string{"alice: agent not interrupted", "bob: agent not interrupted", "carol: agent not interrupted", "eve: agent interrupted", "alice: agent interrupted", "alice: agent not interrupted"}, said)
 }

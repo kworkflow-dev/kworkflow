@@ -266,7 +266,7 @@ func missed(run inbox.RunDetail, replies []Reply) line {
 // answer, which can be the same ones (TestTheLastLineCountsAMessageOnce). kept is how many answered
 // messages an approval kept from the run.
 func lost(run inbox.RunDetail, kept int, replies []Reply) line {
-	unread, unanswered, both := run.Unread+kept, 0, 0
+	unread, unanswered, both := len(run.Waiting)+kept, 0, 0
 	for _, r := range replies {
 		if r.Held != "" {
 			unread++

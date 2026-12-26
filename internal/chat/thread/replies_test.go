@@ -25,7 +25,7 @@ const (
 func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	on := func(step string, change func(*engine.StepState)) inbox.RunDetail {
 		run := runs(issueToPR(), step, clock(9, 0))
-		run.Messages, run.Unread = 1, 1
+		run.Messages, run.Waiting = 1, []int{1}
 		return with(run, step, change)
 	}
 	nothing := func(*engine.StepState) {}
@@ -34,7 +34,7 @@ func TestEveryReplyGetsAnAnswer(t *testing.T) {
 	stopping := on("implement", nothing)
 	stopping.Stopping = true
 	taken := on("plan", func(s *engine.StepState) { s.Back = &engine.Return{From: "approve_plan", Status: engine.StatusReplied} })
-	taken.Unread = 0
+	taken.Waiting = nil
 	for name, tt := range map[string]struct {
 		run  inbox.RunDetail
 		want string
@@ -375,16 +375,17 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 	run := atWork()
 	run.Close = clock(9, 0)
 	for want, tt := range map[string]struct {
-		unread, messages, kept int
-		replies                []Reply
+		waiting        []int
+		messages, kept int
+		replies        []Reply
 	}{
 		"": {},
-		"1 message still waited for an agent, and I didn't get to answer it.":                                                 {unread: 1, messages: 1, replies: []Reply{{Number: 1}}},
-		"2 messages still waited for an agent, and I didn't get to answer 1 of them. I didn't get to answer 1 other message.": {unread: 1, messages: 2, kept: 1, replies: []Reply{{Number: 1}, {Number: 2}}},
+		"1 message still waited for an agent, and I didn't get to answer it.":                                                 {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1}}},
+		"2 messages still waited for an agent, and I didn't get to answer 1 of them. I didn't get to answer 1 other message.": {waiting: []int{1}, messages: 2, kept: 1, replies: []Reply{{Number: 1}, {Number: 2}}},
 		"I didn't get to answer 1 message.":    {messages: 1, replies: []Reply{{Number: 1}}},
-		"1 message still waited for an agent.": {unread: 1, messages: 1, replies: []Reply{{Number: 1, words: "Yes."}}},
+		"1 message still waited for an agent.": {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1, words: "Yes."}}},
 	} {
-		run.Unread, run.Messages = tt.unread, tt.messages
+		run.Waiting, run.Messages = tt.waiting, tt.messages
 		require.Equal(t, want, typed(lost(run, tt.kept, tt.replies)))
 	}
 }

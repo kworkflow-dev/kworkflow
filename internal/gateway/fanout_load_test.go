@@ -32,6 +32,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/expr"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 // TestFanOutCost measures what one event costs the gateway as the WorkflowTriggers listening
@@ -62,16 +63,10 @@ func TestFanOutCost(t *testing.T) {
 		}
 	}
 
-	env := &envtest.Environment{
+	cfg := testutil.Envtest(t, envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "crds")},
 		ErrorIfCRDPathMissing: true,
-		UseExistingCluster:    new(false),
-	}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("start envtest: %v", err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	}).Config
 	// The server's client comes from ctrl.GetConfigOrDie, which turns client-side throttling
 	// off. envtest's config leaves client-go's 5 QPS on, which would measure the limiter.
 	cfg.QPS = -1

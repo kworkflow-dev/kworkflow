@@ -26,6 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/gateway"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
 )
 
 func call(t *testing.T, url, token, body string) (status int, answer string) {
@@ -60,13 +61,8 @@ func TestABridgeWithoutAWorker(t *testing.T) {
 
 // The API server says who a token belongs to, with and without the signing keys in the bridge.
 func TestOnlyTheWorkerCallsABridge(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("needs a kube-apiserver: KUBEBUILDER_ASSETS=$(setup-envtest use -p path), as CI sets it")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	env := testutil.Envtest(t, envtest.Environment{})
+	cfg := env.Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
 	require.NoError(t, err)
 	for _, ns := range []string{"kw", "team-a"} {

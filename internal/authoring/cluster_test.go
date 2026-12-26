@@ -149,16 +149,15 @@ func giveBack(values []string, srv *apiServer) {
 
 func startServer(t *testing.T, values []string) *apiServer {
 	t.Helper()
-	srv := &apiServer{env: &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds"), filepath.Join("..", "..", "test", "crds")}, ErrorIfCRDPathMissing: true}}
+	env, err := testutil.StartEnvtest(envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "deploy", "crds"), filepath.Join("..", "..", "test", "crds")}, ErrorIfCRDPathMissing: true})
+	require.NoError(t, err)
+	srv := &apiServer{env: env, cfg: env.Config}
 	ready := false
 	defer func() {
 		if !ready {
 			assert.NoError(t, srv.env.Stop())
 		}
 	}()
-	var err error
-	srv.cfg, err = srv.env.Start()
-	require.NoError(t, err)
 	srv.admin = impersonate(t, srv.cfg, "")
 	require.NoError(t, srv.admin.Create(t.Context(), &corev1.Namespace{Name: testNS}))
 	chart(t, t.Context(), srv.admin, values...)

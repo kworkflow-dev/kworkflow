@@ -82,17 +82,15 @@ func newPlatform(t *testing.T, cfg config) *platform {
 	tc := testutil.Temporal(t, client.Options{HostPort: cfg.TemporalAddress, Namespace: cfg.Namespace})
 	p.tc, p.namespace = tc, cfg.Namespace
 
-	// An explicit false overrides USE_EXISTING_CLUSTER=true, which points envtest at a real cluster.
-	env := &envtest.Environment{
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Fatal("start envtest: KUBEBUILDER_ASSETS is not set")
+	}
+	env := testutil.Envtest(t, envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "crds")},
 		ErrorIfCRDPathMissing: true,
-		UseExistingCluster:    new(false),
-	}
-	restCfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("start envtest (is KUBEBUILDER_ASSETS set?): %v", err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	})
+	restCfg := env.Config
+	var err error
 	if p.kube, err = ctrlclient.New(restCfg, ctrlclient.Options{Scheme: v1alpha1.Scheme}); err != nil {
 		t.Fatal(err)
 	}

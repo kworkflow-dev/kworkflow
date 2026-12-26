@@ -56,7 +56,7 @@ func (s *stubInbox) change(f func(d *inbox.RunDetail)) {
 func (s *stubInbox) close(status engine.ExecutionStatus) {
 	s.change(func(d *inbox.RunDetail) {
 		end := closedAt(time.Now())
-		end.Status, end.Messages, end.Unread, end.Agent, end.MessageReports = string(status), d.Messages, d.Unread, d.Agent, d.MessageReports
+		end.Status, end.Messages, end.Waiting, end.Agent, end.MessageReports = string(status), d.Messages, d.Waiting, d.Agent, d.MessageReports
 		*d = end
 	})
 }
@@ -141,7 +141,7 @@ func TestAReplyThatClosedAnApproval(t *testing.T) {
 		s, b, fs, root := replied(t)
 		write(t, b, fs, "C1", root, "UALICE", "why?")
 		s.change(func(d *inbox.RunDetail) {
-			d.Steps, d.Stopping, d.Unread = atWork("plan", 2).Steps, stopping, 0
+			d.Steps, d.Stopping, d.Waiting = atWork("plan", 2).Steps, stopping, nil
 			d.Steps[0].Back = &engine.Return{From: "approve_plan", Status: engine.StatusReplied}
 		})
 		b.pollOnce(t.Context())
@@ -155,7 +155,7 @@ func TestQuickRepliesGetOneAnswer(t *testing.T) {
 	for _, text := range []string{"skip the docs", "and the tests"} {
 		sent = append(sent, write(t, b, fs, "C1", root, "UALICE", text))
 	}
-	s.change(func(d *inbox.RunDetail) { d.Unread = 0 })
+	s.change(func(d *inbox.RunDetail) { d.Waiting = nil })
 	sent = append(sent, write(t, b, fs, "C1", root, "UALICE", "still there?"),
 		write(t, b, fs, "C1", root, "UBOB", "me too"), write(t, b, fs, "C1", root, "UBOB", "me too!"))
 	b.pollOnce(t.Context())
@@ -171,12 +171,23 @@ func TestQuickRepliesGetOneAnswer(t *testing.T) {
 	require.Len(t, s.texts[stubRun], 3)
 }
 
+// An agent of a fan-out took the second message, and the one that had the first message failed.
+func TestAReplyThatAnAgentHasWhileAnEarlierOneWaits(t *testing.T) {
+	s, b, fs, root := replied(t)
+	write(t, b, fs, "C1", root, "UALICE", "skip the docs")
+	b.pollOnce(t.Context())
+	write(t, b, fs, "C1", root, "UALICE", "and the tests")
+	s.change(func(d *inbox.RunDetail) { d.Waiting = []int{1} })
+	b.pollOnce(t.Context())
+	require.Equal(t, "I'm on *implement*. The agent has your message.", last(said(fs)))
+}
+
 // TestAnAnswerWaitsForAReadThatHasTheMessage polls with a read of the run from before it took
 // the message.
 func TestAnAnswerWaitsForAReadThatHasTheMessage(t *testing.T) {
 	s, b, fs, root := replied(t)
 	write(t, b, fs, "C1", root, "UALICE", "how far?")
-	s.change(func(d *inbox.RunDetail) { d.Messages, d.Unread = 0, 0 })
+	s.change(func(d *inbox.RunDetail) { d.Messages, d.Waiting = 0, nil })
 	b.pollOnce(t.Context())
 	require.Empty(t, answered(fs))
 	s.change(func(d *inbox.RunDetail) { d.Messages = 1 })

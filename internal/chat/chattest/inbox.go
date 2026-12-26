@@ -107,7 +107,7 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 		out.Sent.Held = open
 	default:
 		run.Messages++
-		run.Unread++
+		run.Waiting = append(slices.Clone(run.Waiting), run.Messages)
 		f.runs[call.Run] = run
 	}
 	if out.Sent.Held == "" {

@@ -474,8 +474,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			v, _ = alice.Run(run.GetID())
 			return v.Close != nil
 		})
-		if v.Status != "Canceled" || v.Unread != 1 {
-			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, v.Unread)
+		if v.Status != "Canceled" || len(v.Waiting) != 1 {
+			t.Errorf("the run ended %s with %d unread messages, want Canceled with 1", v.Status, len(v.Waiting))
 		}
 		if want := (ir.Result{Text: "Issue #8: the work so far is on its branch. Take it from there, or label the issue again for a new try.", Quote: "review",
 			Links: []ir.Link{{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-8"}}}); !reflect.DeepEqual(v.Result, &want) {

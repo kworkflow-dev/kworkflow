@@ -317,7 +317,7 @@ func (b *Bridge) catchUp(ctx context.Context, t *thread, thread []slack.Message)
 	for _, msg := range thread {
 		person, mapped := b.config.person(cmp.Or(msg.Team, me.TeamID), msg.User)
 		if !mapped || !byPerson(msg.BotID, msg.User, msg.SubType) || msg.Timestamp <= t.after || t.posted[heardKey+msg.Timestamp] ||
-			msg.Timestamp < last && b.command(msg.Text) != "" || !b.firstHeard(t.channel+"/"+t.ts, t.channel+"/"+msg.Timestamp) {
+			!b.firstHeard(t.channel+"/"+t.ts, t.channel+"/"+msg.Timestamp) || msg.Timestamp < last && b.command(msg.Text) != "" {
 			continue
 		}
 		ctx, span := start(ctx, "slack missed reply", append(t.attributes(), attribute.String("slack.message", msg.Timestamp))...)
@@ -515,7 +515,7 @@ func countOf(n int, what string) string {
 // lost says how many messages to a run that ended reached no agent of a step, and how many got no
 // answer, which can be the same ones (TestTheLastLineCountsAMessageOnce).
 func lost(run inbox.RunDetail, t *thread, replies []reply) string {
-	unread, unanswered, both := run.Unread, 0, 0
+	unread, unanswered, both := len(run.Waiting), 0, 0
 	for ts := range t.kept {
 		if t.changed[ts] != deleted {
 			unread++

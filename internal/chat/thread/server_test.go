@@ -226,7 +226,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 	next := func(run inbox.RunDetail, posts int) {
 		t.Helper()
 		now := s.Run(s.id)
-		run.Messages, run.Unread = now.Messages, now.Unread
+		run.Messages, run.Waiting = now.Messages, now.Waiting
 		s.show(place, run)
 		s.eventually(func() bool { return len(s.Posts()) == 1+posts })
 	}

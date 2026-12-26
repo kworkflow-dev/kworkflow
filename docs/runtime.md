@@ -548,7 +548,9 @@ the work after that, send another `id`. Test: `TestStartRun`.
 `POST /v1/runs/{namespace}/{id}/cancel`, without a body, asks a run to stop, for
 [anyone who may send it a message](auth.md#who-may-stop-a-run). `id` is the run's workflow ID
 without `run/<namespace>/`. The answer is 202 with the run's ID in `id`, also when the run is
-already stopping, and 409 once it has closed. A cancelled run can't be resumed. Cancelling a run
+already stopping. Then `alreadyStopping` is true if someone else asked first. Once the run has closed,
+the answer is 409, but whoever stopped it gets the 202 again, so a client can repeat a request whose
+answer it lost. A cancelled run can't be resumed. Cancelling a run
 that [another run called](#calling-another-workflow) stops that run alone. The calling step fails, as
 it does when a called run is cancelled any other way. Test: `TestCancelRun`.
 

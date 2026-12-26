@@ -55,7 +55,7 @@ output:
   type: ${{ steps.call.output.failure.type }}
 `), parsed(t, "team-a", "inner", `
 allowedStarters: {workflows: [outer]}
-conversation: {allowedSenders: {starter: true}}
+conversation: {allowedSenders: {starter: true, users: [eve]}}
 steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 `))
 	outer := r.start(t, "team-a", "outer", `{}`)
@@ -91,6 +91,9 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, http.StatusAccepted, cancel(inner, "alice-token"))
 	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.True(c, read().Stopping) }, testutil.Scale(30*time.Second), 50*time.Millisecond)
 	require.Equal(t, http.StatusAccepted, cancel(inner, "alice-token"), "a run that is stopping")
+	w = call(r.mux, http.MethodPost, path(inner, "/cancel"), "eve-token", "")
+	require.Equal(t, http.StatusAccepted, w.Code)
+	require.JSONEq(t, `{"id": "`+inner+`", "alreadyStopping": true}`, w.Body.String())
 	w = call(r.mux, http.MethodPost, path(inner, "/messages"), "alice-token", `{"text": "wait"}`)
 	require.Equal(t, http.StatusConflict, w.Code, w.Body)
 	close(released)
@@ -102,7 +105,11 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	v = read()
 	require.Equal(t, "Canceled", v.Status)
 	require.Equal(t, []int{1}, v.Waiting)
-	require.Equal(t, http.StatusConflict, cancel(inner, "alice-token"))
-	require.Equal(t, requested+2, count("requested"))
-	require.Equal(t, conflict+1, count("conflict"))
+	w = call(r.mux, http.MethodPost, path(inner, "/cancel"), "alice-token", "")
+	require.Equal(t, http.StatusAccepted, w.Code, "the run stopped because she asked")
+	require.JSONEq(t, `{"id": "`+inner+`"}`, w.Body.String())
+	require.Equal(t, http.StatusConflict, cancel(inner, "eve-token"))
+	require.Equal(t, http.StatusConflict, cancel(outer, "alice-token"), "nobody stopped this one")
+	require.Equal(t, requested+4, count("requested"))
+	require.Equal(t, conflict+2, count("conflict"))
 }

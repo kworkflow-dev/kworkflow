@@ -163,8 +163,12 @@ func TestAChangedFirstMessage(t *testing.T) {
 
 	w, e = newTalk(t, "the build is red")
 	w.after(0, func() { w.deliver(e); w.say(alice, bot+"why?") })
-	w.after(20*time.Second, func() { unheard = w.Say(w.place, bob, "it was fine yesterday") })
-	w.after(20*time.Second, func() { w.deliver(w.Edit(e, bot+"the build is red")) })
+	w.after(20*time.Second, func() {
+		// The read before the edit misses it.
+		w.Lag(20 * time.Second)
+		unheard = w.Say(w.place, bob, "it was fine yesterday")
+	})
+	w.after(10*time.Second, func() { w.deliver(w.Edit(e, bot+"the build is red")) })
 	w.after(20*time.Second, func() { w.say(bob, "and now?") })
 	w.after(20*time.Second, func() {
 		require.Equal(t, []string{"why?", "and now?"}, w.asked())
@@ -402,4 +406,18 @@ func TestWhatWasSaidBeforeStaysOutOfTheHistory(t *testing.T) {
 	require.Equal(t, []string{"the build is red", "the password is hunter2", "me too"}, w.Asked()[0].Around)
 	require.Len(t, read, 3)
 	require.False(t, slices.ContainsFunc(read, func(m chat.Message) bool { return strings.Contains(m.Text, "hunter2") }))
+}
+
+// TestAMentionThatNobodyDelivered before the first one that the thread hears of gets its answer, too.
+func TestAMentionThatNobodyDelivered(t *testing.T) {
+	w, _ := newTalk(t, "the build is red")
+	w.Say(w.place, bob, bot+"since when?")
+	w.after(time.Second, func() { w.say(alice, bot+"why?") })
+	w.after(5*time.Second, func() {
+		require.Equal(t, []string{"since when?", "why?"}, w.asked())
+		w.answers(1, "A.")
+		w.answers(2, "B.")
+	})
+	w.lives()
+	require.Empty(t, w.told(bob))
 }

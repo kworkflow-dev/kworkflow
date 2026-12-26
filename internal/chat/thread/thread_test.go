@@ -325,6 +325,7 @@ func TestAThreadThatOpensLate(t *testing.T) {
 	asking = with(asking, "approve_plan", func(s *engine.StepState) { s.Since = clock(7, 30) })
 	asking = with(asking, "plan", func(s *engine.StepState) { s.Ended = clock(7, 30) })
 	asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	asking.MessageReports = []engine.MessageReport{{Number: 1, Step: "plan", At: *clock(7, 20), Report: "I read it."}}
 	w := newWorld(t, asking)
 	w.after(0, func() {
 		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},

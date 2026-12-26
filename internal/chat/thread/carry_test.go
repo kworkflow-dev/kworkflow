@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/converter"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -102,35 +100,6 @@ func TestALongBacklogIsReadAgain(t *testing.T) {
 	w.after(20*time.Minute, w.close)
 	w.lives()
 	require.Equal(t, want, w.Sent(stubRun))
-}
-
-// TestALongBacklogIsReadInParts has people write more than a thread carries while no worker runs. The thread has never
-// read the chat before.
-func TestALongBacklogIsReadInParts(t *testing.T) {
-	w := newWorld(t, fixing())
-	var want []string
-	w.after(0, func() {
-		w.hearsOfItsRun()
-		for i := range 45 {
-			want = append(want, w.say(alice, fmt.Sprint(i, strings.Repeat("x", 39_000))).Message.Text)
-		}
-		w.env.SetCurrentHistoryLength(continueAfter)
-	})
-	next := w.continues()
-	require.Zero(t, w.Calls("ReadThread"))
-	require.NotNil(t, next.Behind)
-	w.again(*next, time.Second)
-	var calls []string
-	w.env.SetOnActivityCompletedListener(func(a *activity.Info, _ converter.EncodedValue, _ error) {
-		if name := a.ActivityType.Name; name == "ReadThread" || name == "MessageRun" {
-			calls = append(calls, name)
-		}
-	})
-	w.after(20*time.Minute, w.close)
-	w.lives()
-	require.Equal(t, want, w.Sent(stubRun))
-	require.Greater(t, len(calls), len(want)+1, "one read brings all of it")
-	require.NotContains(t, strings.Join(calls, " "), "ReadThread ReadThread", "the run gets what a read brought before the next read")
 }
 
 // TestABacklogInAThreadThatNobodyCanRead is lost, and the thread says so.

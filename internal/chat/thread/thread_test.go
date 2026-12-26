@@ -32,7 +32,6 @@ type world struct {
 	activities *Activities
 	place      chat.Place
 	now        time.Duration
-	refused    []string
 }
 
 // newWorld is a thread whose first message shows run.
@@ -69,11 +68,7 @@ func (w *world) after(d time.Duration, do func()) {
 }
 
 func (w *world) deliver(e chat.Event) {
-	w.env.UpdateWorkflow(eventUpdate, "", &testsuite.TestUpdateCallback{
-		OnAccept:   func() {},
-		OnReject:   func(err error) { w.refused = append(w.refused, err.Error()) },
-		OnComplete: func(any, error) {},
-	}, Delivered{Event: e})
+	w.env.SignalWorkflow(eventSignal, Delivered{Event: e})
 }
 
 // say has who write text, and the bridge deliver it.
@@ -135,7 +130,7 @@ func (w *world) hearsOfItsRun() {
 
 // opened has an opener tell the thread of a run.
 func (w *world) opened(run Shows) {
-	w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}}, run)
+	w.env.SignalWorkflow(showSignal, run)
 }
 
 // posts are the bot's messages after the first, that everyone sees.
@@ -340,8 +335,7 @@ func TestAThreadThatOpensLate(t *testing.T) {
 	asking.MessageReports = []engine.MessageReport{{Number: 1, Step: "plan", At: *clock(7, 20), Report: "I read it."}}
 	w := newWorld(t, asking)
 	w.after(0, func() {
-		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},
-			Shows{Run: stubRun, First: w.place.Thread, Began: *clock(8, 0)})
+		w.env.SignalWorkflow(showSignal, Shows{Run: stubRun, First: w.place.Thread, Began: *clock(8, 0)})
 	})
 	w.then(func() { require.Equal(t, []string{"{b:Shall I go ahead?}\n[Approve]\n[Reject]"}, w.shown()) })
 	w.then(func() {

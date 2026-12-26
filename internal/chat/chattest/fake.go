@@ -111,14 +111,24 @@ func (anyone) Review(_ context.Context, token string) (authenticationv1.UserInfo
 
 // Serve starts a bridge to f, and returns a client of it. Two calls make two bridges.
 func (f *Fake) Serve(t testing.TB) *chat.Client {
+	return chat.NewClient(f.Bridge(t), Token(t), time.Minute)
+}
+
+// Bridge starts a bridge to f, and returns its URL.
+func (f *Fake) Bridge(t testing.TB) string {
 	h := &chat.Handler{Bridge: f, Tokens: anyone{}, Worker: worker, Logger: slog.New(slog.DiscardHandler), Now: f.now}
 	srv := httptest.NewServer(h.Routes())
 	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// Token is a file with the token that each Bridge takes.
+func Token(t testing.TB) string {
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte(worker), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return chat.NewClient(srv.URL, token, time.Minute)
+	return token
 }
 
 // Fail gives the next calls of the chat.Bridge method these faults, one each.

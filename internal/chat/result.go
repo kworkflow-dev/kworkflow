@@ -46,7 +46,8 @@ const (
 	// NoAnswer means that the answer to the call got lost.
 	NoAnswer Reason = "no_answer"
 
-	// Content means that the chat service takes the post in no form.
+	// Content means that the chat service takes the post in no form. The bridge has tried it as plain text
+	// before it says so, because the workflow doesn't.
 	Content Reason = "content"
 	// Access means that the bot may not do this, until an operator changes that.
 	Access Reason = "access"

@@ -2,7 +2,6 @@ package thread
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -17,7 +16,6 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -38,26 +36,31 @@ type service struct {
 	// id is the test's run, and channel shows it. No other test on the server has them.
 	id      string
 	channel chat.Place
+	// retention is what the workers take for Temporal's.
+	retention time.Duration
 }
 
 // work starts a worker, and returns what stops it.
-func (s *service) work() (stop func()) {
+func (s *service) work() (stop func()) { return s.workWith(worker.Options{}) }
+
+func (s *service) workWith(options worker.Options) (stop func()) {
 	s.t.Helper()
-	w := worker.New(s.Client, s.Queue, worker.Options{WorkerStopTimeout: time.Second})
-	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: 24 * time.Hour})
+	options.WorkerStopTimeout = time.Second
+	w := worker.New(s.Client, s.Queue, options)
+	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: s.retention})
 	require.NoError(s.t, w.Start())
 	return w.Stop
 }
 
-func newService(t *testing.T, updatesPerRun int) *service {
-	s := newIdleService(t, updatesPerRun)
+func newService(t *testing.T, continueAfter int) *service {
+	s := newIdleService(t, continueAfter)
 	t.Cleanup(s.work())
 	return s
 }
 
-func newIdleService(t *testing.T, updatesPerRun int) *service {
+func newIdleService(t *testing.T, continueAfter int) *service {
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "test"})
-	s := &service{Fake: chattest.New(time.Now), Client: c, Queue: testutil.Queue(t), updatesPerRun: updatesPerRun, t: t}
+	s := &service{Fake: chattest.New(time.Now), Client: c, Queue: testutil.Queue(t), continueAfter: continueAfter, retention: 24 * time.Hour, t: t}
 	s.id, s.channel = "run/team-a/"+s.Queue, channel
 	s.channel.Channel = s.Queue
 	return s
@@ -135,10 +138,10 @@ func TestAThreadThatEndedKnowsItsMessages(t *testing.T) {
 	require.Equal(t, "This is over. "+noMore, drawn(s.Posts()[posts].Post))
 }
 
-// TestAContinuedThreadKnowsItsMessages continues as new every few updates, with a post that waits for the
+// TestAContinuedThreadKnowsItsMessages continues as new every few events, with a post that waits for the
 // chat service. Model: no-carry and no-keepOwed.
 func TestAContinuedThreadKnowsItsMessages(t *testing.T) {
-	s := newService(t, 3)
+	s := newService(t, 40)
 	place := s.begin(fixing())
 	began := s.runID(place)
 	s.Fail("Post", chattest.Limited(2*time.Second), chattest.Limited(2*time.Second))
@@ -262,7 +265,7 @@ func (s *service) record(id, name string) {
 	s.recordRun(id, "", name)
 }
 
-func (s *service) recordRun(id, run, name string) {
+func (s *service) history(id, run string) *history.History {
 	s.t.Helper()
 	iter := s.Client.GetWorkflowHistory(s.t.Context(), id, run, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	var h history.History
@@ -271,25 +274,43 @@ func (s *service) recordRun(id, run, name string) {
 		require.NoError(s.t, err)
 		h.Events = append(h.Events, event)
 	}
-	s.t.Logf("%s: %d events, %d bytes", name, len(h.Events), proto.Size(&h))
+	return &h
+}
+
+func (s *service) recordRun(id, run, name string) {
+	s.t.Helper()
+	h := s.history(id, run)
+	s.t.Logf("%s: %d events, %d bytes", name, len(h.Events), proto.Size(h))
 	dir := os.Getenv("KW_E2E_RECORD_DIR")
 	if dir == "" {
 		return
 	}
-	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(&h)
+	data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(h)
 	require.NoError(s.t, err)
 	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600))
 	require.NoError(s.t, os.WriteFile(filepath.Join(dir, name+".workflowid"), []byte(id), 0o600))
 }
 
-// TestAnInvalidEvent is refused, and the bridge that sent it hears so.
+// TestAnInvalidEvent doesn't reach Temporal, and the bridge that sent it hears so.
 func TestAnInvalidEvent(t *testing.T) {
-	s := newService(t, 0)
-	place := s.begin(fixing())
-	big := s.Say(place, alice, strings.Repeat("a", maxEvent))
-	app, ok := errors.AsType[*temporal.ApplicationError](s.Deliver(t.Context(), big))
-	require.True(t, ok)
-	require.Equal(t, errInvalid, app.Type())
+	at := channel
+	at.Thread = "m1"
+	for name, tt := range map[string]struct {
+		change func(*chat.Event)
+		want   error
+	}{
+		"no message ID":              {func(e *chat.Event) { e.Message.ID = "" }, ErrInvalid},
+		"no thread":                  {func(e *chat.Event) { e.Place = channel }, ErrInvalid},
+		"another kind":               {func(e *chat.Event) { e.Kind = "joined" }, ErrInvalid},
+		"a click without a click":    {func(e *chat.Event) { e.Kind = chat.Clicked }, ErrInvalid},
+		"a message with a click":     {func(e *chat.Event) { e.Click = &chat.Click{} }, ErrInvalid},
+		"a text that is too long":    {func(e *chat.Event) { e.Message.Text = strings.Repeat("a", maxEvent) }, ErrTooLarge},
+		"one that JSON makes longer": {func(e *chat.Event) { e.Message.Text = strings.Repeat("<", maxEvent/6) }, ErrTooLarge},
+	} {
+		e := chat.Event{Kind: chat.Written, Place: at, Message: chat.Message{ID: "m2", Person: &alice, Text: "hello", At: *clock(9, 0)}}
+		tt.change(&e)
+		require.ErrorIs(t, Threads{}.Deliver(t.Context(), e), tt.want, name)
+	}
 }
 
 // TestARestartRepeatsNothing stops the worker and its bridge after a private note, an answer and a refusal
@@ -401,7 +422,7 @@ func TestAReplyThatNobodyCanPlace(t *testing.T) {
 	require.NoError(t, s.Deliver(t.Context(), s.Edit(e, "yes, go on")))
 	require.NoError(t, s.Deliver(t.Context(), s.Delete(place, gone.Message.ID)))
 	s.ends(place)
-	require.NoError(t, s.update(t.Context(), place, showUpdate, "show/"+s.id, Shows{Run: s.id}))
+	require.NoError(t, s.signal(t.Context(), place, showSignal, Shows{Run: s.id}))
 	s.eventually(func() bool { return len(s.Sent(s.id)) == 1 })
 	s.close(place)
 	s.ends(place)

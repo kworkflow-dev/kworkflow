@@ -35,6 +35,8 @@ type Sending struct {
 	Tries   int       `json:",omitempty"`
 	Refused int       `json:",omitempty"`
 	Cause   string    `json:",omitempty"`
+	// Writers are the people who hear it when the thread gives up on Post.
+	Writers []string `json:",omitempty"`
 }
 
 // attempt begins a try of s.
@@ -47,6 +49,9 @@ func (s *Sending) attempt(ctx workflow.Context) chat.Attempt {
 // thread has to give up. closed is when the run closed, or zero.
 func (s *Sending) after(ctx workflow.Context, a chat.Attempt, r chat.Result, closed time.Time) (done bool, why chat.Reason) {
 	now := workflow.Now(ctx)
+	// When only a part of a long post is there, the outcome is Uncertain, and the rest stays refused
+	// (TestAnAnswerThatNobodyCanPost).
+	hopeless := r.Reason == chat.Content || r.Reason == chat.Invalid || r.Reason == chat.TooLarge
 	switch r.Outcome {
 	case chat.Done:
 		return true, ""
@@ -61,13 +66,10 @@ func (s *Sending) after(ctx workflow.Context, a chat.Attempt, r chat.Result, clo
 		s.Refused++
 		s.Next = now.Add(refusedEvery)
 		workflow.GetLogger(ctx).Warn("the chat service refused a post", "post", s.Post.Key, "reason", r.Reason, "trace_id", spanContext(s.Cause).TraceID())
-		if r.Reason == chat.Content || r.Reason == chat.Invalid || r.Reason == chat.TooLarge {
-			return false, r.Reason
-		}
 	default:
 		s.Next = now.Add(cmp.Or(r.Wait, min(time.Duration(s.Tries)*5*time.Second, time.Minute)))
 	}
-	if !closed.IsZero() && now.After(closed.Add(keepFor)) && now.After(s.Since.Add(keepFor)) {
+	if hopeless || !closed.IsZero() && now.After(closed.Add(keepFor)) && now.After(s.Since.Add(keepFor)) {
 		return false, r.Reason
 	}
 	return false, ""
@@ -94,7 +96,7 @@ func (t *thread) queue(ctx workflow.Context, p post, cause string) {
 		t.Told[key] = true
 	}
 	p.Run = t.Run
-	t.Posts = append(t.Posts, Sending{Post: p.Post, Since: workflow.Now(ctx), Cause: cause})
+	t.Posts = append(t.Posts, Sending{Post: p.Post, Since: workflow.Now(ctx), Cause: cause, Writers: p.writers})
 }
 
 func (t *thread) waiting(key string) int {
@@ -174,18 +176,26 @@ func (t *thread) postNext(ctx workflow.Context) {
 	// Others can have grown the list meanwhile, but this one stays first.
 	s = &t.Posts[0]
 	done, why := s.after(ctx, call.Attempt, out.Result, t.closedFor(s))
-	switch {
-	case done:
-		t.Latest = workflow.Now(ctx)
-		t.posted(ctx, s.Post, out.Messages)
-	case why != "":
-		giveUp(ctx, t.in.Place, lostPost, why, s.Post.Key, s.Cause)
-		t.posted(ctx, s.Post, nil)
-	default:
+	if !done && why == "" {
 		return
 	}
+	sent := *s
 	t.Posts = slices.Delete(t.Posts, 0, 1)
 	t.decide = true
+	if done {
+		t.Latest = workflow.Now(ctx)
+		t.posted(ctx, sent.Post, out.Messages)
+		return
+	}
+	giveUp(ctx, t.in.Place, lostPost, why, sent.Post.Key, sent.Cause)
+	t.posted(ctx, sent.Post, nil)
+	said := unshown
+	if strings.HasPrefix(sent.Post.Key, taskKey) {
+		said = unasked
+	}
+	for _, who := range sent.Writers {
+		t.tellOne(ctx, who, words(said), sent.Cause)
+	}
 }
 
 // posted notes the message that shows p, when there is one. Only a post of one message can change.

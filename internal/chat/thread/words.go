@@ -65,7 +65,14 @@ func length(parts []chat.Part) int {
 type post struct {
 	chat.Post
 	says []string
+	// writers are the people who hear it when the chat service can't have the post.
+	writers []string
 }
+
+const (
+	unshown = "I couldn't post the whole answer to your message here. Ask again, perhaps for a shorter one, or tell an operator if it keeps failing."
+	unasked = "The agent asks you something that I can't show here. Answer it in the inbox."
+)
 
 func linePost(key string, l line) post {
 	return post{Key: key, Kind: engine.KindNotice, Parts: []chat.Part{{Line: l}}}

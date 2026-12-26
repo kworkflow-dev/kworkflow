@@ -3,62 +3,53 @@ package thread
 import (
 	"context"
 	"errors"
-	"time"
+	"slices"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/temporal"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
-	"github.com/kworkflow-dev/kworkflow/internal/ids"
 )
 
 const (
-	// maxTries and retryAfter are for an update that meets a workflow as it ends, or one that takes too
-	// many at once.
-	maxTries   = 10
-	retryAfter = 50 * time.Millisecond
+	// maxHistory and maxHistoryBytes are the history from which on Deliver refuses more events. A thread that keeps up
+	// continues as new before that. Temporal terminates a workflow at 51,200 events or 50 MiB. When a thread acts on a
+	// message, that adds 10 to 20 events and several copies of the text.
+	maxHistory      = 1500
+	maxHistoryBytes = 8 << 20
+)
+
+// Deliver returns these for an event that it didn't give to Temporal. After ErrFull the same event can work later.
+var (
+	ErrInvalid  = errors.New("the event isn't one of a chat thread")
+	ErrTooLarge = errors.New("the event is too large")
+	ErrFull     = errors.New("too many events wait for the thread")
 )
 
 // Threads delivers what happens to the workflows of chat threads.
 type Threads struct {
 	Client client.Client
 	Queue  string
-	// updatesPerRun is Input.UpdatesPerRun of the threads that this starts.
-	updatesPerRun int
+	// continueAfter is Input.ContinueAfter of the threads that this starts.
+	continueAfter int
 }
 
-// Deliver has the thread of e store it, and starts the thread's workflow when it doesn't run. Whoever
-// told of e may only take it as delivered when there is no error.
+// Deliver gives e to its thread, and starts the thread's workflow when it doesn't run. When it returns no error, Temporal
+// has e, also while no worker runs (TestEventsWithoutAWorker). A second delivery of e does nothing more, but it costs
+// the thread some history.
 func (s Threads) Deliver(ctx context.Context, e chat.Event) error {
-	return s.update(ctx, e.Place, eventUpdate, ids.Short(string(e.Kind)+"/"+idOf(e)+"/"+e.Message.Edited.UTC().Format(time.RFC3339Nano)), Delivered{Event: e, Cause: causeOf(ctx)})
-}
-
-func (s Threads) update(ctx context.Context, place chat.Place, name, id string, arg any) error {
-	for try := 1; ; try++ {
-		err := s.updateOnce(ctx, place, name, id, arg)
-		if app, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-			if app.Type() == errKnown {
-				return nil
-			}
-			if app.Type() == errInvalid || app.Type() == errFull {
-				return err
-			}
-		}
-		if err == nil || try == maxTries {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return err
-		case <-time.After(retryAfter * time.Duration(try)):
-		}
+	switch {
+	case e.Place.Thread == "" || e.Message.ID == "" || !slices.Contains([]chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked}, e.Kind) || (e.Kind == chat.Clicked) != (e.Click != nil):
+		return ErrInvalid
+	case sizeOf(e) > maxEvent:
+		return ErrTooLarge
 	}
+	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})
 }
 
-func (s Threads) updateOnce(ctx context.Context, place chat.Place, name, id string, arg any) error {
-	in := Input{Place: place, UpdatesPerRun: s.updatesPerRun}
+func (s Threads) signal(ctx context.Context, place chat.Place, name string, arg any) error {
+	in := Input{Place: place, ContinueAfter: s.continueAfter}
 	// The execution before a new one has the record that the new one loads. When this names one that
 	// still runs, no new one starts, or it ends first and leaves the record.
 	// shortcut: a thread that starts and ends between this and the start isn't seen, so its messages can
@@ -69,16 +60,15 @@ func (s Threads) updateOnce(ctx context.Context, place chat.Place, name, id stri
 		return err
 	}
 	if err == nil {
+		info := d.RawResponse.GetWorkflowExecutionInfo()
+		if d.Status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING && (info.GetHistoryLength() >= maxHistory || info.GetHistorySizeBytes() >= maxHistoryBytes) {
+			return ErrFull
+		}
 		in.Previous = d.WorkflowExecution.RunID
+		if d.WorkflowCloseTime != nil {
+			in.Ended = *d.WorkflowCloseTime
+		}
 	}
-	h, err := s.Client.UpdateWithStartWorkflow(ctx, client.UpdateWithStartWorkflowOptions{
-		StartWorkflowOperation: s.Client.NewWithStartWorkflowOperation(client.StartWorkflowOptions{
-			ID: ID(place), TaskQueue: s.Queue, WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		}, WorkflowName, in),
-		UpdateOptions: client.UpdateWorkflowOptions{WorkflowID: ID(place), UpdateID: id, UpdateName: name, WaitForStage: client.WorkflowUpdateStageCompleted, Args: []any{arg}},
-	})
-	if err != nil {
-		return err
-	}
-	return h.Get(ctx, nil)
+	_, err = s.Client.SignalWithStartWorkflow(ctx, ID(place), name, arg, client.StartWorkflowOptions{TaskQueue: s.Queue}, WorkflowName, in)
+	return err
 }

@@ -90,7 +90,7 @@ var wrongBridges = map[string]struct {
 	"nothing is new": {"a_read_of_what_is_new", func(w *wrong) {
 		w.read = func(ctx context.Context, call chat.ReadCall) chat.Thread {
 			if !call.Since.IsZero() {
-				return chat.Thread{Result: chat.Result{Outcome: chat.Done}}
+				return chat.Thread{Outcome: chat.Done}
 			}
 			return w.Fake.ReadThread(ctx, call)
 		}
@@ -122,6 +122,12 @@ var wrongBridges = map[string]struct {
 		w.agent = func(ctx context.Context, call chat.AgentMessageCall) chat.AgentMessaged {
 			n++
 			call.Message = fmt.Sprint(call.Message, n)
+			return w.Fake.MessageAgent(ctx, call)
+		}
+	}},
+	"another text for an agent": {"a_second_try_does_nothing_twice", func(w *wrong) {
+		w.agent = func(ctx context.Context, call chat.AgentMessageCall) chat.AgentMessaged {
+			call.Text = "alice: " + call.Text
 			return w.Fake.MessageAgent(ctx, call)
 		}
 	}},

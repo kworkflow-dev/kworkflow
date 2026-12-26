@@ -28,6 +28,10 @@ type Ask struct {
 	Direct bool   `json:",omitempty"`
 	Alone  bool   `json:",omitempty"`
 	Cause  string `json:",omitempty"`
+	// Text is what the last try to send the message said, when one before it may have worked with another text.
+	Text string `json:",omitempty"`
+	// Lost says that nobody can read the turn.
+	Lost bool `json:",omitempty"`
 }
 
 // converse gives q's message to the channel's agent. The bridge adds what else the thread says, as
@@ -38,11 +42,11 @@ func (t *thread) converse(ctx workflow.Context, q Queued, asked Asked) string {
 		t.tellOne(ctx, m.Person.ID, words(agentNoText), q.Cause)
 		return "no_text"
 	}
-	if len(t.Asked) > 0 && workflow.Now(ctx).After(t.Asked[0].At.Add(engine.DefaultTurnTimeout)) && waits(ctx, t.hearAgent(ctx), q) {
-		// A message to a conversation that ended starts another, and then nobody can read what the agent
-		// said last in the one before (TestAConversationThatEnded).
+	if !t.catchAnswers(ctx, q) {
 		return notYet
 	}
+	unsure := t.Unsure == m.ID
+	t.Unsure = m.ID
 	var a *Activities
 	var out chat.AgentMessaged
 	call := chat.AgentMessageCall{Place: t.in.Place, Person: m.Person.ID, Message: m.ID, Text: m.Text, Requests: asked.Phrases}
@@ -53,29 +57,59 @@ func (t *thread) converse(ctx workflow.Context, q Queued, asked Asked) string {
 	case waits(ctx, out.Result, q):
 		return notYet
 	case out.Outcome != chat.Done:
+		t.Unsure = ""
 		t.tellOne(ctx, m.Person.ID, words(agentRefusal(out.Result)), q.Cause)
 		return "refused"
 	}
+	t.Unsure = ""
 	if out.Turn <= t.Turn {
 		// It is a new conversation, which counts from 1 again.
-		for _, a := range t.Asked {
-			if !ended(t.turnOf(a)) {
-				t.lose(ctx, a, chat.Gone)
+		for len(t.Asked) > 0 {
+			if !ended(t.turn()) {
+				t.lose(ctx, chat.Gone)
 			}
-			t.reply(ctx, a, t.turnOf(a))
+			t.answerFirst(ctx)
 		}
-		t.Asked, t.talk = nil, TalkSeen{}
 	}
 	t.Turn = out.Turn
-	t.Asked = append(t.Asked, Ask{ID: m.ID, Person: m.Person.ID, At: m.At, Turn: out.Turn, Near: asked.Near, Direct: q.Direct, Alone: out.Alone, Cause: q.Cause})
+	ask := Ask{ID: m.ID, Person: m.Person.ID, At: m.At, Turn: out.Turn, Near: asked.Near, Direct: q.Direct, Alone: out.Alone, Cause: q.Cause}
+	if unsure {
+		ask.Text = m.Text
+	}
+	t.Asked = append(t.Asked, ask)
 	if out.Elsewhere {
 		t.tellOne(ctx, m.Person.ID, words(agentElsewhere), q.Cause)
 	}
 	return "taken"
 }
 
-// talked says that the channel's agent has answered in the thread.
+// catchAnswers says whether q can go to the agent. A message to a conversation that ended starts another, and
+// then nobody can read what the agent said last in the one before. So when the oldest message waits for longer
+// than a turn takes, its answer and those after it come first (TestAConversationThatEnded).
+func (t *thread) catchAnswers(ctx workflow.Context, q Queued) bool {
+	for len(t.Asked) > 0 && workflow.Now(ctx).After(t.Asked[0].At.Add(engine.DefaultTurnTimeout)) {
+		first := t.Asked[0].ID
+		if waits(ctx, t.hearAgent(ctx), q) {
+			return false
+		}
+		answered := func() bool { return len(t.Asked) == 0 || t.Asked[0].ID != first }
+		if !answered() && !ended(t.turn()) {
+			// The agent still works on it, so the conversation is open.
+			return true
+		}
+		if _, err := workflow.AwaitWithTimeout(ctx, lateAfter, func() bool { return t.stopping || answered() }); err != nil || !answered() {
+			// The chat service doesn't take the answer before it.
+			return !waits(ctx, lostAnswer, q)
+		}
+	}
+	return true
+}
+
+// talked says that the thread is one with the channel's agent.
 func (t *thread) talked() bool {
+	if t.Turn > 0 {
+		return true
+	}
 	for key := range t.Told {
 		if strings.HasPrefix(key, replyKey) {
 			return true
@@ -84,10 +118,15 @@ func (t *thread) talked() bool {
 	return false
 }
 
-// turnOf is a's turn as the last read had it, or nil.
-func (t *thread) turnOf(a Ask) *engine.Turn {
-	if i := slices.IndexFunc(t.talk.Turns, func(turn engine.Turn) bool { return turn.N == a.Turn }); i >= 0 {
-		return &t.talk.Turns[i]
+// turn is that of the first message that waits, or nil when no read has it.
+func (t *thread) turn() *engine.Turn {
+	switch {
+	case len(t.Asked) == 0:
+		return nil
+	case t.Asked[0].Lost:
+		return &engine.Turn{N: t.Asked[0].Turn, State: engine.TurnFailed}
+	case t.talk.ID == t.Asked[0].ID:
+		return t.talk.Turn
 	}
 	return nil
 }
@@ -99,70 +138,60 @@ func ended(turn *engine.Turn) bool {
 // followTalk reads what the channel's agent answered, after a signal and slowly without one, unless an
 // answer waits to go out.
 func (t *thread) followTalk(ctx workflow.Context) {
-	for t.begin(ctx, func() bool { return t.readTalk && len(t.Asked) > 0 && !ended(t.turnOf(t.Asked[0])) }) {
+	for t.begin(ctx, func() bool { return t.readTalk && len(t.Asked) > 0 && !ended(t.turn()) }) {
 		signaled := t.talkSignaled
 		t.readTalk, t.talkSignaled = false, false
 		t.hearAgent(ctx)
-		if signaled && len(t.Asked) > 0 && !ended(t.turnOf(t.Asked[0])) {
+		if signaled && len(t.Asked) > 0 && !ended(t.turn()) {
 			// The agent asks a person something, or got the answer. The inbox can list that late
 			// (TestATaskThatTheInboxListsLate).
-			workflow.Go(ctx, func(ctx workflow.Context) {
-				if workflow.Sleep(ctx, clickWait) == nil {
-					t.readTalk = true
-				}
-			})
+			readSoon(ctx, &t.readTalk)
 		}
 		t.busy--
 	}
 }
 
-// hearAgent reads the turns that the thread waits for.
+// hearAgent reads the turn of the first message that waits, as its writer, so that the thread shows nobody's
+// answer that they may not read (TestAPersonWhoMayNotRead).
 func (t *thread) hearAgent(ctx workflow.Context) chat.Result {
 	first := t.Asked[0]
-	call := TalkCall{After: first.Turn - 1}
-	for _, a := range t.Asked {
-		if !slices.Contains(call.People, a.Person) {
-			call.People = append(call.People, a.Person)
-		}
-	}
 	var a *Activities
 	var seen TalkSeen
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTalk, Call[TalkCall]{Place: t.in.Place, Call: call, Cause: first.Cause}).Get(ctx, &seen); err != nil {
+	call := Call[TalkCall]{Place: t.in.Place, Call: TalkCall{Person: first.Person, Turn: first.Turn, Text: first.Text}, Cause: first.Cause}
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTalk, call).Get(ctx, &seen); err != nil {
 		seen.Result = chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
 	}
 	if len(t.Asked) == 0 || t.Asked[0].ID != first.ID {
-		// Another conversation can have begun meanwhile, whose turns have the same numbers.
+		// Another conversation can have begun meanwhile, whose turns have the same numbers
+		// (TestAReadOfTheConversationBefore).
 		t.readTalk = true
 		return seen.Result
 	}
 	switch {
-	case seen.Outcome == chat.Done:
-		t.talk = seen
-		if t.turnOf(first) == nil {
-			t.lose(ctx, first, chat.Gone)
+	case seen.Outcome == chat.Done && seen.Turn != nil:
+		t.talk, t.talk.ID = seen, first.ID
+		if seen.Older {
+			t.Asked[0].Text = ""
+			t.tellOne(ctx, first.Person, line{person(first.Person), raw(editedBefore)}, first.Cause)
 		}
-	case seen.Reason == chat.Gone || seen.Reason == chat.NoAgent:
-		t.talk = TalkSeen{}
-		for _, a := range t.Asked {
-			t.lose(ctx, a, seen.Reason)
-		}
+	case seen.Outcome == chat.Done || seen.Reason == chat.Gone || seen.Reason == chat.NoAgent:
+		t.lose(ctx, cmp.Or(seen.Reason, chat.Gone))
 	case seen.Reason == chat.Forbidden || seen.Reason == chat.Unmapped:
-		asked := t.Asked
-		t.Asked = nil
-		for i, a := range asked {
-			giveUp(ctx, t.in.Place, lostReply, seen.Reason, replyKey+a.ID, a.Cause)
-			if !slices.ContainsFunc(asked[:i], func(b Ask) bool { return b.Person == a.Person }) {
-				t.tellOne(ctx, a.Person, words(agentNoReply), a.Cause)
+		t.Asked = slices.DeleteFunc(t.Asked, func(a Ask) bool {
+			if a.Person != first.Person {
+				return false
 			}
-		}
+			giveUp(ctx, t.in.Place, lostReply, seen.Reason, replyKey+a.ID, a.Cause)
+			return true
+		})
+		t.readTalk = true
+		t.tellOne(ctx, first.Person, words(agentNoReply), first.Cause)
 	default:
 		// The next slow read comes soon. After a day the answer counts as lost
 		// (TestAnAnswerThatNobodyCanRead).
 		t.stirred = true
-		for _, a := range t.Asked {
-			if !workflow.Now(ctx).Before(a.At.Add(keepFor)) {
-				t.lose(ctx, a, seen.Reason)
-			}
+		if !workflow.Now(ctx).Before(first.At.Add(keepFor)) {
+			t.lose(ctx, seen.Reason)
 		}
 		workflow.GetLogger(ctx).Warn("read an agent's turns", "reason", seen.Reason)
 	}
@@ -170,24 +199,28 @@ func (t *thread) hearAgent(ctx workflow.Context) chat.Result {
 	return seen.Result
 }
 
-// lose has the thread answer a as one whose turn failed, because the conversation no longer has it.
-func (t *thread) lose(ctx workflow.Context, a Ask, why chat.Reason) {
+// lose has the thread answer the first message that waits as one whose turn failed, because nobody can read
+// the turn.
+func (t *thread) lose(ctx workflow.Context, why chat.Reason) {
+	a := &t.Asked[0]
 	giveUp(ctx, t.in.Place, lostReply, why, replyKey+a.ID, a.Cause)
-	t.talk.Turns = append(slices.DeleteFunc(t.talk.Turns, func(turn engine.Turn) bool { return turn.N == a.Turn }), engine.Turn{N: a.Turn, State: engine.TurnFailed})
+	a.Lost = true
 }
 
 // sayTalk posts the next answer of the channel's agent, or what it asks a person before that. Answers
-// come in the order of their messages, one at a time.
+// come in the order of their messages, one at a time, so that the thread never holds the texts of many
+// (TestManyLongAnswers).
 func (t *thread) sayTalk(ctx workflow.Context) {
 	if len(t.Asked) == 0 || len(t.Posts) > 0 {
 		return
 	}
+	if ended(t.turn()) {
+		t.answerFirst(ctx)
+		t.readTalk = t.readTalk || len(t.Asked) > 0
+		return
+	}
 	a := t.Asked[0]
-	if turn := t.turnOf(a); ended(turn) {
-		t.Asked = t.Asked[1:]
-		t.reply(ctx, a, turn)
-		// The read can have been before the agent ended the next turn, or too large for it.
-		t.readTalk = t.readTalk || len(t.Asked) > 0 && t.turnOf(t.Asked[0]) == nil
+	if t.talk.ID != a.ID {
 		return
 	}
 	for _, item := range t.talk.Tasks {
@@ -196,6 +229,7 @@ func (t *thread) sayTalk(ctx workflow.Context) {
 		}
 		p, body := taskPost(inbox.RunDetail{}, item)
 		p.Parts = append(p.Parts, chat.Part{Line: line{raw("Only "), person(a.Person), raw(" can answer this.")}, Small: true})
+		p.writers = []string{a.Person}
 		t.Tasks = append(t.Tasks, Task{ID: item.ID, Title: cmp.Or(item.Title, item.Step), Body: body, Turn: a.Turn})
 		t.queue(ctx, p, a.Cause)
 	}
@@ -214,8 +248,8 @@ func (t *thread) endTurnTasks(ctx workflow.Context) {
 			continue
 		}
 		open := false
-		if len(t.Asked) > 0 && t.Asked[0].asks(task.ID) && !ended(t.turnOf(t.Asked[0])) {
-			open = t.talk.As != t.Asked[0].Person || t.talk.Truncated ||
+		if len(t.Asked) > 0 && t.Asked[0].asks(task.ID) && !ended(t.turn()) {
+			open = t.talk.ID != t.Asked[0].ID || t.talk.Truncated ||
 				slices.ContainsFunc(t.talk.Tasks, func(item inbox.TaskItem) bool { return item.ID == task.ID })
 		}
 		if !open && !t.comes(ctx, task.ID) {
@@ -224,58 +258,55 @@ func (t *thread) endTurnTasks(ctx workflow.Context) {
 	}
 }
 
-// reply posts turn as the answer to a.
-func (t *thread) reply(ctx workflow.Context, a Ask, turn *engine.Turn) {
-	p, outcome := a.post(*turn)
+// answerFirst posts the answer to the first message that waits, whose turn has ended.
+func (t *thread) answerFirst(ctx workflow.Context) {
+	a := t.Asked[0]
+	p, outcome := a.post(*t.turn())
+	t.Asked = t.Asked[1:]
 	if t.Run == "" {
 		// Once a run has the thread, the agent answers nothing more in it, and the run may be the one that
 		// the message meant (TestARunStartsInAConversation).
 		p.Parts = append(p.Parts, a.hints(!t.Called.IsZero())...)
 	}
 	count(ctx, replies, "outcome", outcome)
-	t.queue(ctx, post{Post: p}, a.Cause)
+	t.queue(ctx, post{Post: p, writers: []string{a.Person}}, a.Cause)
 }
 
-// TalkCall reads the turns after After as the first of People whom the inbox lets.
+// TalkCall reads Person's turn with the number Turn. Text, when set, is what the thread asked last.
 type TalkCall struct {
-	People []string
-	After  int
+	Person string
+	Turn   int
+	Text   string `json:",omitempty"`
 }
 
-// TalkSeen is what As read of a conversation. A turn has only what the thread needs. Neither what people
-// wrote nor what went wrong is in it.
+// TalkSeen is a turn, or nil when the conversation lacks it, and the open tasks of its writer. The turn has only
+// what the thread needs. Neither what people wrote nor what went wrong is in it. Older says that the agent got
+// another text than TalkCall.Text.
 type TalkSeen struct {
 	chat.Result
-	As        string           `json:"as,omitempty"`
-	Turns     []engine.Turn    `json:"turns,omitempty"`
+	// ID is the message's whose turn this is.
+	ID        string           `json:"id,omitempty"`
+	Turn      *engine.Turn     `json:"turn,omitempty"`
+	Older     bool             `json:"older,omitempty"`
 	Tasks     []inbox.TaskItem `json:"tasks,omitempty"`
 	Truncated bool             `json:"truncated,omitempty"`
 }
 
 func (a *Activities) ReadTalk(ctx context.Context, c Call[TalkCall]) (TalkSeen, error) {
-	var refused chat.Result
-	for _, who := range c.Call.People {
-		out, ok := do(ctx, a, "read talk", c, func(b *chat.Client, ctx context.Context, call TalkCall) chat.Turns {
-			return b.ReadTurns(ctx, chat.TurnsCall{Place: c.Place, Person: who, After: call.After})
-		})
-		if !ok {
-			out.Result = noBridge
-		}
-		if out.Outcome == chat.Done {
-			seen := TalkSeen{Result: out.Result, As: who, Tasks: out.Conversation.Tasks, Truncated: out.Conversation.Truncated}
-			for _, turn := range out.Conversation.Turns {
-				seen.Turns = append(seen.Turns, engine.Turn{N: turn.N, State: turn.State, Reply: turn.Reply, ErrorType: turn.ErrorType, NewSession: turn.NewSession})
-			}
-			return seen, nil
-		}
-		if err := retry(out.Result); err != nil {
-			return TalkSeen{}, err
-		}
-		if refused.Outcome == "" {
-			refused = out.Result
+	out, ok := do(ctx, a, "read talk", c, func(b *chat.Client, ctx context.Context, call TalkCall) chat.Turns {
+		return b.ReadTurns(ctx, chat.TurnsCall{Place: c.Place, Person: call.Person, After: call.Turn - 1})
+	})
+	if !ok {
+		out.Result = noBridge
+	}
+	seen := TalkSeen{Result: out.Result, Tasks: out.Conversation.Tasks, Truncated: out.Conversation.Truncated}
+	for _, turn := range out.Conversation.Turns {
+		if turn.N == c.Call.Turn {
+			seen.Turn = &engine.Turn{N: turn.N, State: turn.State, Reply: turn.Reply, ErrorType: turn.ErrorType, NewSession: turn.NewSession}
+			seen.Older = c.Call.Text != "" && turn.Text != "" && turn.Text != c.Call.Text
 		}
 	}
-	return TalkSeen{Result: refused}, nil
+	return seen, retry(out.Result)
 }
 
 // MessageAgent can come again, because a conversation takes a message with one ID once.

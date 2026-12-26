@@ -22,9 +22,9 @@ import (
 const (
 	// WorkflowName is the workflow type of a chat thread.
 	WorkflowName = "ChatThread_v1"
-	// eventUpdate gives a thread something that a person did, and showUpdate the run it shows.
-	eventUpdate = "event"
-	showUpdate  = "show"
+	// eventSignal gives a thread something that a person did, and showSignal the run it shows.
+	eventSignal = "event"
+	showSignal  = "show"
 	// RunChangedSignal says that the thread's run changed. TurnChangedSignal says that an agent ended a
 	// turn, or asked a person something in it, or got the answer. They carry nothing, because the thread
 	// reads what is new.
@@ -49,10 +49,11 @@ const (
 	// loseAfter is how long a thread may be refused its run before it gives that up.
 	loseAfter = 15 * time.Minute
 
-	// updatesPerRun is how many updates one run of the workflow takes before it continues as new.
-	// Temporal takes 2,000.
-	updatesPerRun = 1000
-	// maxQueue and maxQueued bound the events that wait, in number and in bytes, and maxEvent bounds one.
+	// continueAfter is the length of the history after which the workflow continues as new. Temporal suggests it at
+	// 4,096 events, but Deliver has to tell a thread that is behind by its history (maxHistory).
+	continueAfter = 1000
+	// maxQueue and maxQueued bound the events that wait when the workflow continues as new, in number and in
+	// bytes, and maxEvent bounds one.
 	maxQueue  = 500
 	maxQueued = 512 << 10
 	maxEvent  = 128 << 10
@@ -79,9 +80,11 @@ type Input struct {
 	Place chat.Place
 	// Previous is the execution of the workflow before this one, or "". Its State is this one's, too.
 	Previous string `json:",omitempty"`
-	// UpdatesPerRun replaces updatesPerRun when it isn't 0. It is in the input, so that a new default
+	// Ended is when Previous ended, or zero when it still ran just before this execution began.
+	Ended time.Time `json:",omitzero"`
+	// ContinueAfter replaces continueAfter when it isn't 0. It is in the input, so that a new default
 	// doesn't change how an open thread replays.
-	UpdatesPerRun int `json:",omitempty"`
+	ContinueAfter int `json:",omitempty"`
 	// Carried is what the run before a continue-as-new knew.
 	Carried *State `json:",omitempty"`
 }
@@ -140,6 +143,8 @@ type State struct {
 	// last one's that the thread knows.
 	Asked []Ask `json:",omitempty"`
 	Turn  int   `json:",omitempty"`
+	// Unsure is the ID of the message that the agent may have, until an answer says so.
+	Unsure string `json:",omitempty"`
 	// Latest is when somebody last wrote in the thread, the bot included.
 	Latest time.Time `json:",omitzero"`
 
@@ -163,16 +168,16 @@ type Shows struct {
 type thread struct {
 	State
 	in Input
+	// events and shown have the signals that the thread hasn't taken.
+	events, shown workflow.ReceiveChannel
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
-	// talk is what the last read of the conversation with the channel's agent found.
+	// talk is what the last read for the first of Asked found.
 	talk TalkSeen
-	// loaded says that the thread has what the execution before it knew.
-	loaded bool
 	// readRun, readTurns and readTalk ask for a read, and decide for a look at what to say. A read that a
-	// signal asked for sets talkSignaled.
-	readRun, readTurns, readTalk, decide, talkSignaled bool
+	// signal asked for sets runSignaled or talkSignaled.
+	readRun, readTurns, readTalk, decide, runSignaled, talkSignaled bool
 	// runAt and turnsAt are when the last read began that worked, and refusedAt is when the first of
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
@@ -185,43 +190,41 @@ type thread struct {
 	posting string
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
-	updates  int
 	// clicks are the clicks that the thread waits to hear of, by what they are about, and until when.
 	clicks map[string]time.Time
 }
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
+	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
+		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
-		t.State, t.loaded = *in.Carried, true
-	}
-	t.fill()
-	if err := workflow.SetUpdateHandlerWithOptions(ctx, eventUpdate, t.accept, workflow.UpdateHandlerOptions{Validator: t.validate}); err != nil {
-		return State{}, err
-	}
-	if err := workflow.SetUpdateHandler(ctx, showUpdate, t.show); err != nil {
-		return State{}, err
-	}
-	workflow.Go(ctx, t.listen)
-	if !t.loaded {
-		if err := t.load(ctx); err != nil {
+		t.State = *in.Carried
+	} else {
+		// The thread takes no event before this, because an edit would then be a new message
+		// (TestAnEditThatStartsTheThread).
+		var a *Activities
+		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, loadOptions), a.LoadThread, in, workflow.GetInfo(ctx).WorkflowStartTime).Get(ctx, &t.State); err != nil {
 			return State{}, err
 		}
 	}
+	t.fill()
 	for _, r := range t.Owed {
 		t.expect(ctx, r)
 	}
 	t.readWhatIsOwed()
-	for _, loop := range []func(workflow.Context){t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.tick} {
+	for _, loop := range []func(workflow.Context){t.hearAll, t.listen, t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.tick} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
-	// this waits for (TestNothingIsLeftWhenAThreadEnds).
+	// this waits for (TestNothingIsLeftWhenAThreadEnds). When a signal comes after the look, Temporal
+	// refuses the end, and the thread looks again (TestAnEventAfterTheLastLook).
 	err := workflow.Await(ctx, func() bool {
 		info := workflow.GetInfo(ctx)
-		t.stopping = t.stopping || info.GetContinueAsNewSuggested() || t.updates >= cmp.Or(in.UpdatesPerRun, updatesPerRun)
-		return t.finished() || t.stopping && t.busy == 0
+		// A thread that is far behind acts on some events first, because Temporal takes 2 MiB of input
+		// (TestMoreThanAThreadCarries).
+		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) && t.room()
+		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
 		return State{}, err
@@ -230,7 +233,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	if t.finished() {
 		return t.State, nil
 	}
-	return State{}, workflow.NewContinueAsNewError(ctx, WorkflowName, Input{Place: in.Place, UpdatesPerRun: in.UpdatesPerRun, Carried: &t.State})
+	return State{}, workflow.NewContinueAsNewError(ctx, WorkflowName, Input{Place: in.Place, ContinueAfter: in.ContinueAfter, Carried: &t.State})
 }
 
 func (t *thread) fill() {
@@ -247,39 +250,22 @@ func (t *thread) fill() {
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.loaded && t.busy == 0 && len(t.Queue) == 0 && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && len(t.Queue) == 0 && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
 // over says that the thread told how its run ended, or gave up on that.
 func (t *thread) over() bool { return t.Told[closedKey] }
 
-// load takes what the last execution with the thread's ID knew. Without that, a changed message
-// would be a new one (TestAnEditThatStartsTheThread).
-func (t *thread) load(ctx workflow.Context) error {
-	var a *Activities
-	var before State
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, loadOptions), a.LoadThread, t.in.Previous, workflow.Now(ctx)).Get(ctx, &before); err != nil {
-		return err
-	}
-	// What came while the activity ran is in t, and nothing has acted on it.
-	// So all of it is judged by what the last execution knew (TestAnEditThatStartsTheThread).
-	came, shown := t.Queue, Shows{Run: t.Run, First: t.First, Began: t.Began, Digest: t.Shown[t.First]}
-	t.State, t.loaded = before, true
-	t.fill()
-	for _, q := range came {
-		t.hear(q)
-	}
-	t.shows(ctx, shown)
-	return nil
-}
-
 // listen notes each signal at once. A read forgets the signal before it begins, so one that comes
 // meanwhile makes another read (TestASignalDuringARead).
 func (t *thread) listen(ctx workflow.Context) {
 	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnChangedSignal)
 	s := workflow.NewSelector(ctx)
-	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readRun, t.stirred = true, true })
+	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) {
+		c.Receive(ctx, nil)
+		t.readRun, t.runSignaled, t.stirred = true, true, true
+	})
 	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) {
 		c.Receive(ctx, nil)
 		t.readTurns, t.readTalk, t.talkSignaled, t.stirred = true, true, true, true
@@ -287,6 +273,15 @@ func (t *thread) listen(ctx workflow.Context) {
 	for ctx.Err() == nil {
 		s.Select(ctx)
 	}
+}
+
+// readSoon sets read after clickWait. The inbox can show what a signal is about a moment after the signal.
+func readSoon(ctx workflow.Context, read *bool) {
+	workflow.Go(ctx, func(ctx workflow.Context) {
+		if workflow.Sleep(ctx, clickWait) == nil {
+			*read = true
+		}
+	})
 }
 
 // tick asks for the slow reads.
@@ -328,14 +323,8 @@ func (t *thread) beginWhen(ctx workflow.Context, due func() bool) bool {
 	return true
 }
 
-// show tells the thread its run. Someone's message can have started the thread before the opener did
+// shows tells the thread its run. Someone's message can have started the thread before the opener did
 // (TestAReplyComesBeforeTheOpener).
-func (t *thread) show(ctx workflow.Context, s Shows) error {
-	t.updates++
-	t.shows(ctx, s)
-	return nil
-}
-
 func (t *thread) shows(ctx workflow.Context, s Shows) {
 	switch {
 	case s.Run == "":

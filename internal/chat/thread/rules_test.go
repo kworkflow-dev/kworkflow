@@ -42,7 +42,6 @@ func TestAMessageComesTwice(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{"first", "second", "third"}, w.Sent(stubRun))
-	require.Len(t, w.refused, 3)
 }
 
 // TestAReplyThatNobodyDelivered comes before one that somebody did, while reads fail. Model: design-order.
@@ -299,8 +298,7 @@ func TestAnAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 	w.begins()
 	const cause = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	w.then(func() {
-		w.env.UpdateWorkflow(eventUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},
-			Delivered{Event: w.Say(w.place, alice, "xoxb-SECRET"), Cause: cause})
+		w.env.SignalWorkflow(eventSignal, Delivered{Event: w.Say(w.place, alice, "xoxb-SECRET"), Cause: cause})
 	})
 	w.after(5*time.Second, func() { w.Fail("Post", chattest.Refused); w.reply(1, "xoxb-SECRET too") })
 	w.after(20*time.Minute, w.close)
@@ -333,7 +331,7 @@ func TestNothingIsLeftWhenAThreadEnds(t *testing.T) {
 func TestAnOlderReadComesLast(t *testing.T) {
 	w := newWorld(t, fixing())
 	run := fixing()
-	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Result: chat.Result{Outcome: chat.Done}, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
+	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Outcome: chat.Done, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
 	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(w.activities.ReadRun)
 	w.begins()
 	w.after(5*time.Second, func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.say(bob, "status") })
@@ -342,4 +340,22 @@ func TestAnOlderReadComesLast(t *testing.T) {
 	w.after(20*time.Second, newest)
 	w.then(w.close)
 	w.lives()
+}
+
+// TestWhatTheInboxShowsLate, some seconds after the run's signal, doesn't wait for the slow read.
+func TestWhatTheInboxShowsLate(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	asking := moves(fixing(), "implement", fixed, "approve_plan")
+	w.then(func() { w.show(asking) })
+	w.after(3*time.Second, func() {
+		asking.Tasks = []inbox.TaskItem{approval(gateTask(1), "Go on?")}
+		w.SetRun(asking)
+	})
+	w.after(10*time.Second, func() { w.post(taskKey + gateTask(1)) })
+	var signaled time.Time
+	w.then(func() { signaled = w.env.Now(); w.env.SignalWorkflow(RunChangedSignal, nil) })
+	w.after(3*time.Second, func() { w.SetRun(leaves(asking, new(w.env.Now()), statusCompleted, ir.Result{})) })
+	w.lives()
+	require.Less(t, w.env.Now().Sub(signaled), time.Minute, "the thread has told the end")
 }

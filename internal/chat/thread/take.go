@@ -15,6 +15,10 @@ const (
 	// lagFor is how far back a read of the thread goes before the last one, because a chat service can
 	// show a message late.
 	lagFor = 10 * time.Minute
+	// lateRoot is how long after a thread's first message was written its delivery makes the thread read whether
+	// somebody replied meanwhile. A reply that came before it found no thread to go to
+	// (TestAReplyThatCameBeforeALateMessage).
+	lateRoot = 5 * time.Second
 	// rootEvery is how often the thread looks for its first message, for as long as holdFor.
 	rootEvery = 10 * time.Second
 	// tryEvery is how long a message waits after all the tries of an activity to give it to the run failed.
@@ -124,14 +128,17 @@ func (t *thread) takeBack(q Queued) {
 // longer than holdFor (TestAThreadThatNobodyCanRead).
 func (t *thread) catchUp(ctx workflow.Context) {
 	var a *Activities
-	for i := range t.Queue {
-		t.Queue[i].Read = true
-	}
+	t.Queue[0].Read = true
 	first, began := t.Queue[0], workflow.Now(ctx)
 	if first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
-		// Nothing is before the message that begins the thread.
 		t.Rooted = true
-		return
+		m, came := first.Message, workflow.GetInfo(ctx).WorkflowStartTime
+		if came.Sub(m.At) < lateRoot || came.Sub(m.Edited) < lateRoot {
+			return
+		}
+	}
+	for i := range t.Queue {
+		t.Queue[i].Read = true
 	}
 	call := ThreadCall{Cut: t.Cut, Asked: began}
 	if t.Rooted && !t.Read.IsZero() {
@@ -286,7 +293,7 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 	case t.began(m.ID):
 		t.Starting = nil
 		return "started"
-	case t.Run == "":
+	case t.Run == "" || t.Unsure == m.ID:
 		return t.ask(ctx, q)
 	case m.At.Before(t.Since):
 		return "before_the_run"
@@ -357,7 +364,7 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 	}
 	call := chat.TellCall{Place: place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
 	lost := false
-	for range 4 {
+	for try := range 6 {
 		var out chat.Result
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.TellPerson, Call[chat.TellCall]{Place: t.in.Place, Call: call, Cause: cause}).Get(ctx, &out); err != nil {
 			out = lostAnswer
@@ -369,7 +376,7 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 		case out.Outcome != chat.Later:
 			return lost || out.Outcome != chat.Refused
 		}
-		if workflow.Sleep(ctx, min(max(out.Wait, time.Second), time.Minute)) != nil {
+		if workflow.Sleep(ctx, min(max(out.Wait, time.Second<<try), time.Minute)) != nil {
 			break
 		}
 	}

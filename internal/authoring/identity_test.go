@@ -1,6 +1,7 @@
 package authoring_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -9,12 +10,14 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +25,9 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -29,12 +35,14 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent/apiv1"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
 // idp is a fake Substrate issuer: discovery, a JWKS and a signer.
 type idp struct {
 	url    string
 	signer jose.Signer
+	down   atomic.Bool // the keys can't be fetched
 }
 
 func newIDP(t *testing.T, key crypto.Signer, alg jose.SignatureAlgorithm) (*idp, string) {
@@ -47,12 +55,17 @@ func newIDP(t *testing.T, key crypto.Signer, alg jose.SignatureAlgorithm) (*idp,
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "jwks_uri": srv.URL + "/keys"})
 	})
+	i := &idp{url: srv.URL, signer: signer}
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		if i.down.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k1", Algorithm: string(alg), Use: "sig"}}})
 	})
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600))
-	return &idp{url: srv.URL, signer: signer}, ca
+	return i, ca
 }
 
 func (i *idp) token(t *testing.T, audiences []string, exp time.Time) string {
@@ -121,6 +134,75 @@ func TestActorJWTNamesTheAgentKagentResolves(t *testing.T) {
 			require.ErrorIs(t, err, auth.ErrInvalidToken)
 		})
 	}
+}
+
+// refusal is what Handler does with one request it doesn't pass on: its answer, its log lines, the
+// span's events and how much the counter rose for outcome.
+type refusal struct {
+	status int
+	body   string
+	logs   string
+	events int
+	count  float64
+}
+
+func refuse(t *testing.T, verify auth.TokenVerifier, authorization, outcome string) refusal {
+	t.Helper()
+	rec := tracetest.NewSpanRecorder()
+	var logs bytes.Buffer
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.New(slog.NewTextHandler(&logs, nil)))
+	require.NoError(t, err)
+	h := otelhttp.NewHandler(srv.Handler(verify), "authoring", otelhttp.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))))
+	labels := map[string]string{"tool": "", "outcome": outcome}
+	before := metricstest.Value(t, "kw_authoring_calls_total", labels)
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+	r.Header.Set("Authorization", authorization)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return refusal{w.Code, strings.TrimSpace(w.Body.String()), logs.String(), len(rec.Ended()[0].Events()), metricstest.Value(t, "kw_authoring_calls_total", labels) - before}
+}
+
+func TestACallerLearnsNothingAboutARefusal(t *testing.T) {
+	issuer, ca := newIDP(t, ecKey(t, elliptic.P256()), jose.ES256)
+	verify, err := authoring.NewActorJWT(t.Context(), issuer.url, ca, fakeKagent(t, "another", nil), "kagent")
+	require.NoError(t, err)
+	t.Cleanup(func() { verify.Close() })
+	for authorization, reason := range map[string]string{
+		"Bearer " + issuer.token(t, []string{"someone-else"}, time.Now().Add(time.Hour)):     "expected audience",
+		"Bearer " + issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour)): "not the token kagent expects",
+		"": "no bearer token",
+	} {
+		got := refuse(t, verify.Verify, authorization, "refused")
+		require.Equal(t, http.StatusUnauthorized, got.status)
+		require.Contains(t, []string{"invalid token", "no bearer token"}, got.body)
+		require.Contains(t, got.logs, "level=WARN")
+		require.Contains(t, got.logs, reason)
+		require.EqualValues(t, 1, got.count, reason)
+	}
+}
+
+func TestAnIssuerOutageIsNotABadToken(t *testing.T) {
+	issuer, ca := newIDP(t, ecKey(t, elliptic.P256()), jose.ES256)
+	token := issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour))
+	check := func(kagent, reason string) {
+		t.Helper()
+		verify, err := authoring.NewActorJWT(t.Context(), issuer.url, ca, kagent, "kagent")
+		require.NoError(t, err)
+		t.Cleanup(func() { verify.Close() })
+		got := refuse(t, verify.Verify, "Bearer "+token, "unavailable")
+		require.Equal(t, http.StatusInternalServerError, got.status)
+		require.Equal(t, "temporarily unavailable", got.body)
+		require.Contains(t, got.logs, "level=ERROR")
+		require.Contains(t, got.logs, reason)
+		require.Equal(t, 1, got.events, "the span holds the cause")
+		require.EqualValues(t, 1, got.count)
+	}
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	check(closed.Addr().String(), "ask kagent for the agent")
+	issuer.down.Store(true)
+	check(closed.Addr().String(), "fetching keys")
 }
 
 func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {

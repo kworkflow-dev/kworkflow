@@ -75,9 +75,9 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, http.StatusAccepted, w.Code, w.Body)
 
 	count := func(outcome string) float64 {
-		return metricstest.Value(t, "kw_inbox_cancels_total", map[string]string{"outcome": outcome})
+		return metricstest.Value(t, "kw_inbox_requests_total", map[string]string{"route": "cancel", "outcome": outcome})
 	}
-	requested, forbidden, missing, conflict := count("requested"), count("forbidden"), count("not_found"), count("conflict")
+	requested, forbidden, missing, conflict := count("ok"), count("forbidden"), count("not_found"), count("conflict")
 	require.Equal(t, http.StatusForbidden, cancel(inner, "bob-token"), "bob didn't start the run, so he may not send it messages either")
 	require.Equal(t, http.StatusNotFound, cancel(inner, "carol-token"), "carol can't read team-a")
 	require.Equal(t, http.StatusNotFound, cancel(strings.Replace(inner, "team-a", "team-b", 1), "alice-token"))
@@ -103,6 +103,6 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, "Canceled", v.Status)
 	require.Equal(t, 1, v.Unread)
 	require.Equal(t, http.StatusConflict, cancel(inner, "alice-token"))
-	require.Equal(t, requested+2, count("requested"))
+	require.Equal(t, requested+2, count("ok"))
 	require.Equal(t, conflict+1, count("conflict"))
 }

@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,11 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func TestHandler(t *testing.T) {
@@ -140,7 +146,7 @@ func serveOnPipes(t *testing.T, h http.Handler) (dial func() net.Conn) {
 	l := make(pipes)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, l, h) }()
+	go func() { done <- serve(ctx, slog.New(slog.DiscardHandler), l, h) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -303,7 +309,7 @@ func TestServeFinishesOpenRequests(t *testing.T) {
 		l := make(pipes)
 		served := make(chan error, 1)
 		go func() {
-			served <- serve(ctx, l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(5 * time.Second) }))
+			served <- serve(ctx, slog.New(slog.DiscardHandler), l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(5 * time.Second) }))
 		}()
 		client, server := net.Pipe()
 		l <- server
@@ -331,6 +337,97 @@ func TestServeFinishesOpenRequests(t *testing.T) {
 		}
 		_ = client.Close()
 	})
+}
+
+func TestServeLogsTheRequestsItCutsOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		l := make(pipes)
+		served := make(chan error, 1)
+		held := make(chan struct{})
+		defer close(held)
+		var logs bytes.Buffer
+		go func() {
+			served <- serve(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-held }))
+		}()
+		for range 2 {
+			client, server := net.Pipe()
+			defer client.Close()
+			l <- server
+			if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		stop()
+		if err := <-served; err != nil {
+			t.Fatal(err)
+		}
+		var line struct {
+			Level, Msg string
+			Requests   int
+		}
+		if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line.Level != "WARN" || line.Requests != 2 {
+			t.Errorf("log = %s, want a warning about 2 requests", logs.String())
+		}
+	})
+}
+
+func TestAPanicIsAnErrorOnEverySignal(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	traced := func(h http.Handler) http.Handler {
+		return otelhttp.NewHandler(h, "server", otelhttp.WithTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))))
+	}
+	var logs bytes.Buffer
+	w := httptest.NewRecorder()
+	traced(Handler(slog.New(slog.NewJSONHandler(&logs, nil)), func(http.ResponseWriter, *http.Request) error { panic("a nil map") })).
+		ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "nil map") {
+		t.Errorf("answer = %d %s, want a 503 that doesn't say why", w.Code, w.Body)
+	}
+	var line struct{ Level, Error, Stack string }
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line.Level != "ERROR" || line.Error != "a nil map" || !strings.Contains(line.Stack, "httpx_test.go") {
+		t.Errorf("log = %s, want one ERROR with the panic and its stack", logs.String())
+	}
+	span := rec.Ended()[0]
+	if span.Status().Code != codes.Error || len(span.Events()) != 1 || !strings.Contains(fmt.Sprint(span.Events()[0].Attributes), "a nil map") {
+		t.Errorf("span status = %v, events = %v, want an error with the panic", span.Status(), span.Events())
+	}
+
+	defer func() {
+		if recover() != http.ErrAbortHandler {
+			t.Error("http.ErrAbortHandler didn't reach net/http")
+		}
+	}()
+	Handler(slog.New(slog.DiscardHandler), func(http.ResponseWriter, *http.Request) error { panic(http.ErrAbortHandler) })(w, httptest.NewRequest(http.MethodGet, "/", nil))
+}
+
+// A panic outside Handler, as in a handler of the MCP SDK, reaches net/http, which logs it.
+func TestNetHTTPLogsAWarning(t *testing.T) {
+	logs, out := io.Pipe()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() {
+		served <- serve(ctx, slog.New(slog.NewJSONHandler(out, nil)), l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	}()
+	go func() {
+		if resp, err := http.Get("http://" + l.Addr().String()); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	var line struct{ Level, Msg string }
+	if err := json.NewDecoder(logs).Decode(&line); err != nil || line.Level != "WARN" || !strings.Contains(line.Msg, "boom") {
+		t.Errorf("log = %+v, %v, want a warning with the panic", line, err)
+	}
+	_ = logs.Close()
+	stop()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReadBody(t *testing.T) {

@@ -17,15 +17,20 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/converter"
+	"golang.org/x/time/rate"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-var errNoAgent = errors.New("no authenticated agent")
+var (
+	errNoAgent = errors.New("no authenticated agent")
+	errNoToken = errors.New("no bearer token")
+)
 
 var calls, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_authoring_calls_total", metric.WithDescription("Authoring tool calls by outcome."))
 
@@ -110,7 +115,46 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	mcp.AddTool(srv, s.landTool, tool(s, s.landTool.Name, s.submitTool))
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteTool", Description: "Delete a RemoteMCPServer you authored, or withdraw your request for one. The receipt says whether it is gone or a pull request deletes it."}, tool(s, "deleteTool", s.removeTool))
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
-	return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	return s.authenticated(verify, h)
+}
+
+var errUnavailable = errors.New("temporarily unavailable")
+
+// authenticated passes h the requests whose token verify accepts. It logs and counts the others,
+// and their senders learn only whether to retry (TestACallerLearnsNothingAboutARefusal). The SDK
+// sends a verifier's error to the sender as it is.
+func (s *Server) authenticated(verify auth.TokenVerifier, h http.Handler) http.Handler {
+	count := func(ctx context.Context, n int64, outcome string) {
+		calls.Add(ctx, n, metric.WithAttributes(attribute.String("tool", ""), attribute.String("outcome", outcome)))
+	}
+	count(context.Background(), 0, "refused") // so that increase() sees the first of each
+	count(context.Background(), 0, "unavailable")
+	lines := rate.Sometimes{First: 10, Interval: time.Second} // anyone who reaches the port can cause one
+	refused := func(ctx context.Context, err error) {
+		count(ctx, 1, "refused")
+		lines.Do(func() { s.logger.WarnContext(ctx, "caller refused", "error", err) })
+	}
+	next := auth.RequireBearerToken(func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
+		info, err := verify(ctx, token, r)
+		switch {
+		case err == nil:
+			return info, nil
+		case errors.Is(err, auth.ErrInvalidToken):
+			refused(ctx, err)
+			return nil, auth.ErrInvalidToken
+		case ctx.Err() == nil:
+			count(ctx, 1, "unavailable")
+			s.logger.ErrorContext(ctx, "identify the caller", "error", err)
+			trace.SpanFromContext(ctx).RecordError(err)
+		}
+		return nil, errUnavailable
+	}, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if httpx.BearerToken(r.Header) == "" {
+			refused(r.Context(), errNoToken)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // tool adapts a handler that needs the caller's name. The name comes from the verified
@@ -126,7 +170,11 @@ func tool[In, Out any](s *Server, name string, f func(context.Context, string, I
 		ctx, span := otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/authoring").Start(ctx, "tools/call "+name, trace.WithAttributes(
 			attribute.String("gen_ai.tool.name", name), attribute.String("kworkflow.agent.namespace", s.namespace), attribute.String("kworkflow.agent.name", agent)))
 		defer span.End()
-		out, err := f(ctx, agent, in)
+		var out Out
+		err := httpx.Recover(ctx, s.logger, func() (err error) {
+			out, err = f(ctx, agent, in)
+			return err
+		})
 		outcome := "ok"
 		if err != nil {
 			outcome = "error"

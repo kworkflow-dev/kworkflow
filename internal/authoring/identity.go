@@ -15,8 +15,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -109,9 +111,13 @@ func NewActorJWT(ctx context.Context, issuer, caFile, kagentAddr, namespace stri
 }
 
 // Verify is an auth.TokenVerifier. It checks the signature, issuer, expiry and our audience,
-// then asks kagent which Agent the token's session runs.
+// then asks kagent which Agent the token's session runs. Only an auth.ErrInvalidToken is the
+// token's fault (TestAnIssuerOutageIsNotABadToken).
 func (a *ActorJWT) Verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	id, err := a.verifier.Verify(ctx, token)
+	if httpx.IssuerDown(err) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 	}
@@ -121,7 +127,11 @@ func (a *ActorJWT) Verify(ctx context.Context, token string, _ *http.Request) (*
 	var resp apiv1.ResolveAgentIdentityResponse
 	callCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
 	if err := a.kagent.Invoke(callCtx, "/kagent.api.v1.AgentIdentityService/ResolveAgentIdentity", &apiv1.ResolveAgentIdentityRequest{}, &resp); err != nil {
-		return nil, fmt.Errorf("%w: kagent did not resolve the agent: %v", auth.ErrInvalidToken, err)
+		switch status.Code(err) {
+		case codes.Unauthenticated, codes.PermissionDenied, codes.NotFound, codes.InvalidArgument, codes.FailedPrecondition:
+			return nil, fmt.Errorf("%w: kagent did not resolve the agent: %v", auth.ErrInvalidToken, err)
+		}
+		return nil, fmt.Errorf("ask kagent for the agent: %w", err)
 	}
 	agent := resp.GetAgent()
 	if agent.GetName() == "" || agent.GetNamespace() != a.namespace {

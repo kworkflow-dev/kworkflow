@@ -337,7 +337,7 @@ func (c *commonFlags) temporal(ctx context.Context, logger *slog.Logger) (client
 	logger.InfoContext(ctx, "temporal connection", "address", c.address, "tls", opts.ConnectionOptions.TLS != nil,
 		"client_certificate", c.tls.ClientCertPath != "", "api_key", profile.APIKey != "")
 	if c.payloadKeys != "" {
-		if c.codec, err = encryption.Load(c.payloadKeys); err != nil {
+		if c.codec, err = encryption.Load(c.payloadKeys, logger); err != nil {
 			return opts, err
 		}
 		logger.InfoContext(ctx, "payload key ring loaded", "encrypting_with", cmp.Or(c.codec.Current(), "none, decrypt only"))
@@ -753,7 +753,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		authorize := func(r *http.Request) (string, error) { return ib.Authorize(r, allow) }
 		mux.Handle("/codec/", encryption.Handler(f.codec, authorize, f.codecOrigin, logger))
 	}
-	metrics.Registry.MustRegister(ib.OpenTasks(), ib.OverdueTasks(), ib.OpenWaits(), ib.OverdueWaits())
+	metrics.Registry.MustRegister(ib.Waiting())
 
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, triggersListed) })
 	g.Go(func() error {

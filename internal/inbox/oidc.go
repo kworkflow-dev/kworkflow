@@ -2,11 +2,9 @@ package inbox
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -38,18 +36,11 @@ type OIDC struct {
 // NewVerifier reads the issuer's discovery document. caFile, if set, is the only CA the
 // issuer is trusted under.
 func NewVerifier(ctx context.Context, issuer, clientID, caFile string) (*oidc.IDTokenVerifier, error) {
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, err
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s holds no certificate", caFile)
-		}
-		ctx = oidc.ClientContext(ctx, &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}})
+	client, err := httpx.IssuerClient(caFile)
+	if err != nil {
+		return nil, err
 	}
-	provider, err := oidc.NewProvider(ctx, issuer)
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}
@@ -87,29 +78,36 @@ func GroupsPrefix(flag string) string {
 // (TestOIDCIdentifiesFromTheConfiguredClaims).
 const maxOIDCToken = 16 << 10
 
-func (o *OIDC) identify(r *http.Request) (Identity, bool) {
+var errSystemName = errors.New("the token names a user or group that starts with system: and is reserved")
+
+// identify is the person whose ID token r carries, or why it carries none. An error quotes no part
+// of the token but its signed claims.
+func (o *OIDC) identify(r *http.Request) (Identity, error) {
 	raw := httpx.BearerToken(r.Header)
-	if raw == "" || len(raw) > maxOIDCToken {
-		return Identity{}, false
+	if raw == "" {
+		return Identity{}, errors.New("no bearer token")
+	}
+	if len(raw) > maxOIDCToken {
+		return Identity{}, fmt.Errorf("the token is over %d bytes", maxOIDCToken)
 	}
 	token, err := o.Verifier.Verify(r.Context(), raw)
 	if err != nil {
-		return Identity{}, false
+		return Identity{}, err
 	}
 	var claims map[string]any
-	if token.Claims(&claims) != nil {
-		return Identity{}, false
+	if err := token.Claims(&claims); err != nil {
+		return Identity{}, err
 	}
 	user, _ := claims[o.UserClaim].(string)
 	if user == "" {
-		return Identity{}, false
+		return Identity{}, fmt.Errorf("the token has no %s claim", o.UserClaim)
 	}
 	if verified, ok := claims["email_verified"]; ok && o.UserClaim == "email" && verified != true {
-		return Identity{}, false
+		return Identity{}, errors.New("the token's email_verified isn't true")
 	}
 	id := Identity{User: o.UserPrefix + user}
 	if strings.HasPrefix(id.User, "system:") {
-		return Identity{}, false
+		return Identity{}, errSystemName
 	}
 	for system, claim := range o.AccountClaims {
 		account, _ := claims[claim].(string)
@@ -125,10 +123,10 @@ func (o *OIDC) identify(r *http.Request) (Identity, bool) {
 		if name, ok := g.(string); ok && name != "" {
 			group := o.GroupsPrefix + name
 			if strings.HasPrefix(group, "system:") {
-				return Identity{}, false
+				return Identity{}, errSystemName
 			}
 			id.Groups = append(id.Groups, group)
 		}
 	}
-	return id, true
+	return id, nil
 }

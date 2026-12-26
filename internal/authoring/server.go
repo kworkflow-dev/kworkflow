@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
@@ -110,7 +111,47 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	mcp.AddTool(srv, s.landTool, tool(s, s.landTool.Name, s.submitTool))
 	mcp.AddTool(srv, &mcp.Tool{Name: "deleteTool", Description: "Delete a RemoteMCPServer you authored, or withdraw your request for one. The receipt says whether it is gone or a pull request deletes it."}, tool(s, "deleteTool", s.removeTool))
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
-	return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	return s.authenticated(verify, h)
+}
+
+// authenticated passes h the requests whose token verify accepts. It logs and counts the others,
+// and their senders learn only whether to retry (TestACallerLearnsNothingAboutARefusal). The SDK
+// would answer an outage with a 500, so it only hands h what verify said.
+func (s *Server) authenticated(verify auth.TokenVerifier, h http.Handler) http.Handler {
+	count := func(ctx context.Context, n int64, outcome string) {
+		calls.Add(ctx, n, metric.WithAttributes(attribute.String("tool", ""), attribute.String("outcome", outcome)))
+	}
+	count(context.Background(), 0, "refused") // so that increase() sees the first of each
+	count(context.Background(), 0, "unavailable")
+	var lines httpx.Lines
+	return httpx.Handler(s.logger, func(w http.ResponseWriter, r *http.Request) error {
+		ctx, token := r.Context(), httpx.BearerToken(r.Header)
+		reason := "invalid token"
+		if token == "" {
+			reason = "no bearer token"
+		}
+		info, err := verify(ctx, token, r)
+		switch {
+		case err == nil:
+			next := auth.RequireBearerToken(func(context.Context, string, *http.Request) (*auth.TokenInfo, error) { return info, nil },
+				&auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
+			next(h).ServeHTTP(w, r)
+			return nil
+		case errors.Is(err, auth.ErrInvalidToken):
+			count(ctx, 1, "refused")
+			lines.Do(reason, func() { s.logger.WarnContext(ctx, "caller refused", "reason", reason, "error", err) })
+			if token != "" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			}
+			return httpx.Error(http.StatusUnauthorized, reason)
+		case errors.Is(ctx.Err(), context.Canceled):
+			return httpx.ErrUnavailable // the caller hung up
+		}
+		count(ctx, 1, "unavailable")
+		lines.Do("unavailable", func() { s.logger.ErrorContext(ctx, "caller not identified", "error", err) })
+		trace.SpanFromContext(ctx).RecordError(err)
+		return httpx.ErrUnavailable
+	})
 }
 
 // tool adapts a handler that needs the caller's name. The name comes from the verified
@@ -126,12 +167,19 @@ func tool[In, Out any](s *Server, name string, f func(context.Context, string, I
 		ctx, span := otel.Tracer("github.com/kworkflow-dev/kworkflow/internal/authoring").Start(ctx, "tools/call "+name, trace.WithAttributes(
 			attribute.String("gen_ai.tool.name", name), attribute.String("kworkflow.agent.namespace", s.namespace), attribute.String("kworkflow.agent.name", agent)))
 		defer span.End()
-		out, err := f(ctx, agent, in)
+		var out Out
+		err := httpx.Recover(ctx, s.logger, func() (err error) {
+			out, err = f(ctx, agent, in)
+			return err
+		})
 		outcome := "ok"
 		if err != nil {
 			outcome = "error"
 			span.SetStatus(codes.Error, err.Error())
 			s.logger.WarnContext(ctx, "tool call failed", "tool", name, "agent", agent, "error", err)
+			if errors.Is(err, httpx.ErrPanic) {
+				err = httpx.ErrUnavailable
+			}
 		}
 		calls.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", name), attribute.String("outcome", outcome)))
 		return nil, out, err

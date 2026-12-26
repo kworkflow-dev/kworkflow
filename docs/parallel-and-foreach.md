@@ -210,7 +210,8 @@ a failed step.
 | `continue` | The others run to their end and the fan-out step succeeds, unless it [times out](#when-a-fan-out-times-out). Each item records `failed` or `succeeded`, and each inner step of a branch records its own status. |
 
 A failure is anything that fails a top-level step: an agent error after its last attempt, a
-rejection without `onReject: continue`, a missed human deadline with `onDeadline: fail`, or
+rejection or a missed approval deadline without `onReject: continue`, any missed human deadline
+with `onDeadline: fail`, or
 a `waitEvent` timeout with `onTimeout: fail`. An item cancelled from outside the run, such
 as a child cancelled in the Temporal UI, fails with `StepFailed`, so `onFailure: fail`
 cancels the rest.

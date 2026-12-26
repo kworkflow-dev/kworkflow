@@ -5,15 +5,24 @@ package httpx
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/time/rate"
 )
 
 // MaxHeaderBytes bounds a request's headers, so one request can't make a token parser
@@ -32,8 +41,10 @@ const (
 )
 
 // Serve listens on addr until ctx ends, and returns once open requests finish
-// (TestServeFinishesOpenRequests) or 10 seconds pass. A failure to listen is returned; a shutdown
-// is not. Once listening it logs the address, which names the port when addr asks for any free one with port 0.
+// (TestServeFinishesOpenRequests) or 10 seconds pass, and then logs how many it cut off
+// (TestServeLogsTheRequestsItCutsOff). A failure to listen is returned; a shutdown
+// is not. Once listening it logs the address, which names the port when addr asks for any free
+// one with port 0.
 func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler) error {
 	if addr == "" {
 		addr = ":http" // as http.Server.ListenAndServe does
@@ -43,11 +54,14 @@ func Serve(ctx context.Context, logger *slog.Logger, addr string, h http.Handler
 		return err
 	}
 	logger.InfoContext(ctx, "listening", "address", l.Addr().String())
-	return serve(ctx, l, h)
+	return serve(ctx, logger, l, h)
 }
 
-func serve(ctx context.Context, l net.Listener, h http.Handler) error {
+func serve(ctx context.Context, logger *slog.Logger, l net.Listener, h http.Handler) error {
+	var open atomic.Int64
 	timed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open.Add(1)
+		defer open.Add(-1)
 		// Without a body, net/http already waits for the sender to hang up, and a read deadline
 		// would cancel the request (TestALongResponseOutlivesTheReadTimeout).
 		if r.Body != http.NoBody {
@@ -55,14 +69,17 @@ func serve(ctx context.Context, l net.Listener, h http.Handler) error {
 		}
 		h.ServeHTTP(w, r)
 	})
-	srv := &http.Server{Handler: timed, ReadTimeout: readTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: MaxHeaderBytes}
+	srv := &http.Server{Handler: timed, ReadTimeout: readTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: MaxHeaderBytes,
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn)}
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdown)
+		if err := srv.Shutdown(shutdown); err != nil {
+			logger.WarnContext(shutdown, "shutdown cut off requests", "requests", open.Load(), "error", err)
+		}
 	}()
 	if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -109,12 +126,43 @@ func ReadBody(w http.ResponseWriter, r *http.Request, limit int64, tooBig error)
 type StatusError struct {
 	Status int
 	Msg    string
+	// callers says that callers alone can cause it.
+	callers bool
 }
 
 func (e *StatusError) Error() string { return e.Msg }
 
 // Error returns a StatusError.
-func Error(status int, msg string) *StatusError { return &StatusError{status, msg} }
+func Error(status int, msg string) *StatusError { return &StatusError{Status: status, Msg: msg} }
+
+// TryLater returns a 503 that callers alone can cause, so it isn't Unavailable.
+func TryLater(msg string) *StatusError {
+	return &StatusError{Status: http.StatusServiceUnavailable, Msg: msg, callers: true}
+}
+
+// ErrUnavailable answers a failure whose cause is in the log.
+var ErrUnavailable = Error(http.StatusServiceUnavailable, "temporarily unavailable")
+
+// Unavailable reports whether err is a failure that an operator has to look at.
+func Unavailable(err error) bool {
+	se, ok := errors.AsType[*StatusError](err)
+	return err != nil && (!ok || se.Status >= 500 && !se.callers)
+}
+
+// Lines bounds the log lines that anyone who reaches a port can cause. A flood of one reason leaves
+// the others their lines (TestAFloodOfOneReasonLeavesTheOthersTheirLines). A nil Lines bounds nothing.
+type Lines struct{ reasons sync.Map }
+
+// Do calls log for the first 10 lines of reason and then once a second. It keeps every reason, so
+// they must be a fixed set.
+func (l *Lines) Do(reason string, log func()) {
+	if l == nil {
+		log()
+		return
+	}
+	line, _ := l.reasons.LoadOrStore(reason, &rate.Sometimes{First: 10, Interval: time.Second})
+	line.(*rate.Sometimes).Do(log)
+}
 
 // WriteJSON writes v as the response body.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
@@ -124,24 +172,74 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // Handler adapts a handler that returns an error. A StatusError is sent as given. Any
-// other error is logged and becomes a 503, so internals never reach the sender. Every 503
-// carries Retry-After (TestHandler).
+// other error, a panic included, is logged, goes on the request's span and becomes a 503, so
+// internals never reach the sender (TestAPanicIsAnErrorOnEverySignal). Every 503 carries
+// Retry-After (TestHandler).
 func Handler(log *slog.Logger, fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		err := fn(w, r)
+		err := Recover(r.Context(), log, func() error { return fn(w, r) })
 		if err == nil {
 			return
 		}
 		se, ok := errors.AsType[*StatusError](err)
 		if !ok {
-			log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-			se = Error(http.StatusServiceUnavailable, "temporarily unavailable")
+			trace.SpanFromContext(r.Context()).RecordError(err)
+			if !errors.Is(err, ErrPanic) { // Recover logged it
+				log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+			}
+			se = ErrUnavailable
 		}
 		if se.Status == http.StatusServiceUnavailable {
 			w.Header().Set("Retry-After", "30")
 		}
 		WriteJSON(w, se.Status, map[string]string{"error": se.Msg})
 	}
+}
+
+// ErrPanic is in the error Recover makes of a panic.
+var ErrPanic = errors.New("panic")
+
+// Recover calls f and returns a panic in it as an error, once it has logged the stack. It passes on
+// http.ErrAbortHandler, which net/http expects.
+func Recover(ctx context.Context, log *slog.Logger, f func() error) (err error) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		if p == http.ErrAbortHandler {
+			panic(p)
+		}
+		log.ErrorContext(ctx, "panic", "error", p, "stack", string(debug.Stack()))
+		err = fmt.Errorf("%w: %v", ErrPanic, p)
+	}()
+	return f()
+}
+
+// IssuerClient returns a client for an OIDC issuer that trusts only caFile, or the system's CAs without
+// one. An issuer that doesn't answer fails a fetch after 10 seconds, so that it counts as an outage
+// before the callers give up (TestAnIssuerThatHangsIsAnOutage).
+func IssuerClient(caFile string) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%s holds no certificate", caFile)
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool}
+	}
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second}, nil
+}
+
+// IssuerDown reports whether an oidc.IDTokenVerifier refused a token because it couldn't fetch the
+// issuer's keys. The verifier formats that error as text
+// (TestAnIssuerOutageIsNotABadToken in internal/inbox and internal/authoring).
+func IssuerDown(err error) bool {
+	return err != nil && strings.HasPrefix(err.Error(), "failed to verify signature: fetching keys ")
 }
 
 // BearerToken returns the token of a Bearer Authorization header, or "" for any other

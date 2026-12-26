@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
@@ -75,7 +74,7 @@ func TestInboxListsFromSearchAttributes(t *testing.T) {
 		}
 		return mine
 	}
-	overdue := func() float64 { return promtestutil.ToFloat64(ib.OverdueTasks()) }
+	overdue := func() float64 { return waiting(t, ib, "kw_human_tasks_overdue") }
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	approve := func(id string, deadline time.Duration) {
 		t.Helper()

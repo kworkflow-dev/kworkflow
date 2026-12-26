@@ -29,11 +29,11 @@ groups:
           summary: The event gateway answered 503; senders that don't retry lose events
 
       - alert: KworkflowInboxUnavailable
-        expr: sum(increase(kw_inbox_responses_total{outcome="unavailable"}[5m])) > 0
+        expr: sum(increase(kw_inbox_requests_total{outcome="unavailable"}[5m])) > 0
         labels:
           severity: warning
         annotations:
-          summary: The inbox could not reach Temporal to record a decision
+          summary: The inbox answered 503, so people can't see or answer their tasks
 
       - alert: KworkflowStepsFailing
         # A step's first failure of a type starts a new series, and increase() misses its first
@@ -58,12 +58,14 @@ groups:
           summary: "Workflow {{ $labels.namespace }}/{{ $labels.workflow }} had a failed run in the last 15 minutes"
 
       - alert: KworkflowKagentErrors
-        expr: sum by (method) (increase(kw_kagent_calls_total{reason="unknown"}[10m])) > 3
+        expr: sum by (method) (increase(kw_kagent_calls_total{reason=~"unknown|UNAUTHORIZED"}[10m])) > 3
         labels:
           severity: warning
         annotations:
-          summary: "kagent {{ $labels.method }} calls failing with unclassified errors"
-          description: Usually the kagent controller is unreachable or restarting.
+          summary: "kagent {{ $labels.method }} calls failing"
+          description: >-
+            Usually the kagent controller is unreachable or restarting. When reason is UNAUTHORIZED
+            on kw_kagent_calls_total, kagent refuses the worker's token.
 
       - alert: KworkflowTaskQueueBacklog
         expr: max by (task_type) (approximate_backlog_age_seconds{exported_namespace="kworkflow", taskqueue="kagent_workflows"}) > 60

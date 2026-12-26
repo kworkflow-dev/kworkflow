@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -15,11 +15,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
-	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
-
-var cancels, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_inbox_cancels_total",
-	metric.WithDescription("Requests to cancel a run, by outcome."))
 
 // Canceled is what became of a request to stop the run ID.
 type Canceled struct {
@@ -29,10 +25,10 @@ type Canceled struct {
 }
 
 // cancelRun cancels an open run for person.
-func (b *Inbox) cancelRun(w http.ResponseWriter, r *http.Request, id string, person Identity, via string) error {
+func (b *Inbox) cancelRun(w http.ResponseWriter, r *http.Request, person Identity, via string) error {
 	ns := r.PathValue("namespace")
-	out, err := b.CancelRun(r.Context(), Person(person, via), ns, "run/"+ns+"/"+id)
-	cancels.Add(r.Context(), 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err, "requested"))))
+	run := "run/" + ns + "/" + strings.TrimSuffix(r.PathValue("id"), cancelSuffix)
+	out, err := b.CancelRun(r.Context(), Person(person, via), ns, run)
 	if err != nil {
 		return err
 	}
@@ -65,12 +61,11 @@ func (b *Inbox) CancelRun(ctx context.Context, c Caller, ns, runID string) (Canc
 			err = b.cancel(ctx, run, reason)
 		}
 	}
-	log := []any{"audit", true, "run", runID, "person", c.name(), "via", c.via}
 	if err != nil {
-		b.Logger.InfoContext(ctx, "run not cancelled", append(log, "error", err)...)
+		b.refused(ctx, "run not cancelled", c, err, "run", runID)
 		return Canceled{}, err
 	}
-	b.Logger.InfoContext(ctx, "run cancel requested", append(log, "workflowRunID", run.RunID)...)
+	b.Logger.InfoContext(ctx, "run cancel requested", "audit", true, "run", runID, "person", c.name(), "via", c.via, "workflow_run_id", run.RunID)
 	return out, nil
 }
 

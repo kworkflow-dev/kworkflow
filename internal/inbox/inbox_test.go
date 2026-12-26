@@ -23,10 +23,11 @@ import (
 	"sync"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -46,13 +47,27 @@ import (
 	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
 )
 
-// responded returns how many responses kw_inbox_responses_total has recorded with this
+// counted returns how many requests kw_inbox_requests_total has recorded for this route and
 // outcome since the call.
-func responded(t *testing.T, outcome string) func() float64 {
+func counted(t *testing.T, route, outcome string) func() float64 {
 	t.Helper()
-	labels := map[string]string{"outcome": outcome}
-	before := metricstest.Value(t, "kw_inbox_responses_total", labels)
-	return func() float64 { return metricstest.Value(t, "kw_inbox_responses_total", labels) - before }
+	labels := map[string]string{"route": route, "outcome": outcome}
+	before := metricstest.Value(t, "kw_inbox_requests_total", labels)
+	return func() float64 { return metricstest.Value(t, "kw_inbox_requests_total", labels) - before }
+}
+
+// waitingNow is what each gauge of ib.Waiting says in one scrape.
+func waitingNow(t *testing.T, ib *Inbox) map[string]float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(ib.Waiting())
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	got := map[string]float64{}
+	for _, f := range families {
+		got[f.GetName()] = f.GetMetric()[0].GetGauge().GetValue()
+	}
+	return got
 }
 
 func TestIdentify(t *testing.T) {
@@ -297,7 +312,7 @@ func TestTokensFileUpdateIsSafeUnderConcurrentRequests(t *testing.T) {
 
 func TestRoutesRequireAuthExceptThePage(t *testing.T) {
 	mux := http.NewServeMux()
-	(&Inbox{Tokens: Tokens{"secret": {User: "alice"}}}).Routes(mux)
+	(&Inbox{Tokens: Tokens{"secret": {User: "alice"}}, Logger: slog.New(slog.DiscardHandler)}).Routes(mux)
 
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -337,6 +352,7 @@ type fakeTemporal struct {
 	decision    engine.Decision
 	open        int64
 
+	counts    sync.Mutex
 	calls     int
 	queries   []string
 	pageSizes []int32
@@ -344,6 +360,8 @@ type fakeTemporal struct {
 }
 
 func (f *fakeTemporal) CountWorkflow(_ context.Context, req *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error) {
+	f.counts.Lock()
+	defer f.counts.Unlock()
 	f.calls++
 	f.queries = append(f.queries, req.Query)
 	if f.listErr != nil {
@@ -569,7 +587,7 @@ func TestListTasksDecryptsTheMemo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	codec, err := encryption.Load(keys)
+	codec, err := encryption.Load(keys, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -667,7 +685,7 @@ func TestRespond(t *testing.T) {
 	t.Run("sends the caller's identity and a derived update ID", func(t *testing.T) {
 		f := &fakeTemporal{decision: engine.Decision{Responder: "alice", Approved: true}}
 		h := newMux(f)
-		decided := responded(t, "decided")
+		decided := counted(t, "respond", "ok")
 		w := call(h, http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"task-1","approved":true,"reason":"lgtm","responder":"mallory"}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, body = %s", w.Code, w.Body)
@@ -767,13 +785,15 @@ func TestRespond(t *testing.T) {
 			{"invalid", nil, nil, temporal.NewApplicationError("bad", engine.ErrInvalidResponse), http.StatusUnprocessableEntity, "bad", "invalid"},
 			// The worker doesn't trust the inbox's key, which no responder can fix.
 			{"unsigned", nil, nil, temporal.NewApplicationError("unsigned", engine.ErrUnsigned), http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
+			{"over", nil, nil, temporal.NewApplicationError("over", engine.ErrApprovalOver), http.StatusPreconditionFailed, "over", "conflict"},
+			{"too many at once", nil, nil, temporal.NewApplicationError("full", engine.ErrQueueFull), http.StatusTooManyRequests, "full", "limited"},
 			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"outage", nil, errors.New("connection refused"), nil, http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				counted := responded(t, tt.outcome)
+				counted := counted(t, "respond", tt.outcome)
 				w := call(newMux(&fakeTemporal{describeErr: tt.describe, updateErr: tt.update, getErr: tt.get}), http.MethodPost, "/v1/tasks/respond", "alice-token", body)
 				if w.Code != tt.want {
 					t.Errorf("status = %d, body = %s", w.Code, w.Body)
@@ -786,6 +806,15 @@ func TestRespond(t *testing.T) {
 					t.Errorf("outcome %s was not counted", tt.outcome)
 				}
 			})
+		}
+	})
+	// Temporal refuses an ID over 1,000 bytes with an error that would count as an outage.
+	t.Run("asks Temporal about no ID it can't hold", func(t *testing.T) {
+		f := &fakeTemporal{}
+		conflict := counted(t, "respond", "conflict")
+		w := call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"`+strings.Repeat("x", 1001)+`"}`)
+		if w.Code != http.StatusConflict || conflict() != 1 || len(f.updates) != 0 {
+			t.Errorf("status = %d, conflicts = %v, updates = %d", w.Code, conflict(), len(f.updates))
 		}
 	})
 	t.Run("requires an id", func(t *testing.T) {
@@ -812,7 +841,7 @@ func TestABadBodyIsNotAnOutage(t *testing.T) {
 		"over the maximum": {strings.NewReader(`{"id":"t","reason":"` + strings.Repeat("x", engine.MaxResponseSize) + `"}`), http.StatusRequestEntityTooLarge},
 	} {
 		t.Run(name, func(t *testing.T) {
-			invalid, unavailable := responded(t, "invalid"), responded(t, "unavailable")
+			invalid, unavailable := counted(t, "respond", "invalid"), counted(t, "respond", "unavailable")
 			r := httptest.NewRequest(http.MethodPost, "/v1/tasks/respond", tt.body)
 			r.Header.Set("Authorization", "Bearer alice-token")
 			w := httptest.NewRecorder()
@@ -827,60 +856,50 @@ func TestABadBodyIsNotAnOutage(t *testing.T) {
 	}
 }
 
-func TestOpenTasksGaugeCountsRunningTasksOnScrape(t *testing.T) {
+func TestWaitingCountsWhatIsOpenAndOverdueOnEachScrape(t *testing.T) {
 	f := &fakeTemporal{open: 3}
-	gauge := (&Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}).OpenTasks()
-	if got := testutil.ToFloat64(gauge); got != 3 {
-		t.Errorf("open tasks = %v, want 3", got)
+	ib := &Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}
+	all := func(n float64) map[string]float64 {
+		return map[string]float64{"kw_human_tasks_open": n, "kw_human_tasks_overdue": n, "kw_event_waits_open": n, "kw_event_waits_overdue": n}
+	}
+	before := time.Now()
+	require.Equal(t, all(3), waitingNow(t, ib))
+	after := time.Now()
+	slices.Sort(f.queries)
+	const (
+		waits = "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running' AND KwWaitKey IS NOT NULL"
+		tasks = "WorkflowType = 'HumanTask_v1' AND ExecutionStatus = 'Running'"
+	)
+	require.Equal(t, [2]string{tasks, waits}, [2]string{f.queries[0], f.queries[2]})
+	for i, open := range map[int]string{1: tasks, 3: waits} {
+		at, ok := strings.CutPrefix(f.queries[i], open+" AND KwDeadline < '")
+		require.True(t, ok, f.queries[i])
+		deadline, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(at, "'"))
+		require.NoError(t, err)
+		require.WithinRange(t, deadline, before, after)
 	}
 	f.open = 4
-	if got := testutil.ToFloat64(gauge); got != 4 {
-		t.Errorf("open tasks after a change = %v, want 4", got)
-	}
-	f.listErr = errors.New("connection refused")
-	if got := testutil.ToFloat64(gauge); !math.IsNaN(got) {
-		t.Errorf("open tasks during an outage = %v, want NaN", got)
-	}
+	require.Equal(t, all(4), waitingNow(t, ib))
 }
 
-func TestOverdueTasksGaugeCountsOpenTasksPastTheirDeadline(t *testing.T) {
-	f := &fakeTemporal{open: 2}
-	gauge := (&Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}).OverdueTasks()
-	before := time.Now()
-	if got := testutil.ToFloat64(gauge); got != 2 {
-		t.Errorf("overdue tasks = %v, want 2", got)
-	}
-	prefix := "WorkflowType = 'HumanTask_v1' AND ExecutionStatus = 'Running' AND KwDeadline < '"
-	query := f.queries[0]
-	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(strings.TrimPrefix(query, prefix), "'"))
-	if !strings.HasPrefix(query, prefix) || err != nil || at.Before(before) || at.After(time.Now()) {
-		t.Errorf("query = %s, want deadlines before the scrape", query)
-	}
-	f.listErr = errors.New("connection refused")
-	if got := testutil.ToFloat64(gauge); !math.IsNaN(got) {
-		t.Errorf("overdue tasks during an outage = %v, want NaN", got)
-	}
+// silentTemporal is a Temporal that takes calls and answers none.
+type silentTemporal struct{ fakeTemporal }
+
+func (*silentTemporal) CountWorkflow(ctx context.Context, _ *workflowservice.CountWorkflowExecutionsRequest) (*workflowservice.CountWorkflowExecutionsResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
-func TestWaitGaugesCountRunsInAWaitEventStep(t *testing.T) {
-	f := &fakeTemporal{open: 2}
-	ib := &Inbox{Temporal: f, Logger: slog.New(slog.DiscardHandler)}
-	if got := testutil.ToFloat64(ib.OpenWaits()); got != 2 {
-		t.Errorf("open waits = %v, want 2", got)
-	}
-	before := time.Now()
-	if got := testutil.ToFloat64(ib.OverdueWaits()); got != 2 {
-		t.Errorf("overdue waits = %v, want 2", got)
-	}
-	open := "WorkflowType = 'WorkflowRun_v1' AND ExecutionStatus = 'Running' AND KwWaitKey IS NOT NULL"
-	if f.queries[0] != open {
-		t.Errorf("query = %s", f.queries[0])
-	}
-	prefix := open + " AND KwDeadline < '"
-	at, err := time.Parse(time.RFC3339Nano, strings.TrimSuffix(strings.TrimPrefix(f.queries[1], prefix), "'"))
-	if !strings.HasPrefix(f.queries[1], prefix) || err != nil || at.Before(before) || at.After(time.Now()) {
-		t.Errorf("query = %s, want deadlines before the scrape", f.queries[1])
-	}
+// The four gauges share one bound, so a scrape doesn't time out and lose the counters that say
+// events are being refused.
+func TestAScrapeOutlivesATemporalOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		for name, got := range waitingNow(t, &Inbox{Temporal: &silentTemporal{}, Logger: slog.New(slog.DiscardHandler)}) {
+			require.True(t, math.IsNaN(got), "%s = %v, want NaN", name, got)
+		}
+		require.Equal(t, 3*time.Second, time.Since(start), "Prometheus gives a scrape 10 seconds")
+	})
 }
 
 func TestListRuns(t *testing.T) {

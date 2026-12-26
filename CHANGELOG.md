@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.39.0-alpha.4](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.3...v0.39.0-alpha.4) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gateway,inbox,authoring:** the authoring server answers a refused request or an outage with a JSON body, and an outage with 503. At the gateway, a spent budget for token reviews counts as `rejected` with the reason `limited`, where it was `unavailable`.
+* **engine:** an approval without `onReject: continue` that nobody answers in time ends its step as `timed_out`, where it was `rejected`. A later step of the same run that compares `steps.<name>.status` with `rejected` no longer takes that branch, so compare it with `timed_out` too. `declined` in `runStatus` stays false for such a run, as before, because the run failed. Slack now says that nobody answered in time, where it said that the answer was no. While old and new workers run together, an agent step on an old worker can get the new result of `AwaitTask`. If its agent failed, the step fails as `StepFailed`, which isn't retried, where `AgentFailed` is. Let open agent steps finish before the upgrade, or start the failed runs again.
+* **engine:** an approval without onReject: continue that nobody answers before its deadline fails with HumanDeadlineExceeded and the step status timed_out, where it was ApprovalRejected and rejected. kw_kagent_calls_total counts an HTTP 401 or 403 from kagent under reason="UNAUTHORIZED", where it was "unknown".
+* **gateway:** kw_events_total counts a broker's message that isn't delivered again as dead_lettered or dropped, not as rejected, and has a new label, reason.
+* **server:** kw_inbox_requests_total{route,outcome} replaces kw_inbox_responses_total and kw_inbox_cancels_total. The outcomes decided and requested are now ok.
+* **engine:** GET /v1/runs/{namespace}/{id} and the authoring server's runStatus have waiting, a list of message numbers, in place of the count unread. Upgrade the server, the worker and the Slack bridge together. Until all run this version, a bridge can say that an agent has a message that still waits.
+* **slackbridge:** kw_slack_calls_total replaces kw_slack_posts_total, kw_slack_statuses_total and kw_slack_checklist_updates_total. kw_slack_gave_up_total replaces the outcome gave_up of kw_slack_conversation_replies_total. Change dashboards and alerts of your own that read them.
+* **engine:** after a rollback, an older worker can't replay an open agent step that waited for a busy session. Let such runs finish or cancel them first.
+
+### Features
+
+* **engine:** let an agent ask another agent before a person ([29989e2](https://github.com/kworkflow-dev/kworkflow/commit/29989e25ba5692ca5b6ad752209fae60e522feb3))
+* **engine:** show why a run failed, waited or ran slowly ([853c57b](https://github.com/kworkflow-dev/kworkflow/commit/853c57b323e75bfd44f36f1e2d2bc7ea545961dc))
+* **engine:** show why a run failed, waited or ran slowly ([587acb1](https://github.com/kworkflow-dev/kworkflow/commit/587acb1d2f4f585d06c27e85f7f80a7eefd5e0fb))
+* **gateway:** say why an event was not accepted ([fd04f92](https://github.com/kworkflow-dev/kworkflow/commit/fd04f926a3ff34e267b42b14c3a25fe084e91551))
+* **server:** count and log the requests the inbox and authoring refuse ([b6c6c8f](https://github.com/kworkflow-dev/kworkflow/commit/b6c6c8f3478770687b93d7560c1fb45410c7ccaf))
+* **server:** log and count why the inbox, gateway and authoring refuse a request ([4305b26](https://github.com/kworkflow-dev/kworkflow/commit/4305b26246fee7ff5398d9500a193a48fdffaa2c))
+* **slackbridge:** alert when Slack and the bridge stop talking ([f9e867c](https://github.com/kworkflow-dev/kworkflow/commit/f9e867ccda31a38e95c683697ba305a05992e396))
+* **slackbridge:** alert when Slack and the bridge stop talking ([7e81efb](https://github.com/kworkflow-dev/kworkflow/commit/7e81efb7e809e24e556bac81c679acaef1f3c24e))
+* **slackbridge:** let a workflow say when a run gets a thread ([5935397](https://github.com/kworkflow-dev/kworkflow/commit/593539738287e9404e1599144433c822cc5c9080))
+* **slackbridge:** put the trace ID on each log line ([03c19c6](https://github.com/kworkflow-dev/kworkflow/commit/03c19c66e6df20c5c805693d064b38cab2d2912a))
+
+
+### Bug Fixes
+
+* **engine:** keep the notify webhook's URL out of errors ([28c0ca6](https://github.com/kworkflow-dev/kworkflow/commit/28c0ca62246dd4c8b4ed77e0732261bfa96c4fd9))
+* **engine:** keep the notify webhook's URL out of errors ([6e97ee3](https://github.com/kworkflow-dev/kworkflow/commit/6e97ee385d997f2989d5aeb542589995e3085b08))
+* **engine:** say which messages to a run wait, not how many ([1b79d41](https://github.com/kworkflow-dev/kworkflow/commit/1b79d41c4e09eaf14228eece006da20cb935fd1f))
+* **engine:** say which messages to a run wait, not how many ([4c00363](https://github.com/kworkflow-dev/kworkflow/commit/4c0036303f5c51edd146a620b368339284aa1bdd))
+* **engine:** start no turn in a busy session after a stop ([ec65997](https://github.com/kworkflow-dev/kworkflow/commit/ec659975e588a6fbfe1f927e6b808249fd32b10b))
+* **gateway,inbox,authoring:** let no stranger fire an alert or hide a line ([b920311](https://github.com/kworkflow-dev/kworkflow/commit/b9203112719e82a258524cab19f0033263a629d8))
+* **gateway:** answer 404 for a namespace that the server doesn't watch ([6e34b5c](https://github.com/kworkflow-dev/kworkflow/commit/6e34b5cc6392842103387968591aa2d43fb3fd2d))
+* **inbox:** refuse an unknown codec caller without a panic before Routes ([4600319](https://github.com/kworkflow-dev/kworkflow/commit/4600319131a0cf7384075fdf2404966b2229ec04))
+* **kagent:** replace an invoker token that kagent refuses ([8f2520f](https://github.com/kworkflow-dev/kworkflow/commit/8f2520fc8e1addbea4187e94863d6402b31fa768))
+* **kagent:** replace an invoker token that kagent refuses ([a6b5c2f](https://github.com/kworkflow-dev/kworkflow/commit/a6b5c2f5ad211b89565728a79b09c42d13932202)), refs [#21](https://github.com/kworkflow-dev/kworkflow/issues/21)
+* **slackbridge:** keep reading a failed run until its thread has it ([7f3c313](https://github.com/kworkflow-dev/kworkflow/commit/7f3c3135c21b558c7ad88e46319bc4fad8d76051))
+* **slackbridge:** lose and repeat less after a new connection ([7f6e59a](https://github.com/kworkflow-dev/kworkflow/commit/7f6e59a94c3a87a9548e425f8326fd5404c3ec29))
+* **slackbridge:** show lost connections and tell whose refusal it is ([6b07390](https://github.com/kworkflow-dev/kworkflow/commit/6b073903e23a5fac7a069e9b7082b3cf34c10841))
+* **slackbridge:** take the replies written without a connection ([bcc030b](https://github.com/kworkflow-dev/kworkflow/commit/bcc030bc2fc93cb05fc9c3f007f9cbbadbca67d6))
+* **slackbridge:** take the replies written without a connection ([7a17a1f](https://github.com/kworkflow-dev/kworkflow/commit/7a17a1ffc8e857b7664eadb3a1f9d3a32fca71b6))
+
+
+### Tests
+
+* **engine:** check the signals that no test covered ([91d8653](https://github.com/kworkflow-dev/kworkflow/commit/91d8653475d78be51085c61a3bd066dfb4acc3b7))
+
 ## [0.39.0-alpha.3](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.2...v0.39.0-alpha.3) (2026-12-26)
 
 

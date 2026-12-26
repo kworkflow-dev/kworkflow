@@ -493,7 +493,7 @@ func TestGetRunCountsToolCalls(t *testing.T) {
 	keys := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(keys, "k1"), []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(keys, "current"), []byte("k1"), 0o600))
-	codec, err := encryption.Load(keys)
+	codec, err := encryption.Load(keys, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	dc := engine.DataConverter(codec)
 	tc := testutil.Temporal(t, client.Options{DataConverter: dc})

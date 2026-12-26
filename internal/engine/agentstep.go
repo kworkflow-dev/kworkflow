@@ -298,6 +298,9 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				return nil, finalError(ErrAgentFailed, "the agent sent a blank reply")
 			}
 			return &AgentStepResult{TaskID: opened.TaskID, ContextID: opened.ContextID, Text: snap.Text, Tenant: opened.Tenant, Asked: asks.asked, Answered: asks.answered}, nil
+		case OutcomeEnded:
+			workflow.GetLogger(ctx).Warn("agent task ended without a reply", "task", opened.TaskID, "session", opened.ContextID, "state", snap.State)
+			return nil, finalError(ErrAgentFailed, "agent task ended in %s", snap.State)
 		case OutcomeNeedsHuman:
 			if in.Policy == nil {
 				return nil, finalError(ErrNoPolicy, "agent asked for human input but the step has no policy")

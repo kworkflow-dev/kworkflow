@@ -119,7 +119,12 @@ const startWait = 10 * time.Second
 // Temporal's retention removes the closed run. A retry after that starts a new one. A person's
 // retry finds the run even if they may no longer start one or the Workflow changed since. An agent's
 // key starts a new run once the Workflow is deleted and created again, as TestStartRun shows.
-func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (Started, error) {
+func (b *Inbox) StartRun(ctx context.Context, c Caller, s Start) (_ Started, err error) {
+	defer func() {
+		if err != nil {
+			b.refused(ctx, "run not started", c, err, "namespace", s.Namespace, "workflow", s.Workflow, "system", c.system())
+		}
+	}()
 	if encoded, _ := json.Marshal(s.Input); len(encoded) > MaxStartInput {
 		return Started{}, errInputTooBig
 	}

@@ -2,8 +2,6 @@ package authoring
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,8 +13,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
@@ -79,20 +79,12 @@ type ActorJWT struct {
 // NewActorJWT reads the issuer's OIDC discovery document, trusting caFile, and dials
 // kagent's gRPC address. Only agents in namespace are accepted.
 func NewActorJWT(ctx context.Context, issuer, caFile, kagentAddr, namespace string) (*ActorJWT, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, err
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s holds no certificates", caFile)
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	client, err := httpx.IssuerClient(caFile)
+	if err != nil {
+		return nil, err
 	}
 	// The provider keeps this context for its key refreshes, so it carries the CA.
-	ctx = oidc.ClientContext(ctx, &http.Client{Transport: transport})
+	ctx = oidc.ClientContext(ctx, client)
 	provider, err := oidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("actor JWT issuer: %w", err)
@@ -109,9 +101,13 @@ func NewActorJWT(ctx context.Context, issuer, caFile, kagentAddr, namespace stri
 }
 
 // Verify is an auth.TokenVerifier. It checks the signature, issuer, expiry and our audience,
-// then asks kagent which Agent the token's session runs.
+// then asks kagent which Agent the token's session runs. Only an auth.ErrInvalidToken is the
+// token's fault (TestAnIssuerOutageIsNotABadToken).
 func (a *ActorJWT) Verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	id, err := a.verifier.Verify(ctx, token)
+	if httpx.IssuerDown(err) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 	}
@@ -121,6 +117,13 @@ func (a *ActorJWT) Verify(ctx context.Context, token string, _ *http.Request) (*
 	var resp apiv1.ResolveAgentIdentityResponse
 	callCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
 	if err := a.kagent.Invoke(callCtx, "/kagent.api.v1.AgentIdentityService/ResolveAgentIdentity", &apiv1.ResolveAgentIdentityRequest{}, &resp); err != nil {
+		// The codes kagent v1.1.0 answers with when its database or the API server fails it, in
+		// mapError (go/core/internal/grpcserver/interceptors.go) and Resolve
+		// (go/core/internal/service/agentidentity/service.go).
+		switch status.Code(err) {
+		case codes.Unavailable, codes.Internal, codes.DeadlineExceeded, codes.Canceled:
+			return nil, fmt.Errorf("ask kagent for the agent: %w", err)
+		}
 		return nil, fmt.Errorf("%w: kagent did not resolve the agent: %v", auth.ErrInvalidToken, err)
 	}
 	agent := resp.GetAgent()

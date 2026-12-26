@@ -43,6 +43,8 @@ type BufferedEvent struct {
 	Retention time.Duration
 	Size      int
 	Event     map[string]any
+	// Traceparent is MailboxEvent's.
+	Traceparent string `json:",omitempty"`
 }
 
 func (b BufferedEvent) expiry(fallback time.Duration) time.Time {
@@ -61,12 +63,16 @@ type Subscriber struct {
 type MailboxEvent struct {
 	Event     map[string]any
 	Retention time.Duration
+	// Traceparent is the span that sent the event, as a W3C traceparent.
+	Traceparent string `json:",omitempty"`
 }
 
 // WaitEvent is what a mailbox forwards to a run.
 type WaitEvent struct {
 	Step  string
 	Event map[string]any
+	// Traceparent is MailboxEvent's.
+	Traceparent string `json:",omitempty"`
 }
 
 // EventMailbox is the single writer for one correlation key value. Events and
@@ -130,12 +136,12 @@ func (m *MailboxState) event(ctx workflow.Context, e MailboxEvent) {
 	if !slices.ContainsFunc(m.Events, func(b BufferedEvent) bool { return b.ID == id }) {
 		outcome = "buffered"
 		for _, s := range slices.Clone(m.Subscribers) {
-			if m.forward(ctx, s, e.Event) {
+			if m.forward(ctx, s, e.Event, e.Traceparent) {
 				outcome = "forwarded"
 			}
 		}
 		data, _ := json.Marshal(e.Event)
-		m.buffer(ctx, BufferedEvent{ID: id, At: workflow.Now(ctx), Retention: e.Retention, Size: len(data), Event: e.Event})
+		m.buffer(ctx, BufferedEvent{ID: id, At: workflow.Now(ctx), Retention: e.Retention, Size: len(data), Event: e.Event, Traceparent: e.Traceparent})
 	}
 	m.count(ctx, outcome)
 }
@@ -188,7 +194,7 @@ func (m *MailboxState) subscribe(ctx workflow.Context, s Subscriber) {
 	m.unsubscribe(s)
 	m.Subscribers = append(m.Subscribers, s)
 	for _, b := range m.Events {
-		if !m.forward(ctx, s, b.Event) {
+		if !m.forward(ctx, s, b.Event, b.Traceparent) {
 			return
 		}
 	}
@@ -200,9 +206,9 @@ func (m *MailboxState) unsubscribe(s Subscriber) {
 
 // forward signals the run and drops the subscriber when the signal fails, as it does when
 // the run has closed (TestMailboxDropsASubscriberWhoseRunClosed).
-func (m *MailboxState) forward(ctx workflow.Context, s Subscriber, event map[string]any) bool {
+func (m *MailboxState) forward(ctx workflow.Context, s Subscriber, event map[string]any, traceparent string) bool {
 	logger := workflow.GetLogger(ctx)
-	err := workflow.SignalExternalWorkflow(ctx, s.Run, "", WaitEventSignal, WaitEvent{Step: s.Step, Event: event}).Get(ctx, nil)
+	err := workflow.SignalExternalWorkflow(ctx, s.Run, "", WaitEventSignal, WaitEvent{Step: s.Step, Event: event, Traceparent: traceparent}).Get(ctx, nil)
 	if err != nil {
 		logger.Info("subscriber dropped", "run", s.Run, "step", s.Step, "error", err)
 		m.unsubscribe(s)

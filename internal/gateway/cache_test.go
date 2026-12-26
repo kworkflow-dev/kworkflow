@@ -244,6 +244,14 @@ func TestTriggersFollowTheInformer(t *testing.T) {
 	eventually(OutcomeAccepted, "a resumed trigger matches again")
 	require.NoError(t, admin.Delete(ctx, trig))
 	eventually(OutcomeNoMatch, "a deleted trigger stops matching once the informer sees it")
+
+	mux := http.NewServeMux()
+	g.Routes(mux)
+	refused := countedAs(t, "", OutcomeRejected, "unknown_source")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/hooks/a-namespace-nobody-watches/github", strings.NewReader("{}")))
+	require.Equal(t, http.StatusNotFound, w.Code, "a stranger can name any namespace, so it's no outage")
+	require.EqualValues(t, 1, refused())
 }
 
 // serverAccount is the ServiceAccount serverRBAC binds.

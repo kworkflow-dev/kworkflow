@@ -375,7 +375,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Inbox responses",
+      "title": "Inbox requests",
       "gridPos": {
         "x": 12,
         "y": 20,
@@ -392,9 +392,9 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(kw_inbox_responses_total[5m]))",
+          "expr": "sum by (route, outcome) (rate(kw_inbox_requests_total[5m]))",
           "refId": "A",
-          "legendFormat": "{{outcome}}"
+          "legendFormat": "{{route}} {{outcome}}"
         }
       ],
       "fieldConfig": {

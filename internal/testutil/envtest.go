@@ -2,7 +2,7 @@ package testutil
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -54,7 +54,7 @@ func startEnvtest(opts func(try int) envtest.Environment) (*envtest.Environment,
 		if !strings.Contains(err.Error(), "failed to start the controlplane") {
 			break
 		}
-		log.Printf("envtest try %d of %d: %v", try+1, envtestTries, err)
+		slog.Warn("envtest did not start", "try", try+1, "of", envtestTries, "error", err)
 	}
 	return nil, fmt.Errorf("start envtest: %w", err)
 }

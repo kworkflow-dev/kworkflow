@@ -118,7 +118,9 @@ func TestAConversationThatIsGone(t *testing.T) {
 	w, e := newTalk(t, bot+"one")
 	w.after(0, func() { w.deliver(e); w.say(alice, "two") })
 	w.then(func() { w.ForgetTalk(w.place) })
+	began := w.env.Now()
 	w.lives()
+	require.Less(t, w.env.Now().Sub(began), time.Hour, "the next slow read tells, not the end of all tries")
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled, turnFailure("")}, w.shown())
 }
 

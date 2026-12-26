@@ -404,7 +404,8 @@ func TestWhatWasSaidBeforeStaysOutOfTheHistory(t *testing.T) {
 func TestAMentionThatNobodyDelivered(t *testing.T) {
 	w, _ := newTalk(t, "the build is red")
 	w.Say(w.place, bob, bot+"since when?")
-	w.after(time.Second, func() { w.say(alice, bot+"why?") })
+	w.env.SetStartTime(w.env.Now().Add(time.Minute))
+	w.after(0, func() { w.say(alice, bot+"why?") })
 	w.after(5*time.Second, func() {
 		require.Equal(t, []string{"since when?", "why?"}, w.asked())
 		w.answers(1, "A.")

@@ -115,7 +115,7 @@ func harm(blocks []slack.Block) string {
 			}
 		case *slack.ContextBlock:
 			for _, e := range block.ContextElements.Elements {
-				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && text.Text != strings.TrimSpace(cutShort) {
+				if text, ok := e.(*slack.TextBlockObject); !ok || withoutHints("\n\n"+text.Text) != "" && withoutHints(text.Text+"\n\n") != "" && withoutHints("\n\n_"+text.Text+"_") != "" && text.Text != strings.TrimSpace(cutShort) {
 					return "a hint that isn't the bridge's own"
 				}
 			}

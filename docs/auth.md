@@ -485,8 +485,8 @@ run in this order. Test: `TestSendMessage`.
    a ServiceAccount gets 403 there with them too.
    Tests: `TestServiceAccountTokensActOnlyForAPerson`, `TestListRunsAsAnImpersonatedPerson`.
 3. **Size.** A message over 4 KiB as JSON gets 413. The size counts the sender, `via`, the
-   time and the text as the run stores them, with JSON's escapes, so a control character
-   counts six bytes.
+   time and the text, with JSON's escapes, so a control character counts six bytes. A `<`, `>` or `&`
+   counts one byte, though Temporal stores six.
 4. **Namespace read.** A person who may not read the run's namespace, by the rule `GET
    /v1/runs` applies, gets 404, as does a run that doesn't exist. A closed run gets 409.
 5. **Who may send.** The inbox asks the run with the `maySend` query, which checks the
@@ -531,8 +531,17 @@ Stopping can't be undone, and it ends the run's open approvals without a decisio
 must not end that way, list in `allowedSenders` only the people who may do so. The workflow can't
 allow messages and forbid the stop.
 
-The inbox logs each request that passes check 2, with `audit`, the run, the person and `via`. The message is "run cancel requested" or, for a refusal, "run not cancelled". The run's
-history has a cancel request whose cause names the person and `via`.
+The inbox logs each request that passes check 2, with `audit`, the run, its `workflow_run_id`, the person and
+`via`. The ID is empty when no such run exists or the person may not read it. The message says what happened:
+
+| Message | The request |
+|---|---|
+| `run cancel requested` | Stops the run |
+| `run was stopping already` | Changed nothing, because this person or someone else had asked before |
+| `run was over already` | Changed nothing, because the run had ended after the same person asked to stop it |
+| `run not cancelled` | Was refused, for the logged reason |
+
+The run's history has a cancel request whose cause names the person and `via`.
 `kw_inbox_requests_total{route="cancel"}` counts the requests by outcome.
 
 A bridge such as a Slack bridge signs in to the inbox with a projected token for its
@@ -611,7 +620,7 @@ who caused a run from an event, list that person in `users` or in a policy.
 | A client Temporal accepts sends a task an update whose payload passes 2 MiB | Every later workflow task of the task fails, so no response decides it until its deadline. A validator doesn't help, because its rejection carries the update back and passes the limit too. In a manual run, an unsigned update with a 350 KiB reason of `<` did this | None in kworkflow. The inbox's 64 KiB limit covers only responses sent through it. The [Temporal proxy](operations.md#let-only-the-worker-poll) and [Temporal TLS](operations.md#temporal-tls) limit who reaches the frontend |
 | A sender stops a run that others need | The run ends, and nobody can resume it | `allowedSenders` says who may. The audit line and the run's history name who did. Test: `TestCancelRun` |
 | A sender floods a run's queue | The run refuses everyone's messages until an agent takes those that wait | At most 50 messages and 32 KiB wait. The sender of a refused message gets 429. `allowedSenders` says who may send. Test: `TestAFullQueueRefusesAMessage` |
-| A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
+| A sender floods a run until its history passes Temporal's 50 MiB limit | Temporal terminates the run. In a test without the limit below, 1,949 messages of control characters did this | The run accepts 200 messages in its life, about 1 MB of history at 4 KiB each. Messages of only `<`, `>` and `&` take six times that. A refused update adds nothing to history. Test: `TestAFloodCantEndTheRun` |
 | A sender reaches Temporal's limits of 2,000 updates in a run's life or 10 at once | Past 2,000, Temporal refuses every update, including other people's messages | The run's 200-message limit comes first. Refused updates don't count toward Temporal's limit, and the inbox refuses an ineligible sender before it sends an update. The inbox answers Temporal's limit with 409, and too many at once with 503 |
 
 ### Who may talk to a run's agent
@@ -851,6 +860,84 @@ starts new ones.
 | A person sends many agent names | Each name costs a SubjectAccessReview | None, as for impersonated names. The caller must be signed in |
 | A person's grant is removed | They may send and read for up to 10 seconds more. With tenancy on, a lost namespace read counts for up to a minute | Kept answers expire. A turn that already waits still runs |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | As for [messages to a run](#who-may-send-a-run-a-message) |
+
+### Who may call the Slack bridge
+
+`slack.serveWorker` is off by default. It isn't finished, so leave it off. With it on, Temporal keeps
+the threads: the bridge [tells the server](#what-the-slack-bridge-may-tell-the-server) what people do in
+Slack, and the worker calls the bridge to post. The bridge then answers in no thread itself. Runs and
+agents' conversations [tell their thread](runtime.md#how-a-run-tells-its-chat-thread) when something
+changes. The bridge answers calls on port 8080 for the worker's
+ServiceAccount alone:
+
+- The caller needs a token for the audience `kworkflow-chat`, which the chart projects into the
+  worker's pod and nowhere else. The bridge checks it as [event ingress](#event-ingress) does. A
+  missing or wrong token gets 401, and a good token of any other ServiceAccount gets 403. Test:
+  `TestTheBridgeServesOnlyTheWorker` (envtest).
+- A NetworkPolicy lets only pods with the worker's labels in the release namespace reach the port,
+  where your CNI enforces it. The metrics port stays open, because Prometheus can run anywhere.
+- The bridge posts and reads only in its own workspace, in the channels that `slack.channels` and
+  `slack.agents` name, and in direct messages when `slack.agents.directMessages` is set. Test:
+  `TestAPlaceThatTheConfigDoesNotName`.
+
+To check tokens, the bridge's ServiceAccount gets `create` on `tokenreviews` and `get` on
+`/openid/v1/jwks`, and its pod mounts a Kubernetes token. The bridge gets no Temporal address,
+certificate or payload key.
+
+Threads that began before you turn it on change in two ways:
+
+- An agent's conversation goes on only when someone mentions the bot again. A reply without a mention
+  is ignored. The same holds for a thread that Temporal no longer keeps, because its workflow ended
+  longer ago than the namespace's retention.
+- A message that the bridge already answered can get one more answer, if its writer edits it and it
+  mentions the bot.
+
+| Threat | Effect | Control |
+|---|---|---|
+| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot and reads threads in the channels that the config names, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
+| Someone takes over the bridge's pod | Besides what the pod could already do, they can ask the API server whom a token they hold belongs to, and use what the cluster lets every ServiceAccount do. They can't read Secrets, ask what someone may do, or act for a person outside the inbox | The ClusterRole has nothing else. Test: `TestTheBridgeServesOnlyTheWorker` |
+
+### What the Slack bridge may tell the server
+
+The bridge has no access to Temporal. With `slack.serveWorker` on, it sends each message, edit, deletion
+and click to `POST /v1/chat/events`, and acknowledges it to Slack only once the server says that Temporal
+has it or that no thread needs it. The route takes only a ServiceAccount, which signs in to the [inbox](#the-inbox) with its token. A caller without a good
+token gets 401, and any other identity 403 (`internal/chat/intake`, tests `TestOnlyAServiceAccountIsAChatBridge` and `TestWhatABridgeMayNotSay`).
+
+The server checks what the bridge says against RBAC grants in `inbox.kworkflow.dev`, with
+SubjectAccessReviews whose answers it keeps for 10 seconds:
+
+- **The channel.** The bridge needs `create` on `chatevents` by the name `slack/<channel ID>`, or by
+  `slack/direct` for direct messages. The chart grants the channels in `slack.channels` and
+  `slack.agents`, and `slack/direct` when `slack.agents.directMessages` is set. The bridge says itself
+  whether a message is direct, and the server can't check that. So a bridge with `slack/direct` can speak
+  for every channel. Grant it only to a bridge that you would let do so.
+- **The person.** The bridge states who wrote or clicked. When it names a person of the inbox, it needs
+  `impersonate` on them, as for a call that it makes for them. For anyone else it names nobody, and the
+  thread tells them that it doesn't know them.
+
+One bridge can send 50 events a second, with bursts of 100, and an event of up to 256 KiB as JSON. The 40,000
+characters that Slack allows fit, whatever they are (`TestEachLongTextFits`). When an event for the bot is
+larger, the server answers 413, and the bridge tells the writer in Slack to send shorter messages
+(`TestAMessageThatNoThreadTakes`). People that the bridge doesn't know can start 10 threads a minute
+between them, with bursts of 20 (`TestStrangersStartAFewThreads`). Each server replica counts for itself.
+
+The server answers 429 past a limit on calls, and when a thread is too far behind to take more events
+(`TestAThreadThatIsFull`). Slack then sends the event again.
+
+What starts a thread's workflow, for every chat service (`TestWhichEventsStartAThread`):
+
+| Event | A thread with a workflow, running or ended | Any other thread |
+|---|---|---|
+| A message or an edit that mentions the bot, or a direct message | Stored | Starts one |
+| A click that starts or cancels a proposed run, or passes a message on | Stored | Starts one |
+| A message at the top of a channel, with no mention | Ignored. The server doesn't ask Temporal | Ignored |
+| A reply, an edit or a deletion with no mention | Stored | Ignored, after one read of Temporal |
+| A click that answers a task or stops a run, which the bridge has taken to the inbox already | Stored | Ignored, after one read of Temporal |
+
+| Threat | Effect | Control |
+|---|---|---|
+| The bridge's inbox token leaks | Before this route, the holder could already act in the inbox as anyone in `slack.people` and each channel's reader: start runs, send messages, answer tasks and read runs. Now they can also make up what happens in Slack. The bot then posts in threads that they choose, in the channels that the config names. With `slack.agents.directMessages`, that includes any direct message with the bot. A thread can show that someone decided a task who didn't. The inbox's record stays right. With a message to an agent, they can name any chat thread as its `place`, and that thread then reads its run and its agent's turns once more. They learn whether a thread has a workflow, and read nothing else | The grants above. A run shows only where the config of the bridge itself shows it, because the worker reads runs through the bridge. The token holds for the inbox's audience alone and expires within an hour |
 
 ### What a conversation keeps of a thread
 
@@ -1259,6 +1346,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name. With `slack.serveWorker`, also `create` on `chatevents` in the inbox for the channels that the config names, and a second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`, and only then a Kubernetes token in the pod. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
 | `<release>-authoring-gitops` | None, and no token mounted (`templates/authoring-gitops.yaml`) |

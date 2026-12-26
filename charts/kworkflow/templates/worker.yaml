@@ -220,6 +220,12 @@ spec:
         - name: AUTHORING_NAMESPACE
           value: {{ .Values.authoring.namespace | default .Release.Namespace | quote }}
         {{- end }}
+        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        - name: CHAT_BRIDGES
+          value: slack=http://{{ .Release.Name }}-slack:8080
+        - name: CHAT_TOKEN_FILE
+          value: /var/run/slack/token
+        {{- end }}
       ports:
         - name: metrics
           containerPort: 9090
@@ -230,6 +236,11 @@ spec:
         - name: response-keys
           mountPath: /etc/response-keys
           readOnly: true
+        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        - name: slack-token
+          mountPath: /var/run/slack
+          readOnly: true
+        {{- end }}
         {{- if .Values.payloadEncryption.keysSecret }}
         {{- include "kworkflow.payloadKeysMount" . | nindent 8 }}
         {{- end }}
@@ -245,6 +256,15 @@ spec:
     - name: response-keys
       configMap:
         name: {{ .Release.Name }}-response-keys
+    {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+    - name: slack-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: kworkflow-chat
+              expirationSeconds: 3600
+              path: token
+    {{- end }}
     {{- if .Values.payloadEncryption.keysSecret }}
     {{- include "kworkflow.payloadKeysVolume" . | nindent 4 }}
     {{- end }}

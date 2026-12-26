@@ -192,6 +192,9 @@ type RunView struct {
 	FailedStep  string `json:"failedStep,omitempty"`
 	FailureType string `json:"failureType,omitempty"`
 	Failure     string `json:"failure,omitempty"`
+	// AskedIn is where a bridge's person asked for the run, as RunMemo.Thread has it. Only the inbox
+	// passes it on.
+	AskedIn string `json:"-"`
 	// turns are the open child workflows that each run an agent's turn.
 	turns []*workflowpb.PendingChildExecutionInfo
 }
@@ -224,6 +227,10 @@ func ReadRun(ctx context.Context, c RunClient, id string, since time.Time) (RunV
 	if d.ParentWorkflowExecution != nil {
 		v.Parent = d.ParentWorkflowExecution.ID
 	}
+	var by RunMemo
+	// A run that a trigger started has no memo.
+	_ = d.GetMemoValue(RunMemoField, &by)
+	v.AskedIn = by.Thread
 	for _, child := range d.RawResponse.GetPendingChildren() {
 		if child.GetWorkflowTypeName() == AgentStepWorkflowName {
 			v.turns = append(v.turns, child)

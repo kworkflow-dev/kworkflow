@@ -942,7 +942,7 @@ func (p *replyPost) hint(t *talk, turn engine.Turn, near []string) {
 var rendering sync.Mutex
 
 // render is an agent's text as the posts that show it. whole is false when it is too long.
-func (b *Bridge) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
+func (b *apis) render(ctx context.Context, text string) (posts []replyPost, whole bool) {
 	rendering.Lock()
 	defer rendering.Unlock()
 	read := truncate(text, maxSource)

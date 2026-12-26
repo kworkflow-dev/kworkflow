@@ -29,6 +29,7 @@ import (
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/socketmode"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/aws/s3driver"
 	"go.temporal.io/sdk/contrib/aws/s3driver/awssdkv2"
@@ -40,12 +41,16 @@ import (
 	"go.temporal.io/sdk/worker"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/thread"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
@@ -192,6 +197,9 @@ var flagEnv = map[string]string{
 	"codec-access":                "CODEC_ACCESS",
 	"codec-cors-origin":           "CODEC_CORS_ORIGIN",
 	"event-namespaces":            "EVENT_NAMESPACES",
+	"chat-bridges":                "CHAT_BRIDGES",
+	"chat-caller":                 "CHAT_CALLER",
+	"chat-token-file":             "CHAT_TOKEN_FILE",
 	"event-token-audience":        "EVENT_TOKEN_AUDIENCE",
 	"external-storage-bucket":     "EXTERNAL_STORAGE_BUCKET",
 	"external-storage-path-style": "EXTERNAL_STORAGE_PATH_STYLE",
@@ -449,6 +457,8 @@ type workerFlags struct {
 	stickyCache        int
 	keysDir            string
 	authoringNamespace string
+	chatBridges        string
+	chatTokenFile      string
 }
 
 func (f *workerFlags) register(fs *flag.FlagSet) {
@@ -464,11 +474,20 @@ func (f *workerFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&f.stickyCache, "sticky-cache-size", 0, "Open workflows the worker keeps in memory between their workflow tasks. Each open human task is two: the task and the run or approval that waits on it. A workflow not kept replays its history at its next task. The SDK keeps one fewer than the size, so 1 keeps none. 0 keeps the Temporal SDK's default of 10000")
 	fs.StringVar(&f.keysDir, "response-keys-dir", "", "Directory of PEM Ed25519 public keys, such as a mounted ConfigMap. A human task accepts only responses the inbox signed with one of them. Read at start")
 	fs.StringVar(&f.authoringNamespace, "namespace", "", "Namespace every authored object lands in. Set it when direct-mode authoring is on. The worker then runs the approvals, and only those for this namespace. Without it, the worker fails every approval, and none reaches the inbox")
+	fs.StringVar(&f.chatBridges, "chat-bridges", "", "Comma-separated service=URL pairs of the chat bridges that the worker calls, such as slack=http://kworkflow-slack:8080. Empty runs no chat threads")
+	fs.StringVar(&f.chatTokenFile, "chat-token-file", "", "File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call")
 }
 
 func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 	if f.stickyCache < 0 {
 		return fmt.Errorf("--sticky-cache-size must not be negative, got %d", f.stickyCache)
+	}
+	bridges, err := pairs(f.chatBridges)
+	if err != nil {
+		return fmt.Errorf("--chat-bridges: %w", err)
+	}
+	if len(bridges) > 0 && f.chatTokenFile == "" {
+		return errors.New("--chat-bridges needs --chat-token-file, which signs the worker in to them")
 	}
 	if f.keysDir == "" {
 		return errors.New("--response-keys-dir is required: human tasks accept only responses the inbox signed")
@@ -524,6 +543,7 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		NotifyURL:       f.notifyURL,
 		InboxURL:        f.inboxURL,
 		ExternalStorage: f.bucket != "",
+		ChatThreads:     len(bridges) > 0,
 	}
 	if kube != nil {
 		activities.LoadWorkflow = func(ctx context.Context, ns, name string, idleBudget time.Duration) (*ir.Definition, error) {
@@ -562,10 +582,31 @@ func (f *workerFlags) run(ctx context.Context, logger *slog.Logger) error {
 		authoring.Register(w, &authoring.Activities{Kube: kube, Temporal: tc, Logger: logger, Namespace: f.authoringNamespace})
 		logger.InfoContext(ctx, "settling direct-mode approvals", "namespace", f.authoringNamespace)
 	}
+	if len(bridges) > 0 {
+		if err := registerChat(ctx, w, tc, f.namespace, bridges, f.chatTokenFile); err != nil {
+			return err
+		}
+		logger.InfoContext(ctx, "running chat threads", "bridges", f.chatBridges)
+	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, connected(tc)) })
 	g.Go(func() error { return runUntilDone(ctx, w) })
 	return g.Wait()
+}
+
+// registerChat has w run the chat threads of bridges, the URL of each chat service's bridge.
+func registerChat(ctx context.Context, w worker.Registry, tc client.Client, namespace string, bridges map[string]string, tokenFile string) error {
+	ns, err := tc.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
+	if err != nil {
+		return fmt.Errorf("read the retention of temporal namespace %q: %w", namespace, err)
+	}
+	clients := map[string]*chat.Client{}
+	for service, url := range bridges {
+		clients[service] = chat.NewClient(url, tokenFile, time.Minute)
+	}
+	thread.Register(w, &thread.Activities{Bridges: clients, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue},
+		Retention: ns.GetConfig().GetWorkflowExecutionRetentionTtl().AsDuration()})
+	return nil
 }
 
 type serverFlags struct {
@@ -701,6 +742,7 @@ func (f *serverFlags) run(ctx context.Context, logger *slog.Logger) error {
 		ib.Access = &inbox.Access{Kube: kube, Namespaces: consumers.Namespaces}
 	}
 	ib.Routes(mux)
+	(&intake.Handler{Callers: ib, Grants: grants, Threads: thread.Threads{Client: tc, Queue: engine.TaskQueue}, Logger: logger}).Routes(mux)
 	if f.codec != nil {
 		var allow ir.Policy
 		if f.codecAccess != "" {
@@ -928,8 +970,8 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 // slackFlags run the Slack bridge, which reaches Slack over Socket Mode and the inbox over
 // HTTP, so it takes no Temporal flags.
 type slackFlags struct {
-	metricsAddr, inboxURL, inboxToken, config, botToken, appToken string
-	interval                                                      time.Duration
+	metricsAddr, inboxURL, inboxToken, config, botToken, appToken, listen, chatCaller string
+	interval                                                                          time.Duration
 }
 
 func (f *slackFlags) register(fs *flag.FlagSet) {
@@ -939,6 +981,8 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people, runs to channels and channels to agents")
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
+	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
+	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. With it, the server keeps the threads, and the bridge hands it what people do in Slack. Empty means that the bridge keeps them, and doesn't listen on --listen")
 	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs, and the conversations it follows, from the inbox")
 }
 
@@ -963,6 +1007,35 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	if bridge.ServerThreads = f.chatCaller != ""; bridge.ServerThreads {
+		cfg, err := ctrl.GetConfig()
+		if err != nil {
+			return fmt.Errorf("with --chat-caller the bridge checks tokens with the Kubernetes API, and has no Kubernetes config: %w", err)
+		}
+		h, err := chatHandler(ctx, cfg, logger, f.chatCaller, bridge.Chat())
+		if err != nil {
+			return err
+		}
+		g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
+	}
 	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
 	return g.Wait()
+}
+
+// chatAudience is the audience of the token that the worker calls a bridge with.
+const chatAudience = "kworkflow-chat"
+
+// chatHandler serves bridge to caller alone. It reads the cluster's signing keys until ctx is over.
+func chatHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, caller string, bridge chat.Bridge) (http.Handler, error) {
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes client: %w", err)
+	}
+	keys, err := gateway.NewServiceAccountKeys(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+	go keys.Run(ctx)
+	h := &chat.Handler{Bridge: bridge, Tokens: &gateway.Callers{Kube: kube, Audience: chatAudience, Keys: keys}, Worker: caller, Logger: logger}
+	return h.Routes(), nil
 }

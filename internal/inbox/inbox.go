@@ -780,6 +780,8 @@ type RunDetail struct {
 	engine.RunView
 	Tasks     []TaskItem `json:"tasks,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
+	// Thread is as in RunItem.
+	Thread string `json:"thread,omitempty"`
 	// Elsewhere says that the current step waits for a person on a task the caller may not answer.
 	Elsewhere bool `json:"elsewhere,omitempty"`
 }
@@ -807,7 +809,7 @@ func (b *Inbox) getRun(w http.ResponseWriter, r *http.Request, id Identity, via 
 	}
 	// Failure messages can quote step data, which only server.codecAccess may read decrypted.
 	v.Failure = ""
-	run := RunDetail{RunView: v}
+	run := RunDetail{RunView: v, Thread: v.AskedIn}
 	if v.Close == nil {
 		if err := b.readTasks(ctx, id, &run); err != nil {
 			return err

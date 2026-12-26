@@ -263,7 +263,10 @@ func (a *Activities) LoadThread(ctx context.Context, previous string, now time.T
 
 // ShowRun gives the thread at c.Place its run.
 func (a *Activities) ShowRun(ctx context.Context, c Call[Shows]) error {
-	return a.Threads.update(ctx, c.Place, showUpdate, "show/"+c.Call.Run, c.Call)
+	// Temporal drops an update whose ID the thread had. Only another try of this activity may have the same
+	// (TestTheOpenerRepeatsTheRunOnTheDevServer).
+	info := activity.GetInfo(ctx)
+	return a.Threads.update(ctx, c.Place, showUpdate, "show/"+info.WorkflowExecution.RunID+"/"+info.ActivityID, c.Call)
 }
 
 // OpenRun gives run c.Call an opener for the thread at c.Place, where somebody asked for it.

@@ -199,3 +199,12 @@ func TestAnIdleOpenerReadsLessOften(t *testing.T) {
 	w.opens(channel, nil)
 	require.InDelta(t, 7*48, w.Calls("ReadRun"), 5)
 }
+
+// TestAnOpenerReadsItsRunEachDay once the run has a thread, because the run signals it.
+func TestAnOpenerReadsItsRunEachDay(t *testing.T) {
+	run := fixing()
+	w := newWorld(t, run)
+	w.after(5*24*time.Hour, func() { w.SetRun(leaves(run, new(w.env.Now()), statusCompleted, ir.Result{})) })
+	w.opens(w.place, nil)
+	require.LessOrEqual(t, w.Calls("ReadRun"), 7)
+}

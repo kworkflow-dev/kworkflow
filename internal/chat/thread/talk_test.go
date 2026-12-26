@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
@@ -42,13 +41,6 @@ func (w *world) asked() []string {
 	return out
 }
 
-// again starts the thread's next execution a minute later, which knows what the last one did.
-func (w *world) again(last State) {
-	w.starts(&testsuite.WorkflowTestSuite{}, w.env.Now().Add(time.Minute))
-	w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(last, nil)
-	w.env.OnActivity(w.activities.OpenRun, mock.Anything, mock.Anything).Return(nil)
-}
-
 // TestATalkInAChannel goes on without a mention, also when the thread's workflow ended after an answer. Side
 // talk makes no turn, and only the first answer says how to go on.
 func TestATalkInAChannel(t *testing.T) {
@@ -61,7 +53,7 @@ func TestATalkInAChannel(t *testing.T) {
 		w.say(alice, "@bob right")
 	})
 	w.after(5*time.Second, func() { w.answers(1, " Which one? ") })
-	w.again(w.lives())
+	w.again(w.lives(), time.Minute)
 	w.after(0, func() { w.say(bob, "the budget one, "+bot+"@alice") })
 	w.after(5*time.Second, func() { w.answers(2, "Done.") })
 	w.lives()
@@ -412,7 +404,8 @@ func TestWhatWasSaidBeforeStaysOutOfTheHistory(t *testing.T) {
 func TestAMentionThatNobodyDelivered(t *testing.T) {
 	w, _ := newTalk(t, "the build is red")
 	w.Say(w.place, bob, bot+"since when?")
-	w.after(time.Second, func() { w.say(alice, bot+"why?") })
+	w.env.SetStartTime(w.env.Now().Add(time.Minute))
+	w.after(0, func() { w.say(alice, bot+"why?") })
 	w.after(5*time.Second, func() {
 		require.Equal(t, []string{"since when?", "why?"}, w.asked())
 		w.answers(1, "A.")

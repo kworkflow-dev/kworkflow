@@ -187,6 +187,20 @@ func (t *thread) request(ctx workflow.Context, m chat.Message, q Queued) (out As
 	return out
 }
 
+// Starting is a start that Message asked for, of a run about About. The thread belongs to that run from At on.
+type Starting struct {
+	Message string
+	About   string
+	At      time.Time
+}
+
+// began says whether the thread's run is the one that message asked for, though the answer to its start got
+// lost. The thread starts nothing else while it tries that start again, so the run that the opener told of
+// must be that one (TestARunThatShowsWhileItsStartWaits).
+func (t *thread) began(message string) bool {
+	return t.Run != "" && t.Starting != nil && t.Starting.Message == message
+}
+
 // start starts w for whoever did q, and says what they have to know. The message that asked for the run
 // names it, so another try or another click gets the same run (TestAStartWhoseAnswerIsLost). While nobody knows
 // whether it started, the tries go on, and what others ask in the thread waits. From at on, the thread is
@@ -195,15 +209,22 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 	var a *Activities
 	who := q.person()
 	call := chat.StartCall{Place: t.in.Place, Person: who, Message: message, Namespace: w.Namespace, Workflow: w.Workflow, Version: w.Version, Input: w.Input}
+	t.Starting = &Starting{Message: message, About: w.about(), At: at}
 	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, t.patience(q.Message.ID)), a.StartRun, Call[chat.StartCall]{Place: t.in.Place, Call: call, Cause: q.Cause}).Get(ctx, &r); err != nil {
 		r.Result = lostAnswer
 	}
 	switch {
+	case t.began(message) && r.Outcome != chat.Done:
+		t.Starting = nil
+		return chat.Started{Result: chat.Result{Outcome: chat.Done}}, "started"
 	case waits(ctx, r.Result, q):
 		return r, notYet
 	case r.Outcome == chat.Uncertain:
 		t.tellOne(ctx, who, words(askUnsure), q.Cause)
 		return r, "unconfirmed"
+	}
+	defer func() { t.Starting = nil }()
+	switch {
 	case r.Outcome != chat.Done && r.Reason == chat.NotShown:
 		t.tellOne(ctx, who, words(notHere), q.Cause)
 		return r, "refused"
@@ -218,7 +239,6 @@ func (t *thread) start(ctx workflow.Context, q Queued, w Work, message string, a
 		t.tellOne(ctx, who, t.alreadyOpen(ctx, r.Run.ID), q.Cause)
 		return r, "already_open"
 	}
-	t.About, t.Since = w.about(), at
 	t.shows(ctx, Shows{Run: r.Run.ID})
 	// When this fails, a bridge that lists the run opens it (TestAnAskedRunHasOneThread).
 	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.OpenRun, Call[string]{Place: t.in.Place, Call: r.Run.ID}).Get(ctx, nil)

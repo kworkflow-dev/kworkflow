@@ -242,7 +242,7 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 		s.say(place, text)
 		s.eventually(func() bool { return len(s.Sent(s.id)) == i+1 })
 		s.Reply(place, s.id, i+1, "Nearly there.")
-		require.NoError(t, s.Client.SignalWorkflow(t.Context(), ID(place), "", TurnChangedSignal, nil))
+		require.NoError(t, s.Client.SignalWorkflow(t.Context(), OpenerID(s.id), "", TurnChangedSignal, nil))
 		s.eventually(func() bool { return len(s.Posts()) == 5+i })
 	}
 	onCI := moves(writing, "implement", fixed, "ci")
@@ -259,7 +259,12 @@ func TestAWholeThreadOnTheDevServer(t *testing.T) {
 // record logs what the history of id costs, and writes it down when KW_E2E_RECORD_DIR is set.
 func (s *service) record(id, name string) {
 	s.t.Helper()
-	iter := s.Client.GetWorkflowHistory(s.t.Context(), id, "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	s.recordRun(id, "", name)
+}
+
+func (s *service) recordRun(id, run, name string) {
+	s.t.Helper()
+	iter := s.Client.GetWorkflowHistory(s.t.Context(), id, run, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	var h history.History
 	for iter.HasNext() {
 		event, err := iter.Next()

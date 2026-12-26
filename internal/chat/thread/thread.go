@@ -134,6 +134,8 @@ type State struct {
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
 	Kept    []string `json:",omitempty"`
+	// Starting is the start that may have worked, until its answer says so.
+	Starting *Starting `json:",omitempty"`
 	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
 	// last one's that the thread knows.
 	Asked []Ask `json:",omitempty"`
@@ -215,7 +217,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
-	// this waits for (TestAnEventWhileTheThreadEnds).
+	// this waits for (TestNothingIsLeftWhenAThreadEnds).
 	err := workflow.Await(ctx, func() bool {
 		info := workflow.GetInfo(ctx)
 		t.stopping = t.stopping || info.GetContinueAsNewSuggested() || t.updates >= cmp.Or(in.UpdatesPerRun, updatesPerRun)
@@ -252,8 +254,8 @@ func (t *thread) finished() bool {
 // over says that the thread told how its run ended, or gave up on that.
 func (t *thread) over() bool { return t.Told[closedKey] }
 
-// load takes what the last execution with the thread's ID knew. Without that, a message that came again
-// would be new (TestAThreadThatEndedKnowsItsMessages).
+// load takes what the last execution with the thread's ID knew. Without that, a changed message
+// would be a new one (TestAnEditThatStartsTheThread).
 func (t *thread) load(ctx workflow.Context) error {
 	var a *Activities
 	var before State
@@ -315,7 +317,11 @@ func (t *thread) readWhatIsOwed() {
 // begin waits until due says that there is work, and counts it as busy. It returns false when the
 // workflow is over.
 func (t *thread) begin(ctx workflow.Context, due func() bool) bool {
-	if workflow.Await(ctx, func() bool { return !t.stopping && due() }) != nil {
+	return t.beginWhen(ctx, func() bool { return !t.stopping && due() })
+}
+
+func (t *thread) beginWhen(ctx workflow.Context, due func() bool) bool {
+	if workflow.Await(ctx, due) != nil {
 		return false
 	}
 	t.busy++
@@ -335,13 +341,16 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 	case s.Run == "":
 	case t.Run == s.Run:
 		// The opener says it again when it can have missed a signal.
-		t.readRun, t.readTurns = true, true
+		t.readRun, t.readTurns, t.stirred = true, true, true
 	case t.Run != "":
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
 		t.Run, t.readRun, t.stirred = s.Run, true, true
 		t.Shared = s.First == "" && slices.ContainsFunc(t.Heard, func(h Heard) bool { return h.ID != t.in.Place.Thread && !strings.HasPrefix(h.ID, clickID) })
 		t.place()
+		if t.Starting != nil {
+			t.About, t.Since = t.Starting.About, t.Starting.At
+		}
 		if s.First != "" {
 			t.First, t.Began, t.Rooted = s.First, s.Began, true
 			t.Told[firstKey], t.Shown[s.First] = true, s.Digest

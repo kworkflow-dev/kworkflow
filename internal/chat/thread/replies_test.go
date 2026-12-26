@@ -381,7 +381,7 @@ func TestTheLastLineCountsAMessageOnce(t *testing.T) {
 	}{
 		"": {},
 		"1 message still waited for an agent, and I didn't get to answer it.":                                                 {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1}}},
-		"2 messages still waited for an agent, and I didn't get to answer 1 of them. I didn't get to answer 1 other message.": {waiting: []int{1}, messages: 2, kept: 1, replies: []Reply{{Number: 1}, {Number: 2}}},
+		"2 messages still waited for an agent, and I didn't get to answer 1 of them. I didn't get to answer 1 other message.": {waiting: []int{2}, messages: 2, kept: 1, replies: []Reply{{Number: 1}, {Number: 2}}},
 		"I didn't get to answer 1 message.":    {messages: 1, replies: []Reply{{Number: 1}}},
 		"1 message still waited for an agent.": {waiting: []int{1}, messages: 1, replies: []Reply{{Number: 1, words: "Yes."}}},
 	} {

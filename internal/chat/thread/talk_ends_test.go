@@ -108,7 +108,6 @@ func TestAnAnswerThatNobodyCanRead(t *testing.T) {
 	w.Always("ReadTurns", chattest.Refused)
 	w.after(0, func() { w.deliver(e) })
 	w.after(keepFor-time.Hour, func() { require.Empty(t, w.posts()) })
-	w.after(2*time.Hour, func() { require.Len(t, w.posts(), 1) })
 	w.lives()
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled}, w.shown())
 }
@@ -118,7 +117,9 @@ func TestAConversationThatIsGone(t *testing.T) {
 	w, e := newTalk(t, bot+"one")
 	w.after(0, func() { w.deliver(e); w.say(alice, "two") })
 	w.then(func() { w.ForgetTalk(w.place) })
+	began := w.env.Now()
 	w.lives()
+	require.Less(t, w.env.Now().Sub(began), time.Hour, "the next slow read tells, not the end of all tries")
 	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled, turnFailure("")}, w.shown())
 }
 

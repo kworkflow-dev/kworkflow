@@ -91,7 +91,7 @@ type Post struct {
 	// Run is the run that the post is about, or "".
 	Run string `json:"run,omitempty"`
 	// Kind is engine.KindAgent, engine.KindDecision or engine.KindNotice, or "" for a post that no
-	// agent needs to read.
+	// agent needs to read. In a post of KindAgent only the Markdown is the agent's words.
 	Kind string `json:"kind,omitempty"`
 	// Answers are the IDs of the messages that the post answers. The bridge takes its mark that an
 	// agent is at work off them.
@@ -200,8 +200,8 @@ type PostCall struct {
 }
 
 // Posted has the IDs of the messages that show a post, which are several for a long text. A post that
-// begins a thread is one message. Done without a message counts as no answer
-// (TestAPostWithoutAMessage).
+// begins a thread is one message. A bridge that can't show all of a long text says so under it. Done
+// without a message counts as no answer (TestAPostWithoutAMessage).
 type Posted struct {
 	Result
 	Messages []string `json:"messages,omitempty"`
@@ -329,6 +329,8 @@ type AgentMessageCall struct {
 // AgentMessaged is what became of an AgentMessageCall.
 type AgentMessaged struct {
 	Result
+	// Turn is the number of the message's turn. It counts from 1 again once the conversation before has
+	// ended (TestAConversationThatEnded). Done without a turn counts as no answer.
 	Turn int `json:"turn,omitempty"`
 	// Alone says that the agent gets no other messages of the thread, and Elsewhere that the message
 	// links to another channel, which the bridge doesn't read.
@@ -345,7 +347,8 @@ type TurnsCall struct {
 	After  int    `json:"after,omitempty"`
 }
 
-// Turns are an agent's turns, and its open tasks that the person may answer.
+// Turns are an agent's turns, and its open tasks that the person may answer. Forbidden means that the
+// person may not read them, and Gone that the conversation isn't there.
 type Turns struct {
 	Result
 	Conversation inbox.ConversationDetail `json:"conversation"`

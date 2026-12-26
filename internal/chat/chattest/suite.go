@@ -170,7 +170,7 @@ func (r *room) read(place chat.Place) (out []chat.Message) {
 		require.Equal(r.t, chat.Done, page.Outcome)
 		b, err := json.Marshal(page)
 		require.NoError(r.t, err)
-		require.LessOrEqual(r.t, len(b), 1<<20, "a page takes at most MaxPage")
+		require.LessOrEqual(r.t, len(b), chat.MaxPage)
 		if out = append(out, page.Messages...); page.Next == "" {
 			return out
 		}

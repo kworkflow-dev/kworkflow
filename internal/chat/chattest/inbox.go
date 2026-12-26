@@ -32,7 +32,7 @@ func (f *Fake) Requests(ctx context.Context, _ chat.RequestsCall) chat.Requests 
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return chat.Requests{Result: fault.end(), Agent: f.agent, Requests: f.requests}
+	return chat.Requests{Result: fault.end(), Agent: f.agent.answers, Requests: f.requests}
 }
 
 // StartRun starts one run for a message, whose title is its input.
@@ -117,28 +117,5 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	if call.Answer && run.Agent != "" {
 		out.Sent.Turn = f.ask(call.Place, call.Run, call.Person, call.Message, call.Text)
 	}
-	return out
-}
-
-func (f *Fake) MessageAgent(ctx context.Context, call chat.AgentMessageCall) chat.AgentMessaged {
-	fault, r, stop := f.begin(ctx, "MessageAgent")
-	if stop {
-		return chat.AgentMessaged{Result: r}
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return chat.AgentMessaged{Result: fault.end(), Turn: f.ask(call.Place, "", call.Person, call.Message, call.Text)}
-}
-
-func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Turns) {
-	fault, r, stop := f.begin(ctx, "ReadTurns")
-	if stop {
-		return chat.Turns{Result: r}
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out.Result = fault.end()
-	turns := f.turns[talk(call.Place, call.Run)]
-	out.Conversation.Turns = slices.Clone(turns[min(call.After, len(turns)):])
 	return out
 }

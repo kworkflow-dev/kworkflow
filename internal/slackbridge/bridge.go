@@ -35,6 +35,11 @@ import (
 // to Slack before it hands it over.
 type Bridge struct {
 	*apis
+	// ServerThreads says that the server keeps the threads. The bridge then hands over what people do in
+	// place of polling and answering (TestWhatPeopleDoInSlackIsNotLost), and still takes /kw. Set it
+	// before Run.
+	ServerThreads bool
+
 	interval time.Duration
 	started  time.Time
 	statuses *statuses

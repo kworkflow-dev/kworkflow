@@ -531,10 +531,15 @@ func (f *fakeSlack) send(kind string, payload any) string {
 	if f.conn == nil {
 		f.t.Fatal("the bridge isn't connected")
 	}
-	if err := f.conn.WriteJSON(map[string]any{"envelope_id": id, "type": kind, "payload": payload}); err != nil {
+	f.push(f.conn, id, kind, payload)
+	return id
+}
+
+// push sends an envelope on conn. The caller holds f.mu.
+func (f *fakeSlack) push(conn *websocket.Conn, id, kind string, payload any) {
+	if err := conn.WriteJSON(map[string]any{"envelope_id": id, "type": kind, "payload": payload}); err != nil {
 		f.t.Fatalf("send %s: %v", kind, err)
 	}
-	return id
 }
 
 func (f *fakeSlack) connected() bool {

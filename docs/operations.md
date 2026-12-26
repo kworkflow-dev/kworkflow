@@ -2594,7 +2594,7 @@ generates the table from the code. After you change a flag, run
 | `--approvers` | `APPROVERS` |  | authoring | Who sets triggers live and adds tools, as users=alice,bob,groups=sre |
 | `--auto-approve` | `AUTO_APPROVE` | `false` | authoring | Land a workflow change with its trigger live and no approval. Only with the chart's admission policy, whose lists of agents and event sources approve in advance. The server refuses every change when that policy is missing or doesn't enforce |
 | `--chat-bridges` | `CHAT_BRIDGES` |  | worker | Comma-separated service=URL pairs of the chat bridges that the worker calls, such as slack=http://kworkflow-slack:8080. Empty runs no chat threads |
-| `--chat-caller` | `CHAT_CALLER` |  | slack | Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. Empty means that the bridge doesn't listen on --listen |
+| `--chat-caller` | `CHAT_CALLER` |  | slack | Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. With it, the server keeps the threads, and the bridge hands it what people do in Slack. Empty means that the bridge keeps them, and doesn't listen on --listen |
 | `--chat-token-file` | `CHAT_TOKEN_FILE` |  | worker | File holding the worker's bearer token for the bridges, such as a projected ServiceAccount token. Read on every call |
 | `--codec-access` | `CODEC_ACCESS` |  | server | Who may decrypt payloads at /codec/, as users=alice,bob,groups=sre. Empty allows no one |
 | `--codec-cors-origin` | `CODEC_CORS_ORIGIN` |  | server | Origin of the Temporal UI that may call the codec endpoint from a browser, such as https://temporal.example.com |

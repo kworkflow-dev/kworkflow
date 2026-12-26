@@ -1,0 +1,497 @@
+package slackbridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
+	temporalinterceptor "go.temporal.io/sdk/interceptor"
+	sdklog "go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/worker"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
+	chatthread "github.com/kworkflow-dev/kworkflow/internal/chat/thread"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
+	"github.com/kworkflow-dev/kworkflow/internal/testutil"
+	"github.com/kworkflow-dev/kworkflow/internal/tracing"
+	"github.com/kworkflow-dev/kworkflow/test/inboxkey"
+)
+
+// wholePath is a fake Slack, a bridge, the server and a worker as the binary wires them, and Temporal's dev
+// server. Each can stop and start again.
+type wholePath struct {
+	t      *testing.T
+	fs     *fakeSlack
+	client client.Client
+	queue  string
+	// workflow is the name of the Workflow whose runs people ask for with "ship <issue>".
+	workflow string
+	server   http.Handler
+	address  string
+	token    string
+	// noTemporal has Temporal answer nobody.
+	noTemporal atomic.Bool
+	spans      *tracetest.SpanRecorder
+	logs       lockedBuffer
+	mu         sync.Mutex
+	// asked are the paths that the server was asked for.
+	asked []string
+	// issue makes each ask one for its own run.
+	issue int
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.Buffer.String()
+}
+
+type onlyTheWorker struct{}
+
+func (onlyTheWorker) Review(_ context.Context, token string) (authenticationv1.UserInfo, error) {
+	return authenticationv1.UserInfo{Username: token}, nil
+}
+
+func newWholePath(t *testing.T) *wholePath {
+	p := &wholePath{t: t, queue: testutil.Queue(t), spans: tracetest.NewSpanRecorder()}
+	tp, prop := otel.GetTracerProvider(), otel.GetTextMapPropagator()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(p.spans)))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTracerProvider(tp); otel.SetTextMapPropagator(prop) })
+	tracer, err := engine.NewTracingInterceptor(nil)
+	require.NoError(t, err)
+	p.client = testutil.Temporal(t, client.Options{Namespace: testNamespace, Logger: sdklog.NewStructuredLogger(p.logger()), DataConverter: engine.DataConverter(), Interceptors: []temporalinterceptor.ClientInterceptor{tracer},
+		ConnectionOptions: client.ConnectionOptions{DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(
+			func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				if p.noTemporal.Load() {
+					return status.Error(codes.Unavailable, "temporal is down")
+				}
+				return invoke(ctx, method, req, reply, cc, opts...)
+			})}}})
+	require.NoError(t, engine.RegisterSearchAttributes(t.Context(), p.client.OperatorService(), testNamespace))
+
+	p.workflow = strings.ToLower(p.queue)
+	wf := &v1alpha1.Workflow{}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    reviewers: {users: [alice, watcher]}
+  allowedStarters:
+    policies: [reviewers]
+    requests: [{text: "ship <issue:number>"}]
+  steps:
+    - name: ship
+      approval: {policy: reviewers, title: "Ship ${{ input.issue }}?"}
+`), wf))
+	wf.Namespace, wf.Name = "team-a", p.workflow
+	grants := &inbox.Impersonators{Kube: fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ ctrlclient.WithWatch, obj ctrlclient.Object, _ ...ctrlclient.CreateOption) error {
+			review := obj.(*authorizationv1.SubjectAccessReview)
+			names := map[string][]string{"people": {"alice", "watcher"}, "chatevents": {"slack/CREVIEW"}}[review.Spec.ResourceAttributes.Resource]
+			review.Status.Allowed = review.Spec.User == bridgeUser && slices.Contains(names, review.Spec.ResourceAttributes.Name)
+			return nil
+		},
+	}).Build()}
+	ib := &inbox.Inbox{Temporal: onQueue{p.client, p.queue}, Tokens: inbox.Tokens{"bridge-token": {User: bridgeUser}}, Impersonation: grants,
+		Workflows: fake.NewClientBuilder().WithScheme(v1alpha1.Scheme).WithObjects(wf).Build(), SigningKey: inboxkey.Key, Logger: p.logger()}
+	mux := http.NewServeMux()
+	ib.Routes(mux)
+	(&intake.Handler{Callers: ib, Grants: grants, Threads: p.threads(), Logger: p.logger()}).Routes(mux)
+	p.server = otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.asked = append(p.asked, r.URL.Path)
+		p.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}), "server")
+	p.token = filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(p.token, []byte("bridge-token"), 0o600))
+	p.address = "127.0.0.1:0"
+	p.fs = newFakeSlack(t)
+	return p
+}
+
+// run makes a failed wait end one part of the test.
+func (p *wholePath) run(name string, part func(t *testing.T)) {
+	whole := p.t
+	whole.Run(name, func(t *testing.T) {
+		p.t = t
+		defer func() { p.t = whole }()
+		part(t)
+	})
+}
+
+func (p *wholePath) logger() *slog.Logger {
+	return slog.New(tracing.LogHandler(slog.NewJSONHandler(&p.logs, nil)))
+}
+
+func (p *wholePath) threads() chatthread.Threads {
+	return chatthread.Threads{Client: p.client, Queue: p.queue}
+}
+
+// serve starts the server, at the address it had before.
+func (p *wholePath) serve() (stop func()) {
+	p.t.Helper()
+	l, err := net.Listen("tcp", p.address)
+	require.NoError(p.t, err)
+	p.address = l.Addr().String()
+	srv := &http.Server{Handler: p.server}
+	go func() { _ = srv.Serve(l) }()
+	return func() { _ = srv.Close() }
+}
+
+// connect starts a bridge, and returns how the worker reaches it.
+func (p *wholePath) connect() (bridge *chat.Client, stop func()) {
+	p.t.Helper()
+	before := p.fs.connects()
+	b := New(p.fs.web(), &Inbox{URL: "http://" + p.address, TokenFile: p.token, HTTP: HTTPClient(time.Minute)}, Config{
+		People:   map[string]Person{"slack:T1/UALICE": {User: "alice"}},
+		Channels: []Channel{{Namespace: "team-a", Name: p.workflow, Channel: "CREVIEW", Reader: Person{User: "watcher"}}},
+	}, 100*time.Millisecond, p.logger())
+	b.ServerThreads = true
+	srv := httptest.NewServer((&chat.Handler{Bridge: b.Chat(), Tokens: onlyTheWorker{}, Worker: "bridge-token", Logger: p.logger()}).Routes())
+	ctx, cancel := context.WithCancel(p.t.Context())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx, p.fs.client()) }()
+	p.eventually("a connection", func() bool { return p.fs.connects() > before && p.fs.connected() })
+	return chat.NewClient(srv.URL, p.token, time.Minute), func() { cancel(); <-done; srv.Close() }
+}
+
+func (p *wholePath) work(bridge *chat.Client) (stop func()) {
+	p.t.Helper()
+	w := worker.New(p.client, p.queue, worker.Options{WorkerStopTimeout: time.Millisecond})
+	engine.Register(w, &engine.Activities{}, inboxkey.Keys)
+	chatthread.Register(w, &chatthread.Activities{Bridges: map[string]*chat.Client{"slack": bridge}, Threads: p.threads(), Retention: 24 * time.Hour})
+	require.NoError(p.t, w.Start())
+	return sync.OnceFunc(w.Stop)
+}
+
+func (p *wholePath) eventually(what string, is func() bool) {
+	p.t.Helper()
+	require.Eventually(p.t, is, testutil.Scale(2*time.Minute), 20*time.Millisecond, what)
+}
+
+// humanSaid is something that a person wrote, with the envelope that Slack sends it in.
+type humanSaid struct {
+	ts, envelope string
+	payload      any
+}
+
+func (p *wholePath) say(thread, user, text string) humanSaid {
+	p.t.Helper()
+	m := humanSaid{ts: p.fs.add(post{channel: "CREVIEW", thread: thread, user: user, text: text, bot: human})}
+	msg := message(p.fs.sent(func(q post) bool { return q.ts == m.ts })[0], false)
+	msg["channel"] = "CREVIEW"
+	m.payload = map[string]any{"type": "event_callback", "team_id": "T1", "event": msg}
+	m.envelope = p.fs.send("events_api", m.payload)
+	return m
+}
+
+// ask has alice ask for a run, which nobody asked for before.
+func (p *wholePath) ask() humanSaid {
+	p.t.Helper()
+	p.issue++
+	return p.say("", "UALICE", fmt.Sprintf("<@%s> ship %d", fakeBotUser, p.issue))
+}
+
+// untilAcked sends m again, as Slack does with what nobody acknowledged in three seconds.
+func (p *wholePath) untilAcked(m humanSaid) {
+	p.t.Helper()
+	next := time.Now().Add(3 * time.Second)
+	p.eventually("an acknowledgement of "+m.envelope, func() bool {
+		if time.Now().After(next) {
+			next = time.Now().Add(3 * time.Second)
+			p.again(m, m.envelope)
+		}
+		return p.fs.acked(m.envelope)
+	})
+}
+
+func (p *wholePath) again(m humanSaid, envelope string) {
+	p.fs.mu.Lock()
+	defer p.fs.mu.Unlock()
+	p.fs.push(p.fs.conn, envelope, "events_api", m.payload)
+}
+
+func (p *wholePath) place(ts string) chat.Place {
+	return chat.Place{Service: service, Workspace: "T1", Channel: "CREVIEW", Thread: ts}
+}
+
+// shown waits for the task of the run that m asked for, and wants the thread to show one run and one task.
+func (p *wholePath) shown(m humanSaid) post {
+	p.t.Helper()
+	var runs, tasks []post
+	p.eventually("a task in the thread of "+m.ts, func() bool {
+		in := p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && q.bot == "" && q.thread == m.ts })
+		runs = slices.DeleteFunc(slices.Clone(in), func(q post) bool { return !strings.Contains(q.text, "Run ID: ") })
+		tasks = slices.DeleteFunc(in, func(q post) bool { return !strings.HasPrefix(q.text, "Ship ") })
+		return len(tasks) > 0
+	})
+	require.Len(p.t, runs, 1)
+	require.Len(p.t, tasks, 1)
+	p.t.Cleanup(func() {
+		_ = p.client.TerminateWorkflow(context.Background(), chatthread.ID(p.place(m.ts)), "", "the test is over")
+	})
+	return tasks[0]
+}
+
+// taken is how many events the thread of m took.
+func (p *wholePath) taken(m humanSaid) (n int) {
+	p.t.Helper()
+	history := p.client.GetWorkflowHistory(p.t.Context(), chatthread.ID(p.place(m.ts)), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for history.HasNext() {
+		e, err := history.Next()
+		require.NoError(p.t, err)
+		if e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetAcceptedRequest().GetInput().GetName() == "event" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestWhatPeopleDoInSlackIsNotLost goes from Slack through the bridge and the server to a thread's workflow,
+// and back through the worker and the bridge, while each of them fails.
+func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
+	p := newWholePath(t)
+	stopServer := p.serve()
+	defer func() { stopServer() }()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	stopWorker := p.work(bridge)
+	defer func() { stopWorker() }()
+
+	p.run("a mention gets a run's thread", func(t *testing.T) {
+		m := p.ask()
+		p.untilAcked(m)
+		card := p.shown(m)
+		raw, err := json.Marshal(pressed(t, card, "UALICE", "Approve"))
+		require.NoError(t, err)
+		click := p.fs.send("interactive", json.RawMessage(raw))
+		p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+		require.Equal(t, 2, p.taken(m), "the message and the click")
+		p.oneTrace(t, m)
+	})
+
+	p.run("nothing for the bot", func(t *testing.T) {
+		m := p.say("", "UALICE", "hunter lunch?")
+		p.untilAcked(m)
+		_, err := p.client.DescribeWorkflow(t.Context(), chatthread.ID(p.place(m.ts)), "")
+		require.ErrorContains(t, err, "not found")
+	})
+
+	p.run("the same envelope twice", func(t *testing.T) {
+		m := p.ask()
+		p.untilAcked(m)
+		p.shown(m)
+		p.fs.mu.Lock()
+		p.fs.acks[m.envelope] = false
+		p.fs.mu.Unlock()
+		p.again(m, m.envelope)
+		p.untilAcked(m)
+		p.shown(m)
+		require.Equal(t, 1, p.taken(m))
+	})
+
+	p.run("the server is down", func(t *testing.T) {
+		stopServer()
+		m := p.ask()
+		p.unstored(m)
+		stopServer = p.serve()
+		p.untilAcked(m)
+		p.shown(m)
+	})
+
+	p.run("Temporal is down", func(t *testing.T) {
+		p.noTemporal.Store(true)
+		m := p.ask()
+		p.unstored(m)
+		p.noTemporal.Store(false)
+		p.untilAcked(m)
+		p.shown(m)
+	})
+
+	p.run("no worker", func(t *testing.T) {
+		stopWorker()
+		m := p.ask()
+		p.unstored(m)
+		stopWorker = p.work(bridge)
+		p.untilAcked(m)
+		p.shown(m)
+	})
+
+	p.run("a worker that ends after the acknowledgement", func(t *testing.T) {
+		m := p.ask()
+		p.untilAcked(m)
+		stopWorker()
+		stopWorker = p.work(bridge)
+		p.shown(m)
+	})
+
+	p.run("what people write stays out of telemetry", func(t *testing.T) {
+		m := p.say("", "UALICE", "<@"+fakeBotUser+"> hunter lunch?")
+		p.untilAcked(m)
+		p.eventually("an answer", func() bool {
+			return len(p.fs.sent(func(q post) bool { return q.bot == "" && (q.thread == m.ts || q.user == "UALICE") })) > 0
+		})
+		require.NotContains(t, p.logs.String(), "hunter")
+		for _, s := range p.spans.Ended() {
+			require.NotContains(t, fmt.Sprint(s.Name(), s.Attributes(), s.Events(), s.Status()), "hunter", s.Name())
+		}
+	})
+
+	p.run("two bridges", func(t *testing.T) {
+		first := p.conn()
+		_, stop := p.connect()
+		defer stop()
+		p.eventually("a second connection", func() bool { return p.conn() != first })
+		m := p.ask()
+		p.fs.mu.Lock()
+		p.fs.push(first, "to-the-first", "events_api", m.payload)
+		p.fs.mu.Unlock()
+		p.eventually("both acknowledge", func() bool { return p.fs.acked("to-the-first") && p.fs.acked(m.envelope) })
+		p.shown(m)
+		require.Equal(t, 1, p.taken(m))
+	})
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.NotContains(t, p.asked, "/v1/runs", "the bridge still looks for runs itself")
+}
+
+func (p *wholePath) conn() *websocket.Conn {
+	p.fs.mu.Lock()
+	defer p.fs.mu.Unlock()
+	return p.fs.conn
+}
+
+// unstored waits until the bridge has given up on m, and wants no acknowledgement.
+func (p *wholePath) unstored(m humanSaid) {
+	p.t.Helper()
+	span := ""
+	p.eventually("a failed try", func() bool {
+		for _, s := range p.spans.Ended() {
+			if s.Name() == "slack event" && attrsOf(s)["slack.message"] == m.ts {
+				span = attrsOf(s)["slack.outcome"]
+			}
+		}
+		return span != ""
+	})
+	require.Equal(p.t, failed, span)
+	require.False(p.t, p.fs.acked(m.envelope))
+}
+
+func attrsOf(s sdktrace.ReadOnlySpan) map[string]string {
+	out := map[string]string{}
+	for _, a := range s.Attributes() {
+		out[string(a.Key)] = a.Value.String()
+	}
+	return out
+}
+
+// oneTrace wants the bot's post in the trace of the event that brought m, the log lines of its way in it too,
+// and the message's text in neither.
+func (p *wholePath) oneTrace(t *testing.T, m humanSaid) {
+	t.Helper()
+	trace := ""
+	names := map[string]bool{}
+	for _, s := range p.spans.Ended() {
+		if s.Name() == "slack event" && attrsOf(s)["slack.message"] == m.ts {
+			trace = s.SpanContext().TraceID().String()
+		}
+	}
+	require.NotEmpty(t, trace)
+	for _, s := range p.spans.Ended() {
+		if s.SpanContext().TraceID().String() == trace {
+			names[s.Name()] = true
+		}
+	}
+	for _, name := range []string{"slack event", "POST " + intake.EventsPath, "chat event", "UpdateWithStartWorkflow:event", "HandleUpdate:event", "RunActivity:PostMessage", "chat serve post"} {
+		require.True(t, names[name], "%s isn't in the trace, which has %v", name, names)
+	}
+	p.fs.mu.Lock()
+	posted := slices.ContainsFunc(p.fs.traceparents, func(c string) bool {
+		return strings.HasPrefix(c, "/api/chat.postMessage ") && strings.Contains(c, trace)
+	})
+	p.fs.mu.Unlock()
+	require.True(t, posted, "the post is in another trace")
+	require.True(t, slices.ContainsFunc(strings.Split(p.logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, `"msg":"chat event"`) && strings.Contains(line, m.ts) && strings.Contains(line, trace)
+	}), "no log line leads to the trace")
+}
+
+// TestTheBridgeSendsAnEventAgain has a server that fails, refuses and takes an event.
+func TestTheBridgeSendsAnEventAgain(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("bridge-token"), 0o600))
+	const ok, down, no = http.StatusOK, http.StatusServiceUnavailable, http.StatusForbidden
+	for _, c := range []struct {
+		name, channel string
+		answers       []int
+		calls, status int
+	}{
+		{"a server that starts again", "C1", []int{down, down, ok}, 3, 0},
+		{"a refusal", "C1", []int{no, ok}, 1, no},
+		{"direct messages", "D1", []int{ok}, 1, 0},
+		{"a channel that nobody configured", "C2", nil, 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(c.answers[calls])
+				calls++
+				_, _ = w.Write([]byte("{}"))
+			}))
+			defer srv.Close()
+			agents := map[string]Agent{"C1": {Namespace: "team-a", Name: "coder"}, DirectMessages: {Namespace: "team-a", Name: "coder"}}
+			b := New(nil, &Inbox{URL: srv.URL, TokenFile: token, HTTP: srv.Client()}, Config{Agents: agents}, time.Second, slog.New(slog.DiscardHandler))
+			err := b.Chat().Deliver(t.Context(), chat.Event{Kind: chat.Written, Place: chat.Place{Channel: c.channel}})
+			require.Equal(t, c.status, statusOf(err))
+			require.Equal(t, c.status != 0, err != nil)
+			require.Equal(t, c.calls, calls)
+		})
+	}
+}

@@ -981,7 +981,7 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
 	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
-	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. Empty means that the bridge doesn't listen on --listen")
+	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. With it, the server keeps the threads, and the bridge hands it what people do in Slack. Empty means that the bridge keeps them, and doesn't listen on --listen")
 	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs, and the conversations it follows, from the inbox")
 }
 
@@ -1006,7 +1006,7 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
-	if f.chatCaller != "" {
+	if bridge.ServerThreads = f.chatCaller != ""; bridge.ServerThreads {
 		cfg, err := ctrl.GetConfig()
 		if err != nil {
 			return fmt.Errorf("with --chat-caller the bridge checks tokens with the Kubernetes API, and has no Kubernetes config: %w", err)

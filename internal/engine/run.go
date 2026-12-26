@@ -381,6 +381,9 @@ func WorkflowRun(ctx workflow.Context, in RunInput, externalStorage bool) (*RunR
 		status = "canceled"
 	case err != nil:
 		status = "failed"
+		if failureType(err) == ErrRejected {
+			status = "rejected"
+		}
 		span.SetAttributes(failureAttr.String(failureType(err)))
 		workflow.GetLogger(ctx).Error("run failed", "workflow", in.Definition.Name, "error", err)
 	}

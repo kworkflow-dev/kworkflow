@@ -216,7 +216,7 @@ type Inbox struct {
 	Logger     *slog.Logger
 
 	// strangers bounds the log lines about callers the inbox can't identify, because anyone can
-	// cause one.
+	// cause one. It is nil before Routes, and then a caller of Authorize logs the refusal itself.
 	strangers *rate.Sometimes
 }
 
@@ -398,7 +398,7 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 	switch {
 	case err == errUnauthenticated && httpx.IssuerDown(oidcErr) && r.Context().Err() == nil:
 		return Identity{}, oidcErr
-	case err == errUnauthenticated:
+	case err == errUnauthenticated && b.strangers != nil:
 		b.strangers.Do(func() {
 			b.Logger.InfoContext(r.Context(), "caller not identified", "route", r.Pattern, "error", err, "oidc", oidcErr)
 		})

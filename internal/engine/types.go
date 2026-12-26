@@ -131,9 +131,12 @@ const ErrOpeningRefused = "OpeningRefused"
 // ErrForwardsToken fails a step whose agent would forward our kagent token to an MCP server or a model.
 const ErrForwardsToken = "AgentForwardsToken"
 
-// failures holds every type a step or a run fails with. TestFailureTypesAreListed checks it.
+// failures holds every type a step or a run fails with. TestFailureTypesAreListed checks it. retry
+// says that a step with attempts left tries again, and atOnce that it doesn't wait first, because the
+// agent answered and only the answer was no good.
 var failures = map[string]struct {
 	retry  bool
+	atOnce bool
 	status string
 }{
 	ErrAgentFailed:    {retry: true},
@@ -143,7 +146,7 @@ var failures = map[string]struct {
 	ErrTaskEnded:      {retry: true},
 	ErrRequestChanged: {retry: true},
 	ErrOpeningRefused: {retry: true},
-	ErrOutputTooLarge: {retry: true},
+	ErrOutputTooLarge: {retry: true, atOnce: true},
 	ErrTimedOut:       {retry: true, status: "timed_out"},
 	ErrHumanDeadline:  {status: "timed_out"},
 	ErrRejected:       {status: "rejected"},
@@ -259,6 +262,8 @@ type Call struct {
 	CallerAgentWritten bool `json:",omitempty"`
 	// Timeout is the calling step's. The run ends itself when it passes.
 	Timeout time.Duration
+	// EndsBy is when the fan-out or the called run that the calling step is in times out, or zero.
+	EndsBy time.Time `json:",omitzero"`
 	// MaxOutput is the most bytes of output the caller keeps.
 	MaxOutput int
 }

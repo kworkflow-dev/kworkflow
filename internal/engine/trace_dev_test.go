@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/client"
@@ -190,6 +191,10 @@ func TestAFailedStepIsInTheTraceWithItsReason(t *testing.T) {
 	root := l.ended("RunWorkflow:"+engine.RunWorkflowName, run)
 	if s := l.ended("step failed", with("kworkflow.step", "plan", "kworkflow.visit", "1")); s.Parent().SpanID() != root.SpanContext().SpanID() {
 		t.Error("the step failed span is not under its run's")
+	}
+	wait := l.ended("wait to try again", with("kworkflow.step", "plan", "kworkflow.visit", "1", "kworkflow.attempt", "1"))
+	if took := wait.EndTime().Sub(wait.StartTime()); wait.Parent().SpanID() != root.SpanContext().SpanID() || took < 7*time.Second || wait.Status().Code == codes.Error {
+		t.Errorf("the span of the wait took %s, with the status %v, under %s", took, wait.Status(), wait.Parent().SpanID())
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		s := l.ended("RunWorkflow:"+engine.AgentStepWorkflowName, with("kworkflow.step", "plan", "kworkflow.visit", "1", "kworkflow.attempt", strconv.Itoa(attempt)))

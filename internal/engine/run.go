@@ -3,15 +3,19 @@ package engine
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/codes"
 	enumspb "go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
 	"go.temporal.io/sdk/converter"
@@ -407,6 +411,9 @@ type runner struct {
 	total int
 	// top is the run's own scope.
 	top *scope
+	// deadline is when the step that called the run times out, or the fan-out around that step, whichever is
+	// first. It is zero for a run that no step called.
+	deadline time.Time
 	// rows are the run's checklist for StatusQuery, and now the row that runs, or that ran last.
 	// last is the listed step that ended last.
 	rows []StepState
@@ -416,6 +423,8 @@ type runner struct {
 	round          []string
 	messageReports []MessageReport
 	agentAnswers   []AgentAnswers
+	// retries are when the agents of the step that runs, and that failed, start again.
+	retries []time.Time
 	// result is the evaluated Result of the definition.
 	result *ir.Result
 	// decisions are the latest approvals' outcomes. declined says that the last top-level
@@ -780,7 +789,7 @@ func (r *runner) record(ctx workflow.Context, sc *scope, step ir.Step, began tim
 	status, failure := stepStatus(sr, err), stepFailure(sr, err)
 	r.countStep(ctx, step, status, failure)
 	if failure != "" {
-		r.traceFailure(ctx, "step failed", step.Name, sc.visit, began, failure)
+		r.traceStep(ctx, codes.Error, "step failed", step.Name, sc.visit, began, failure)
 	}
 	return status
 }
@@ -923,15 +932,45 @@ func (r *runner) agent(ctx workflow.Context, sc *scope, step ir.Step, rendered r
 			}
 			return StepResult{Status: StatusSucceeded, Output: output}, nil
 		}
+		if !r.stopping() {
+			r.returnMessages(input.Data)
+		}
+		input.Data = rendered.Data
 		if attempt == step.MaxAttempts || temporal.IsCanceledError(err) || !retryable(err) {
-			if !r.stopping() {
-				r.returnMessages(input.Data)
-			}
 			return StepResult{}, err
 		}
-		r.countStep(ctx, step, "retried", failureType(err))
-		workflow.GetLogger(ctx).Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "error", err)
+		if err := r.waitToRetry(ctx, sc, step, id, attempt, err); err != nil {
+			return StepResult{}, err
+		}
 	}
+}
+
+// waitToRetry waits after attempt, whose child workflow is id, failed with err. It returns nil when
+// the next attempt can start. It returns err at once when none could start before the fan-out or the
+// called run that the step is in times out (TestAWaitThatNoAttemptCanFollowEndsTheStep), and a
+// cancel ends the wait (TestACancelEndsTheWaitForTheNextAttempt).
+func (r *runner) waitToRetry(ctx workflow.Context, sc *scope, step ir.Step, id string, attempt int, err error) error {
+	began, wait, failure := workflow.Now(ctx), retryWait(id, attempt, ErrorType(err)), failureType(err)
+	at := began.Add(wait)
+	logger := workflow.GetLogger(ctx)
+	if ends := r.endsBy(sc); !ends.IsZero() && !at.Before(ends) {
+		logger.Warn("no time is left for another attempt of an agent step", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
+		return err
+	}
+	logger.Warn("agent step attempt failed", "step", step.Name, "attempt", attempt, "wait", wait, "error", err)
+	if wait > 0 {
+		r.showRetries(append(r.retries, at))
+		r.now.messagesUntil = time.Time{}
+		err := workflow.Sleep(ctx, wait)
+		i := slices.Index(r.retries, at)
+		r.showRetries(slices.Delete(r.retries, i, i+1))
+		r.traceStep(ctx, codes.Unset, "wait to try again", step.Name, sc.visit, began, failure, attemptAttr.Int(attempt))
+		if err != nil {
+			return err
+		}
+	}
+	r.countStep(ctx, step, "retried", failure)
+	return nil
 }
 
 // agentOutput is a step's output when res is its agent's only reply. Expressions read it as it is,
@@ -973,7 +1012,7 @@ func (r *runner) messageTurns(ctx workflow.Context, sc *scope, step ir.Step, id 
 		}
 		if err != nil {
 			r.returnMessages(in.Data)
-			r.traceFailure(ctx, "messages not handled", step.Name, sc.visit, began, failureType(err))
+			r.traceStep(ctx, codes.Error, "messages not handled", step.Name, sc.visit, began, failureType(err))
 			workflow.GetLogger(ctx).Warn("a turn for messages failed, so the step keeps the result it had and the next agent step gets the messages",
 				"step", step.Name, "turn", in.Turn, "messages", len(taken), "error", err)
 			break
@@ -1035,6 +1074,51 @@ func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res A
 func retryable(err error) bool {
 	kind := ErrorType(err)
 	return kind == "" || failures[kind].retry
+}
+
+// showRetries sets when the agents that wait to start again do so, for the status of the step.
+func (r *runner) showRetries(at []time.Time) {
+	r.retries, r.now.Retries = at, nil
+	if len(at) > 0 {
+		r.now.Retries = &Retries{Count: len(at), Next: slices.MinFunc(at, time.Time.Compare)}
+	}
+}
+
+// retryWaits are how long a step waits after its first failed attempt, its second, and so on. The
+// last one is for all later attempts too.
+var retryWaits = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
+
+// retryWait is how long a step waits after attempt, whose child workflow is id, failed with kind. It
+// takes up to a quarter off, so that runs that fail together don't all come back together. How much
+// goes by id, so a replay waits as long.
+func retryWait(id string, attempt int, kind string) time.Duration {
+	if failures[kind].atOnce {
+		return 0
+	}
+	sum := sha256.Sum256([]byte(id))
+	wait := retryWaits[min(attempt, len(retryWaits))-1]
+	return (wait - wait/4*time.Duration(binary.BigEndian.Uint16(sum[:]))/math.MaxUint16).Round(time.Millisecond)
+}
+
+// maxRetryWaits is the longest that a step with attempts waits between them, all together.
+func maxRetryWaits(attempts int) time.Duration {
+	var all time.Duration
+	for i, wait := range retryWaits {
+		if i >= attempts-1 {
+			return all
+		}
+		all += wait
+	}
+	return all + time.Duration(attempts-1-len(retryWaits))*retryWaits[len(retryWaits)-1]
+}
+
+// endsBy is when the fan-out that sc is in, or the step that called the run, times out, whichever is
+// first. It is zero when neither is there.
+func (r *runner) endsBy(sc *scope) time.Time {
+	if sc.deadline.IsZero() || !r.deadline.IsZero() && r.deadline.Before(sc.deadline) {
+		return r.deadline
+	}
+	return sc.deadline
 }
 
 func (r *runner) approval(ctx workflow.Context, sc *scope, step ir.Step, rendered renderedStep) (StepResult, error) {

@@ -162,6 +162,31 @@ func TestTheFirstMessageAsText(t *testing.T) {
 		"▸ Write a plan\n○ Approve the plan\n○ Write the fix\n○ Wait for the tests\n○ Review the fix\n\nRun ID: "+stubRun, bridgeThreads(fs)[0].text)
 }
 
+func TestAStepSaysWhenItTriesAgain(t *testing.T) {
+	const at = "<!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>"
+	retries := func(n int) *engine.Retries { return &engine.Retries{Count: n, Next: *clock(9, 30)} }
+	since := clock(9, 0)
+	agent := engine.StepState{Name: "x", Kind: ir.KindAgent, Status: engine.StatusRunning, Times: 1, Since: since, Retries: retries(1)}
+	second, fanOut := agent, engine.StepState{Name: "x", Kind: ir.KindForEach, Status: engine.StatusRunning, Times: 1, Since: since, Agents: 1, Of: 5, Done: 2}
+	second.Times = 2
+	one, several := fanOut, fanOut
+	one.Retries, several.Retries = retries(1), retries(2)
+	for name, tt := range map[string]struct {
+		step      engine.StepState
+		now, line string
+	}{
+		"an agent step":      {agent, "Trying again after a failure: *x*, " + at, "◷ x · trying again"},
+		"on its second time": {second, "Trying again after a failure: *x* (2nd time), " + at, "◷ x · 2nd time, trying again"},
+		"one part":           {one, "Now: *x*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>, trying 1 part again from " + at, "▸ x · 2 of 5 done"},
+		"several parts":      {several, "Now: *x*, since <!date^1893574800^{date_short_pretty} at {time}|Jan 2 09:00 UTC>, trying 2 parts again from " + at, "▸ x · 2 of 5 done"},
+	} {
+		var run inbox.RunDetail
+		run.Steps = []engine.StepState{tt.step}
+		require.Equal(t, tt.now, now(run).mrkdwn(), name)
+		require.Equal(t, tt.line, checklist(run)[0].mrkdwn(), name)
+	}
+}
+
 // TestTheToolCallsOfTheAgentsAtWork has the line under what the run does now.
 func TestTheToolCallsOfTheAgentsAtWork(t *testing.T) {
 	const latest = ", the latest <!date^1893576600^{date_short_pretty} at {time}|Jan 2 09:30 UTC>."

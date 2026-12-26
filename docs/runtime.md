@@ -629,6 +629,43 @@ gave it. Test: `TestALostReplyIsAskedForAgain`.
 - The message has a fixed ID, so a worker that restarts while it sends gets the same task
   back. Test: `TestACrashDuringTheFollowUpSendsItOnce`.
 
+### When the step tries again
+
+An agent step with `retry.maxAttempts` starts its agent again in a new session when an attempt
+fails. A model or a kagent that is down needs time to come back, so the step waits first:
+
+| After failed attempt | The step waits |
+|---|---|
+| 1 | 7.5 to 10 seconds |
+| 2 | 22.5 to 30 seconds |
+| 3 | 45 seconds to 1 minute |
+| 4 | 1.5 to 2 minutes |
+| 5 and later | 3.75 to 5 minutes |
+
+The run, the step and the attempt decide the time in that range, so runs that fail together don't all
+come back together. Tests: `TestEachAttemptWaitsLongerThanTheOneBefore`, `TestRunsThatFailTogetherComeBackApart`.
+With `maxAttempts: 3`, the waits add up to 40 seconds at most. That is enough for a short failure and
+not for a long outage.
+
+- `OutputTooLarge` is tried again at once, because the agent worked and only its answer was too long.
+  Test: `TestAnAnswerThatIsTooLargeIsTriedAgainAtOnce`.
+- A failure that every attempt would repeat uses no other attempt: a wrong expression, a step that
+  has no policy for its agent's question, a rejection, or a person's missed deadline. Test:
+  `TestConfigurationFailuresDoNotBurnAttempts`.
+- Each attempt has the step's whole `timeout`, and a wait doesn't count toward it. The `timeout` of a
+  `parallel`, a `forEach` or a `workflow` step does include the waits of the steps in it. When the
+  next attempt couldn't start before that `timeout`, the step fails at once with the agent's error.
+  Tests: `TestAWaitThatNoAttemptCanFollowEndsTheStep`,
+  `TestACalledRunInAParallelWaitsNoLongerThanTheParallel`.
+- Only the branch or item that failed waits. An item that waits still counts toward the `forEach`'s
+  `concurrency`. Test: `TestOnlyTheFailedItemWaits`.
+- Stopping the run ends the wait. Test: `TestACancelEndsTheWaitForTheNextAttempt`.
+- A message that the failed attempt had, or that comes during the wait, goes to the next agent that
+  starts. That is the next attempt, unless another branch or item starts an agent first. Test:
+  `TestAMessageDuringTheWaitGoesToTheNextAttempt`.
+
+[The steps of a run](#the-steps-of-a-run) show the wait as `retries`.
+
 ### When the agent asks a question
 
 An agent that pauses with a question or a tool approval opens a task for the people of the step's
@@ -1186,6 +1223,7 @@ leaves out, which have `unlisted: true`. Each has:
 | `since`, `until`, `ended` | When it last started, when an approval or a `waitEvent` step that runs gives up, and when it ended in the current round |
 | `discussWith` | On an open approval, the stage that [answers a message](stages.md#discuss-an-approval-with-an-agent) to the run. It is absent once the run has used its ten. It comes from the run, so it doesn't depend on which tasks the caller may see (test `TestAMessageLeavesTheApprovalOpen`) |
 | `agents` | How many agents work on it now. An agent that waits for a person's answer isn't one, whoever the caller is (test `TestGetRunCountsTheAgentsAtWork`) |
+| `retries` | Set while agents of the step wait to [start again](#when-the-step-tries-again) after a failure: their `count`, and when the `next` one does (test `TestOnlyTheFailedItemWaits`) |
 | `toolCalls` | The tool calls of the agents that work on it now: their `count` and when the `latest` was made. Each agent's are those of its current turn. Before the first call, and with an agent whose runtime saves no tool calls, `count` is 0 and `latest` is absent. `toolCalls` is absent when no agent works, and when the inbox can't tell for each agent, such as while kagent doesn't answer. It never says which tools, or anything else of what the agent does (tests `TestGetRunCountsToolCalls`, `TestAwaitTaskTellsOnlyTheCountAndTheTime`) |
 | `takesMessages` | `true` while a [message](#a-message-while-an-agent-works) to the run goes to this step's agent when it finishes its turn. It is absent once no such turn would start, because the agent has had five or the step's time is nearly up (tests `TestAnAgentGetsFiveTurnsForMessages`, `TestTakesMessagesGoesByTheReadersClock`) |
 | `of`, `done`, `failed` | How many branches or items a `parallel` or a `forEach` has, and how many of them ended well or failed (test `TestAFanOutCountsItsItems`) |

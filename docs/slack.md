@@ -169,6 +169,7 @@ the same answer as a request, unless the Workflow names [an agent that answers](
 | "I'm waiting for a decision: *Approve the plan*. A reply here doesn't decide it." | An approval is open. With `discussWith`, the reply closes it, so the second sentence is left out |
 | "I'm waiting for an event: *Wait for CI*." | The run is at a `waitEvent` step |
 | "I'm on *Write the plan*, and I'm waiting for an answer. A reply here doesn't give it." | An agent asked a question or needs an approval for a tool, and the channel's reader can see it |
+| "I'm on *Write the plan*. That failed, and I'll try again soon." | The step's agent failed, and the step [waits to start it again](runtime.md#when-the-step-tries-again) |
 | "I'm between two steps." | The run is in no step |
 
 | What became of the reply | When |
@@ -256,6 +257,12 @@ it has made and how long ago the latest was, for a question such as "is it stuck
 
 ```text
 an agent works on it, started 26 minutes ago, 17 tool calls, the latest 4 minutes ago
+```
+
+While the step waits to [try again](runtime.md#when-the-step-tries-again), the state says so:
+
+```text
+its agent failed, and the step tries again in 2 minutes, started 26 minutes ago
 ```
 
 After a retry or a message, the count starts again, and the state says when:
@@ -398,6 +405,8 @@ The second line says what the run does now:
 | "Now: *Wait for the tests*, until today at 1:16 PM." | The run is at a `waitEvent` step, which gives up at that time. Without a description, the line says "Waiting for *ci*" |
 | "Waiting for a decision: *Approve the plan*, until tomorrow at 9:05 AM. Answer here" | An approval is open. "Answer here" links to its post, and the line leaves it out when the thread doesn't show the task |
 | "Waiting for an answer: *Write the fix*, until tomorrow at 9:05 AM. Answer here" | An agent asked a person |
+| "Trying again after a failure: *Write the fix*, today at 10:17 AM." | The step's agent failed, and the step [starts it again](runtime.md#when-the-step-tries-again) at that time |
+| "Now: *Review each file*, since today at 10:16 AM, trying 2 parts again from today at 10:17 AM." | Agents of a `parallel` or a `forEach` failed. The first of them starts again at the second time |
 | "Now: choosing what to do next." or "Starting." | The run is between two steps, or before its first |
 | "Stopping." | Someone asked the run to stop |
 | "Done, today at 11:20 AM.", "Stopped at *Write the fix*, today at 11:20 AM." or "Stopped, today at 11:20 AM." | The run ended |

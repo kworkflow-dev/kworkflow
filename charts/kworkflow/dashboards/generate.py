@@ -45,9 +45,17 @@ def panel(kind, title, x, y, w, h, targets, unit=None, desc=None, **extra):
     return p
 
 
-def stat(title, x, y, expr, unit=None, desc=None):
-    return panel("stat", title, x, y, 6, 4, [target(expr, instant=True)], unit, desc,
-                 options={"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"})
+def stat(title, x, y, expr, unit=None, desc=None, steps=None, words=None):
+    """steps are pairs of a color and the value it starts at, the first from None. words name values.
+    Without steps, Grafana turns red at 80."""
+    p = panel("stat", title, x, y, 6, 4, [target(expr, instant=True)], unit, desc,
+              options={"reduceOptions": {"calcs": ["lastNotNull"]}, "colorMode": "value"})
+    if steps:
+        defaults = p.setdefault("fieldConfig", {"defaults": {}, "overrides": []})["defaults"]
+        defaults["thresholds"] = {"mode": "absolute", "steps": [{"color": c, "value": v} for c, v in steps]}
+        if words:
+            defaults["mappings"] = [{"type": "value", "options": {v: {"text": t} for v, t in words.items()}}]
+    return p
 
 
 def series(title, x, y, w, h, targets, unit=None, desc=None):
@@ -291,24 +299,28 @@ INBOX_CALLS = 'kw_slack_inbox_calls_total{outcome!="ok", error!="canceled"}'
 BRIDGE = 'resource.service.name = "kworkflow-slack"'
 slack = dashboard("kw-slack", "kworkflow / Slack", [
     stat("Connected to Slack", 0, 0, "max(kw_slack_connected)",
-         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds."),
-    stat("Oldest finished round", 6, 0, "max(time() - kw_slack_loop_finished_timestamp_seconds)", "s",
-         "How long ago the slower of the bridge's loops finished a round. Expect about slack.pollInterval. More means that the loop hangs, and Slack shows no news."),
+         desc="1 while the bridge has a Socket Mode connection. At 0, messages, buttons and /kw do nothing. Slack asks for a new connection every few hours, which takes seconds.",
+         steps=[("red", None), ("green", 1)], words={"0": "No", "1": "Yes"}),
+    stat("Last progress", 6, 0, "max(time() - kw_slack_loop_progress_timestamp_seconds)", "s",
+         "How long ago the slower of the bridge's loops got something done. Expect up to slack.pollInterval. After 10 minutes the loop hangs, Slack shows no news, and an alert fires.",
+         steps=[("green", None), ("red", 600)]),
     stat("Given up (24h)", 12, 0, f'sum({failures("kind", "24h", "kw_slack_gave_up_total")}) or vector(0)',
-         desc="What the bridge stopped trying to do in Slack. The panel below has the kinds."),
+         desc="What the bridge stopped trying to do in Slack. The panel below has the kinds.",
+         steps=[("green", None), ("orange", 1)]),
     stat("Failed calls to Slack (1h)", 18, 0, f'sum({failures("method", "1h", CALLS)}) or vector(0)',
-         desc="Calls that Slack refused, limited or didn't answer. The bridge tries most of them again."),
+         desc="Calls that Slack refused, limited or didn't answer. The bridge tries most of them again.",
+         steps=[("green", None), ("orange", 1)]),
     series("Failed calls to Slack", 0, 4, 12, 8,
            [target(failures("method, error", "1h", CALLS), "{{method}} {{error}}")],
-           desc="Per hour, by Web API method and Slack's error. response_url is an answer to /kw, and socket.ack an acknowledgement of an event."),
+           desc="Per hour, by Web API method and Slack's error. response_url is an answer to /kw, socket a lost connection, and socket.ack an acknowledgement of an event."),
     series("Given up", 12, 4, 12, 8,
            [target(failures("kind", "1h", "kw_slack_gave_up_total"), "{{kind}}")],
            desc="Per hour. checklist and buttons are messages that no longer change. Each other kind is something that a person needed and never got."),
     series("Calls to Slack", 0, 12, 12, 8,
            [target("sum by (method) (rate(kw_slack_calls_total[5m]))", "{{method}}")], "reqps"),
     series("Failed calls to the inbox", 12, 12, 12, 8,
-           [target(failures("error", "1h", INBOX_CALLS), "{{error}}")],
-           desc="Per hour. inbox_403 and inbox_409 can be a refusal of what one person asked for."),
+           [target(failures("acting_for, error", "1h", INBOX_CALLS), "{{acting_for}} {{error}}")],
+           desc="Per hour. acting_for is reader for the bridge's own reads, and person when it acts for one, who may not be allowed what they asked for."),
     traces("Recent errors", 0, 20, 24, 10,
            f'{{ {BRIDGE} && status = error }}'
            ' | select(span.error.type, span.slack.gave_up, span.slack.channel, span.slack.thread, span.kworkflow.run)',

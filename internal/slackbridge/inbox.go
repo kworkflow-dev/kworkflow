@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Inbox calls the inbox API as the bridge, acting for a person.
@@ -38,9 +40,22 @@ func statusOf(err error) int {
 	return 0
 }
 
-// call sends body as JSON to path, acting for as, and decodes the answer into out.
-func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) (err error) {
-	defer func() { countCall(ctx, inboxCalls, err) }()
+// call sends body as JSON to path, acting for as, who did something in Slack, and decodes the answer
+// into out.
+func (c *Inbox) call(ctx context.Context, method, path string, as Person, body, out any) error {
+	err := c.send(ctx, method, path, as, body, out)
+	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "person"))
+	return err
+}
+
+// read decodes what ch's reader sees at path into out.
+func (c *Inbox) read(ctx context.Context, path string, ch Channel, out any) error {
+	err := c.send(ctx, http.MethodGet, path, ch.Reader, nil, out)
+	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "reader"))
+	return err
+}
+
+func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, out any) error {
 	token, err := os.ReadFile(c.TokenFile)
 	if err != nil {
 		return err

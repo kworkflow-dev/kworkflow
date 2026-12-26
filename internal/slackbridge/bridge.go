@@ -188,17 +188,19 @@ func newThread(run, channel, ts string) *thread {
 		answerPosts: map[string]*answerPosted{}, changed: map[string]change{}, kept: map[string]bool{}}
 }
 
-var loopFinished, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_loop_finished_timestamp_seconds",
-	metric.WithDescription("When each of the bridge's loops last finished a round."))
+var loopProgress, _ = metrics.Provider().Meter("kworkflow").Int64Gauge("kw_slack_loop_progress_timestamp_seconds",
+	metric.WithDescription("When each of the bridge's loops last finished a round, or one run or conversation of it."))
 
-// The loops of kw_slack_loop_finished_timestamp_seconds.
+// The loops of kw_slack_loop_progress_timestamp_seconds.
 const (
 	runsLoop          = "runs"
 	conversationsLoop = "conversations"
 )
 
-func roundDone(ctx context.Context, loop string) {
-	loopFinished.Record(ctx, time.Now().Unix(), loopIs(loop))
+// progress says that loop doesn't hang. A round can take long while each of its calls times out
+// (TestASlowRoundIsNoHang).
+func progress(ctx context.Context, loop string) {
+	loopProgress.Record(ctx, time.Now().Unix(), loopIs(loop))
 }
 
 func loopIs(loop string) metric.MeasurementOption {
@@ -217,7 +219,7 @@ func (b *Bridge) every(ctx context.Context, w wake, loop string, f func(context.
 		case <-tick.C:
 		}
 		f(ctx)
-		roundDone(ctx, loop)
+		progress(ctx, loop)
 	}
 }
 
@@ -246,11 +248,12 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	listed := map[string]bool{}
 	var failed []Channel
 	for _, ch := range b.config.Channels {
+		progress(ctx, runsLoop)
 		var list struct {
 			Runs      []inbox.RunItem
 			Truncated bool
 		}
-		if err := b.inbox.call(ctx, http.MethodGet, "/v1/runs", ch.Reader, nil, &list); err != nil {
+		if err := b.inbox.read(ctx, "/v1/runs", ch, &list); err != nil {
 			b.logger.ErrorContext(ctx, "list runs", "reader", ch.Reader.User, "error", err)
 			span.AddEvent("list runs failed", trace.WithAttributes(attribute.String("slack.channel", ch.Channel)))
 			fail(span, causeOf(err))
@@ -371,6 +374,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	}
 	b.mu.Unlock()
 	for _, n := range notes {
+		progress(ctx, runsLoop)
 		_ = b.postNote(ctx, n.t, n.task)
 	}
 	b.mu.Lock()
@@ -461,9 +465,10 @@ func needsPeople(run inbox.RunDetail) bool {
 // read reads item as ch's reader and syncs its thread t, which may be nil. It returns the error of
 // the read.
 func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *thread) error {
+	defer progress(ctx, runsLoop)
 	run := item.ID
 	var detail inbox.RunDetail
-	err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail)
+	err := b.inbox.read(ctx, runPath(run), ch, &detail)
 	if err != nil {
 		b.logger.ErrorContext(ctx, "read run", "run", run, "error", err)
 		span := trace.SpanFromContext(ctx)
@@ -1858,10 +1863,7 @@ func (b *Bridge) HandleCommand(ctx context.Context, cmd slack.SlashCommand) {
 		ctx, post := start(ctx, "slack command reply")
 		defer post.End()
 		if err := slack.PostWebhookCustomHTTPContext(ctx, cmd.ResponseURL, webhook, &slack.WebhookMessage{Text: text, ResponseType: slack.ResponseTypeEphemeral, UnfurlLinks: new(bool), UnfurlMedia: new(bool)}); err != nil {
-			// The URL is a credential, and an error from the HTTP client quotes it.
-			if e, ok := errors.AsType[*url.Error](err); ok {
-				err = e.Err
-			}
+			err = withoutURL(err)
 			b.logger.ErrorContext(ctx, "answer a command", "command", cmd.Command, "error", err)
 			fail(post, causeOf(err))
 			fail(span, causeOf(err))

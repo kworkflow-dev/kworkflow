@@ -13,6 +13,7 @@ import (
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/opentelemetry"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -98,6 +99,89 @@ func TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask(t *testing.T) {
 	}
 	if got := fake.TaskState("task-2"); got == working {
 		t.Errorf("the step's task still works after the step ended, cancels = %v", fake.Cancels())
+	}
+}
+
+// A step whose session has another turn waits for it in the workflow. A stop or the step's timeout ends
+// the wait, and nothing lands in the session once it is free. The wait goes on after a worker restart.
+func TestAStepThatWaitsForABusySession(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		timeout time.Duration
+		// during happens while the step waits.
+		during func(c liveTemporal, id string, stop func(), start func())
+		check  func(error) bool
+		turns  int
+	}{
+		"a stop": {time.Hour, func(c liveTemporal, id string, _, _ func()) {
+			if err := c.CancelWorkflow(c.t.Context(), id, ""); err != nil {
+				c.t.Fatal(err)
+			}
+		}, temporal.IsCanceledError, 2},
+		"the timeout": {testutil.Scale(5 * time.Second), func(liveTemporal, string, func(), func()) {},
+			func(err error) bool {
+				return engine.ErrorType(err) == engine.ErrTimedOut && strings.Contains(err.Error(), "resource conflict")
+			}, 2},
+		"a restart": {time.Hour, func(_ liveTemporal, _ string, stop, start func()) {
+			stop()
+			worker.PurgeStickyWorkflowCache()
+			start()
+		}, func(err error) bool { return err == nil }, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newCallLab(t, nil)
+			l.fake.Plan, l.fake.PlanText = nil, func(text string) []fakea2a.Stage {
+				if text == "someone else's turn" {
+					return hangs(0)
+				}
+				return []fakea2a.Stage{reply("ok")}
+			}
+			k := &kagent.Client{BaseURL: l.fake.URL}
+			send := func(id, session, text string) *kagent.Task {
+				task, err := k.SendOpening(t.Context(), "ns", "agent", kagent.Turn{MessageID: id, ContextID: session}, text, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task
+			}
+			session := send("first", "", "hello").ContextID
+			busy := send("other", session, "someone else's turn")
+			var sends atomic.Int32
+			onSend(l.fake, func(n int32, _ http.ResponseWriter, _ *http.Request) bool { sends.Store(n); return false })
+			stop := l.worker()
+			run, err := l.ExecuteWorkflow(t.Context(), client.StartWorkflowOptions{ID: "step/" + l.queue, TaskQueue: l.queue}, engine.AgentStepWorkflowName,
+				engine.AgentStepInput{Namespace: "ns", Workflow: "wf", Step: "a", Agent: "agent", Message: "go", ContextID: session, FailOnMissing: true, Timeout: tt.timeout})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the session to refuse the step", func() bool { return sends.Load() > 0 })
+			tt.during(l.liveTemporal, run.GetID(), stop, func() { l.worker() })
+			ended := make(chan error, 1)
+			go func() { ended <- run.Get(t.Context(), nil) }()
+			free := func() {
+				if err := k.CancelTask(t.Context(), "ns", "agent", busy.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			if tt.turns == 3 {
+				free()
+			}
+			select {
+			case err = <-ended:
+			case <-time.After(testutil.Scale(15 * time.Second)):
+				t.Error("the step still waits")
+				free()
+				err = <-ended
+			}
+			if !tt.check(err) {
+				t.Errorf("the step ended with %v", err)
+			}
+			if got := len(l.fake.Opens()); got != tt.turns {
+				t.Errorf("the session had %d turns, want %d", got, tt.turns)
+			}
+			l.replay(run.GetID())
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package engine_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -428,6 +429,88 @@ func TestAStopDuringAQuestionToAColleague(t *testing.T) {
 		t.Errorf("kw_agent_questions_total counts %v failed questions for a stop, want none", n)
 	}
 	l.replay(step)
+}
+
+// Eight agents ask at once. A stop ends the turn that the colleague has, and the seven that wait start
+// none in the session that this frees.
+func TestAStopWhileAgentsWaitForAColleague(t *testing.T) {
+	t.Parallel()
+	const items = 8
+	l := newCallLab(t, nil)
+	talks(l.fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, []fakea2a.Stage{{State: working}})
+	var sends atomic.Int32
+	onSend(l.fake, func(n int32, _ http.ResponseWriter, _ *http.Request) bool { sends.Store(n); return false })
+	l.worker()
+	run := l.start(definition(planStep(), forEachStep(items, false, askingStep("work", "plan"))), prs(items))
+	eventually(t, "every question to be sent", func() bool { return sends.Load() >= 1+2*items })
+	stopped := time.Now()
+	l.cancel(run.GetID())
+	if err := run.Get(t.Context(), nil); !temporal.IsCanceledError(err) {
+		t.Fatalf("the run ended with %v, want canceled", err)
+	}
+	if took := time.Since(stopped); took > testutil.Scale(10*time.Second) {
+		t.Errorf("the run closed %s after the stop", took)
+	}
+	if got := len(sideTurns(l.fake)); got != 1 {
+		t.Errorf("the colleague had %d turns, want the one from before the stop", got)
+	}
+}
+
+// Agent a keeps the colleague busy, and kagent holds the question of b past its timeout before it
+// refuses. The person of b doesn't wait for that, and b leaves no turn in the session.
+func TestAnAgentOutOfTimeForAColleagueGoesToAPerson(t *testing.T) {
+	t.Parallel()
+	timeout, held := testutil.Scale(3*time.Second), testutil.Scale(12*time.Second)
+	l := newCallLab(t, nil)
+	var said, taken atomic.Bool
+	var waits atomic.Int32
+	work := []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}
+	talks(l.fake, work, []fakea2a.Stage{{State: working, Until: said.Load}, reply(`{"answer": "B"}`)})
+	plan := l.fake.PlanText
+	l.fake.PlanText = func(text string) []fakea2a.Stage {
+		switch {
+		case strings.HasPrefix(text, "Wait."):
+			return slices.Concat([]fakea2a.Stage{{State: working, Until: taken.Load}}, work)
+		case strings.HasPrefix(text, sideTurn):
+			taken.Store(true)
+		}
+		return plan(text)
+	}
+	onSend(l.fake, func(_ int32, w http.ResponseWriter, r *http.Request) bool {
+		if !taken.Load() || said.Load() {
+			return false
+		}
+		waits.Add(1)
+		select {
+		case <-r.Context().Done():
+			return true
+		case <-time.After(held):
+			return false
+		}
+	})
+	l.worker()
+	a, b := askingStep("a", "plan"), askingStep("b", "plan")
+	b.Agent.Message, b.Agent.AskFirst.Timeout = "Wait.", timeout
+	run := l.start(definition(planStep(), parallelStep(false, []ir.Step{a}, []ir.Step{b})), nil)
+	eventually(t, "the question of b", func() bool { return waits.Load() > 0 })
+	asked, step := time.Now(), run.GetID()+"/s/b/a1"
+	var tasks []string
+	eventually(t, "the person's task", func() bool { tasks = l.children(step, engine.HumanTaskWorkflowName); return len(tasks) == 1 })
+	if took := time.Since(asked); took > held {
+		t.Errorf("a person got the question after %s, with a timeout of %s", took, timeout)
+	}
+	side := l.children(step, engine.AgentStepWorkflowName)[0]
+	eventually(t, "the question of b to end", func() bool { return !l.running(side) })
+	said.Store(true)
+	if err := <-l.answer(tasks[0], engine.Response{Responder: "alice", Answers: [][]string{{"A"}}, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l.result(run)
+	l.replay(step)
+	l.replay(side)
+	if got := len(sideTurns(l.fake)); got != 1 {
+		t.Errorf("the colleague had %d turns, want only the question of a", got)
+	}
 }
 
 func TestAMessageDuringAQuestionToAColleague(t *testing.T) {

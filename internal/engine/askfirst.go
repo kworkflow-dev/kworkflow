@@ -64,7 +64,7 @@ func (a *asks) ask(ctx workflow.Context, id string, in AgentStepInput, req *kage
 
 // askColleague asks in a turn of the colleague's session. That turn has no policy, so it fails and
 // is cancelled when the colleague pauses. kagent refuses a turn while another one runs in the
-// session, and the turn's opening then tries again until its timeout. So agents that ask at once
+// session, and the turn waits and tries again until its timeout. So agents that ask at once
 // take turns (TestAgentsThatAskAtOnceTakeTurns).
 func (a *asks) askColleague(ctx workflow.Context, id string, in AgentStepInput, req *kagent.Request, key, session string, stepDeadline time.Time) ([][]string, string, error) {
 	c := in.AskFirst
@@ -85,14 +85,23 @@ func (a *asks) askColleague(ctx workflow.Context, id string, in AgentStepInput, 
 		ParentClosePolicy:   enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 		WaitForCancellation: true,
 	})
-	var res AgentStepResult
-	err := workflow.ExecuteChildWorkflow(ctx, AgentStepWorkflowName, AgentStepInput{
+	// A person needs time too.
+	timeout := min(c.Timeout, stepDeadline.Sub(workflow.Now(ctx))/2)
+	turnCtx, cancel := workflow.WithCancel(ctx)
+	defer cancel()
+	turn := workflow.ExecuteChildWorkflow(turnCtx, AgentStepWorkflowName, AgentStepInput{
 		Namespace: in.Namespace, Workflow: in.Workflow, Run: in.Run, Step: c.Step, AskedBy: in.Step,
 		Agent: c.Agent, ContextID: c.ContextID, Tenant: c.Tenant, FailOnMissing: true,
 		Message: askMessage, Data: data,
-		// A person needs time too.
-		Timeout: min(c.Timeout, stepDeadline.Sub(workflow.Now(ctx))/2),
-	}).Get(ctx, &res)
+		Timeout: timeout,
+	})
+	// A turn that is out of time can still have to be cancelled, and the person doesn't wait for that
+	// (TestAnAgentOutOfTimeForAColleagueGoesToAPerson).
+	if done, err := workflow.AwaitWithTimeout(ctx, timeout, turn.IsReady); err == nil && !done {
+		return nil, askTimedOut, nil
+	}
+	var res AgentStepResult
+	err := turn.Get(ctx, &res)
 	if ErrorType(err) == ErrTimedOut {
 		return nil, askTimedOut, err
 	}

@@ -1161,7 +1161,8 @@ messages to an agent step got no answer. A Workflow that reads a key of the last
 The same release adds `askFirst`. An older worker ignores the field, so people get the questions. Set
 it in a Workflow only once every worker runs the new release. Before you roll back, let the runs whose agent
 asked another agent finish or cancel them. The older release can't replay the open step, so it stays `Running`
-with `[TMPRL1100]`.
+with `[TMPRL1100]`. The same goes for an open step that waited for [a busy session](runtime.md#stages), also
+in a Workflow without `askFirst`.
 
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)

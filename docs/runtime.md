@@ -674,14 +674,17 @@ A person gets the question in the inbox and in Slack, as without `askFirst`, whe
   counted. A retry of the step has three more;
 - the agent that asks works in the same session, through `continueFrom`.
 
-A tool approval always goes to a person (`TestAToolApprovalNeverGoesToAColleague`). One session takes one turn at a
-time. When several items of a `forEach` ask the same agent, they take turns, and each waits up to its own
-`timeout`. A stop of the run cancels the turn, and a worker that restarts goes on with it, so the
-question is asked once. A message to the run waits until the agent has its answer and finishes its
-turn. Tests: `TestWhoAnswersAnAgentsQuestion`, `TestColleagueAnswers`,
-`TestAColleagueGetsThreeQuestionsAnAttempt`,
-`TestAgentsThatAskAtOnceTakeTurns`, `TestAStopDuringAQuestionToAColleague`,
-`TestACrashDuringAQuestionToAColleague` and `TestAMessageDuringAQuestionToAColleague`.
+A tool approval always goes to a person (`TestAToolApprovalNeverGoesToAColleague`). One session takes one
+turn at a time. When several items of a `forEach` ask the same agent, they take turns, and each waits up
+to its own `timeout`. None waits more than 15 minutes for its turn, also with a longer `timeout`. A stop
+of the run ends each wait and cancels the turn that runs, and no other turn starts
+(`TestAStopWhileAgentsWaitForAColleague`). When `timeout` passes, a person gets the question at once, and
+the worker cancels the turn meanwhile (`TestAnAgentOutOfTimeForAColleagueGoesToAPerson`). A restarted
+worker goes on with the open question and doesn't ask it again. A message to the run waits until the
+agent has its answer and finishes its turn. Tests: `TestWhoAnswersAnAgentsQuestion`,
+`TestColleagueAnswers`, `TestAColleagueGetsThreeQuestionsAnAttempt`, `TestAgentsThatAskAtOnceTakeTurns`,
+`TestAStopDuringAQuestionToAColleague`, `TestACrashDuringAQuestionToAColleague` and
+`TestAMessageDuringAQuestionToAColleague`.
 
 The compiler rejects `askFirst` on a step without a `policy`, and a `step` that isn't an agent step
 that can finish before this one. It accepts an earlier step of the list, a stage with a path to this
@@ -789,16 +792,17 @@ when the visit continued.
 
 Calls by hand to kagent v1.1.0 showed how it answers a continuation:
 
-- A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and
-  stores nothing. The worker sends it again with backoff, within the time an opening has,
-  and treats `KAGENT_SEND_NOT_ACCEPTED` the same way. An opening has 15 minutes, or less when
-  the step's `timeout` ends first. When the session stays busy for the 15 minutes, the
-  attempt fails with `SessionBusy`. When the `timeout` ends first, it fails with
-  `StepTimedOut`, and the failure ends with kagent's refusal. `retry.maxAttempts` retries
-  both in a new session. When time ran out before kagent answered the last send, kagent may
-  have started a turn for it. The worker then sends the message again to find that turn, and
-  cancels it. If kagent never got the last send, the message can start a turn once the
-  session is free, and the worker cancels that turn too.
+- A session with another turn still running refuses it with `KAGENT_TURN_ACTIVE` and stores nothing.
+  The step waits and sends it again, after 2 seconds at first and every 30 seconds at the longest,
+  within the time an opening has. A stop of the run ends the wait, and the step then starts no turn
+  (`TestAStepThatWaitsForABusySession`). The worker treats `KAGENT_SEND_NOT_ACCEPTED` the same way.
+  An opening has 15 minutes, or less when the step's `timeout` ends first. When the session stays
+  busy for the 15 minutes, the attempt fails with `SessionBusy`. When the `timeout` ends first, it
+  fails with `StepTimedOut`, and the failure ends with kagent's refusal. `retry.maxAttempts` retries
+  both in a new session. When time ran out before kagent answered the last send, kagent may have
+  started a turn for it. The worker then sends the message again to find that turn, and cancels it.
+  If kagent never got the last send and the session is free by then, the message starts a turn, and
+  the worker cancels that turn too.
 - A session whose last turn failed or was cancelled takes the next turn.
 - A session that is gone, expired after its idle TTL or deleted, gives `TASK_NOT_FOUND`.
   So does a session another identity opened. With `onMissing: fresh`, the default, the

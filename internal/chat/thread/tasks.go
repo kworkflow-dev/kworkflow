@@ -126,8 +126,10 @@ func (t Task) ended() chat.Post {
 	return chat.Post{Key: taskKey + t.ID, Kind: engine.KindDecision, Parts: t.Body, Note: t.Note}
 }
 
+// title is the first line of what t asks.
+func (t Task) title() string { return firstLine(strings.TrimLeft(t.Title, "# \n")) }
+
 // apart says how t ended in a message of its own.
 func (t Task) apart() post {
-	return post{Key: answerKey + t.ID, Kind: engine.KindDecision, Parts: []chat.Part{
-		{Line: words(firstLine(strings.TrimLeft(t.Title, "# \n")))}, {Line: t.Note}}}
+	return post{Key: answerKey + t.ID, Kind: engine.KindDecision, Parts: []chat.Part{{Line: words(t.title())}, {Line: t.Note}}}
 }

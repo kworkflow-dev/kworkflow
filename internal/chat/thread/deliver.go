@@ -42,7 +42,7 @@ func (s Threads) Deliver(ctx context.Context, e chat.Event) error {
 	switch {
 	case e.Place.Thread == "" || e.Message.ID == "" || !slices.Contains([]chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked}, e.Kind) || (e.Kind == chat.Clicked) != (e.Click != nil):
 		return ErrInvalid
-	case sizeOf(e) > maxEvent:
+	case sizeOf(e) > MaxEvent:
 		return ErrTooLarge
 	}
 	return s.signal(ctx, e.Place, eventSignal, Delivered{Event: e, Cause: causeOf(ctx)})

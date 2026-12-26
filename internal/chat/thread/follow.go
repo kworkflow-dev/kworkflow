@@ -254,11 +254,16 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	if !over {
 		posts = askedElsewhere(run)
 	}
+	size := 0
 	for _, item := range run.Tasks {
 		if t.Told[taskKey+item.ID] {
 			continue
 		}
 		p, body := taskPost(run, item)
+		if size += sizeOf(p.Post); t.bounded && size > maxTexts && size > sizeOf(p.Post) {
+			// The next look has the others.
+			break
+		}
 		posts = append(posts, p)
 		t.Tasks = append(t.Tasks, Task{ID: item.ID, Title: cmp.Or(item.Title, item.Step), Body: body})
 	}
@@ -368,7 +373,7 @@ func (t *thread) heardAll(ctx workflow.Context, replies []Reply) {
 // run's agent has waits for its turn, up to its time limit, and for the turns before it.
 func (t *thread) answerable(run inbox.RunDetail) []Reply {
 	var out []Reply
-	waits := false
+	waits, size := false, 0
 	for _, r := range t.Owed {
 		switch {
 		case run.Close != nil:
@@ -380,7 +385,8 @@ func (t *thread) answerable(run inbox.RunDetail) []Reply {
 			waits = waits || r.Turn > 0
 			continue
 		}
-		if out = append(out, r); len(out) == maxAnswered {
+		size += sizeOf(r.words)
+		if out = append(out, r); len(out) == maxAnswered || t.bounded && size > maxTexts {
 			break
 		}
 	}
@@ -395,13 +401,17 @@ func (t *thread) settle(r *Reply, stopping bool) bool {
 		return true
 	}
 	turn := t.turns[r.Turn]
-	if turn.Text != "" && turn.Text != r.Text {
+	if turn.Text != "" && digestOf(turn.Text) != r.Digest {
 		r.Did = edited
 	}
 	switch {
 	case r.Did == edited:
 	case turn.State == engine.TurnDone:
 		r.words = strings.TrimSpace(turn.Reply)
+		if long := []rune(r.words); len(long) > maxAnswer {
+			// One more than a post shows, so that it says that there is more.
+			r.words = string(long[:maxAnswer+1])
+		}
 	case turn.State != engine.TurnFailed:
 		return !t.turnsAt.Before(r.By)
 	}

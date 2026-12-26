@@ -67,6 +67,8 @@ func (t *thread) passOn(ctx workflow.Context, q Queued) string {
 		return "ignored"
 	case a.Final:
 		why = words(decisionIsOver)
+	case a.Text == "":
+		why = words(messageForgotten)
 	default:
 		r := a.Reply
 		r.Cause = q.Cause

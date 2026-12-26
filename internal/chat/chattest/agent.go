@@ -142,6 +142,9 @@ func (f *Fake) MessageAgent(ctx context.Context, call chat.AgentMessageCall) cha
 	return out
 }
 
+// maxTurns is about how much of the turns an agent's conversation gives at once.
+const maxTurns = 1536 << 10
+
 // ReadTurns lists a turn's tasks only for its sender, as the inbox does.
 func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Turns) {
 	fault, r, stop := f.begin(ctx, "ReadTurns")
@@ -160,8 +163,12 @@ func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	}
 	out.Result = fault.end()
 	out.Conversation.Turns = slices.Clone(turns[min(call.After, len(turns)):])
-	if f.agent.single && len(out.Conversation.Turns) > 1 {
-		out.Conversation.Turns = out.Conversation.Turns[:1]
+	size := 0
+	for i, turn := range out.Conversation.Turns {
+		if size += len(turn.Text) + len(turn.Reply); i > 0 && (f.agent.single || size > maxTurns) {
+			out.Conversation.Turns = out.Conversation.Turns[:i]
+			break
+		}
 	}
 	if f.agent.truncated {
 		out.Conversation.Truncated = true

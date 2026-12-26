@@ -235,6 +235,31 @@ func TestAnOpenerContinuesBeforeItsThread(t *testing.T) {
 	}
 }
 
+// TestAnOpenerContinuesWithASignal that came while it passed on another. The next execution tells the thread to read
+// the run.
+func TestAnOpenerContinuesWithASignal(t *testing.T) {
+	suite := &testsuite.WorkflowTestSuite{}
+	w := newWorldIn(t, suite, fixing())
+	var passed []string
+	pass := func(cause string) error {
+		if passed = append(passed, cause); len(passed) == 1 {
+			w.env.SetContinueAsNewSuggested(true)
+			w.env.SignalWorkflow(engine.RunChangedSignal, "b")
+		}
+		return nil
+	}
+	w.then(func() { w.env.SignalWorkflow(engine.RunChangedSignal, "a") })
+	require.Len(t, w.runs(Opening{Run: stubRun, Place: w.place}, pass), 1)
+	next, ok := errors.AsType[*workflow.ContinueAsNewError](w.env.GetWorkflowError())
+	require.True(t, ok)
+	require.Equal(t, []string{"a"}, passed)
+	var in Opening
+	require.NoError(t, converter.GetDefaultDataConverter().FromPayloads(next.Input, &in))
+	w.starts(suite, w.env.Now())
+	w.then(func() { w.SetRun(leaves(fixing(), new(w.env.Now()), statusCompleted, ir.Result{})) })
+	require.Len(t, w.runs(in, pass), 1)
+}
+
 // TestAnIdleOpenerReadsLessOften, like a thread.
 func TestAnIdleOpenerReadsLessOften(t *testing.T) {
 	run := fixing()

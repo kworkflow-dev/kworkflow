@@ -39,6 +39,8 @@ const (
 	lostReply = "reply"
 	// unordered is a message that the thread took without a read of those before it.
 	unordered = "order"
+	// lostEvents are messages that the thread had no room for and can't read again.
+	lostEvents = "messages"
 )
 
 // causeOf is the trace of ctx's span, as a traceparent.

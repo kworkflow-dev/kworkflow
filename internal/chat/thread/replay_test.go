@@ -15,11 +15,12 @@ import (
 )
 
 // TestReplayRecordedThreads replays histories of real runs of the workflows. A change to the commands that
-// they issue fails it, and then hack/record-histories.sh records new ones.
+// they issue fails it, and then hack/record-histories.sh records new ones. The unbounded one is from before the bound on
+// what a thread carries, so that a thread that got stuck for want of it goes on.
 func TestReplayRecordedThreads(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.json")
 	require.NoError(t, err)
-	require.Len(t, files, 8)
+	require.Len(t, files, 9)
 	events := func() float64 { return metricstest.Value(t, "kw_chat_thread_events_total", nil) }
 	before := events()
 	replayer := worker.NewWorkflowReplayer()

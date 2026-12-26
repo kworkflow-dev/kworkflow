@@ -44,18 +44,27 @@ const (
 	// continueAfter is the length of the history after which the workflow continues as new. Temporal suggests it at
 	// 4,096 events, but Deliver has to tell a thread that is behind by its history (maxHistory).
 	continueAfter = 1000
+	// maxCarried is how many bytes of State the workflow continues with, because Temporal takes 2 MiB of input.
+	// maxTexts is how many of them each list with texts gets at most (TestWhatAThreadCarriesIsBounded).
+	maxCarried = 1536 << 10
+	maxTexts   = 256 << 10
 	// maxQueue and maxQueued bound the events that wait when the workflow continues as new, in number and in
-	// bytes, and maxEvent bounds one.
+	// bytes. MaxEvent bounds one as JSON. A text of 40,000 characters fits, whatever they are
+	// (TestEachLongTextFits).
 	maxQueue  = 500
-	maxQueued = 512 << 10
-	maxEvent  = 128 << 10
-	// maxHeard is how many messages a thread remembers, and maxWords how many bytes of agents' answers.
+	maxQueued = 2 * maxTexts
+	MaxEvent  = 256 << 10
+	// maxOwed and maxPosts are how many messages without an answer and how many posts a thread has when it takes no
+	// more messages. Those wait in its queue.
+	maxOwed  = 200
+	maxPosts = 50
+	// maxHeard is how many messages a thread remembers, and maxAnswers how many posts that each answer one.
 	// maxCards is how many open cards it remembers, and maxUnplaced how many messages that it can't place.
 	maxHeard    = 1000
+	maxAnswers  = 300
 	maxCards    = 50
 	maxUnplaced = 50
 	maxDecided  = 10
-	maxWords    = 512 << 10
 )
 
 // Input starts a thread's workflow.
@@ -79,6 +88,11 @@ type State struct {
 	Cut   time.Time `json:",omitzero"`
 	// Queue are the events that the thread hasn't acted on.
 	Queue []Queued `json:",omitempty"`
+	// Behind is set when the thread forgot messages that it hadn't acted on, for lack of room. It reads them from
+	// the chat again. Behind has when the first was written and when it came, and no text. Unread says that the
+	// last read of the thread failed.
+	Behind *Queued `json:",omitempty"`
+	Unread bool    `json:",omitempty"`
 	// Read is when the last read of the thread began that worked, and Rooted says that the thread knows
 	// its first message, or gave up on it.
 	Read   time.Time `json:",omitzero"`
@@ -175,6 +189,9 @@ type thread struct {
 	posting string
 	// stopping says that the workflow is about to continue as new.
 	stopping bool
+	// bounded says that this execution began with the bounds on what a thread owes. One from before goes on
+	// without them, or its history wouldn't replay, and gets them when it continues as new.
+	bounded bool
 	// clicks are the clicks that the thread waits to hear of, by what they are about, and until when.
 	clicks map[string]time.Time
 }
@@ -183,6 +200,7 @@ type thread struct {
 func Workflow(ctx workflow.Context, in Input) (State, error) {
 	t := &thread{in: in, events: workflow.GetSignalChannel(ctx, eventSignal), shown: workflow.GetSignalChannel(ctx, showSignal),
 		readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
+	t.bounded = workflow.GetVersion(ctx, "bounded", workflow.DefaultVersion, 1) == 1
 	if in.Carried != nil {
 		t.State = *in.Carried
 	} else {
@@ -206,9 +224,8 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	// refuses the end, and the thread looks again (TestAnEventAfterTheLastLook).
 	err := workflow.Await(ctx, func() bool {
 		info := workflow.GetInfo(ctx)
-		// A thread that is far behind acts on some events first, because Temporal takes 2 MiB of input
-		// (TestMoreThanAThreadCarries).
-		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) && t.room()
+		t.stopping = (t.stopping || info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= cmp.Or(in.ContinueAfter, continueAfter)) &&
+			(t.room() || t.bounded && (!t.Unread || info.GetCurrentHistorySize() >= maxHistoryBytes))
 		return t.events.Len() == 0 && t.shown.Len() == 0 && (t.finished() || t.stopping && t.busy == 0)
 	})
 	if err != nil {
@@ -231,11 +248,22 @@ func (t *thread) fill() {
 	if t.Rejecters == nil {
 		t.Rejecters = map[string]string{}
 	}
+	for i := range t.Owed {
+		// An execution from before the bounds carried the whole text.
+		if r := &t.Owed[i]; r.Digest == "" {
+			r.wrote(r.Text)
+		}
+	}
+}
+
+// full says that the thread owes so much that it takes no more messages for now.
+func (t *thread) full() bool {
+	return t.bounded && (len(t.Owed) >= maxOwed || len(t.Posts) >= maxPosts)
 }
 
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
-	return t.busy == 0 && len(t.Queue) == 0 && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
+	return t.busy == 0 && len(t.Queue) == 0 && t.Behind == nil && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
 		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 

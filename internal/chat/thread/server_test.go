@@ -304,8 +304,8 @@ func TestAnInvalidEvent(t *testing.T) {
 		"another kind":               {func(e *chat.Event) { e.Kind = "joined" }, ErrInvalid},
 		"a click without a click":    {func(e *chat.Event) { e.Kind = chat.Clicked }, ErrInvalid},
 		"a message with a click":     {func(e *chat.Event) { e.Click = &chat.Click{} }, ErrInvalid},
-		"a text that is too long":    {func(e *chat.Event) { e.Message.Text = strings.Repeat("a", maxEvent) }, ErrTooLarge},
-		"one that JSON makes longer": {func(e *chat.Event) { e.Message.Text = strings.Repeat("<", maxEvent/6) }, ErrTooLarge},
+		"a text that is too long":    {func(e *chat.Event) { e.Message.Text = strings.Repeat("a", MaxEvent) }, ErrTooLarge},
+		"one that JSON makes longer": {func(e *chat.Event) { e.Message.Text = strings.Repeat("<", MaxEvent/6) }, ErrTooLarge},
 	} {
 		e := chat.Event{Kind: chat.Written, Place: at, Message: chat.Message{ID: "m2", Person: &alice, Text: "hello", At: *clock(9, 0)}}
 		tt.change(&e)

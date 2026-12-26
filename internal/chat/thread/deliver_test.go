@@ -77,6 +77,7 @@ func TestTheLastMessageThatAThreadForgets(t *testing.T) {
 		th.hear(Queued{Event: e})
 		events = append(events, e)
 	}
+	th.Queue = nil // the thread acted on them
 	th.trim()
 	require.Len(t, th.Heard, maxHeard)
 	require.False(t, slices.ContainsFunc(events, func(e chat.Event) bool { return !th.knows(e) }))

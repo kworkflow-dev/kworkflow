@@ -40,13 +40,56 @@ func sizeOf(v any) int {
 	return len(b)
 }
 
-// room says whether what waits is small enough to be carried to another run of the workflow.
+// room says whether another run of the workflow can take the whole queue. One that is over that, in a thread that
+// can't be read, acts on some of it first (TestAQueueHasABound).
 func (t *thread) room() bool {
 	size := 0
 	for _, q := range t.Queue {
 		size += sizeOf(q.Event)
 	}
 	return len(t.Queue) <= maxQueue && size <= maxQueued
+}
+
+// forget leaves in the queue what fits in room bytes. It forgets the messages after that, so that a read of the chat
+// finds them again, and has the thread read before it acts on anything later (TestALongBacklogIsReadAgain).
+func (t *thread) forget(room int) {
+	var kept []Queued
+	size, forgot := 0, false
+	for i, q := range t.Queue {
+		if q.Click != nil && slices.ContainsFunc(kept, func(w Queued) bool { return q.repeats(w) }) {
+			continue
+		}
+		size += sizeOf(q.Event)
+		if q.Kind != chat.Written && q.Kind != chat.Edited || i < maxQueue && size <= room {
+			q.Read = q.Read && !forgot
+			kept = append(kept, q)
+			continue
+		}
+		forgot = true
+		t.unhear(q)
+		if t.Behind == nil {
+			t.Behind = &Queued{Kind: q.Kind, Place: q.Place, Direct: q.Direct, Message: chat.Message{ID: q.Message.ID, At: q.Message.At}, Came: q.Came, Cause: q.Cause}
+		} else if q.Message.At.Before(t.Behind.Message.At) {
+			t.Behind.Message.ID, t.Behind.Message.At = q.Message.ID, q.Message.At
+		}
+	}
+	t.Queue = kept
+}
+
+// repeats says that q is the same person's click on the same button as w.
+func (q Queued) repeats(w Queued) bool {
+	return w.Click != nil && w.Message.ID == q.Message.ID && w.Click.Person == q.Click.Person && w.Click.Action == q.Click.Action && w.Click.Value == q.Click.Value
+}
+
+// unhear has the next read of the thread find q again.
+func (t *thread) unhear(q Queued) {
+	if q.Kind == chat.Edited {
+		if h := t.heard(q.Message.ID); h != nil {
+			h.Edited = time.Time{}
+		}
+		return
+	}
+	t.Heard = slices.DeleteFunc(t.Heard, func(h Heard) bool { return h.ID == q.Message.ID })
 }
 
 // hearAll takes each event and each run to show from its signal. It doesn't wait in a Receive, because Workflow looks at
@@ -106,6 +149,10 @@ func (t *thread) hear(q Queued) bool {
 		return false
 	}
 	id := idOf(q.Event)
+	if q.Click != nil {
+		// The message is the bot's own.
+		q.Message = chat.Message{ID: q.Message.ID, At: q.Message.At}
+	}
 	h := t.heard(id)
 	if h == nil {
 		t.Heard = append(t.Heard, Heard{ID: id, At: q.Message.At})
@@ -129,24 +176,25 @@ func (t *thread) hear(q Queued) bool {
 	return true
 }
 
-// trim forgets what a long thread can do without. The messages it forgets count as taken.
-func (t *thread) trim() {
-	if extra := len(t.Heard) - maxHeard; extra > 0 {
-		for _, h := range t.Heard[:extra] {
-			if !h.At.Before(t.Cut) {
-				t.Cut = h.At.Add(1)
-			}
-			for _, about := range []string{replyKey, heardKey, lateKey, cardKey, overKey} {
-				delete(t.Told, about+h.ID)
-			}
+// over is how many of list, from the first on, have to give way so that the others take at most room bytes.
+func over[T any](list []T, room int) int {
+	for i := range slices.Backward(list) {
+		if room -= sizeOf(list[i]); room < 0 {
+			return i + 1
 		}
-		t.Heard = slices.Clone(t.Heard[extra:])
+	}
+	return 0
+}
+
+// trim forgets what a long thread can do without, and more of it when that is too much to carry. The messages that it
+// forgets count as taken, but for those that it reads again.
+func (t *thread) trim() {
+	for i := range max(0, len(t.Unplaced)-maxUnplaced) {
+		t.unhear(t.Unplaced[i])
 	}
 	t.Unplaced = t.Unplaced[max(0, len(t.Unplaced)-maxUnplaced):]
-	for sizeOf(t.Unplaced) > maxQueued {
-		t.Unplaced = t.Unplaced[1:]
-	}
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
+	t.Answers = t.Answers[max(0, len(t.Answers)-maxAnswers):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
 	if t.Run == "" {
 		clear(t.Rejecters)
@@ -154,6 +202,28 @@ func (t *thread) trim() {
 			return (strings.HasPrefix(key, taskKey) || strings.HasPrefix(key, answerKey)) && !slices.ContainsFunc(t.Asked, func(a Ask) bool { return a.asks(key) })
 		})
 	}
+	for room := maxTexts; ; room /= 2 {
+		t.shorten(room)
+		if room == 0 || sizeOf(t.State) <= maxCarried {
+			break
+		}
+	}
+	// A message from before the cut counts as taken, so the cut stays before those that the thread reads again.
+	extra := max(0, len(t.Heard)-maxHeard)
+	if t.Behind != nil {
+		if i := slices.IndexFunc(t.Heard[:extra], func(h Heard) bool { return !h.At.Before(t.Behind.Message.At) }); i >= 0 {
+			extra = i
+		}
+	}
+	for _, h := range t.Heard[:extra] {
+		if !h.At.Before(t.Cut) {
+			t.Cut = h.At.Add(1)
+		}
+		for _, about := range []string{replyKey, heardKey, lateKey, cardKey, overKey} {
+			delete(t.Told, about+h.ID)
+		}
+	}
+	t.Heard = slices.Clone(t.Heard[extra:])
 	// Nothing asks again what any other message shows.
 	changes := map[string]bool{t.First: true}
 	for _, c := range t.Changes {
@@ -169,11 +239,40 @@ func (t *thread) trim() {
 		changes[a.Message] = true
 	}
 	maps.DeleteFunc(t.Shown, func(message, _ string) bool { return !changes[message] })
-	size := 0
-	for i := range slices.Backward(t.Answers) {
-		a := &t.Answers[i]
-		if size += len(a.Words) + len(a.Text); size > maxWords {
-			a.Words, a.Text = "", ""
+}
+
+// shorten leaves at most room bytes of texts in each list that has some.
+func (t *thread) shorten(room int) {
+	t.forget(room * maxQueued / maxTexts)
+	cut := over(t.Unplaced, room)
+	for _, q := range t.Unplaced[:cut] {
+		t.unhear(q)
+	}
+	t.Unplaced = t.Unplaced[cut:]
+	t.Cards = t.Cards[over(t.Cards, room):]
+	for i := range over(t.Owed, room) {
+		t.Owed[i].Text = ""
+	}
+	for i := range over(t.Answers, room) {
+		t.Answers[i].Words, t.Answers[i].Text = "", ""
+	}
+	for i := range over(t.Asked, room) {
+		// The writer doesn't hear that the agent got the text from before an edit.
+		t.Asked[i].Text = ""
+	}
+	for _, tasks := range [][]Task{t.Tasks, t.Decided} {
+		for i := range over(tasks, room) {
+			tasks[i].Body = []chat.Part{{Line: words(tasks[i].title())}}
+		}
+	}
+	cut = over(t.Changes, room)
+	t.Changes = slices.Concat(slices.DeleteFunc(slices.Clone(t.Changes[:cut]), func(s Sending) bool {
+		// The post keeps the agent's whole answer, and what became of the message is missing under it.
+		return slices.ContainsFunc(s.Post.Parts, func(p chat.Part) bool { return p.Markdown != "" })
+	}), t.Changes[cut:])
+	for i := range over(t.Changes, room) {
+		if post := &t.Changes[i].Post; len(post.Parts) > 0 {
+			post.Parts = []chat.Part{{Line: words(firstLine(typed(post.Parts[0].Line) + post.Parts[0].Typed))}}
 		}
 	}
 }

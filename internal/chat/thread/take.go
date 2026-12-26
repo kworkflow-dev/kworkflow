@@ -27,6 +27,8 @@ const (
 	lateAfter = time.Minute
 	// lateKey starts the key of the post that says so.
 	lateKey = "late/"
+	// behindKey starts the key of the post that says that the thread can't read what it is behind with.
+	behindKey = "behind/"
 	// notYet is the outcome of an event that the thread has to take again.
 	notYet = "not_yet"
 )
@@ -37,7 +39,7 @@ func (t *thread) urgent(q Queued) bool {
 	if q.Kind == chat.Clicked {
 		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
 	}
-	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
+	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != "" && !t.full()
 }
 
 // takeUrgent acts on each urgent event by itself, so that none holds up another. A thread that is about to continue
@@ -64,9 +66,18 @@ func (t *thread) took(ctx workflow.Context, q Queued, outcome string) {
 
 // takeAll acts on the other events one at a time and in the order of the chat.
 func (t *thread) takeAll(ctx workflow.Context) {
-	for t.begin(ctx, func() bool { return len(t.Queue) > 0 && !t.urgent(t.Queue[0]) }) {
-		if !t.Queue[0].Read {
+	for t.begin(ctx, func() bool {
+		return !t.full() && (len(t.Queue) > 0 && !t.urgent(t.Queue[0]) || len(t.Queue) == 0 && t.Behind != nil)
+	}) {
+		if len(t.Queue) == 0 || !t.Queue[0].Read {
 			t.catchUp(ctx)
+			if len(t.Queue) == 0 && t.Behind != nil {
+				t.busy--
+				if _, err := workflow.AwaitWithTimeout(ctx, tryEvery, func() bool { return len(t.Queue) > 0 }); err != nil {
+					return
+				}
+				continue
+			}
 		} else {
 			q := t.Queue[0]
 			t.Queue = slices.Delete(t.Queue, 0, 1)
@@ -128,9 +139,17 @@ func (t *thread) takeBack(q Queued) {
 // longer than holdFor (TestAThreadThatNobodyCanRead).
 func (t *thread) catchUp(ctx workflow.Context) {
 	var a *Activities
-	t.Queue[0].Read = true
-	first, began := t.Queue[0], workflow.Now(ctx)
-	if first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
+	began := workflow.Now(ctx)
+	came := began
+	var first Queued
+	if t.Behind != nil {
+		first, came = *t.Behind, t.Behind.Came
+	}
+	if len(t.Queue) > 0 {
+		t.Queue[0].Read = true
+		first = t.Queue[0]
+	}
+	if len(t.Queue) > 0 && first.Kind == chat.Written && first.Message.ID == t.in.Place.Thread {
 		t.Rooted = true
 		m, came := first.Message, workflow.GetInfo(ctx).WorkflowStartTime
 		if came.Sub(m.At) < lateRoot || came.Sub(m.Edited) < lateRoot {
@@ -142,13 +161,17 @@ func (t *thread) catchUp(ctx workflow.Context) {
 	}
 	call := ThreadCall{Cut: t.Cut, Asked: began}
 	if t.Rooted && !t.Read.IsZero() {
-		call.Since = t.Read.Add(-lagFor)
+		call.Since = t.Read
+		if t.Behind != nil && t.Behind.Message.At.Before(call.Since) {
+			call.Since = t.Behind.Message.At
+		}
+		call.Since = call.Since.Add(-lagFor)
+	}
+	if first.Direct {
+		call.Asked = time.Time{}
 	}
 	for _, q := range t.Queue {
-		switch {
-		case q.Direct:
-			call.Asked = time.Time{}
-		case q.Message.Mention && q.Message.At.Before(call.Asked):
+		if q.Message.Mention && q.Message.At.Before(call.Asked) {
 			call.Asked = q.Message.At
 		}
 		// A click passes on or starts what a message says now.
@@ -165,6 +188,9 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		}
 	}
 	left := max(first.Came.Add(holdFor).Sub(began), time.Second)
+	if t.Behind != nil {
+		left = holdFor
+	}
 	options := retried
 	options.ScheduleToCloseTimeout = left
 	root := false
@@ -175,6 +201,16 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			reason := seen.Reason
 			if err != nil {
 				reason = chat.Unreadable
+			}
+			t.Unread = true
+			if t.Behind != nil && (seen.Outcome == chat.Refused || !began.Before(t.Behind.Came.Add(keepFor))) {
+				// (TestABacklogInAThreadThatNobodyCanRead)
+				giveUp(ctx, t.in.Place, lostEvents, reason, "", t.Behind.Cause)
+				t.queue(ctx, linePost(behindKey+t.Behind.Message.ID, words(lostTrack)), t.Behind.Cause)
+				t.Behind = nil
+			}
+			if len(t.Queue) == 0 {
+				return
 			}
 			giveUp(ctx, t.in.Place, unordered, reason, "", first.Cause)
 			// It stays so until a read works, or the opener tells the run (TestAThreadThatStaysUnread).
@@ -187,7 +223,7 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			if t.heard(m.ID) != nil {
 				kind = chat.Edited
 			}
-			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m, Came: began, Read: true})
+			t.hear(Queued{Kind: kind, Place: t.in.Place, Direct: first.Direct, Message: m, Came: came, Read: true})
 		}
 		for _, id := range seen.Gone {
 			t.changed(ctx, Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
@@ -211,10 +247,20 @@ func (t *thread) catchUp(ctx workflow.Context) {
 			t.shows(ctx, first)
 		}
 		if call.Cursor = seen.Next; call.Cursor == "" {
+			t.Behind = nil
+			break
+		}
+		if last := len(seen.New) - 1; t.bounded && !call.Since.IsZero() && last >= 0 && !t.room() {
+			// The rest comes with a later read, before anything that was written after this.
+			at := seen.New[last].At
+			t.Behind = &Queued{Kind: chat.Written, Place: t.in.Place, Direct: first.Direct, Message: chat.Message{ID: seen.New[last].ID, At: at}, Came: came, Cause: first.Cause}
+			for i := range t.Queue {
+				t.Queue[i].Read = !t.Queue[i].when().After(at)
+			}
 			break
 		}
 	}
-	t.Read = began
+	t.Read, t.Unread = began, false
 	if root {
 		t.place()
 	}
@@ -397,6 +443,7 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 		return "request_in_a_runs_thread"
 	case sent.Outcome == chat.Done:
 		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
+		r.wrote(r.Text)
 		t.Owed = append(t.Owed, r)
 		t.expect(ctx, r)
 		return "taken"
@@ -408,6 +455,7 @@ func (t *thread) pass(ctx workflow.Context, r Reply, q Queued) string {
 	default:
 		r.Refusal = words(messageRefusal(sent.Result))
 	}
+	r.wrote(r.Text)
 	t.Owed = append(t.Owed, r)
 	return "refused"
 }
@@ -470,14 +518,15 @@ func (t *thread) changed(ctx workflow.Context, q Queued) string {
 		}
 	}
 	for i := range t.Owed {
-		if r := &t.Owed[i]; r.ID == id && r.Text != q.Message.Text {
-			r.Text, r.Did = q.Message.Text, did
+		if r := &t.Owed[i]; r.ID == id && r.Digest != digestOf(q.Message.Text) {
+			r.wrote(q.Message.Text)
+			r.Did = did
 		}
 	}
 	if a := t.answer(id); a != nil {
-		a.Text, a.Did = q.Message.Text, did
-		if did == deleted {
-			a.Text, a.Words = "", ""
+		a.wrote(q.Message.Text)
+		if a.Did = did; did == deleted {
+			a.Words = ""
 		}
 	}
 	return "taken"

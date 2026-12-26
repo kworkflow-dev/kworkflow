@@ -35,12 +35,15 @@ const (
 	editedAfter  = ", this is about your message from before you changed it."
 	editedBefore = ", you changed your message before I answered, and I got only the old text. Send the new text as a new message."
 	replyRemoved = "The message I replied to was deleted, so I removed my reply."
+	lostTrack    = "So many messages waited here that I lost track of some, and I can't read this thread to find them. Send again what I haven't answered."
 	notPassedOn  = "I didn't pass your message on."
 	answerCut    = "The rest of my answer is too long to show here."
 
-	messageGone    = "That message is gone, so I didn't pass it on."
-	messageUnread  = "I couldn't read your message. Try again in a minute."
-	decisionIsOver = "That decision is over, so I didn't pass your message on. Reply here if you still want to say it."
+	messageGone   = "That message is gone, so I didn't pass it on."
+	messageUnread = "I couldn't read your message. Try again in a minute."
+	// messageForgotten is for a message whose text a thread that grew too large forgot.
+	messageForgotten = "I no longer have that message. Reply here with it again."
+	decisionIsOver   = "That decision is over, so I didn't pass your message on. Reply here if you still want to say it."
 
 	// maxAnswered bounds the messages that one post answers.
 	maxAnswered = 100
@@ -79,8 +82,11 @@ type Reply struct {
 	ID     string
 	Person string
 	At     time.Time
-	// Text is what the person wrote, as it reads now.
-	Text string `json:",omitempty"`
+	// Digest is that of what the person wrote, as it reads now, and Lead its first line. Text is all of it, for a
+	// message that an approval kept from the run. It is "" when a thread that grew too large forgot it.
+	Digest string `json:",omitempty"`
+	Lead   string `json:",omitempty"`
+	Text   string `json:",omitempty"`
 	// Number is the message's in the run, when the run took it. Late says that the run was over, or
 	// took nothing more.
 	Number int  `json:",omitempty"`
@@ -98,6 +104,14 @@ type Reply struct {
 
 	// words are the agent's answer, once there is one.
 	words string
+}
+
+// wrote notes what the person's message says now.
+func (r *Reply) wrote(text string) {
+	r.Digest, r.Lead, r.Text = digestOf(text), firstLine(strings.TrimSpace(text)), ""
+	if r.Held != "" {
+		r.Text = text
+	}
 }
 
 // Answer is a post that answers one Reply, with all that it takes to change it.
@@ -316,8 +330,8 @@ func answerFor(run inbox.RunDetail, r Reply, under bool) Answer {
 	if now := run.Current(); r.Held != "" && r.Held == now.Discussed() {
 		a.PassOn = named(run.Descriptions, now.DiscussWith)
 	}
-	if text := strings.TrimSpace(r.Text); r.Did == "" && !under && text != "" {
-		a.Quote = `"` + firstLine(text) + `"`
+	if r.Did == "" && !under && r.Lead != "" {
+		a.Quote = `"` + r.Lead + `"`
 	}
 	return a
 }

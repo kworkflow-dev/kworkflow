@@ -21,6 +21,8 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 )
 
 // deliverTwice has the bridge deliver each of events, and all of them again.
@@ -59,6 +61,11 @@ func TestEventsWithoutAWorker(t *testing.T) {
 			run := s.Started()[0]
 			shown := func() string { return strings.Join(s.shown(place), "\n") }
 			s.eventually(func() bool { return strings.Contains(shown(), "<@UALICE> cancelled this.") })
+			// A call that a stopped worker leaves holds up the thread until it times out.
+			s.eventually(func() bool {
+				d, err := s.Client.DescribeWorkflowExecution(s.t.Context(), place.ThreadID(), "")
+				return err == nil && len(d.PendingActivities) == 0 && d.PendingWorkflowTask == nil
+			})
 			stop()
 
 			last := s.Say(place, bob, "use a channel")
@@ -111,8 +118,8 @@ func TestMoreThanAThreadCarries(t *testing.T) {
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 2 })
 	stop()
-	want := s.fill(place, strings.Repeat("a", maxEvent-(1<<10)))
-	require.Greater(t, len(want), 2*maxQueued/maxEvent)
+	want := s.fill(place, strings.Repeat("a", MaxEvent-(1<<10)))
+	require.Greater(t, len(want), maxQueued/MaxEvent)
 	full := s.runID(place)
 	t.Cleanup(s.work())
 	s.eventually(func() bool { return s.answered() == len(want) && s.runID(place) != full })
@@ -149,11 +156,12 @@ func TestManySmallEvents(t *testing.T) {
 	s.write(e.Place, alice, bot+"and now?")
 }
 
-// lastLook has then run when an execution of a thread's workflow has decided how it ends, and before Temporal hears so.
+// lastLook has then run when an execution of the workflow type has decided how it ends, and before Temporal hears so.
 type lastLook struct {
 	interceptor.WorkerInterceptorBase
 	interceptor.WorkflowInboundInterceptorBase
-	then func(err error)
+	workflow string
+	then     func(err error)
 }
 
 func (l lastLook) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
@@ -163,7 +171,7 @@ func (l lastLook) InterceptWorkflow(_ workflow.Context, next interceptor.Workflo
 
 func (l *lastLook) ExecuteWorkflow(ctx workflow.Context, in *interceptor.ExecuteWorkflowInput) (any, error) {
 	out, err := l.Next.ExecuteWorkflow(ctx, in)
-	if workflow.GetInfo(ctx).WorkflowType.Name == WorkflowName {
+	if workflow.GetInfo(ctx).WorkflowType.Name == l.workflow {
 		l.then(err)
 	}
 	return out, err
@@ -186,7 +194,7 @@ func TestAnEventAfterTheLastLook(t *testing.T) {
 			var run string
 			var once sync.Once
 			begun := make(chan struct{})
-			t.Cleanup(s.workWith(worker.Options{Interceptors: []interceptor.WorkerInterceptor{&lastLook{then: func(err error) {
+			t.Cleanup(s.workWith(worker.Options{Interceptors: []interceptor.WorkerInterceptor{&lastLook{workflow: WorkflowName, then: func(err error) {
 				if tt.as(err) {
 					once.Do(func() {
 						<-begun
@@ -224,6 +232,26 @@ func TestAnEventAfterTheLastLook(t *testing.T) {
 			require.Equal(t, 1, refused)
 		})
 	}
+}
+
+// TestASignalAfterTheOpenersLastLook comes while the workflow task that ends the opener is on its way. The opener ends
+// all the same, and the thread has told how the run ended once.
+func TestASignalAfterTheOpenersLastLook(t *testing.T) {
+	s := newIdleService(t, 0)
+	var once sync.Once
+	looked := make(chan struct{})
+	opener := engine.OpenerID(s.id)
+	t.Cleanup(s.workWith(worker.Options{Interceptors: []interceptor.WorkerInterceptor{&lastLook{workflow: OpenerName, then: func(error) {
+		once.Do(func() {
+			_ = s.Client.SignalWorkflow(t.Context(), opener, "", engine.RunChangedSignal, "late")
+			close(looked)
+		})
+	}}}}))
+	place := s.begin(leaves(fixing(), new(time.Now()), statusCompleted, ir.Result{}))
+	<-looked
+	require.NoError(t, s.Client.GetWorkflow(t.Context(), opener, "").Get(t.Context(), nil))
+	s.ends(place)
+	require.Len(t, s.Posts(), 2, "the first message and how the run ended")
 }
 
 // hangs has a worker never finish the first workflow task that has an event.

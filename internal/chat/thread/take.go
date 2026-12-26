@@ -35,11 +35,10 @@ func (t *thread) urgent(q Queued) bool {
 	return t.Run != "" && q.Kind == chat.Written && command(q.Message.Text) != ""
 }
 
-// takeUrgent acts on each urgent event by itself, so that none holds up another.
+// takeUrgent acts on each urgent event by itself, so that none holds up another. A thread that is about to continue
+// as new can wait minutes for a slow activity, so until then these still begin (TestAStopWhileTheThreadContinues).
 func (t *thread) takeUrgent(ctx workflow.Context) {
 	at := -1
-	// A thread that is about to continue as new can wait for a slow activity, and nobody who writes stop
-	// waits with it (TestAStopWhileTheThreadContinues).
 	for t.beginWhen(ctx, func() bool {
 		at = slices.IndexFunc(t.Queue, t.urgent)
 		return at >= 0 && (!t.stopping || t.busy > 0)

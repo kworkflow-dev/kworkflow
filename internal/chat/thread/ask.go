@@ -187,7 +187,7 @@ func (t *thread) request(ctx workflow.Context, m chat.Message, q Queued) (out As
 	return out
 }
 
-// Starting is a start of the run about About, which Message asked for. The thread is the run's from At on.
+// Starting is a start that Message asked for, of a run about About. The thread belongs to that run from At on.
 type Starting struct {
 	Message string
 	About   string
@@ -195,8 +195,8 @@ type Starting struct {
 }
 
 // began says whether the thread's run is the one that message asked for, though the answer to its start got
-// lost. While that start is tried again nobody else can start one in the thread, so the run that the opener
-// told of is it (TestARunThatShowsWhileItsStartWaits).
+// lost. The thread starts nothing else while it tries that start again, so the run that the opener told of
+// must be that one (TestARunThatShowsWhileItsStartWaits).
 func (t *thread) began(message string) bool {
 	return t.Run != "" && t.Starting != nil && t.Starting.Message == message
 }

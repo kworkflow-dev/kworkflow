@@ -244,10 +244,15 @@ func TestAThreadWithoutARun(t *testing.T) {
 // TestAReplyAfterTheEnd starts a thread again that knows it told the end, also when the inbox no longer
 // lists the run.
 func TestAReplyAfterTheEnd(t *testing.T) {
-	for name, gone := range map[string]bool{"listed": false, "not listed": true} {
+	for _, name := range []string{"listed", "not listed", "the inbox is down"} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t, leaves(fixing(), clock(8, 0), statusCompleted, ir.Result{}))
-			why := chat.Over
+			why, gone := chat.Over, name == "not listed"
+			if name == "the inbox is down" {
+				w.Always("ReadRun", chattest.Unreadable)
+				w.after(20*time.Minute, func() { w.Always("ReadRun", chattest.Fault{}) })
+				w.now = 0
+			}
 			if gone {
 				why = chat.Gone
 				w.Always("ReadRun", chattest.Fault{Result: chat.Result{Outcome: chat.Refused, Reason: chat.Gone}})
@@ -386,4 +391,132 @@ func TestAnAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 	require.Equal(t, 1, names["chat thread message run"])
 	require.Contains(t, logs.String(), "trace_id="+spanContext(cause).TraceID().String())
 	require.NotContains(t, logs.String(), "SECRET")
+}
+
+// TestAMessageWhoseHandlingFailed stays owed while the inbox is down, and those after it wait for it. A
+// read of the thread meanwhile doesn't make it an old one.
+func TestAMessageWhoseHandlingFailed(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	w.then(func() { w.Always("MessageRun", chattest.Unreadable); w.deliver(w.say(alice, "first")) })
+	w.after(20*time.Minute, func() {
+		require.Empty(t, w.Sent(stubRun))
+		w.say(alice, "second")
+		w.deliver(w.Edit(w.say(alice, "thrid"), "third"))
+		e := w.say(alice, "never mind")
+		w.deliver(w.Delete(w.place, e.Message.ID))
+	})
+	w.after(20*time.Minute, func() {
+		require.Empty(t, w.posts(), "nobody hears that it is lost, because it isn't")
+		w.Always("MessageRun", chattest.Fault{})
+	})
+	w.after(10*time.Minute, w.close)
+	w.lives()
+	require.Equal(t, []string{"first", "second", "third"}, w.Sent(stubRun))
+}
+
+// TestANoteWhoseAnswerIsLost doesn't go out again, to its person or to everyone.
+func TestANoteWhoseAnswerIsLost(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	w.then(func() {
+		w.Fail("Tell", chattest.Limited(5*time.Second), chattest.Fault{Lost: true})
+		w.say(alice, "status")
+	})
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{"I'm on {b:Write the fix}."}, w.told(alice))
+	require.Equal(t, []string{"I'm done."}, w.shown())
+}
+
+// TestASlowReadHoldsUpNobody has the slow read of the run wait out a rate limit while somebody writes, and
+// a reread by the bridge tell of messages that the thread has.
+func TestASlowReadHoldsUpNobody(t *testing.T) {
+	w := newWorld(t, fixing())
+	w.begins()
+	var old []chat.Event
+	w.then(func() {
+		for range 20 {
+			old = append(old, w.say(alice, "hello"))
+		}
+	})
+	w.then(func() {
+		w.Fail("ReadRun", chattest.Limited(4*time.Minute))
+		w.env.SignalWorkflow(RunChangedSignal, nil)
+	})
+	reads := 0
+	w.after(10*time.Second, func() {
+		reads = w.Calls("ReadThread")
+		for _, e := range old {
+			w.deliver(e)
+		}
+		w.say(bob, "status")
+		w.say(bob, "use a channel")
+	})
+	w.after(10*time.Second, func() {
+		require.Equal(t, []string{"I'm on {b:Write the fix}."}, w.told(bob))
+		require.Len(t, w.Sent(stubRun), 21)
+		require.Less(t, w.Calls("ReadThread")-reads, 40, "a read takes 9 pages, and one for each old message would be over 180")
+	})
+	w.then(w.close)
+	w.lives()
+}
+
+// TestARateLimitCostsNoContext holds the read before a message, and the message still asks the bridge for
+// what is around it.
+func TestARateLimitCostsNoContext(t *testing.T) {
+	w := newWorld(t, atWork())
+	var sent []chat.RunMessageCall
+	w.env.OnActivity(w.activities.MessageRun, mock.Anything, mock.Anything).Return(func(ctx context.Context, c Call[chat.RunMessageCall]) (chat.RunMessaged, error) {
+		sent = append(sent, c.Call)
+		return w.activities.MessageRun(ctx, c)
+	})
+	w.begins()
+	w.then(func() {
+		w.Fail("ReadThread", chattest.Limited(40*time.Second))
+		w.Fail("MessageRun", chattest.Limited(20*time.Second))
+		w.say(alice, "why?")
+	})
+	w.after(2*time.Minute, func() { w.reply(1, "Because.") })
+	w.then(w.close)
+	w.lives()
+	require.Len(t, sent, 2)
+	for _, call := range sent {
+		require.True(t, call.Context)
+	}
+	require.Equal(t, []string{"why?"}, w.Sent(stubRun))
+}
+
+// TestAStrangerWhoWroteUnheard gets the note that one who writes live does, and once.
+func TestAStrangerWhoWroteUnheard(t *testing.T) {
+	carol, dave := chat.Person{ID: "UCAROL"}, chat.Person{ID: "UDAVE"}
+	w := newWorld(t, fixing())
+	w.begins()
+	var unheard chat.Event
+	w.then(func() { unheard = w.Say(w.place, carol, "me too") })
+	w.then(func() { w.say(dave, "and me") })
+	w.then(func() { w.deliver(unheard) })
+	w.then(w.close)
+	w.lives()
+	require.Equal(t, []string{unmapped}, w.told(carol))
+	require.Equal(t, []string{unmapped}, w.told(dave))
+	require.Empty(t, w.Sent(stubRun))
+}
+
+// TestAMessageChangedWhileItWaits goes to the run as its writer left it, or not at all.
+func TestAMessageChangedWhileItWaits(t *testing.T) {
+	written := func(id, text string) Queued {
+		return Queued{Event: chat.Event{Kind: chat.Written, Message: chat.Message{ID: id, Text: text}}}
+	}
+	later := func(kind chat.Kind, text string) Queued {
+		q := written("a", text)
+		q.Kind = kind
+		return q
+	}
+	th := &thread{Queue: []Queued{written("b", "other"), later(chat.Edited, "new")}}
+	th.takeBack(written("a", "old"))
+	require.Equal(t, []Queued{written("a", "new"), written("b", "other")}, th.Queue)
+	th = &thread{Queue: []Queued{later(chat.Edited, "new"), written("b", "other"), later(chat.Deleted, "")}}
+	th.takeBack(written("a", "old"))
+	require.Equal(t, []Queued{written("b", "other")}, th.Queue)
 }

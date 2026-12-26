@@ -15,27 +15,37 @@ import (
 
 // followRun reads the run after each signal, and slowly without one.
 func (t *thread) followRun(ctx workflow.Context) {
-	var a *Activities
 	for t.begin(ctx, func() bool { return t.readRun && t.Run != "" }) {
 		t.readRun = false
-		began := workflow.Now(ctx)
-		var seen RunSeen
-		err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}}).Get(ctx, &seen)
-		switch {
-		case err != nil:
-		case seen.Outcome == chat.Done:
-			if seen.Run != nil {
-				t.run, t.digest = seen.Run, seen.Digest
-			}
-			if t.run.Close != nil {
-				t.Closed = *t.run.Close
-			}
-			t.runAt, t.refusedAt, t.decide = began, time.Time{}, true
-		default:
-			t.refused(ctx, seen.Reason, began)
-		}
+		t.see(ctx, retried)
 		t.busy--
 	}
+}
+
+// see reads the run, and says whether that worked.
+func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) bool {
+	var a *Activities
+	var seen RunSeen
+	began := workflow.Now(ctx)
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.ReadRun, Call[RunCall]{Place: t.in.Place, Call: RunCall{Run: t.Run, Digest: t.digest}}).Get(ctx, &seen); err != nil {
+		return false
+	}
+	if seen.Outcome != chat.Done {
+		t.refused(ctx, seen.Reason, began)
+		return t.over()
+	}
+	if began.Before(t.runAt) {
+		// The other of two reads at once began later.
+		return true
+	}
+	if seen.Run != nil {
+		t.run, t.digest = seen.Run, seen.Digest
+	}
+	if t.run.Close != nil {
+		t.Closed = *t.run.Close
+	}
+	t.runAt, t.refusedAt, t.decide = began, time.Time{}, true
+	return true
 }
 
 // refused notes that the thread may not read its run. One that ended long ago isn't listed any more,
@@ -52,14 +62,6 @@ func (t *thread) refused(ctx workflow.Context, why chat.Reason, at time.Time) {
 	if t.over() {
 		t.run, t.runAt, t.decide = &inbox.RunDetail{ID: t.Run, Close: &t.Closed}, at, true
 	}
-}
-
-// fresh waits for a read of the run that begins now, and says whether there was one.
-func (t *thread) fresh(ctx workflow.Context) bool {
-	asked := workflow.Now(ctx)
-	t.readRun = true
-	ok, err := workflow.AwaitWithTimeout(ctx, time.Minute, func() bool { return !t.runAt.Before(asked) })
-	return ok && err == nil
 }
 
 // followTurns reads what the run's agent answered, after a signal, at the end of a reply's time, and

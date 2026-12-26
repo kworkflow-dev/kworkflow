@@ -39,15 +39,26 @@ type service struct {
 	channel chat.Place
 }
 
+// work starts a worker, and returns what stops it.
+func (s *service) work() (stop func()) {
+	s.t.Helper()
+	w := worker.New(s.Client, s.Queue, worker.Options{WorkerStopTimeout: time.Second})
+	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(s.t)}, Threads: s.Threads, Retention: 24 * time.Hour})
+	require.NoError(s.t, w.Start())
+	return w.Stop
+}
+
 func newService(t *testing.T, updatesPerRun int) *service {
+	s := newIdleService(t, updatesPerRun)
+	t.Cleanup(s.work())
+	return s
+}
+
+func newIdleService(t *testing.T, updatesPerRun int) *service {
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "test"})
 	s := &service{Fake: chattest.New(time.Now), Threads: Threads{Client: c, Queue: testutil.Queue(t), updatesPerRun: updatesPerRun}, t: t}
 	s.id, s.channel = "run/team-a/"+s.Queue, channel
 	s.channel.Channel = s.Queue
-	w := worker.New(c, s.Queue, worker.Options{WorkerStopTimeout: time.Second})
-	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": s.Serve(t)}, Threads: s.Threads, Retention: 24 * time.Hour})
-	require.NoError(t, w.Start())
-	t.Cleanup(w.Stop)
 	return s
 }
 
@@ -273,4 +284,47 @@ func TestAnInvalidEvent(t *testing.T) {
 	app, ok := errors.AsType[*temporal.ApplicationError](s.Deliver(t.Context(), big))
 	require.True(t, ok)
 	require.Equal(t, errInvalid, app.Type())
+}
+
+// TestARestartRepeatsNothing stops the worker and its bridge after a private note, an answer and a refusal
+// to a stranger. The next bridge tells of every message again, while the thread runs and after it ended.
+func TestARestartRepeatsNothing(t *testing.T) {
+	s := newIdleService(t, 0)
+	stop := s.work()
+	place := s.begin(fixing())
+	events := []chat.Event{s.say(place, "status"), s.say(place, "use a channel")}
+	stranger := s.Say(place, chat.Person{ID: "UCAROL"}, "me too")
+	require.NoError(t, s.Deliver(t.Context(), stranger))
+	events = append(events, stranger)
+	s.eventually(func() bool { return len(s.Posts()) == 4 })
+	again := func() {
+		for _, e := range events {
+			require.NoError(t, s.Deliver(t.Context(), e))
+		}
+	}
+	stop()
+	t.Cleanup(s.work())
+	again()
+	s.close(place)
+	s.ends(place)
+	require.Len(t, s.Posts(), 5, "the first message, two notes, an answer and the end")
+	again()
+	s.ends(place)
+	require.Len(t, s.Posts(), 5)
+	require.Equal(t, []string{"use a channel"}, s.Sent(s.id))
+}
+
+// TestAChangeWhileOneIsOnItsWay shows the newest text, though the bridge still has the one before.
+func TestAChangeWhileOneIsOnItsWay(t *testing.T) {
+	s := newService(t, 0)
+	place := s.begin(fixing())
+	hold := make(chan struct{})
+	s.Fail("Change", chattest.Fault{Hold: hold})
+	s.show(place, moves(fixing(), "implement", "", "review"))
+	s.eventually(func() bool { return s.Calls("Change") == 1 })
+	s.close(place)
+	s.eventually(func() bool { return len(s.Posts()) == 3 })
+	close(hold)
+	s.ends(place)
+	require.Contains(t, drawn(s.Posts()[0].Post), "\nDone, ")
 }

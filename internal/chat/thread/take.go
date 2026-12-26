@@ -17,6 +17,10 @@ const (
 	lagFor = 10 * time.Minute
 	// rootEvery is how often the thread looks for its first message, for as long as holdFor.
 	rootEvery = 10 * time.Second
+	// tryEvery is how long a message waits after all the tries of an activity to give it to the run failed.
+	tryEvery = time.Minute
+	// notYet is the outcome of an event that the thread has to take again.
+	notYet = "not_yet"
 )
 
 // takeAll acts on the events one at a time and in the order of the chat.
@@ -28,10 +32,36 @@ func (t *thread) takeAll(ctx workflow.Context) {
 			q := t.Queue[0]
 			t.Queue = slices.Delete(t.Queue, 0, 1)
 			outcome := t.take(ctx, q)
+			if outcome == notYet {
+				t.takeBack(q)
+				t.busy--
+				if workflow.Sleep(ctx, tryEvery) != nil {
+					return
+				}
+				continue
+			}
 			count(ctx, events, "kind", string(q.Kind), "outcome", outcome)
 			t.decide = true
 		}
 		t.busy--
+	}
+}
+
+// takeBack puts q first in the queue again, as its writer left it. The messages after it wait too, because
+// the run gets them in order.
+func (t *thread) takeBack(q Queued) {
+	gone := false
+	t.Queue = slices.DeleteFunc(t.Queue, func(later Queued) bool {
+		if later.Click != nil || later.Message.ID != q.Message.ID {
+			return false
+		}
+		if gone = gone || later.Kind == chat.Deleted; later.Kind == chat.Edited {
+			q.Message = later.Message
+		}
+		return true
+	})
+	if !gone {
+		t.Queue = slices.Insert(t.Queue, 0, q)
 	}
 }
 
@@ -178,14 +208,18 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 		t.Owed = append(t.Owed, r)
 		return "no_text"
 	default:
-		return t.pass(ctx, r)
+		return t.pass(ctx, r, q.Came)
 	}
 	return "taken"
 }
 
 // where says where the run is now, and whether it is over or stopping.
 func (t *thread) where(ctx workflow.Context) (where line, ends bool) {
-	if !t.fresh(ctx) || t.run == nil {
+	// A slow read can be waiting out a rate limit, and somebody waits here
+	// (TestASlowReadHoldsUpNobody).
+	options := retried
+	options.ScheduleToCloseTimeout = time.Minute
+	if !t.see(ctx, options) || t.run == nil {
 		return words(noStatus), false
 	}
 	if t.run.Close != nil {
@@ -194,8 +228,8 @@ func (t *thread) where(ctx workflow.Context) (where line, ends bool) {
 	return standing(*t.run, t.Stopper), t.run.Stopping || t.Stopper != ""
 }
 
-// tellOne shows l to one person, and says whether the chat service took it. A second try could show it
-// twice, so there is one only when nothing happened.
+// tellOne shows l to one person, and says whether they can have seen it. The chat keeps no trace of such a
+// note, so when its answer is lost it doesn't go out again (TestANoteWhoseAnswerIsLost).
 func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string, buttons ...chat.Button) bool {
 	var a *Activities
 	call := chat.TellCall{Place: t.in.Place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
@@ -205,7 +239,7 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 			out = lostAnswer
 		}
 		if out.Outcome != chat.Later {
-			return out.Outcome == chat.Done
+			return out.Outcome != chat.Refused
 		}
 		if workflow.Sleep(ctx, min(max(out.Wait, time.Second), time.Minute)) != nil {
 			break
@@ -214,11 +248,16 @@ func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string,
 	return false
 }
 
-// pass gives r to the run and its agent.
-func (t *thread) pass(ctx workflow.Context, r Reply) string {
+// pass gives r, which came at came, to the run and its agent.
+func (t *thread) pass(ctx workflow.Context, r Reply, came time.Time) string {
 	sent := t.message(ctx, r, chat.RunMessageCall{Answer: true, Context: true})
 	t.readRun = true
 	switch {
+	case (sent.Outcome == chat.Later || sent.Outcome == chat.Uncertain) && sent.Reason != chat.Full && workflow.Now(ctx).Before(came.Add(keepFor)):
+		// The run takes a message with one ID once, so trying on can't double it
+		// (TestAMessageWhoseHandlingFailed).
+		workflow.GetLogger(ctx).Warn("a run didn't get a message yet", "run", t.Run, "reason", sent.Reason, "trace_id", spanContext(r.Cause).TraceID())
+		return notYet
 	case sent.Outcome == chat.Done:
 		r.Number, r.Held, r.Turn, r.By = sent.Sent.Number, sent.Sent.Held, sent.Sent.Turn, workflow.Now(ctx).Add(engine.RunTurnTimeout)
 		t.Owed = append(t.Owed, r)

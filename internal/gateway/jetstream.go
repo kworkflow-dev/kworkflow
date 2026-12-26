@@ -25,9 +25,7 @@ import (
 // leaves room beyond those two for the ack to wait out a reconnect.
 const ackWait = 9 * acceptTimeout
 
-// nats.go v1.56.0 Consume can skip the pull after a message if it is still sending the
-// previous one, and then no pull is waiting until it misses two heartbeats
-// (nats-io/nats.go#2240). A short heartbeat bounds that wait to 4s.
+// Consume notices a stalled connection when it misses two heartbeats, so within 4s.
 const pullHeartbeat = 2 * time.Second
 
 type natsConsumer struct {

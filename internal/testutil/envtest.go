@@ -12,8 +12,7 @@ import (
 // envtestTries is how many fresh Environments StartEnvtest starts before it gives up.
 const envtestTries = 3
 
-// Envtest starts a kube-apiserver and etcd from opts and stops them when the test ends.
-// It skips the test when KUBEBUILDER_ASSETS is unset. See StartEnvtest for the retry.
+// Envtest skips the test without KUBEBUILDER_ASSETS and stops the control plane when the test ends.
 func Envtest(t testing.TB, opts envtest.Environment) *envtest.Environment {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -27,11 +26,10 @@ func Envtest(t testing.TB, opts envtest.Environment) *envtest.Environment {
 	return env
 }
 
-// StartEnvtest starts opts. When the control plane doesn't come up, it starts again from a
-// fresh copy of opts, so etcd and the API server get new ports. envtest's own retry keeps
-// the port it first picked, so a process that took it in between fails every try
-// (TestStartEnvtestMovesOffATakenPort). Any other failure, such as a missing CRD path,
-// returns at once (TestStartEnvtestReturnsOtherErrorsAtOnce). The caller stops the result.
+// StartEnvtest starts again from a fresh copy of opts, with new ports, when the control plane
+// doesn't come up, because envtest's own tries keep the port that a process took in between
+// (TestStartEnvtestMovesOffATakenPort). Other errors return at once
+// (TestStartEnvtestReturnsOtherErrorsAtOnce). The caller stops the result.
 func StartEnvtest(opts envtest.Environment) (*envtest.Environment, error) {
 	return startEnvtest(func(int) envtest.Environment { return opts })
 }
@@ -40,6 +38,9 @@ func startEnvtest(opts func(try int) envtest.Environment) (*envtest.Environment,
 	var err error
 	for try := range envtestTries {
 		o := opts(try)
+		// USE_EXISTING_CLUSTER=true would point envtest at the default kubeconfig's cluster,
+		// which can be a live one (TestStartEnvtestIgnoresUseExistingCluster).
+		o.UseExistingCluster = new(false)
 		env := &o
 		if _, err = env.Start(); err == nil {
 			return env, nil

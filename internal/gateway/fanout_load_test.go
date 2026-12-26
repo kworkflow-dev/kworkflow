@@ -66,7 +66,6 @@ func TestFanOutCost(t *testing.T) {
 	cfg := testutil.Envtest(t, envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "crds")},
 		ErrorIfCRDPathMissing: true,
-		UseExistingCluster:    new(false),
 	}).Config
 	// The server's client comes from ctrl.GetConfigOrDie, which turns client-side throttling
 	// off. envtest's config leaves client-go's 5 QPS on, which would measure the limiter.

@@ -60,3 +60,17 @@ func TestStartEnvtestReturnsOtherErrorsAtOnce(t *testing.T) {
 		t.Errorf("started %d times, want 1", tries)
 	}
 }
+
+func TestStartEnvtestIgnoresUseExistingCluster(t *testing.T) {
+	heldPort(t) // skips without assets
+	t.Setenv("USE_EXISTING_CLUSTER", "true")
+	t.Setenv("KUBECONFIG", "/nonexistent")
+	env, err := StartEnvtest(envtest.Environment{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	if env.Config == nil || strings.Contains(env.Config.Host, "nonexistent") {
+		t.Errorf("Config = %v, want the API server envtest started", env.Config)
+	}
+}

@@ -400,14 +400,12 @@ func disposableKubeconfig(dir string) (string, error) {
 // kubeconfig file for the binaries.
 func testCluster(t *testing.T) (ctrlclient.Client, string) {
 	t.Helper()
-	// An explicit false overrides USE_EXISTING_CLUSTER=true, which points envtest at a real cluster.
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("start envtest: KUBEBUILDER_ASSETS is not set")
 	}
 	env := testutil.Envtest(t, envtest.Environment{
 		CRDDirectoryPaths:     []string{"../../deploy/crds"},
 		ErrorIfCRDPathMissing: true,
-		UseExistingCluster:    new(false),
 	})
 	cfg := env.Config
 	kube, err := ctrlclient.New(cfg, ctrlclient.Options{Scheme: v1alpha1.Scheme})

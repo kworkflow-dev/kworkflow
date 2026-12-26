@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.39.0-alpha.5](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.4...v0.39.0-alpha.5) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** an open run in which a step already started a second attempt can't replay on this release. Let such runs finish or cancel them before the upgrade, and before a rollback.
+
+### Features
+
+* **engine:** wait before a failed step's next attempt ([5abc25c](https://github.com/kworkflow-dev/kworkflow/commit/5abc25ca3eebb1757c41ff0475913c34994901f1))
+* **engine:** wait before a failed step's next attempt ([726e808](https://github.com/kworkflow-dev/kworkflow/commit/726e808bff4c917e6ecc226c4a7e06012674553d))
+
+
+### Bug Fixes
+
+* **engine:** hand back a failed attempt's messages, and heed the fan-out's timeout in a called run ([68876b7](https://github.com/kworkflow-dev/kworkflow/commit/68876b7b414b47d61f21e3dda34b3e9bdefbc8d6))
+
 ## [0.39.0-alpha.4](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.3...v0.39.0-alpha.4) (2026-12-26)
 
 

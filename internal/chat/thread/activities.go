@@ -175,16 +175,19 @@ type ThreadCall struct {
 	Watch  []string  `json:",omitempty"`
 }
 
-// ThreadSeen is what a read of a thread found: messages of people that weren't known, the ones watched
-// that are gone, and the run of the thread's first message. Root says that the first message was there.
-// Next is set when there is more.
+// ThreadSeen is what a read of a thread found: messages of people that weren't known, and the ones
+// watched that are gone. Root says that the thread's first message was there. Run is the run that the
+// bot's posts name, First the message that shows what it does now, and Keys are those of all the bot's
+// posts, when the read began at the start of the thread. Next is set when there is more.
 type ThreadSeen struct {
 	chat.Result
-	New  []chat.Message `json:"new,omitempty"`
-	Gone []string       `json:"gone,omitempty"`
-	Root bool           `json:"root,omitempty"`
-	Run  string         `json:"run,omitempty"`
-	Next string         `json:"next,omitempty"`
+	New   []chat.Message `json:"new,omitempty"`
+	Gone  []string       `json:"gone,omitempty"`
+	Root  bool           `json:"root,omitempty"`
+	Run   string         `json:"run,omitempty"`
+	First string         `json:"first,omitempty"`
+	Keys  []string       `json:"keys,omitempty"`
+	Next  string         `json:"next,omitempty"`
 }
 
 func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (ThreadSeen, error) {
@@ -204,8 +207,12 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 			return seen, retry(page.Result)
 		}
 		for _, m := range page.Messages {
-			if m.ID == c.Place.Thread {
-				seen.Root, seen.Run = true, m.Run
+			seen.Root = seen.Root || m.ID == c.Place.Thread
+			if m.Run != "" && c.Call.Since.IsZero() {
+				seen.Run, seen.Keys = m.Run, append(seen.Keys, m.Key)
+				if m.Key == firstKey {
+					seen.First = m.ID
+				}
 			}
 			seen.Gone = slices.DeleteFunc(seen.Gone, func(id string) bool { return id == m.ID })
 			at, ok := known[m.ID]

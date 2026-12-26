@@ -114,7 +114,7 @@ func (w *world) lives() State {
 func (w *world) begins() {
 	w.after(0, func() {
 		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}},
-			Shows{Run: stubRun, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
+			Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
 	})
 }
 

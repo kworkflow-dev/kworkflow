@@ -31,15 +31,20 @@ const (
 // OpenerID is the workflow ID of the opener of run.
 func OpenerID(run string) string { return "chat-run/" + url.PathEscape(run) }
 
-// Opening is a run and the channel that shows it.
+// Opening is a run and where it shows: a channel, or the thread in which somebody asked for it.
 type Opening struct {
 	Run   string
 	Place chat.Place
-	// Begun says that the run has its thread, from before a continue-as-new.
-	Begun bool `json:",omitempty"`
+	// First is the thread's first message once the opener posted it, and Digest what that shows, or ""
+	// when nobody knows.
+	First  string `json:",omitempty"`
+	Digest string `json:",omitempty"`
 }
 
-// Open begins the thread of run at place, once. A second call for the same run does nothing.
+// Open begins the thread of run at place, once. A second call for the same run does nothing. When
+// somebody asked for the run in a thread, place is that thread, whoever calls this: the thread itself, or
+// a bridge that lists the run. So a run has one thread, also when the answer to its start got lost
+// (TestAnAskedRunHasOneThread).
 func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
 	_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: OpenerID(run), TaskQueue: s.Queue,
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, WorkflowExecutionErrorWhenAlreadyStarted: true}, OpenerName, Opening{Run: run, Place: place})
@@ -49,57 +54,98 @@ func (s Threads) Open(ctx context.Context, run string, place chat.Place) error {
 	return err
 }
 
-// Open posts the first message of a run's thread when the run's Workflow wants one, and gives the thread
-// its run. It stays until the run is over, so that no other opener has its ID meanwhile
-// (TestTwoOpenersOfOneRun).
+// Open is the workflow between a run and its thread. The run finds it by the run's own ID, and signals it.
+// It posts the first message when the run has no thread yet and its Workflow wants one, gives the thread
+// its run, and passes the run's signals on. It stays until the run is over, so that no other opener has its
+// ID meanwhile (TestTwoOpenersOfOneRun).
 func Open(ctx workflow.Context, in Opening) error {
-	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, RunChangedSignal)}
-	if !in.Begun {
-		if place, err := o.begin(ctx); err != nil || place.Thread == "" {
+	o := &opener{in: in, signals: workflow.GetSignalChannel(ctx, RunChangedSignal), turns: workflow.GetSignalChannel(ctx, TurnEndedSignal)}
+	if o.in.Place.Thread == "" {
+		if err := o.begin(ctx); err != nil || o.in.Place.Thread == "" {
 			return err
 		}
+	}
+	if err := o.tell(ctx); err != nil {
+		return err
 	}
 	for {
 		run, err := o.read(ctx)
 		if err != nil || o.lost || run != nil && run.Close != nil {
 			return err
 		}
-		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
-			return workflow.NewContinueAsNewError(ctx, OpenerName, Opening{Run: in.Run, Place: in.Place, Begun: true})
-		}
-		if err := workflow.Sleep(ctx, overEvery); err != nil {
+		if err := o.forward(ctx, overEvery); err != nil {
 			return err
+		}
+		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+			return workflow.NewContinueAsNewError(ctx, OpenerName, o.in)
 		}
 	}
 }
 
+// tell gives the thread its run.
+func (o *opener) tell(ctx workflow.Context) error {
+	var a *Activities
+	call := Call[Shows]{Place: o.in.Place, Call: Shows{Run: o.in.Run, First: o.in.First, Digest: o.in.Digest}}
+	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, call).Get(ctx, nil)
+}
+
+// forward passes the run's signals on to its thread for d, or until the workflow has to continue as new.
+// A thread that doesn't run hears of its run again, which starts it (TestTheOpenerForwardsSignals).
+func (o *opener) forward(ctx workflow.Context, d time.Duration) error {
+	over := workflow.NewTimer(ctx, d)
+	for !over.IsReady() && !workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+		if err := workflow.Await(ctx, func() bool { return over.IsReady() || o.signals.Len() > 0 || o.turns.Len() > 0 }); err != nil {
+			return err
+		}
+		for _, c := range []workflow.ReceiveChannel{o.signals, o.turns} {
+			if c.Len() == 0 {
+				continue
+			}
+			drain(c)
+			if err := workflow.SignalExternalWorkflow(ctx, ID(o.in.Place), "", c.Name(), nil).Get(ctx, nil); err == nil {
+				continue
+			}
+			if err := o.tell(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func drain(c workflow.ReceiveChannel) {
+	for c.ReceiveAsync(nil) {
+		continue
+	}
+}
+
 type opener struct {
-	in      Opening
-	signals workflow.ReceiveChannel
+	in             Opening
+	signals, turns workflow.ReceiveChannel
 	// refusedAt is when the first read in a row was refused, and lost says that they went on for
 	// loseAfter.
 	refusedAt time.Time
 	lost      bool
 }
 
-// begin posts the first message and tells the thread. It returns no thread for a run that gets none.
-func (o *opener) begin(ctx workflow.Context) (chat.Place, error) {
+// begin posts the first message, which begins the thread, unless the run gets none.
+func (o *opener) begin(ctx workflow.Context) error {
 	var a *Activities
 	s := Sending{Since: workflow.Now(ctx)}
 	for {
 		run, err := o.read(ctx)
 		switch {
 		case err != nil || o.lost:
-			return chat.Place{}, err
+			return err
 		case run == nil:
 			if err := o.wait(ctx, time.Minute); err != nil {
-				return chat.Place{}, err
+				return err
 			}
 			continue
 		}
 		opens, never := wants(*run, workflow.Now(ctx))
 		if s.Tries == 0 && never {
-			return chat.Place{}, nil
+			return nil
 		}
 		if s.Tries == 0 && !opens {
 			wait := slowRead
@@ -107,7 +153,7 @@ func (o *opener) begin(ctx workflow.Context) (chat.Place, error) {
 				wait = loadEvery
 			}
 			if err := o.wait(ctx, wait); err != nil {
-				return chat.Place{}, err
+				return err
 			}
 			continue
 		}
@@ -124,20 +170,18 @@ func (o *opener) begin(ctx workflow.Context) (chat.Place, error) {
 		done, why := s.after(ctx, call.Attempt, out.Result, closed)
 		if why != "" {
 			giveUp(ctx, o.in.Place, lostPost, why, firstKey, "")
-			return chat.Place{}, nil
+			return nil
 		}
 		if done && len(out.Messages) > 0 {
-			place := o.in.Place
-			place.Thread = out.Messages[0]
-			shows := Shows{Run: o.in.Run}
+			o.in.Place.Thread, o.in.First = out.Messages[0], out.Messages[0]
 			if call.Unsure.IsZero() {
 				// Else the message may be that of a try before, with an older text.
-				shows.Digest = digestOf(s.Post)
+				o.in.Digest = digestOf(s.Post)
 			}
-			return place, workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: sendFor}), a.ShowRun, Call[Shows]{Place: place, Call: shows}).Get(ctx, nil)
+			return nil
 		}
 		if err := workflow.Sleep(ctx, s.Next.Sub(workflow.Now(ctx))); err != nil {
-			return chat.Place{}, err
+			return err
 		}
 	}
 }
@@ -170,9 +214,7 @@ func (o *opener) wait(ctx workflow.Context, d time.Duration) error {
 	if _, err := workflow.AwaitWithTimeout(ctx, d, func() bool { return o.signals.Len() > 0 }); err != nil {
 		return err
 	}
-	for o.signals.ReceiveAsync(nil) {
-		continue
-	}
+	drain(o.signals)
 	return nil
 }
 

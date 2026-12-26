@@ -186,6 +186,9 @@ func (t *thread) posted(p chat.Post, messages []string) {
 		return
 	}
 	t.Shown[messages[0]] = digestOf(p)
+	if p.Key == firstKey {
+		t.First = messages[0]
+	}
 	if id, ok := strings.CutPrefix(p.Key, taskKey); ok {
 		if i := t.task(id); i >= 0 {
 			t.Tasks[i].Message = messages[0]

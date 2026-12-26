@@ -19,13 +19,47 @@ const (
 	rootEvery = 10 * time.Second
 	// tryEvery is how long a message waits after all the tries of an activity to give it to the run failed.
 	tryEvery = time.Minute
+	// lateAfter is how long the first tries go on until the writer hears that their message waits.
+	lateAfter = time.Minute
+	// lateKey starts the key of the post that says so.
+	lateKey = "late/"
 	// notYet is the outcome of an event that the thread has to take again.
 	notYet = "not_yet"
 )
 
-// takeAll acts on the events one at a time and in the order of the chat.
+// urgent says that q needs nothing of what came before it. A status or a stop has to work also behind a
+// message that is stuck and in a thread that can't be read (TestStatusAndStopDoNotWait).
+func (t *thread) urgent(q Queued) bool {
+	switch {
+	case t.Run == "":
+		return false
+	case q.Kind == chat.Clicked:
+		return q.Click.Action == chat.Answer || q.Click.Action == chat.Stop
+	}
+	return q.Kind == chat.Written && command(q.Message.Text) != ""
+}
+
+// takeUrgent acts on each urgent event by itself, so that none holds up another.
+func (t *thread) takeUrgent(ctx workflow.Context) {
+	at := -1
+	for t.begin(ctx, func() bool { at = slices.IndexFunc(t.Queue, t.urgent); return at >= 0 }) {
+		q := t.Queue[at]
+		t.Queue = slices.Delete(t.Queue, at, at+1)
+		workflow.Go(ctx, func(ctx workflow.Context) {
+			t.took(ctx, q, t.take(ctx, q))
+			t.busy--
+		})
+	}
+}
+
+func (t *thread) took(ctx workflow.Context, q Queued, outcome string) {
+	count(ctx, events, "kind", string(q.Kind), "outcome", outcome)
+	t.decide = true
+}
+
+// takeAll acts on the other events one at a time and in the order of the chat.
 func (t *thread) takeAll(ctx workflow.Context) {
-	for t.begin(ctx, func() bool { return len(t.Queue) > 0 }) {
+	for t.begin(ctx, func() bool { return len(t.Queue) > 0 && !t.urgent(t.Queue[0]) }) {
 		if !t.Queue[0].Read {
 			t.catchUp(ctx)
 		} else {
@@ -35,16 +69,30 @@ func (t *thread) takeAll(ctx workflow.Context) {
 			if outcome == notYet {
 				t.takeBack(q)
 				t.busy--
-				if workflow.Sleep(ctx, tryEvery) != nil {
+				if t.pauseFor(ctx, q) != nil {
 					return
 				}
 				continue
 			}
-			count(ctx, events, "kind", string(q.Kind), "outcome", outcome)
-			t.decide = true
+			t.took(ctx, q, outcome)
 		}
 		t.busy--
 	}
+}
+
+// pauseFor waits until it is time to try q again. The first time, the writer then hears that q waits
+// (TestAMessageWhoseHandlingFailed).
+func (t *thread) pauseFor(ctx workflow.Context, q Queued) error {
+	if t.Told[lateKey+q.Message.ID] {
+		return workflow.Sleep(ctx, tryEvery)
+	}
+	if err := workflow.Sleep(ctx, q.Came.Add(lateAfter).Sub(workflow.Now(ctx))); err != nil {
+		return err
+	}
+	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind {
+		t.queue(ctx, linePost(lateKey+q.Message.ID, line{person(q.Message.Person.ID), raw(late)}), q.Cause)
+	}
+	return nil
 }
 
 // takeBack puts q first in the queue again, as its writer left it. The messages after it wait too, because
@@ -121,11 +169,17 @@ func (t *thread) catchUp(ctx workflow.Context) {
 		for _, id := range seen.Gone {
 			t.changed(Queued{Kind: chat.Deleted, Message: chat.Message{ID: id}})
 		}
-		if seen.Root {
-			root = true
-			if t.Run == "" && seen.Run != "" {
-				t.shows(ctx, Shows{Run: seen.Run})
+		root = root || seen.Root
+		for _, key := range seen.Keys {
+			t.Told[key] = true
+		}
+		if seen.Run != "" && t.Run == "" {
+			first := Shows{Run: seen.Run, First: seen.First}
+			if first.First == "" {
+				// Somebody deleted it.
+				first.First, first.Digest = t.in.Place.Thread, gone
 			}
+			t.shows(ctx, first)
 		}
 		if call.Cursor = seen.Next; call.Cursor == "" {
 			break
@@ -229,28 +283,34 @@ func (t *thread) where(ctx workflow.Context) (where line, ends bool) {
 }
 
 // tellOne shows l to one person, and says whether they can have seen it. The chat keeps no trace of such a
-// note, so when its answer is lost it doesn't go out again (TestANoteWhoseAnswerIsLost).
+// note. When its answer is lost it goes out once more, because to say it twice is better than to seem to
+// ignore them (TestANoteWhoseAnswerIsLost).
 func (t *thread) tellOne(ctx workflow.Context, who string, l line, cause string, buttons ...chat.Button) bool {
 	var a *Activities
 	call := chat.TellCall{Place: t.in.Place, Person: who, Post: chat.Post{Run: t.Run, Parts: []chat.Part{{Line: l}}, Buttons: buttons}}
-	for range 3 {
+	lost := false
+	for range 4 {
 		var out chat.Result
 		if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, once), a.TellPerson, Call[chat.TellCall]{Place: t.in.Place, Call: call, Cause: cause}).Get(ctx, &out); err != nil {
 			out = lostAnswer
 		}
-		if out.Outcome != chat.Later {
-			return out.Outcome != chat.Refused
+		switch {
+		case out.Outcome == chat.Uncertain && !lost:
+			lost = true
+			continue
+		case out.Outcome != chat.Later:
+			return lost || out.Outcome != chat.Refused
 		}
 		if workflow.Sleep(ctx, min(max(out.Wait, time.Second), time.Minute)) != nil {
 			break
 		}
 	}
-	return false
+	return lost
 }
 
 // pass gives r, which came at came, to the run and its agent.
 func (t *thread) pass(ctx workflow.Context, r Reply, came time.Time) string {
-	sent := t.message(ctx, r, chat.RunMessageCall{Answer: true, Context: true})
+	sent := t.message(ctx, t.patience(r.ID), r, chat.RunMessageCall{Answer: true, Context: true})
 	t.readRun = true
 	switch {
 	case (sent.Outcome == chat.Later || sent.Outcome == chat.Uncertain) && sent.Reason != chat.Full && workflow.Now(ctx).Before(came.Add(keepFor)):
@@ -275,11 +335,21 @@ func (t *thread) pass(ctx workflow.Context, r Reply, came time.Time) string {
 	return "refused"
 }
 
-func (t *thread) message(ctx workflow.Context, r Reply, call chat.RunMessageCall) chat.RunMessaged {
+// patience is how long an activity goes on with what message asks for. It ends the first time when the
+// writer has to hear that they wait (TestAMessageWhoseHandlingFailed).
+func (t *thread) patience(message string) workflow.ActivityOptions {
+	options := retried
+	if !t.Told[lateKey+message] {
+		options.ScheduleToCloseTimeout = lateAfter
+	}
+	return options
+}
+
+func (t *thread) message(ctx workflow.Context, options workflow.ActivityOptions, r Reply, call chat.RunMessageCall) chat.RunMessaged {
 	var a *Activities
 	call.Place, call.Person, call.Message, call.Text, call.Run = t.in.Place, r.Person, r.ID, r.Text, t.Run
 	var out chat.RunMessaged
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.MessageRun, Call[chat.RunMessageCall]{Place: t.in.Place, Call: call, Cause: r.Cause}).Get(ctx, &out); err != nil {
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, options), a.MessageRun, Call[chat.RunMessageCall]{Place: t.in.Place, Call: call, Cause: r.Cause}).Get(ctx, &out); err != nil {
 		out.Result = lostAnswer
 	}
 	return out
@@ -356,7 +426,7 @@ func (t *thread) passOn(ctx workflow.Context, q Queued) string {
 	default:
 		r := a.Reply
 		r.Cause = q.Cause
-		sent := t.message(ctx, r, chat.RunMessageCall{Approval: a.Held})
+		sent := t.message(ctx, retried, r, chat.RunMessageCall{Approval: a.Held})
 		t.readRun = true
 		// Others can have answered meanwhile, which moves the answers.
 		a = t.answer(q.Click.Value)

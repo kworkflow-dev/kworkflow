@@ -39,7 +39,7 @@ func (t *thread) see(ctx workflow.Context, options workflow.ActivityOptions) boo
 		return true
 	}
 	if seen.Run != nil {
-		t.run, t.digest = seen.Run, seen.Digest
+		t.run, t.digest, t.stirred = seen.Run, seen.Digest, true
 	}
 	if t.run.Close != nil {
 		t.Closed = *t.run.Close
@@ -126,8 +126,8 @@ func (t *thread) say(ctx workflow.Context) {
 		if len(t.Posts) == 0 {
 			t.tell(ctx, run)
 		}
-		if t.digest != "" {
-			t.want(ctx, t.in.Place.Thread, firstMessage(run, t.askedAt(run)), "")
+		if t.First != "" && t.digest != "" {
+			t.want(ctx, t.First, firstMessage(run, t.askedAt(run)), "")
 		}
 	}
 }
@@ -225,6 +225,10 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 // answers.
 func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	over := t.over()
+	if t.digest != "" {
+		// Somebody asked for the run in a thread that was there before it.
+		t.queue(ctx, post{Post: firstMessage(run, nil)}, "")
+	}
 	if run.Close != nil && !over {
 		// The last line names who said no or stopped the run.
 		unknown := slices.ContainsFunc(t.Tasks, func(task Task) bool { return len(task.Note) == 0 })

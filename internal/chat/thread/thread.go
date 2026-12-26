@@ -34,9 +34,12 @@ const (
 )
 
 const (
-	// slowRead is how often a thread reads its run without a signal, so a lost signal costs no more
-	// (TestALostSignal). The bridge reads the threads again, for events that it didn't deliver.
-	slowRead = 5 * time.Minute
+	// slowRead is how soon a thread reads its run without a signal, for one that got lost
+	// (TestALostSignal). While nothing changes, each wait is twice the one before, up to slowestRead
+	// (TestAnIdleThreadReadsLessOften). The bridge reads the threads again, for events that it didn't
+	// deliver.
+	slowRead    = 5 * time.Minute
+	slowestRead = 30 * time.Minute
 	// holdFor is how long a message waits for a thread that can't be read, to come after those before it.
 	holdFor = 5 * time.Minute
 	// clickWait is how long the thread waits to hear who answered a task or stopped its run in the chat,
@@ -99,8 +102,10 @@ type State struct {
 	Read   time.Time `json:",omitzero"`
 	Rooted bool      `json:",omitempty"`
 
-	// Run is the run that the thread shows, or "", and Closed when it closed.
+	// Run is the run that the thread shows, or "", First the message that shows what it does now, and
+	// Closed when it closed.
 	Run    string    `json:",omitempty"`
+	First  string    `json:",omitempty"`
 	Closed time.Time `json:",omitzero"`
 	// Told has the keys of what the thread posted or is about to.
 	Told map[string]bool `json:",omitempty"`
@@ -147,10 +152,12 @@ type Delivered struct {
 	Cause string `json:",omitempty"`
 }
 
-// Shows tells a thread the run it shows. Digest is that of the first message, or "" when nobody knows
-// which text of it the chat service has.
+// Shows tells a thread the run it shows. First is the message that shows what the run does now, or ""
+// when the thread has none and posts it. Digest is First's, or "" when nobody knows which text of it the
+// chat service has.
 type Shows struct {
 	Run    string
+	First  string `json:",omitempty"`
 	Digest string `json:",omitempty"`
 }
 
@@ -168,6 +175,8 @@ type thread struct {
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
 	digest                    string
+	// stirred says that something happened since the last slow read.
+	stirred bool
 	// busy counts what is under way and can't be carried to another run. posting is the key of
 	// the post that the chat service may be getting now.
 	busy    int
@@ -201,7 +210,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	for _, r := range t.Owed {
 		t.expect(ctx, r)
 	}
-	for _, loop := range []func(workflow.Context){t.takeAll, t.followRun, t.followTurns, t.say, t.post, t.change, t.tick} {
+	for _, loop := range []func(workflow.Context){t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.say, t.post, t.change, t.tick} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -251,7 +260,7 @@ func (t *thread) load(ctx workflow.Context) error {
 		return err
 	}
 	// What came while the activity ran is in t, and nothing has acted on it.
-	came, shown := t.Queue, Shows{Run: t.Run, Digest: t.Shown[t.in.Place.Thread]}
+	came, shown := t.Queue, Shows{Run: t.Run, First: t.First, Digest: t.Shown[t.First]}
 	t.State, t.loaded = before, true
 	t.fill()
 	for _, q := range came {
@@ -266,8 +275,8 @@ func (t *thread) load(ctx workflow.Context) error {
 func (t *thread) listen(ctx workflow.Context) {
 	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnEndedSignal)
 	s := workflow.NewSelector(ctx)
-	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readRun = true })
-	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readTurns = true })
+	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readRun, t.stirred = true, true })
+	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readTurns, t.stirred = true, true })
 	for ctx.Err() == nil {
 		s.Select(ctx)
 	}
@@ -275,8 +284,18 @@ func (t *thread) listen(ctx workflow.Context) {
 
 // tick asks for the slow reads.
 func (t *thread) tick(ctx workflow.Context) {
-	for workflow.Sleep(ctx, slowRead) == nil {
-		t.readRun, t.readTurns = true, true
+	for every := slowRead; ; {
+		sooner, err := workflow.AwaitWithTimeout(ctx, every, func() bool { return t.stirred && every > slowRead })
+		if err != nil {
+			return
+		}
+		if every = min(2*every, slowestRead); t.stirred {
+			every = slowRead
+		}
+		t.stirred = false
+		if !sooner {
+			t.readRun, t.readTurns = true, true
+		}
 	}
 }
 
@@ -321,6 +340,7 @@ func sizeOf(v any) int {
 
 func (t *thread) accept(ctx workflow.Context, d Delivered) error {
 	t.updates++
+	t.stirred = true
 	t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause})
 	return nil
 }
@@ -339,8 +359,11 @@ func (t *thread) shows(ctx workflow.Context, s Shows) {
 	case t.Run != "":
 		workflow.GetLogger(ctx).Error("a thread was told of a second run", "run", t.Run, "refused", s.Run)
 	default:
-		t.Run, t.Rooted, t.readRun = s.Run, true, true
-		t.Told[firstKey], t.Shown[t.in.Place.Thread] = true, s.Digest
+		t.Run, t.readRun, t.stirred = s.Run, true, true
+		if s.First != "" {
+			t.First, t.Rooted = s.First, true
+			t.Told[firstKey], t.Shown[s.First] = true, s.Digest
+		}
 	}
 }
 

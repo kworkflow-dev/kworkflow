@@ -72,13 +72,13 @@ func TestWhichRepliesReachTheAgent(t *testing.T) {
 func TestARepliesSender(t *testing.T) {
 	s, _, b, fs, _ := newTalkStub(t)
 	root := write(t, b, fs, "C1", "", "UALICE", mention+"hi")
-	reply := func(field, value string) {
-		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "go on", "ts": "1800000000.000001", "thread_ts": root, field: value}))
+	reply := func(ts, field, value string) {
+		b.HandleEvent(t.Context(), event(t, map[string]any{"type": "message", "channel": "C1", "user": "UBOB", "text": "go on", "ts": ts, "thread_ts": root, field: value}))
 	}
-	reply("user_team", "T9")
+	reply("1800000000.000001", "user_team", "T9")
 	require.Len(t, s.got(), 1)
 	require.Empty(t, toldTo(fs, "UBOB"))
-	reply("subtype", "thread_broadcast")
+	reply("1800000000.000002", "subtype", "thread_broadcast")
 	require.Len(t, s.got(), 2)
 }
 

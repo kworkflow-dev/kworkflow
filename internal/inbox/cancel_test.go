@@ -86,7 +86,7 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, missing+3, count("not_found"))
 	v := read()
 	require.False(t, v.Stopping)
-	require.Equal(t, [2]int{1, 1}, [2]int{v.Messages, v.Unread})
+	require.Equal(t, [2]int{1, 1}, [2]int{v.Messages, len(v.Waiting)})
 
 	require.Equal(t, http.StatusAccepted, cancel(inner, "alice-token"))
 	require.EventuallyWithT(t, func(c *assert.CollectT) { assert.True(c, read().Stopping) }, testutil.Scale(30*time.Second), 50*time.Millisecond)
@@ -101,7 +101,7 @@ steps: [{name: work, agent: {agentRef: {name: coder}, message: Work.}}]
 	require.Equal(t, "Canceled", res.Output.Type)
 	v = read()
 	require.Equal(t, "Canceled", v.Status)
-	require.Equal(t, 1, v.Unread)
+	require.Equal(t, []int{1}, v.Waiting)
 	require.Equal(t, http.StatusConflict, cancel(inner, "alice-token"))
 	require.Equal(t, requested+2, count("requested"))
 	require.Equal(t, conflict+1, count("conflict"))

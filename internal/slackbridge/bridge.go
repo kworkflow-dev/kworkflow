@@ -75,6 +75,16 @@ type Bridge struct {
 	contextWait time.Time
 	// updateWait is the same for changing a message.
 	updateWait time.Time
+	// unread holds the threads that the bridge reads for missed replies, by channel/ts, and unlisted the
+	// agents whose conversations it asks for first. Each has the time to look back to.
+	unread   map[string]time.Time
+	unlisted map[Agent]time.Time
+	// It reads none before rereadWait, after rereadFails rounds in a row that failed.
+	rereadWait  time.Time
+	rereadFails int
+	// dealt holds the messages, as channel/ts, that converse answered, refused or passed on, from an hour
+	// before the last connection on.
+	dealt map[string]bool
 
 	// me is the bridge's own bot, once Slack has named it.
 	me atomic.Pointer[slack.AuthTestResponse]
@@ -178,7 +188,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, unread: map[string]time.Time{}, unlisted: map[Agent]time.Time{}, dealt: map[string]bool{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
 	b.updates = newUpdates(b.update)
 	return b
 }
@@ -245,6 +255,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	}
 	clear(b.begun)
 	b.mu.Unlock()
+	b.hearMissed(ctx)
 	listed := map[string]bool{}
 	var failed []Channel
 	for _, ch := range b.config.Channels {
@@ -1618,17 +1629,22 @@ func (b *Bridge) takeEvent(ctx context.Context, event slackevents.EventsAPIEvent
 		defer span.End()
 		defer leave()
 		enter(ctx)
-		b.handleMessage(ctx, event.TeamID, msg)
+		b.handleMessage(ctx, event.TeamID, msg, func(context bool) (threadRead, error) {
+			if context {
+				all, err := b.readAround(ctx, msg.Channel, ts)
+				return threadRead{all: all}, err
+			}
+			return b.readThread(ctx, msg.Channel, ts)
+		})
 	}
 }
 
 // line takes the next place in a thread's line. enter waits for those before it, and leave lets
 // the next one in.
 func (b *Bridge) line(key string) (enter func(context.Context), leave func()) {
-	done := make(chan struct{})
 	b.mu.Lock()
 	before := b.lines[key]
-	b.lines[key] = done
+	leave = b.join(key)
 	b.mu.Unlock()
 	enter = func(ctx context.Context) {
 		if before != nil {
@@ -1637,7 +1653,14 @@ func (b *Bridge) line(key string) (enter func(context.Context), leave func()) {
 			wait.End()
 		}
 	}
-	return enter, func() {
+	return enter, leave
+}
+
+// join takes the place at the end of a thread's line, and returns what leaves it. The caller holds b.mu.
+func (b *Bridge) join(key string) (leave func()) {
+	done := make(chan struct{})
+	b.lines[key] = done
+	return func() {
 		b.mu.Lock()
 		if b.lines[key] == done {
 			delete(b.lines, key)
@@ -1669,7 +1692,8 @@ func byPerson(botID, user, subtype string) bool {
 	return botID == "" && user != "" && slices.Contains([]string{"", slack.MsgSubTypeThreadBroadcast, slack.MsgSubTypeFileShare}, subtype)
 }
 
-func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent) {
+// handleMessage acts on msg. readThread reads its thread, and context says that it is only for context.
+func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevents.MessageEvent, readThread func(context bool) (threadRead, error)) {
 	if !byPerson(msg.BotID, msg.User, msg.SubType) {
 		b.reconsider(ctx, msg)
 		conclude(ctx, ignored, "not_a_persons_message")
@@ -1682,23 +1706,24 @@ func (b *Bridge) handleMessage(ctx context.Context, team string, msg *slackevent
 	}
 	b.mu.Unlock()
 	if run == "" {
-		b.converse(ctx, team, msg)
+		b.converse(ctx, team, msg, readThread)
 		return
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.run", run))
 	// A Slack Connect user's own workspace is user_team.
 	person, ok := b.config.person(cmp.Or(msg.UserTeam, team), msg.User)
+	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
+		conclude(ctx, ignored, "already_heard")
+		return
+	}
 	if !ok {
 		conclude(ctx, unmapped, "")
 		b.tell(ctx, msg.Channel, msg.ThreadTimeStamp, msg.User, runUnmapped)
 		return
 	}
-	if !b.firstHeard(msg.Channel+"/"+msg.ThreadTimeStamp, msg.Channel+"/"+msg.TimeStamp) {
-		conclude(ctx, ignored, "already_heard")
-		return
-	}
 	b.hear(ctx, run, msg.Channel, msg.ThreadTimeStamp, reply{ts: msg.TimeStamp, user: msg.User}, *msg.Message, person, func() ([]slack.Message, error) {
-		return b.readAround(ctx, msg.Channel, msg.ThreadTimeStamp)
+		read, err := readThread(true)
+		return read.all, err
 	})
 }
 

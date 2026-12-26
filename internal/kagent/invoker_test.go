@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -41,19 +45,19 @@ func TestInvokerTokensMintOneIdentityPerNamespace(t *testing.T) {
 
 	tokens := &kagent.InvokerTokens{Kube: kube, ServiceAccount: "invoker", Audience: "kagent-invocation"}
 	for _, ns := range []string{"team-a", "team-b"} {
-		token, err := tokens.Token(ctx, ns)
+		token, err := tokens.Token(ctx, ns, "")
 		require.NoError(t, err)
 		review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{"kagent-invocation"}}}
 		require.NoError(t, kube.Create(ctx, review))
 		require.True(t, review.Status.Authenticated, review.Status.Error)
 		require.Equal(t, "system:serviceaccount:"+ns+":invoker", review.Status.User.Username)
 
-		again, err := tokens.Token(ctx, ns)
+		again, err := tokens.Token(ctx, ns, "")
 		require.NoError(t, err)
 		require.Equal(t, token, again, "a fresh token is reused, not minted per call")
 	}
 
-	_, err = tokens.Token(ctx, "team-c")
+	_, err = tokens.Token(ctx, "team-c", "")
 	require.ErrorContains(t, err, "team-c/invoker")
 }
 
@@ -75,7 +79,7 @@ func TestInvokerTokensRefreshBeforeTheGrantedExpiry(t *testing.T) {
 		tokens := &kagent.InvokerTokens{Kube: kube, ServiceAccount: "invoker", Audience: "kagent-invocation"}
 		token := func() string {
 			t.Helper()
-			token, err := tokens.Token(t.Context(), "team-a")
+			token, err := tokens.Token(t.Context(), "team-a", "")
 			require.NoError(t, err)
 			return token
 		}
@@ -106,7 +110,7 @@ func TestInvokerTokensRefreshWithinTheRequestedLifetime(t *testing.T) {
 		tokens := &kagent.InvokerTokens{Kube: kube, ServiceAccount: "invoker", Audience: "kagent-invocation"}
 		token := func() string {
 			t.Helper()
-			token, err := tokens.Token(t.Context(), "team-a")
+			token, err := tokens.Token(t.Context(), "team-a", "")
 			require.NoError(t, err)
 			return token
 		}
@@ -129,12 +133,12 @@ func TestInvokerTokensSlowMintBlocksOnlyItsNamespace(t *testing.T) {
 		return "token-" + namespace, nil
 	}), ServiceAccount: "invoker", Audience: "kagent-invocation"}
 
-	go func() { _, _ = tokens.Token(t.Context(), "team-a") }()
+	go func() { _, _ = tokens.Token(t.Context(), "team-a", "") }()
 	<-entered
 	for _, lookup := range []string{"fresh", "cached"} {
 		done := make(chan string, 1)
 		go func() {
-			token, _ := tokens.Token(t.Context(), "team-b")
+			token, _ := tokens.Token(t.Context(), "team-b", "")
 			done <- token
 		}()
 		select {
@@ -161,7 +165,7 @@ func TestInvokerTokensShareAMintPerNamespace(t *testing.T) {
 		results := make(chan string, callers)
 		for range callers {
 			go func() {
-				token, _ := tokens.Token(t.Context(), "team-a")
+				token, _ := tokens.Token(t.Context(), "team-a", "")
 				results <- token
 			}()
 		}
@@ -186,11 +190,178 @@ func TestInvokerTokensRetryAFailedMint(t *testing.T) {
 		return "token", nil
 	}), ServiceAccount: "invoker", Audience: "kagent-invocation"}
 
-	_, err := tokens.Token(t.Context(), "team-a")
+	_, err := tokens.Token(t.Context(), "team-a", "")
 	require.ErrorContains(t, err, "apiserver unavailable")
-	token, err := tokens.Token(t.Context(), "team-a")
+	token, err := tokens.Token(t.Context(), "team-a", "")
 	require.NoError(t, err)
 	require.Equal(t, "token", token)
+}
+
+// kagent refuses the invoker's token once its ServiceAccount was deleted and made again. The
+// next call mints another token and is sent once more with it. While kagent refuses every
+// token, a namespace gets one more token a minute, however many calls it makes, and other
+// namespaces keep theirs.
+func TestARefusedInvokerTokenIsReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		minted := map[string]int{}
+		live, sent := []string{"team-a-1", "team-b-1"}, 0
+		c := invokerClient(live, &sent, func(ns string) (string, error) {
+			minted[ns]++
+			return fmt.Sprintf("%s-%d", ns, minted[ns]), nil
+		})
+		get := func(ns string) error {
+			_, err := c.GetTask(t.Context(), ns, "coder", "t")
+			return err
+		}
+		require.NoError(t, get("team-a"))
+		require.NoError(t, get("team-b"))
+
+		live[0], sent = "team-a-2", 0
+		require.NoError(t, get("team-a"), "the first call after the change")
+		require.Equal(t, 2, sent, "sent with the dead token, then with the new one")
+		require.NoError(t, get("team-a"))
+		require.Equal(t, 3, sent, "the new token is cached")
+
+		live[0] = "none"
+		time.Sleep(time.Minute)
+		for range 5 {
+			require.True(t, kagent.Refused(get("team-a")))
+		}
+		require.Equal(t, 9, sent, "one of five refused calls is sent again")
+		require.Equal(t, 3, minted["team-a"])
+		time.Sleep(time.Minute)
+		live[0] = "team-a-4"
+		require.NoError(t, get("team-a"), "a minute later")
+
+		require.NoError(t, get("team-b"))
+		require.Equal(t, 1, minted["team-b"], "team-a's refusals leave team-b's token alone")
+	})
+}
+
+// A 403 is about what the caller may do, so another token for the same caller won't help.
+func TestAForbiddenCallKeepsTheToken(t *testing.T) {
+	minted, sent := 0, 0
+	c := invokerClient(nil, &sent, func(string) (string, error) {
+		minted++
+		return "token", nil
+	})
+	c.HTTP.Transport = roundTrip(func(*http.Request) *http.Response {
+		sent++
+		w := httptest.NewRecorder()
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return w.Result()
+	})
+	_, err := c.GetTask(t.Context(), "team-a", "coder", "t")
+	require.True(t, kagent.Refused(err))
+	require.Equal(t, []int{1, 1}, []int{minted, sent})
+}
+
+// A refused token whose replacement can't be minted is still a refusal, so the engine knows
+// that no task was created. The next call mints again.
+func TestARefusedInvokerTokenWithNoReplacement(t *testing.T) {
+	var mintErr error
+	live, sent, n := []string{"token-1"}, 0, 0
+	c := invokerClient(live, &sent, func(string) (string, error) {
+		if mintErr != nil {
+			return "", mintErr
+		}
+		n++
+		return fmt.Sprint("token-", n), nil
+	})
+	_, err := c.GetTask(t.Context(), "team-a", "coder", "t")
+	require.NoError(t, err)
+	live[0], mintErr = "token-2", errors.New("no such ServiceAccount")
+	_, err = c.GetTask(t.Context(), "team-a", "coder", "t")
+	require.True(t, kagent.Refused(err), err)
+	require.ErrorContains(t, err, "no such ServiceAccount")
+	mintErr = nil
+	_, err = c.GetTask(t.Context(), "team-a", "coder", "t")
+	require.NoError(t, err)
+}
+
+// Callers that kagent refuses at once with one token share the mint of the next, and a
+// caller that got its refusal late takes the token that replaced it.
+func TestCallersWithOneRefusedTokenShareItsReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var minted atomic.Int32
+		tokens := &kagent.InvokerTokens{Kube: tokenClient(func(string) (string, error) {
+			n := minted.Add(1)
+			time.Sleep(time.Second)
+			return fmt.Sprint("token-", n), nil
+		}), ServiceAccount: "invoker", Audience: "kagent-invocation"}
+		_, err := tokens.Token(t.Context(), "team-a", "")
+		require.NoError(t, err)
+		results := make(chan string, 5)
+		for i := range 5 {
+			go func() {
+				if i == 4 {
+					time.Sleep(time.Hour / 2)
+				}
+				token, _ := tokens.Token(t.Context(), "team-a", "token-1")
+				results <- token
+			}()
+		}
+		for range 5 {
+			require.Equal(t, "token-2", <-results)
+		}
+		require.EqualValues(t, 2, minted.Load())
+	})
+}
+
+// The caller that starts a shared mint is cancelled. It returns at once, and the others
+// still get the token.
+func TestACancelledCallerLeavesTheMintToTheOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		kube := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, _ ctrlclient.Client, _ string, _, sub ctrlclient.Object, _ ...ctrlclient.SubResourceCreateOption) error {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Second):
+				}
+				sub.(*authenticationv1.TokenRequest).Status = authenticationv1.TokenRequestStatus{Token: "token", ExpirationTimestamp: metav1.NewTime(time.Now().Add(time.Hour))}
+				return nil
+			},
+		})
+		tokens := &kagent.InvokerTokens{Kube: kube, ServiceAccount: "invoker", Audience: "kagent-invocation"}
+		first, cancel := context.WithCancel(t.Context())
+		start, ended := time.Now(), make(chan error, 1)
+		go func() {
+			_, err := tokens.Token(first, "team-a", "")
+			ended <- err
+		}()
+		synctest.Wait()
+		time.AfterFunc(time.Second, cancel)
+		token, err := tokens.Token(t.Context(), "team-a", "")
+		require.NoError(t, err)
+		require.Equal(t, "token", token)
+		require.ErrorIs(t, <-ended, context.Canceled)
+		require.Equal(t, 10*time.Second, time.Since(start), "one mint served both")
+	})
+}
+
+// roundTrip answers a request without a network, which a synctest bubble can't wait on.
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+
+// invokerClient is a client whose kagent accepts only the tokens in live, and counts in sent
+// what it gets. mint answers each TokenRequest.
+func invokerClient(live []string, sent *int, mint func(namespace string) (string, error)) *kagent.Client {
+	return &kagent.Client{
+		BaseURL: "http://kagent",
+		Tokens:  &kagent.InvokerTokens{Kube: tokenClient(mint), ServiceAccount: "invoker", Audience: "kagent-invocation"},
+		HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
+			*sent++
+			w := httptest.NewRecorder()
+			if !slices.Contains(live, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			} else {
+				fmt.Fprint(w, `{"result":{"id":"t"}}`)
+			}
+			return w.Result()
+		})},
+	}
 }
 
 // tokenClient answers each TokenRequest with mint's result for the ServiceAccount's

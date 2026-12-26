@@ -25,7 +25,7 @@ import (
 
 type staticToken string
 
-func (s staticToken) Token(context.Context, string) (string, error) { return string(s), nil }
+func (s staticToken) Token(context.Context, string, string) (string, error) { return string(s), nil }
 
 // TestTokenPassthroughIsRefusedAtRunTime checks the worker against the agent as it is when
 // a step runs, not when its workflow compiled: once the agent's MCP server sets

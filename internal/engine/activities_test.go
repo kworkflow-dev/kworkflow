@@ -314,7 +314,9 @@ func TestNotifyKeepsDetailsOutOfChat(t *testing.T) {
 // tokenOf is a kagent.TokenSource whose token names who is calling.
 type tokenOf func(namespace string) string
 
-func (f tokenOf) Token(_ context.Context, namespace string) (string, error) { return f(namespace), nil }
+func (f tokenOf) Token(_ context.Context, namespace, _ string) (string, error) {
+	return f(namespace), nil
+}
 
 // A session opened as the namespace's invoker is polled, answered and cancelled as that
 // invoker. A session from before tenancy stays with the worker identity that opened it.

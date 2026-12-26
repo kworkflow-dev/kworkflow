@@ -71,16 +71,18 @@ type Client struct {
 	HTTP   *http.Client
 }
 
-// TokenSource gives the bearer token for a call to an agent in namespace.
+// TokenSource gives the bearer token for a call to an agent in namespace. refused is the
+// token that kagent just refused for this call, or empty. A source with no other token
+// returns refused again.
 type TokenSource interface {
-	Token(ctx context.Context, namespace string) (string, error)
+	Token(ctx context.Context, namespace, refused string) (string, error)
 }
 
 // TokenFile is one identity for every namespace, read on every call because projected
 // ServiceAccount tokens rotate.
 type TokenFile string
 
-func (f TokenFile) Token(context.Context, string) (string, error) {
+func (f TokenFile) Token(context.Context, string, string) (string, error) {
 	token, err := os.ReadFile(string(f))
 	if err != nil {
 		return "", fmt.Errorf("read kagent token: %w", err)
@@ -465,11 +467,36 @@ func (c *Client) endpoint(namespace, agent string) string {
 	return strings.TrimRight(c.BaseURL, "/") + "/agents/" + url.PathEscape(namespace) + "/" + url.PathEscape(agent)
 }
 
+// call sends one JSON-RPC request. When kagent refuses the token, it sends the request once
+// more if there is another token. That can't start a second task, because kagent refuses a
+// token before it creates one (TestRefusedOnlyForErrorsKagentSendsBeforeATask).
 func (c *Client) call(ctx context.Context, namespace, agent, id, method string, params, out any) error {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return err
 	}
+	if c.Tokens == nil {
+		return c.post(ctx, namespace, agent, "", body, out)
+	}
+	token, err := c.Tokens.Token(ctx, namespace, "")
+	if err != nil {
+		return err
+	}
+	err = c.post(ctx, namespace, agent, token, body, out)
+	if refused, ok := errors.AsType[*refusedError](err); !ok || refused.StatusCode != http.StatusUnauthorized {
+		return err
+	}
+	next, terr := c.Tokens.Token(ctx, namespace, token)
+	if terr != nil {
+		return fmt.Errorf("%w; %w", err, terr)
+	}
+	if next == token {
+		return err
+	}
+	return c.post(ctx, namespace, agent, next, body, out)
+}
+
+func (c *Client) post(ctx context.Context, namespace, agent, token string, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(namespace, agent), bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -478,11 +505,7 @@ func (c *Client) call(ctx context.Context, namespace, agent, id, method string, 
 	req.Header.Set("A2A-Version", "1.0")
 	// Without this a question arrives as prose with no request ID, and can't be answered.
 	req.Header.Set("A2A-Extensions", HITLExtension)
-	if c.Tokens != nil {
-		token, err := c.Tokens.Token(ctx, namespace)
-		if err != nil {
-			return err
-		}
+	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if c.UserID != "" {

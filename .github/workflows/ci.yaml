@@ -291,8 +291,10 @@ jobs:
           sudo mv kubeconform /usr/local/bin/
       - name: Validate the rendered manifests
         # Each authoring mode on its own, since the chart refuses both in one release.
+        # kubeconform downloads schemas from GitHub and gives up on one within seconds.
+        env:
+          RETRY_DELAY: 60
         run: |
-          set -o pipefail
           for mode in 'authoring.enabled=true,authoring.approvers.users={alice}' \
             'authoring.gitops.enabled=true,authoring.gitops.repository=example/gitops,authoring.gitops.tokenSecret=github-authoring'; do
             helm template kworkflow charts/kworkflow --include-crds --set "$mode" \
@@ -301,11 +303,15 @@ jobs:
               --set 'responseSigning.publicKeys={k}' \
               --set temporal.proxy.enabled=true,temporal.tls.certManager.issuerRef.name=temporal-clients \
               --set externalStorage.bucket=payloads,externalStorage.endpoint=http://minio:9000,externalStorage.credentials.secret=s3
-          done | kubeconform -strict -summary -ignore-missing-schemas \
-              -schema-location default \
-              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          done > "$RUNNER_TEMP/manifests.yaml"
+          hack/retry.sh kubeconform -strict -summary -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            "$RUNNER_TEMP/manifests.yaml"
       # Every example against our CRDs and kagent's, including the Agent and RemoteMCPServer objects.
       - name: Validate the examples
+        env:
+          RETRY_DELAY: 60
         run: |
           pip install pyyaml==6.0.2
           bash hack/validate-examples.sh

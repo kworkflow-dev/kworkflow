@@ -58,8 +58,6 @@ These are ideas for kworkflow that nobody has scheduled yet. Some have a full de
 
 **Agents that start workflows.** An agent has no safe way to start another workflow. An MCP tool such as `emitEvent` would post a CloudEvent to a `direct` source under the agent's own Kubernetes identity, so RBAC decides which sources each agent may write to.
 
-**An agent that answers another agent's question.** A human policy could name a responder agent. When a step's agent pauses with a question, the worker asks the responder first and falls back to people if it can't answer or the deadline passes. Tool approvals always stay with people.
-
 **Exact cleanup of a failed agent opening.** After a failed send, the engine finds the kagent task by resending the opening, which can briefly create a task that never existed. Choosing the A2A `contextId` ourselves would let cleanup list the tasks in that context and cancel them without sending anything, if kagent accepts a client-chosen context ID.
 
 **Evals as a service.** Expose agent evaluation as a gRPC service with pluggable evaluators, in the style of Envoy's external filters, with agentevals as the first backend. A native `eval` step, CI jobs and the authoring server would all be clients.

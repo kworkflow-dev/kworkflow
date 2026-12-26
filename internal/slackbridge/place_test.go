@@ -88,6 +88,28 @@ func TestAThreadStartsWhenItsRunNeedsAPerson(t *testing.T) {
 	}
 }
 
+// TestAnAgentsAnswerNeedsNoThread has one agent answer another in a run that works alone. That opens no
+// thread, and a thread that starts later says it.
+func TestAnAgentsAnswerNeedsNoThread(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	run := placed(ir.PlaceWhenNeeded, runs(pushing(), "implement", clock(9, 0)))
+	run.AgentAnswers = []engine.AgentAnswers{{Step: "implement", By: "plan", Count: 1, Visit: "implement/1", At: *clock(9, 1)}}
+	s.open(run)
+	b.pollOnce(t.Context())
+	run = moves(run, "implement", fixed, "review")
+	s.open(run)
+	b.pollOnce(t.Context())
+	require.Empty(t, fromBridge(fs))
+
+	run.Tasks = []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
+	s.open(run)
+	b.pollOnce(t.Context())
+	require.Len(t, bridgeThreads(fs), 1)
+	posts := visible(fs)
+	require.Contains(t, posts[0], "{b:Write a plan} answered a question from {b:Write the fix}.")
+	require.Equal(t, "*Shall I go ahead?* [Approve] [Reject]", posts[len(posts)-1])
+}
+
 // longRun waits for a person after 49 steps with a report of 498 characters each, numbered.
 func longRun(report string) inbox.RunDetail {
 	run := waitsForAPerson()

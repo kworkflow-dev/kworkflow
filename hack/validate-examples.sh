@@ -23,7 +23,7 @@ mkdir "$work/schemas"
 # The Helm values file for the grafana-mcp chart and the Home Assistant package are not
 # Kubernetes objects. The default location is on GitHub and has no schema for a custom
 # resource, so the local schemas come first.
-kubeconform -strict -summary \
+hack/retry.sh kubeconform -strict -summary \
   -ignore-filename-pattern '.*-values\.yaml' \
   -ignore-filename-pattern '.*/home-assistant-approvals/.*\.yaml' \
   -schema-location "$work/schemas/{{.ResourceKind}}_{{.Group}}_{{.ResourceAPIVersion}}.json" \

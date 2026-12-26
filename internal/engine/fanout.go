@@ -22,7 +22,7 @@ type item struct {
 
 // fork is the scope of a branch or item: the steps before the fan-out, then its own.
 func (sc *scope) fork(it *item, deadline time.Time) *scope {
-	return &scope{steps: maps.Clone(sc.steps), item: it, deadline: deadline, visit: sc.visit}
+	return &scope{steps: maps.Clone(sc.steps), sessions: maps.Clone(sc.sessions), item: it, deadline: deadline, visit: sc.visit}
 }
 
 // path names a wait's subscriber: its site, and in a graph run the stage's visit, so a
@@ -74,6 +74,9 @@ func (r *runner) parallel(ctx workflow.Context, sc *scope, step ir.Step) (StepRe
 		scopes[i].settle(branch, errs[i])
 		for _, s := range branch {
 			sc.steps[s.Name] = scopes[i].result(s)
+			if opened, ok := scopes[i].sessions[s.Name]; ok {
+				sc.sessions[s.Name] = opened
+			}
 			r.keep(s.Name, keptSize(s.Kind, sc.steps[s.Name].Output))
 			// An early wait that its branch never reached is still subscribed. Only a run of
 			// steps has early waits (TestAWaitInAStageNeverSubscribesEarly), and there a

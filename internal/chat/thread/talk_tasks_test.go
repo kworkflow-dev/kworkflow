@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent"
@@ -107,6 +108,32 @@ func TestAClickAfterTheTurnEnded(t *testing.T) {
 	})
 	w.lives()
 	require.Contains(t, w.shown(), deleting+"\n~ <@UALICE> approved.")
+}
+
+// TestATaskOfAnotherTurn that is over can still be on the inbox's list. Nobody has to answer it.
+func TestATaskOfAnotherTurn(t *testing.T) {
+	w, e := newTalk(t, bot+"clean up")
+	w.after(0, func() { w.deliver(e); w.say(alice, "and then?") })
+	w.after(5*time.Second, func() { w.AskPerson(w.place, 1, approval("", "Go on?")); w.answers(1, "A.") })
+	w.then(func() { w.answers(2, "B.") })
+	w.lives()
+	require.Equal(t, []string{"A.\n~ " + hintCalled, "B."}, w.shown())
+}
+
+// TestAClickWhileAMessageWaits for an agent that is down shows at once.
+func TestAClickWhileAMessageWaits(t *testing.T) {
+	w, e := newTalk(t, bot+"clean up")
+	var id string
+	w.after(0, func() { w.deliver(e) })
+	w.after(5*time.Second, func() { id = w.asks(1) })
+	w.after(5*time.Second, func() { w.Always("MessageAgent", chattest.Unreadable); w.say(bob, "and then?") })
+	w.after(5*time.Second, func() { w.click(w.post(taskKey+id), alice, "Approve") })
+	w.after(5*time.Second, func() {
+		require.Equal(t, []string{deleting + "\n~ <@UALICE> approved."}, w.shown())
+		w.Always("MessageAgent", chattest.Fault{})
+	})
+	w.then(func() { w.answers(1, "A."); w.answers(2, "B.") })
+	w.lives()
 }
 
 // TestATaskThatTheInboxListsLate after the agent's signal shows within seconds.

@@ -20,7 +20,7 @@ from the repository root.
 | `quickstart.namespace` | string | `"kagent"` | The demo Workflow's namespace, where kagent's platform-agent runs. It must be in server.namespaces. |
 | `quickstart.temporalImage` | string | `"temporalio/temporal:1.10.0"` | The Temporal CLI image that runs the dev server. |
 | `temporal.address` | string | `"temporal-frontend.temporal.svc:7233"` |  |
-| `temporal.namespace` | string | `"kworkflow"` | The Temporal namespace every process and the versioned worker use. Changing it on an existing install leaves its runs and schedules in the old namespace. The dashboards and the task queue backlog alert select this namespace. |
+| `temporal.namespace` | string | `"kworkflow"` | The Temporal namespace every process and the versioned worker use. Changing it on an existing install leaves its runs and schedules in the old namespace. The dashboards and the alerts on Temporal's own metrics select this namespace. |
 | `temporal.tls` | object | `{"caSecret":"","certManager":{"duration":"24h","issuerRef":{"group":"cert-manager.io","kind":"Issuer","name":""},"renewBefore":"8h"},"clientSecret":"","clientSecrets":{"authoring":"","authoringGitops":"","controller":"","server":"","worker":""},"enabled":false,"serverName":"","trustDomain":"cluster.local"}` | TLS to the frontend, off by default. Whoever holds a credential Temporal accepts can read every run and decide any task. See "Temporal TLS" and "Who can decide tasks through Temporal" in docs/operations.md. |
 | `temporal.tls.enabled` | bool | `false` | TLS that trusts the system roots. caSecret, clientSecret, clientSecrets, certManager and apiKey turn TLS on too. |
 | `temporal.tls.serverName` | string | `""` | The name the frontend's certificate must carry. Empty means the host in address. |
@@ -137,6 +137,6 @@ from the repository root.
 | `slack.resources` | object | `{"limits":{"memory":"128Mi"},"requests":{"cpu":"10m","memory":"32Mi"}}` | The bridge's container resources. |
 | `podMonitor` | object | `{"enabled":false}` | These need the Prometheus Operator CRDs. |
 | `podMonitor.enabled` | bool | `false` | Adds a PodMonitor that scrapes every process's metrics port. |
-| `prometheusRule.enabled` | bool | `false` |  |
+| `prometheusRule.enabled` | bool | `false` | Adds a PrometheusRule with the alerts. "Alerts" in docs/operations.md says what to do for each. |
 | `dashboards` | object | `{"enabled":false}` | Adds a ConfigMap with the label grafana_dashboard="1", which Grafana's dashboard sidecar loads. It holds four dashboards: Operations, Workflows, Gateway for event ingress, and Slack for the bridge. Each dashboard has a Prometheus and a Loki datasource variable. Workflows and Slack have a Tempo one for their lists of failed steps and errors. Each variable starts on Grafana's default datasource if that datasource is of the variable's type. Otherwise it starts on the first datasource of its type by name. To open a dashboard on other datasources, add their uids to its URL, as in `?var-datasource=PROM_UID&var-loki=LOKI_UID&var-tempo=TEMPO_UID`. |
 | `dashboards.enabled` | bool | `false` | Adds the dashboards ConfigMap. |

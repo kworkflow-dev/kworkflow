@@ -224,7 +224,8 @@ restart it after a change.
   replace the golden. Reject it, or let the 12-hour deadline pass, and the run fails.
 - When the agent under test fails, times out or asks a question, the alert opens at once,
   titled with the agent step's status, such as `failed`.
-- A failed run shows in the chart's `KworkflowRunsFailing` alert.
+- A failed run fires the chart's `KworkflowRunsFailing` alert. A run that a person rejected
+  doesn't.
 - The scorer logs every verdict as a `scored session` line with the session, the eval set,
   `passed`, the scores and any error, and a refused send as `verdict not delivered`.
 - agentevals also records each score as a `gen_ai.evaluation.result` log record with the

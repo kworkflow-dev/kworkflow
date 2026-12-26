@@ -37,9 +37,9 @@ var external = map[string][]string{
 	"Go crypto/x509":             {"SSL_CERT_FILE"},
 	"Go MCP SDK":                 {"EnterpriseHandler", "AuthorizationCodeFetcher", "InputRequests"},
 	"envtest":                    {"KUBEBUILDER_ASSETS", "UseExistingCluster", "USE_EXISTING_CLUSTER"},
-	"Temporal CLI":               {"--address", "--tls-"},
+	"Temporal CLI":               {"--address", "--tls-", "MissedCatchupWindow"},
 	"Temporal UI":                {"TEMPORAL_DISABLE_WRITE_ACTIONS"},
-	"Temporal Go SDK":            {"NewWaitGroup", "SpanID"},
+	"Temporal Go SDK":            {"NewWaitGroup", "SpanID", "NonDeterminismError", "ExternalStorageError"},
 	"Temporal Worker Controller": {"AllAtOnce", "ManagerIdentity", "WorkerDeployment"},
 	"Temporal API": {
 		"WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE", "CreateWorkflowExecution", "GetWorkflowExecution",

@@ -94,11 +94,11 @@ tests:
       prometheusRule.enabled: true
     template: templates/prometheusrule.yaml
     asserts:
-      - equal:
-          path: spec.groups[0].rules[7].alert
-          value: KworkflowTaskQueueBacklog
       - matchRegex:
-          path: spec.groups[0].rules[7].expr
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTaskQueueBacklog")].expr
+          pattern: exported_namespace="kagent_workflows"
+      - matchRegex:
+          path: spec.groups[0].rules[?(@.alert=="KworkflowScheduleMissed")].expr
           pattern: exported_namespace="kagent_workflows"
 
   - it: replaces a dot as well as a hyphen in the alert's server-metric namespace
@@ -108,7 +108,7 @@ tests:
     template: templates/prometheusrule.yaml
     asserts:
       - matchRegex:
-          path: spec.groups[0].rules[7].expr
+          path: spec.groups[0].rules[?(@.alert=="KworkflowTaskQueueBacklog")].expr
           pattern: exported_namespace="team_prod_a"
 
   - it: keeps the namespace as set in SDK selectors and replaces dots in server-metric ones

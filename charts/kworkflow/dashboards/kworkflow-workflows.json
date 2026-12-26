@@ -114,7 +114,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[1d] offset 24h)) or (kw_runs_total{workflow=~\"$workflow\", status=\"completed\"} unless kw_runs_total{workflow=~\"$workflow\", status=\"completed\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"completed\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -148,7 +148,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[1d] offset 24h)) or (kw_runs_total{workflow=~\"$workflow\", status=\"failed\"} unless kw_runs_total{workflow=~\"$workflow\", status=\"failed\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_runs_total{workflow=~\"$workflow\", status=\"failed\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -216,7 +216,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h])) or vector(0)",
+          "expr": "sum(sum by () ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[1d] offset 24h)) or (kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"} unless kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_human_tasks_total{workflow=~\"$workflow\", decision=\"timed_out\"}[24h])) > 0) or vector(0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -250,12 +250,12 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, status) (increase(kw_runs_total{workflow=~\"$workflow\"}[1h]))",
+          "expr": "sum by (workflow, status) ((last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_runs_total{workflow=~\"$workflow\"}[1d] offset 1h)) or (kw_runs_total{workflow=~\"$workflow\"} unless kw_runs_total{workflow=~\"$workflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_runs_total{workflow=~\"$workflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{workflow}} {{status}}"
         }
       ],
-      "description": "Runs that ended, per hour."
+      "description": "Runs that ended, per hour. rejected is a run that a person rejected."
     },
     {
       "type": "timeseries",
@@ -276,7 +276,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, status) (increase(kw_steps_total{workflow=~\"$workflow\"}[1h]))",
+          "expr": "sum by (workflow, step, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 1h)) or (kw_steps_total{workflow=~\"$workflow\"} unless kw_steps_total{workflow=~\"$workflow\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_steps_total{workflow=~\"$workflow\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{workflow}}/{{step}} {{status}}"
         }
@@ -302,7 +302,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, kind, status) (increase(kw_steps_total{workflow=~\"$workflow\"}[24h]))",
+          "expr": "sum by (workflow, step, kind, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_steps_total{workflow=~\"$workflow\"} unless kw_steps_total{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_steps_total{workflow=~\"$workflow\"}[24h])) > 0",
           "refId": "A",
           "instant": true,
           "range": false
@@ -348,7 +348,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (workflow, step, kind, decision) (increase(kw_human_tasks_total{workflow=~\"$workflow\"}[24h]))",
+          "expr": "sum by (workflow, step, kind, decision) ((last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_human_tasks_total{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_human_tasks_total{workflow=~\"$workflow\"} unless kw_human_tasks_total{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_human_tasks_total{workflow=~\"$workflow\"}[24h])) > 0",
           "refId": "A",
           "instant": true,
           "range": false
@@ -462,7 +462,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 1h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h])) > 0",
+          "expr": "sum by (failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 1h)) or (kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} unless kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} offset 1h and on (job, instance, pod) up offset 1h == 1) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1h])) > 0",
           "refId": "A",
           "legendFormat": "{{failure_type}} {{status}}"
         }
@@ -488,7 +488,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 24h)) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h])) > 0)",
+          "expr": "topk(20, sum by (workflow, step, failure_type, status) ((last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h]) unless last_over_time(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[1d] offset 24h)) or (kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} unless kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_steps_total{workflow=~\"$workflow\", failure_type!=\"\"}[24h])) > 0)",
           "refId": "A",
           "instant": true,
           "range": false
@@ -544,6 +544,127 @@
         }
       ],
       "description": "A row's span ID opens the run's trace at the failed step. There, each attempt of an agent step is a RunWorkflow:AgentStep_v1 span with a link to the agent's own trace. A run that failed outside a step, such as in its output, isn't listed."
+    },
+    {
+      "type": "logs",
+      "title": "Failed runs",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          },
+          "expr": "{namespace=\"$namespace\", container=\"worker\"} | json | msg=\"run failed\" | workflow=~\"$workflow\" | line_format \"{{.WorkflowID}} {{.error}}\"",
+          "refId": "A"
+        }
+      ],
+      "description": "The ID of each run that failed or was rejected, and why. docs/operations.md, Diagnose a failed run, starts from this ID.",
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Slow steps",
+      "gridPos": {
+        "x": 0,
+        "y": 65,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Agent step time p95",
+      "gridPos": {
+        "x": 0,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, workflow, step) (rate(kw_step_seconds_bucket{workflow=~\"$workflow\", kind=\"agent\"}[1h])))",
+          "refId": "A",
+          "legendFormat": "{{workflow}}/{{step}}"
+        }
+      ],
+      "description": "From a step's start to its end, with its retries and the time it waited for a person.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Slowest steps (24h)",
+      "gridPos": {
+        "x": 12,
+        "y": 66,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(20, (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_sum{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_step_seconds_sum{workflow=~\"$workflow\"} unless kw_step_seconds_sum{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_step_seconds_sum{workflow=~\"$workflow\"}[24h])) > 0) / (sum by (workflow, step, kind) ((last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[24h]) unless last_over_time(kw_step_seconds_count{workflow=~\"$workflow\"}[1d] offset 24h)) or (kw_step_seconds_count{workflow=~\"$workflow\"} unless kw_step_seconds_count{workflow=~\"$workflow\"} offset 24h and on (job, instance, pod) up offset 24h == 1) or increase(kw_step_seconds_count{workflow=~\"$workflow\"}[24h])) > 0))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "The average time of a step, in seconds. An approval's time is a person's, and a wait_event's is the time until its event.",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            }
+          }
+        }
+      ]
     }
   ]
 }

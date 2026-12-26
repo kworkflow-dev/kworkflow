@@ -207,3 +207,112 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "slack.people.slack:T1/U1 needs a user"
+
+  - it: serves nothing and gets no Kubernetes access unless it serves the worker
+    set:
+      slack.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 5
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CHAT_CALLER}
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - {name: metrics, containerPort: 9090}
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: serves the worker alone
+    set:
+      slack.enabled: true
+      slack.serveWorker: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: CHAT_CALLER, value: "system:serviceaccount:kworkflow:kw-worker"}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: 9090}
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.ports
+          value: [{name: http, port: 8080, targetPort: http}]
+        documentSelector:
+          path: kind
+          value: Service
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: slack}
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels: {app.kubernetes.io/name: kworkflow, app.kubernetes.io/component: worker}
+                ports: [{port: http}]
+              - ports: [{port: metrics}]
+        documentSelector:
+          path: kind
+          value: NetworkPolicy
+
+  - it: may check tokens and do nothing else in Kubernetes
+    set:
+      slack.enabled: true
+      slack.serveWorker: true
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [authentication.k8s.io]
+              resources: [tokenreviews]
+              verbs: [create]
+            - nonResourceURLs: [/openid/v1/jwks]
+              verbs: [get]
+        documentSelector:
+          path: $[?(@.kind == "ClusterRole")].metadata.name
+          value: kw-slack-token-review
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kw-slack, namespace: kworkflow}]
+        documentSelector:
+          path: $[?(@.kind == "ClusterRoleBinding")].metadata.name
+          value: kw-slack-token-review
+
+  - it: gets nothing of Temporal's when it serves the worker
+    set:
+      slack.enabled: true
+      slack.serveWorker: true
+      temporal.address: temporal:7233
+      temporal.tls.clientSecret: temporal-client
+      payloadEncryption.keysSecret: payload-keys
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 7
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 3

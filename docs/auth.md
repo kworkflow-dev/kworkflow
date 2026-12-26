@@ -850,6 +850,27 @@ starts new ones.
 | A person's grant is removed | They may send and read for up to 10 seconds more. With tenancy on, a lost namespace read counts for up to a minute | Kept answers expire. A turn that already waits still runs |
 | A client Temporal accepts sends the update itself | It sends as anyone, past every inbox check | As for [messages to a run](#who-may-send-a-run-a-message) |
 
+### Who may call the Slack bridge
+
+`slack.serveWorker` is off by default, and nothing calls the bridge yet, so leave it off. With it on,
+the bridge answers calls on port 8080 for the worker's ServiceAccount alone:
+
+- The caller needs a token for the audience `kworkflow-chat`, which the chart projects into the
+  worker's pod and nowhere else. The bridge checks it as [event ingress](#event-ingress) does. A
+  missing or wrong token gets 401, and a good token of any other ServiceAccount gets 403. Test:
+  `TestTheBridgeServesOnlyTheWorker` (envtest).
+- A NetworkPolicy lets only pods with the worker's labels in the release namespace reach the port,
+  where your CNI enforces it. The metrics port stays open, because Prometheus can run anywhere.
+
+To check tokens, the bridge's ServiceAccount gets `create` on `tokenreviews` and `get` on
+`/openid/v1/jwks`, and its pod mounts a Kubernetes token. The bridge gets no Temporal address,
+certificate or payload key.
+
+| Threat | Effect | Control |
+|---|---|---|
+| The worker's token for `kworkflow-chat` leaks | The holder posts as the bot, reads the threads and channels that the bot can read, and starts runs, sends messages and reads agents' turns as anyone in `slack.people` | The token holds for this audience alone and expires within an hour. The NetworkPolicy keeps other pods out |
+| Someone takes over the bridge's pod | Besides what the pod could already do, they can ask the API server whom a token they hold belongs to, and use what the cluster lets every ServiceAccount do. They can't read Secrets, ask what someone may do, or act for a person outside the inbox | The ClusterRole has nothing else. Test: `TestTheBridgeServesOnlyTheWorker` |
+
 ### What a conversation keeps of a thread
 
 With `context: thread`, the default for an agent in Slack, copies of the thread's messages go
@@ -1257,6 +1278,7 @@ so the worker can't mint a token for a run in any other namespace
 | `<release>-controller` | ClusterRole: `get`, `list` and `watch` Workflows, WorkflowTriggers and EventSources, update WorkflowTriggers for the finalizer, and write both status subresources, in every namespace. Before it changes a trigger's schedules, the controller reads the trigger's Workflow from the API server with `get`. Without `get` on Workflows, the trigger reports `Compiled` as `Unknown` with reason `WorkflowReadRefused`, its schedules keep their last definition, and `suspend: true` still pauses them. A Role in the release namespace to `get` and `update` the Lease `<release>-controller`, which elects one controller to reconcile, to `create` Leases, and to record its events (`templates/controller.yaml`) |
 | `<release>-server` | ClusterRoleBinding to `system:auth-delegator` for TokenReview and SubjectAccessReview, at event ingress and in the inbox. ClusterRoleBinding to `system:service-account-issuer-discovery` to read the ServiceAccount signing keys. In each namespace in `server.namespaces`, a Role to read and watch Workflows, EventSources and WorkflowTriggers, patch `eventsources/status`, `get` any Secret, and `get` kagent Agents, to check that the agent a conversation names exists (`templates/server.yaml`). When `server.namespaces` is empty, a ClusterRole instead, to `get` Secrets and Agents and read and watch Workflows, EventSources and WorkflowTriggers in every namespace. Its pod alone mounts the response signing key from `responseSigning.secret`. No other ServiceAccount here may read Secrets |
 | `<release>-worker` | ClusterRole: `get` Agents, AgentTemplates, Harnesses, ModelConfigs and RemoteMCPServers in every namespace, for the `tokenPassthrough` check. In each namespace in `server.namespaces`, a Role to `get` Workflows, or the ClusterRole when that list is empty. A [called run](#who-may-call-a-workflow) reads its Workflow with that grant. The pod always mounts its API token, and a projected token for kagent (`templates/worker.yaml`). With tenancy, a Role in each served namespace to `create` `serviceaccounts/token` for the invoker only (`templates/tenancy.yaml`) |
+| `<release>-slack` | ClusterRole: `impersonate` in the inbox on the people and groups that `slack.people` and `slack.channels` name. With `slack.serveWorker`, a second ClusterRole to `create` TokenReviews and `get` `/openid/v1/jwks`, and only then a Kubernetes token in the pod. See [who may call the Slack bridge](#who-may-call-the-slack-bridge) (`templates/slack.yaml`) |
 | The invoker, `tenancy.invokerServiceAccount` | None. It exists to be the caller kagent sees (`templates/tenancy.yaml`) |
 | `<release>-authoring` | A Role in the authoring namespace that writes Workflows, WorkflowTriggers and `RemoteMCPServer`s and patches `workflowtriggers/status`, and a ClusterRole to `get` ModelConfigs and RemoteMCPServers. See [direct mode](#direct-mode) (`templates/authoring.yaml`) |
 | `<release>-authoring-gitops` | None, and no token mounted (`templates/authoring-gitops.yaml`) |

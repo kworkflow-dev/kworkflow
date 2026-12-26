@@ -40,12 +40,14 @@ import (
 	"go.temporal.io/sdk/worker"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/compiler"
 	"github.com/kworkflow-dev/kworkflow/internal/controller"
 	"github.com/kworkflow-dev/kworkflow/internal/encryption"
@@ -192,6 +194,7 @@ var flagEnv = map[string]string{
 	"codec-access":                "CODEC_ACCESS",
 	"codec-cors-origin":           "CODEC_CORS_ORIGIN",
 	"event-namespaces":            "EVENT_NAMESPACES",
+	"chat-caller":                 "CHAT_CALLER",
 	"event-token-audience":        "EVENT_TOKEN_AUDIENCE",
 	"external-storage-bucket":     "EXTERNAL_STORAGE_BUCKET",
 	"external-storage-path-style": "EXTERNAL_STORAGE_PATH_STYLE",
@@ -928,8 +931,8 @@ func (f *gitOpsFlags) run(ctx context.Context, logger *slog.Logger) error {
 // slackFlags run the Slack bridge, which reaches Slack over Socket Mode and the inbox over
 // HTTP, so it takes no Temporal flags.
 type slackFlags struct {
-	metricsAddr, inboxURL, inboxToken, config, botToken, appToken string
-	interval                                                      time.Duration
+	metricsAddr, inboxURL, inboxToken, config, botToken, appToken, listen, chatCaller string
+	interval                                                                          time.Duration
 }
 
 func (f *slackFlags) register(fs *flag.FlagSet) {
@@ -939,6 +942,8 @@ func (f *slackFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.config, "slack-config", "", "JSON file mapping Slack users to people, runs to channels and channels to agents")
 	fs.StringVar(&f.botToken, "slack-bot-token", "", "File holding the Slack app's bot token, xoxb-")
 	fs.StringVar(&f.appToken, "slack-app-token", "", "File holding the Slack app's app-level token with connections:write, xapp-")
+	fs.StringVar(&f.listen, "listen", ":8080", "Listen address")
+	fs.StringVar(&f.chatCaller, "chat-caller", "", "Username of the only ServiceAccount that may call the bridge, the worker's, such as system:serviceaccount:kworkflow:kworkflow-worker. Empty means that the bridge doesn't listen on --listen")
 	fs.DurationVar(&f.interval, "poll-interval", 5*time.Second, "How often the bridge reads each channel's runs, and the conversations it follows, from the inbox")
 }
 
@@ -963,6 +968,35 @@ func (f *slackFlags) run(ctx context.Context, logger *slog.Logger) error {
 	bridge := slackbridge.New(api, ib, config, f.interval, logger)
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return metrics.Serve(ctx, logger, f.metricsAddr, nil) })
+	if f.chatCaller != "" {
+		cfg, err := ctrl.GetConfig()
+		if err != nil {
+			return fmt.Errorf("with --chat-caller the bridge checks tokens with the Kubernetes API, and has no Kubernetes config: %w", err)
+		}
+		h, err := chatHandler(ctx, cfg, logger, f.chatCaller, bridge.Chat())
+		if err != nil {
+			return err
+		}
+		g.Go(func() error { return httpx.Serve(ctx, logger.With("listener", "http"), f.listen, h) })
+	}
 	g.Go(func() error { return bridge.Run(ctx, socketmode.New(api)) })
 	return g.Wait()
+}
+
+// chatAudience is the audience of the token that the worker calls a bridge with.
+const chatAudience = "kworkflow-chat"
+
+// chatHandler serves bridge to caller alone. It reads the cluster's signing keys until ctx is over.
+func chatHandler(ctx context.Context, cfg *rest.Config, logger *slog.Logger, caller string, bridge chat.Bridge) (http.Handler, error) {
+	kube, err := ctrlclient.New(cfg, ctrlclient.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes client: %w", err)
+	}
+	keys, err := gateway.NewServiceAccountKeys(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+	go keys.Run(ctx)
+	h := &chat.Handler{Bridge: bridge, Tokens: &gateway.Callers{Kube: kube, Audience: chatAudience, Keys: keys}, Worker: caller, Logger: logger}
+	return h.Routes(), nil
 }

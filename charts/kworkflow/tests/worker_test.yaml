@@ -180,3 +180,35 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: KAGENT_TOKEN_AUDIENCE, value: kagent-invocation}
+
+  - it: gets a token for the Slack bridge when the bridge serves it
+    set:
+      slack.enabled: true
+      slack.serveWorker: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: slack-token
+            projected:
+              sources:
+                - serviceAccountToken: {audience: kworkflow-chat, expirationSeconds: 3600, path: token}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: slack-token, mountPath: /var/run/slack, readOnly: true}
+
+  - it: gets no token for a bridge that isn't there
+    set:
+      slack.enabled: false
+      slack.serveWorker: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: slack-token}
+          any: true

@@ -92,6 +92,62 @@ subjects:
     name: {{ .Release.Name }}-slack
     namespace: {{ .Release.Namespace }}
 ---
+{{- if $slack.serveWorker }}
+# The bridge checks the worker's token. system:auth-delegator would also let it ask what
+# anyone may do.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-slack-token-review
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - nonResourceURLs: [/openid/v1/jwks]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-slack-token-review
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-slack-token-review
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-slack
+    namespace: {{ .Release.Namespace }}
+---
+{{ include "kworkflow.service" (dict "root" $ "name" "slack") }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-slack
+  labels:
+    {{- include "kworkflow.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kworkflow.selectorLabels" "slack" | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kworkflow.selectorLabels" "worker" | nindent 14 }}
+      ports:
+        - port: http
+    # Prometheus can run in any namespace.
+    - ports:
+        - port: metrics
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -118,7 +174,7 @@ spec:
         checksum/config: {{ $config | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}-slack
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ $slack.serveWorker }}
       {{- include "kworkflow.podFields" . | nindent 6 }}
       containers:
         - name: slack
@@ -140,7 +196,15 @@ spec:
               value: /etc/slack-tokens/appToken
             - name: POLL_INTERVAL
               value: {{ $slack.pollInterval | quote }}
+            {{- if $slack.serveWorker }}
+            - name: CHAT_CALLER
+              value: system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-worker
+            {{- end }}
           ports:
+            {{- if $slack.serveWorker }}
+            - name: http
+              containerPort: 8080
+            {{- end }}
             - name: metrics
               containerPort: 9090
           volumeMounts:

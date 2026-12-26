@@ -485,6 +485,11 @@ slack:
   # and Temporal and kagent keep copies of it. With none, it gets only the messages sent to it.
   # See docs/slack.md.
   agents: {}
+  # -- Serves the bridge to the worker on port 8080, for threads that kworkflow will keep in
+  # Temporal. Nothing calls it yet, so leave it off. It gives the bridge's ServiceAccount create
+  # on tokenreviews and get on /openid/v1/jwks, and a NetworkPolicy lets only the worker's pods
+  # reach the port. See docs/auth.md#who-may-call-the-slack-bridge.
+  serveWorker: false
   # -- The bridge's container resources.
   resources:
     requests: {cpu: 10m, memory: 32Mi}

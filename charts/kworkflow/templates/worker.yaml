@@ -230,6 +230,11 @@ spec:
         - name: response-keys
           mountPath: /etc/response-keys
           readOnly: true
+        {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+        - name: slack-token
+          mountPath: /var/run/slack
+          readOnly: true
+        {{- end }}
         {{- if .Values.payloadEncryption.keysSecret }}
         {{- include "kworkflow.payloadKeysMount" . | nindent 8 }}
         {{- end }}
@@ -245,6 +250,15 @@ spec:
     - name: response-keys
       configMap:
         name: {{ .Release.Name }}-response-keys
+    {{- if and .Values.slack.enabled .Values.slack.serveWorker }}
+    - name: slack-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: kworkflow-chat
+              expirationSeconds: 3600
+              path: token
+    {{- end }}
     {{- if .Values.payloadEncryption.keysSecret }}
     {{- include "kworkflow.payloadKeysVolume" . | nindent 4 }}
     {{- end }}

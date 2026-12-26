@@ -34,13 +34,13 @@ type randomThread struct {
 	log    []string
 }
 
-func (r *randomThread) note(format string, a ...any) {
+func (r *randomThread) notef(format string, a ...any) {
 	r.log = append(r.log, r.env.Now().Format("15:04:05.000 ")+fmt.Sprintf(format, a...))
 }
 
 func (r *randomThread) maybe(e chat.Event, likely float64) bool {
 	if r.Float64() >= likely {
-		r.note("  the bridge doesn't deliver it")
+		r.notef("  the bridge doesn't deliver it")
 		return false
 	}
 	r.deliver(e)
@@ -51,7 +51,7 @@ func (r *randomThread) maybe(e chat.Event, likely float64) bool {
 func (r *randomThread) writes(who chat.Person, text string, likely float64) {
 	text = fmt.Sprintf("%d %s", len(r.all), text)
 	e := r.Say(r.place, who, text)
-	r.note("say %d (%s), %d bytes", len(r.all), e.Message.ID, len(text))
+	r.notef("say %d (%s), %d bytes", len(r.all), e.Message.ID, len(text))
 	r.all = append(r.all, &said{event: e, texts: []string{text}, delivered: r.maybe(e, likely)})
 }
 
@@ -74,16 +74,16 @@ func (r *randomThread) step() {
 		r.big++
 		r.writes(bob, strings.Repeat("x", 60_000+r.IntN(140_000)), 0.93)
 	case x < 60:
-		r.note("a stop or a status")
+		r.notef("a stop or a status")
 		r.maybe(r.Say(r.place, bob, []string{"stop", "status"}[r.IntN(2)]), 0.93)
 	case x < 68:
 		text := fmt.Sprintf("%s version %d", strings.SplitN(m.texts[0], " ", 2)[0], len(m.texts))
 		m.texts = append(m.texts, text)
-		r.note("edit %s", text)
+		r.notef("edit %s", text)
 		r.maybe(r.Edit(m.event, text), 0.85)
 	case x < 74:
 		m.deleted = true
-		r.note("delete %s", m.event.Message.ID)
+		r.notef("delete %s", m.event.Message.ID)
 		// No service sends a message again after its deletion.
 		r.events = slices.DeleteFunc(r.events, func(e chat.Event) bool { return e.Message.ID == m.event.Message.ID })
 		r.maybe(r.Delete(r.place, m.event.Message.ID), 0.85)
@@ -98,11 +98,11 @@ func (r *randomThread) step() {
 			click.Action, click.Answer = chat.Answer, &chat.TaskAnswer{Task: "none", Approved: true}
 		}
 		posts := r.Posts()
-		r.note("click %s", click.Action)
+		r.notef("click %s", click.Action)
 		r.maybe(chat.Event{Kind: chat.Clicked, Place: r.place, Message: posts[r.IntN(len(posts))].Message, Click: click}, 1)
 	case x < 92 && len(r.events) > 0:
 		e := r.events[len(r.events)-1-r.IntN(min(len(r.events), 10))]
-		r.note("%s %s comes again", e.Kind, e.Message.ID)
+		r.notef("%s %s comes again", e.Kind, e.Message.ID)
 		r.deliver(e)
 	default:
 		method := []string{"ReadThread", "ReadThread", "Post", "Tell", "Change", "ReadRun"}[r.IntN(6)]
@@ -113,7 +113,7 @@ func (r *randomThread) step() {
 				faults[i] = chattest.Fault{Lost: true}
 			}
 		}
-		r.note("%s fails %d times", method, len(faults))
+		r.notef("%s fails %d times", method, len(faults))
 		r.Fail(method, faults...)
 	}
 }
@@ -160,12 +160,17 @@ func (r *randomThread) wrong() (wrong []string) {
 // TestRandomThreads has the run get every message once and in the order of the chat, whatever people do and whatever
 // fails for a while. KW_THREAD_SEEDS=1-500 runs those seeds.
 func TestRandomThreads(t *testing.T) {
-	from, to := uint64(27), uint64(29)
-	if seeds := os.Getenv("KW_THREAD_SEEDS"); seeds != "" {
-		_, err := fmt.Sscanf(seeds, "%d-%d", &from, &to)
+	seeds := []uint64{27, 29}
+	if others := os.Getenv("KW_THREAD_SEEDS"); others != "" {
+		var from, to uint64
+		_, err := fmt.Sscanf(others, "%d-%d", &from, &to)
 		require.NoError(t, err)
+		seeds = nil
+		for seed := from; seed <= to; seed++ {
+			seeds = append(seeds, seed)
+		}
 	}
-	for seed := from; seed <= to; seed++ {
+	for _, seed := range seeds {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
 			run := fixing()
 			if seed%3 == 0 {
@@ -188,7 +193,7 @@ func TestRandomThreads(t *testing.T) {
 				}
 				inbox, chats := down(0.5), down(0.25)
 				r.after(time.Second, func() {
-					r.note("== execution %d, the inbox fails: %v, reads of the thread fail: %v", i, inbox != chattest.Fault{}, chats != chattest.Fault{})
+					r.notef("== execution %d, the inbox fails: %v, reads of the thread fail: %v", i, inbox != chattest.Fault{}, chats != chattest.Fault{})
 					r.Always("MessageRun", inbox)
 					r.Always("ReadThread", chats)
 					r.unread = r.unread || chats != chattest.Fault{}

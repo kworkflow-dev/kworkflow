@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -240,12 +241,19 @@ func TestARefusedInvokerTokenIsReplaced(t *testing.T) {
 	})
 }
 
-// A 502 or a JSON-RPC error can come after an agent got the call, so a second send could start a
-// second task.
+// A lost connection, a 502 or a JSON-RPC error can come after an agent got the call, so a second
+// send could start a second task.
 func TestACallThatAnAgentMayHaveIsNotSentAgain(t *testing.T) {
-	for name, answer := range map[string]func(http.ResponseWriter){
-		"bad gateway":    func(w http.ResponseWriter) { http.Error(w, "Bad Gateway", http.StatusBadGateway) },
-		"JSON-RPC error": func(w http.ResponseWriter) { fmt.Fprint(w, `{"error":{"code":-32603,"message":"internal error"}}`) },
+	for name, answer := range map[string]func(http.ResponseWriter) error{
+		"lost connection": func(http.ResponseWriter) error { return io.ErrUnexpectedEOF },
+		"bad gateway": func(w http.ResponseWriter) error {
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return nil
+		},
+		"JSON-RPC error": func(w http.ResponseWriter) error {
+			_, err := fmt.Fprint(w, `{"error":{"code":-32603,"message":"internal error"}}`)
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			minted, sent := 0, 0
@@ -253,11 +261,13 @@ func TestACallThatAnAgentMayHaveIsNotSentAgain(t *testing.T) {
 				minted++
 				return fmt.Sprint("token-", minted), nil
 			})
-			c.HTTP.Transport = roundTrip(func(*http.Request) *http.Response {
+			c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 				sent++
 				w := httptest.NewRecorder()
-				answer(w)
-				return w.Result()
+				if err := answer(w); err != nil {
+					return nil, err
+				}
+				return w.Result(), nil
 			})
 			_, err := c.GetTask(t.Context(), "team-a", "coder", "t")
 			require.Error(t, err)
@@ -288,11 +298,11 @@ func TestAForbiddenCallKeepsTheToken(t *testing.T) {
 		minted++
 		return "token", nil
 	})
-	c.HTTP.Transport = roundTrip(func(*http.Request) *http.Response {
+	c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 		sent++
 		w := httptest.NewRecorder()
 		http.Error(w, "Forbidden", http.StatusForbidden)
-		return w.Result()
+		return w.Result(), nil
 	})
 	_, err := c.GetTask(t.Context(), "team-a", "coder", "t")
 	require.True(t, kagent.Refused(err))
@@ -384,9 +394,9 @@ func TestACancelledCallerLeavesTheMintToTheOthers(t *testing.T) {
 }
 
 // roundTrip answers a request without a network, which a synctest bubble can't wait on.
-type roundTrip func(*http.Request) *http.Response
+type roundTrip func(*http.Request) (*http.Response, error)
 
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // invokerClient is a client whose kagent accepts only the tokens in live, and counts in sent
 // what it gets. mint answers each TokenRequest.
@@ -394,7 +404,7 @@ func invokerClient(live []string, sent *int, mint func(namespace string) (string
 	return &kagent.Client{
 		BaseURL: "http://kagent",
 		Tokens:  &kagent.InvokerTokens{Kube: tokenClient(mint), ServiceAccount: "invoker", Audience: "kagent-invocation"},
-		HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
+		HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			*sent++
 			w := httptest.NewRecorder()
 			if !slices.Contains(live, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
@@ -402,7 +412,7 @@ func invokerClient(live []string, sent *int, mint func(namespace string) (string
 			} else {
 				fmt.Fprint(w, `{"result":{"id":"t"}}`)
 			}
-			return w.Result()
+			return w.Result(), nil
 		})},
 	}
 }

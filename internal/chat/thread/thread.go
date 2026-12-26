@@ -62,9 +62,8 @@ const (
 	maxHeard    = 1000
 	maxCards    = 50
 	maxUnplaced = 50
-	// maxDecided is for a click that comes much later than the decision.
-	maxDecided = 10
-	maxWords   = 512 << 10
+	maxDecided  = 10
+	maxWords    = 512 << 10
 )
 
 // The types of the errors with which a thread refuses an update.

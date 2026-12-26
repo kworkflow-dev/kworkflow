@@ -232,8 +232,7 @@ type ReadCall struct {
 }
 
 // Thread is a page of a thread's messages. A deleted message isn't there, so a thread whose first one
-// has another ID than Place.Thread lost it. A page takes at most MaxPage as JSON,
-// which chattest.Suite checks.
+// has another ID than Place.Thread lost it. A page takes at most MaxPage as JSON.
 type Thread struct {
 	Result
 	Messages []Message `json:"messages,omitempty"`

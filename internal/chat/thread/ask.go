@@ -50,7 +50,8 @@ type Card struct {
 	At     time.Time
 	// Left says what of the message the card leaves out.
 	Left string `json:",omitempty"`
-	// Message is the ID of the message that shows the card, once it is there. Gone says that its writer changed or deleted the message.
+	// Message is the ID of the message that shows the card, once it is there. Gone says that the message
+	// that asked was changed or deleted.
 	Message string `json:",omitempty"`
 	Gone    bool   `json:",omitempty"`
 }

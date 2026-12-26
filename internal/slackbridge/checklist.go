@@ -11,6 +11,7 @@ import (
 
 	"github.com/slack-go/slack"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ids"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
@@ -35,36 +36,36 @@ const (
 	wentWrong = "✗"
 )
 
-// bit is a piece of a line of the first message: a text, which links to url if it has one, or a
-// time, which Slack shows in the reader's time zone.
-type bit struct {
-	text, url  string
-	bold, code bool
-	at         time.Time
-}
+// bits is a line of the bridge.
+type bits []chat.Piece
 
-type bits []bit
-
-func raw(text string) bit    { return bit{text: text} }
-func strong(text string) bit { return bit{text: text, bold: true} }
+func raw(text string) chat.Piece    { return chat.Piece{Text: text} }
+func strong(text string) chat.Piece { return chat.Piece{Text: text, Bold: true} }
 
 const dateFormat = "{date_short_pretty} at {time}"
 
-func (s bit) fallback() string { return s.at.UTC().Format("Jan 2 15:04 UTC") }
+func fallback(at time.Time) string { return at.UTC().Format("Jan 2 15:04 UTC") }
+
+// slackUser is the Slack user ID in a chat.Person's ID.
+func slackUser(id string) string { return id[strings.LastIndexByte(id, '/')+1:] }
+
+func mentionOf(id string) string { return "<@" + slackUser(id) + ">" }
 
 // mrkdwn is the line as a post's text.
 func (l bits) mrkdwn() string {
 	var out strings.Builder
 	for _, s := range l {
 		switch {
-		case !s.at.IsZero():
-			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.at.Unix(), dateFormat, s.fallback())
-		case s.url != "":
-			fmt.Fprintf(&out, "<%s|%s>", escape(s.url), escape(s.text))
-		case s.bold:
-			out.WriteString(bold(s.text))
+		case !s.At.IsZero():
+			fmt.Fprintf(&out, "<!date^%d^%s|%s>", s.At.Unix(), dateFormat, fallback(s.At))
+		case s.Person != "":
+			out.WriteString(mentionOf(s.Person))
+		case s.URL != "":
+			fmt.Fprintf(&out, "<%s|%s>", escape(s.URL), escape(s.Text))
+		case s.Bold:
+			out.WriteString(bold(s.Text))
 		default:
-			out.WriteString(escape(s.text))
+			out.WriteString(escape(s.Text))
 		}
 	}
 	return out.String()
@@ -75,12 +76,14 @@ func (l bits) typed() string {
 	var out strings.Builder
 	for _, s := range l {
 		switch {
-		case !s.at.IsZero():
-			out.WriteString(s.fallback())
-		case s.url != "":
-			out.WriteString(escape(s.text + ": " + s.url))
+		case !s.At.IsZero():
+			out.WriteString(fallback(s.At))
+		case s.Person != "":
+			out.WriteString(mentionOf(s.Person))
+		case s.URL != "":
+			out.WriteString(escape(s.Text + ": " + s.URL))
 		default:
-			out.WriteString(escape(s.text))
+			out.WriteString(escape(s.Text))
 		}
 	}
 	return out.String()
@@ -90,14 +93,16 @@ func (l bits) elements() []slack.RichTextSectionElement {
 	var out []slack.RichTextSectionElement
 	for _, s := range l {
 		switch {
-		case !s.at.IsZero():
-			out = append(out, slack.NewRichTextSectionDateElement(s.at.Unix(), dateFormat, nil, new(s.fallback())))
-		case s.url != "":
-			out = append(out, slack.NewRichTextSectionLinkElement(s.url, s.text, nil))
-		case s.bold || s.code:
-			out = append(out, slack.NewRichTextSectionTextElement(s.text, &slack.RichTextSectionTextStyle{Bold: s.bold, Code: s.code}))
-		case s.text != "":
-			out = append(out, slack.NewRichTextSectionTextElement(s.text, nil))
+		case !s.At.IsZero():
+			out = append(out, slack.NewRichTextSectionDateElement(s.At.Unix(), dateFormat, nil, new(fallback(s.At))))
+		case s.Person != "":
+			out = append(out, slack.NewRichTextSectionUserElement(slackUser(s.Person), nil))
+		case s.URL != "":
+			out = append(out, slack.NewRichTextSectionLinkElement(s.URL, s.Text, nil))
+		case s.Bold || s.Code:
+			out = append(out, slack.NewRichTextSectionTextElement(s.Text, &slack.RichTextSectionTextStyle{Bold: s.Bold, Code: s.Code}))
+		case s.Text != "":
+			out = append(out, slack.NewRichTextSectionTextElement(s.Text, nil))
 		}
 	}
 	return out
@@ -113,7 +118,7 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	about := cmp.Or(run.Title, run.Workflow, path.Base(path.Dir(run.ID)))
 	lines := []bits{{strong(about)}, append(now(run), raw("."))}
 	if asked != "" {
-		lines[1] = append(lines[1], raw(" "), bit{text: "Answer here", url: asked})
+		lines[1] = append(lines[1], raw(" "), chat.Piece{Text: "Answer here", URL: asked})
 	}
 	calls := toolCalls(run)
 	if calls != nil {
@@ -122,7 +127,7 @@ func firstMessage(run inbox.RunDetail, since time.Time, asked string) threadPost
 	if rows := checklist(run); len(rows) > 0 {
 		lines = append(append(lines, bits{}), rows...)
 	}
-	lines = append(lines, bits{}, bits{raw("Run ID: "), {text: run.ID, code: true}})
+	lines = append(lines, bits{}, bits{raw("Run ID: "), {Text: run.ID, Code: true}})
 	var text, typed []string
 	var elements []slack.RichTextSectionElement
 	for i, l := range lines {
@@ -165,16 +170,6 @@ func again(step engine.StepState) string {
 	return " (" + engine.Ordinal(step.Times) + " time)"
 }
 
-// asks says whether step waits for a person: an approval, or an agent whose question is open.
-func asks(step engine.StepState) bool {
-	return step.Kind == ir.KindApproval || step.Kind == ir.KindAgent && step.Agents == 0 && step.Retries == nil
-}
-
-// triesAgain says whether step waits after its agent failed, to start it again.
-func triesAgain(step engine.StepState) bool {
-	return step.Kind == ir.KindAgent && step.Retries != nil
-}
-
 // now is what run does, or how it ended.
 func now(run inbox.RunDetail) bits {
 	if run.Close != nil {
@@ -197,15 +192,15 @@ func now(run inbox.RunDetail) bits {
 		}
 	}
 	switch {
-	case triesAgain(*step):
-		out = append(out, raw(", "), bit{at: step.Retries.Next})
+	case step.TriesAgain():
+		out = append(out, raw(", "), chat.Piece{At: step.Retries.Next})
 	case until != nil:
-		out = append(out, raw(", until "), bit{at: *until})
+		out = append(out, raw(", until "), chat.Piece{At: *until})
 	case step.Since != nil:
-		out = append(out, raw(", since "), bit{at: *step.Since})
+		out = append(out, raw(", since "), chat.Piece{At: *step.Since})
 	}
 	if step.Kind != ir.KindAgent && step.Retries != nil {
-		out = append(out, raw(", trying "+countOf(step.Retries.Count, "part")+" again from "), bit{at: step.Retries.Next})
+		out = append(out, chat.PartsTryAgain(*step.Retries)...)
 	}
 	return out
 }
@@ -221,7 +216,7 @@ func toolCalls(run inbox.RunDetail) bits {
 	if step.Kind != ir.KindAgent {
 		count = countOf(step.Agents, "agent") + " at work, with " + count
 	}
-	return bits{raw(count + ", the latest "), {at: step.ToolCalls.Latest}, raw(".")}
+	return bits{raw(count + ", the latest "), {At: step.ToolCalls.Latest}, raw(".")}
 }
 
 // doing says before a running step's name what the run does with it.
@@ -229,10 +224,10 @@ func doing(run inbox.RunDetail, step engine.StepState) string {
 	switch {
 	case step.Kind == ir.KindApproval:
 		return "Waiting for a decision: "
-	case asks(step):
+	case step.AsksSomeone():
 		return "Waiting for an answer: "
-	case triesAgain(step):
-		return "Trying again after a failure: "
+	case step.TriesAgain():
+		return chat.TriesAgain
 	case step.Kind == ir.KindWaitEvent && run.Descriptions[step.Name] == "":
 		return "Waiting for "
 	}
@@ -250,7 +245,7 @@ func howClosed(run inbox.RunDetail) bits {
 	case finished(run):
 		out = bits{raw("Done")}
 	}
-	return append(out, raw(", "), bit{at: *run.Close})
+	return append(out, raw(", "), chat.Piece{At: *run.Close})
 }
 
 // checklist is a line for each listed step. A long run shows the steps around the one it is on,
@@ -335,10 +330,10 @@ func state(run inbox.RunDetail, step engine.StepState) (mark, note string) {
 		if counts != "" {
 			note = strings.TrimPrefix(note+", "+counts, ", ")
 		}
-		if triesAgain(step) {
-			note = strings.TrimPrefix(note+", trying again", ", ")
+		if step.TriesAgain() {
+			note = strings.TrimPrefix(note+", "+chat.TryingAgain, ", ")
 		}
-		if asks(step) || triesAgain(step) || step.Kind == ir.KindWaitEvent {
+		if step.AsksSomeone() || step.TriesAgain() || step.Kind == ir.KindWaitEvent {
 			return waiting, note
 		}
 		return underWay, note

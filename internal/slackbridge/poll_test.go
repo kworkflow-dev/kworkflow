@@ -44,6 +44,8 @@ type stubInbox struct {
 	// the bridge asked to stop. The inbox answers 404 for a run it has no detail for.
 	texts    map[string]map[string]string
 	canceled []string
+	// stoppedBy is who asked first for the stop of every run.
+	stoppedBy string
 	// asked are the messages that wanted an answer. Their turns are numbered from 1, and turns are
 	// the agent's. A run without an agent answers none.
 	asked []stubAsked
@@ -108,6 +110,7 @@ type stubAsked struct {
 	Answer   bool
 	Approval string
 	Context  *engine.MessageContext
+	Place    *engine.ChatPlace
 }
 
 func (s *stubInbox) update(f func()) {
@@ -189,7 +192,7 @@ func newStub(t *testing.T) (*stubInbox, *Bridge, *fakeSlack, *bytes.Buffer) {
 		if action == "cancel" {
 			w.WriteHeader(http.StatusAccepted)
 			s.canceled = append(s.canceled, run+" as "+r.Header.Get("Impersonate-User"))
-			writeJSON(w, map[string]string{"id": run})
+			writeJSON(w, inbox.Canceled{ID: run, AlreadyStopping: s.stoppedBy != "" && s.stoppedBy != r.Header.Get("Impersonate-User")})
 			return
 		}
 		var m stubAsked

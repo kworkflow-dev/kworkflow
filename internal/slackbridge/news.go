@@ -9,6 +9,7 @@ import (
 
 	"github.com/slack-go/slack"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -167,7 +168,7 @@ func movedOn(run inbox.RunDetail, since time.Time, told map[string]bool) []happe
 	}
 	line := bits{raw(lead), strong(named(run.Descriptions, now.Name)), raw(again(*now) + ".")}
 	if now.Kind == ir.KindWaitEvent && now.Until != nil {
-		line = append(line, raw(" I'll wait until "), bit{at: *now.Until}, raw(" at the latest."))
+		line = append(line, raw(" I'll wait until "), chat.Piece{At: *now.Until}, raw(" at the latest."))
 	}
 	return append(moved, happening{at: *now.Since, says: isOn(now), line: line})
 }
@@ -229,7 +230,7 @@ func reported(run inbox.RunDetail, step string, well bool) bits {
 }
 
 // partly says how many branches or items of the fan-out called name failed.
-func partly(failed, of int, name bit) bits {
+func partly(failed, of int, name chat.Piece) bits {
 	return bits{raw(fmt.Sprintf("%d of %d failed in ", failed, of)), name}
 }
 

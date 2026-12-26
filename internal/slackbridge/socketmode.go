@@ -30,9 +30,11 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 		gaveUp.Add(ctx, 0, metric.WithAttributes(attribute.String("kind", kind)))
 	}
 	connected.Record(ctx, 0)
-	progress(ctx, runsLoop)
-	progress(ctx, conversationsLoop)
-	b.pollOnce(ctx)
+	if !b.ServerThreads {
+		progress(ctx, runsLoop)
+		progress(ctx, conversationsLoop)
+		b.pollOnce(ctx)
+	}
 	g, ctx := errgroup.WithContext(ctx)
 	run := func(f func() error) {
 		g.Go(func() error {
@@ -40,10 +42,12 @@ func (b *Bridge) Run(ctx context.Context, sm *socketmode.Client) error {
 			return f()
 		})
 	}
-	run(func() error { return b.every(ctx, b.polls, runsLoop, b.pollOnce) })
-	run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
-	run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
-	run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
+	if !b.ServerThreads {
+		run(func() error { return b.every(ctx, b.polls, runsLoop, b.pollOnce) })
+		run(func() error { return b.every(ctx, nil, conversationsLoop, b.followOnce) })
+		run(func() error { return keepSettling(ctx, b.statuses.wake, b.statuses.settle) })
+		run(func() error { return keepSettling(ctx, b.updates.wake, b.updates.settle) })
+	}
 	// The client says only in its debug log why it lost a connection. The rest of that log is dropped.
 	why := make(losses, cap(sm.Events))
 	socketmode.OptionDebug(true)(sm)
@@ -189,8 +193,11 @@ func (c *connection) tried(ctx context.Context, err error) {
 }
 
 // dispatch acknowledges a request at once, as Slack wants within three seconds, then
-// handles it.
+// handles it. It hands over the events of threads that the server keeps.
 func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socketmode.Event) {
+	if b.ServerThreads && b.handOver(ctx, sm, evt) {
+		return
+	}
 	var handle func()
 	switch data := evt.Data.(type) {
 	case slackevents.EventsAPIEvent:
@@ -202,13 +209,18 @@ func (b *Bridge) dispatch(ctx context.Context, sm *socketmode.Client, evt socket
 	default:
 		return
 	}
-	if evt.Request != nil {
-		if err := sm.Ack(*evt.Request); err != nil {
-			notAcknowledged(ctx, b.logger, "not_acknowledged", err)
-		}
-	}
+	b.acknowledge(ctx, sm, evt)
 	go func() {
 		defer b.crashed(ctx)
 		handle()
 	}()
+}
+
+func (b *Bridge) acknowledge(ctx context.Context, sm *socketmode.Client, evt socketmode.Event) {
+	if evt.Request == nil {
+		return
+	}
+	if err := sm.Ack(*evt.Request); err != nil {
+		notAcknowledged(ctx, b.logger, "not_acknowledged", err)
+	}
 }

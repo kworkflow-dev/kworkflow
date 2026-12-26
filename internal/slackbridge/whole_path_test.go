@@ -1,0 +1,169 @@
+package slackbridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/chat/intake"
+	"github.com/kworkflow-dev/kworkflow/internal/compiler"
+	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/kagent"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
+)
+
+// begins starts a run that nobody asked for in Slack.
+func (p *wholePath) begins(id string, input map[string]any) client.WorkflowRun {
+	p.t.Helper()
+	run, err := p.client.ExecuteWorkflow(p.t.Context(), client.StartWorkflowOptions{ID: "run/team-a/" + p.working.Name + "/" + id, TaskQueue: p.queue},
+		engine.RunWorkflowName, engine.RunInput{Definition: p.working, Input: input})
+	require.NoError(p.t, err)
+	return run
+}
+
+// threadOf waits for the first message of run's thread.
+func (p *wholePath) threadOf(run string) post {
+	p.t.Helper()
+	var first []post
+	p.eventually("the thread of "+run, func() bool {
+		first = p.fs.sent(func(q post) bool { return q.method == "chat.postMessage" && strings.Contains(q.text, "Run ID: "+run) })
+		return len(first) > 0
+	})
+	require.Len(p.t, first, 1)
+	return first[0]
+}
+
+func (p *wholePath) in(thread, says string) []post {
+	return p.fs.sent(func(q post) bool {
+		return q.method == "chat.postMessage" && q.thread == thread && strings.Contains(q.text, says)
+	})
+}
+
+func (p *wholePath) press(on post, label string) {
+	p.t.Helper()
+	raw, err := json.Marshal(pressed(p.t, on, "UALICE", label))
+	require.NoError(p.t, err)
+	click := p.fs.send("interactive", json.RawMessage(raw))
+	p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+}
+
+// TestABridgeThatRestartsBeforeItAcknowledges an event that the server has. Slack sends it to the next bridge.
+func TestABridgeThatRestartsBeforeItAcknowledges(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	stored, stopped := make(chan struct{}, 1), make(chan struct{})
+	inbox := p.server
+	p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != intake.EventsPath {
+			return false
+		}
+		p.broken.Store(nil)
+		inbox.ServeHTTP(httptest.NewRecorder(), r)
+		stored <- struct{}{}
+		<-stopped
+		return true
+	}))
+	_, stop := p.connect()
+	m := p.ask()
+	<-stored
+	stop()
+	close(stopped)
+	require.False(t, p.fs.acked(m.envelope))
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.again(m, m.envelope)
+	p.untilAcked(m)
+	p.handled(m, 2, "the event from both bridges")
+	p.shown(m)
+}
+
+// TestARunThatIsCanceledBeforeItsOpenerStarts gets a thread that says so.
+func TestARunThatIsCanceledBeforeItsOpenerStarts(t *testing.T) {
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	run := p.begins("early", map[string]any{})
+	require.NoError(t, p.client.CancelWorkflow(t.Context(), run.GetID(), ""))
+	defer p.work(bridge)()
+	require.Error(t, run.Get(t.Context(), nil))
+	first := p.threadOf(run.GetID())
+	p.soon("the end", func() bool { return len(p.in(first.ts, "canceled")) > 0 })
+	require.Len(t, p.in(first.ts, "canceled"), 1)
+}
+
+// TestAHundredAgentsThatAskAtOnce has a thread that shows each question once.
+func TestAHundredAgentsThatAskAtOnce(t *testing.T) {
+	const agents = 100
+	p := newWholePath(t)
+	defer p.serve()()
+	bridge, stopBridge := p.connect()
+	defer stopBridge()
+	defer p.work(bridge)()
+	p.agent.Plan = func(i int) []fakea2a.Stage {
+		return []fakea2a.Stage{{State: string(kagent.StateInputRequired), Request: fakea2a.AskUser("q", fmt.Sprintf("Which, %d?", i), "A", "B")},
+			{State: string(kagent.StateCompleted), Text: "ok"}}
+	}
+	wf := &v1alpha1.Workflow{}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+spec:
+  humanPolicies:
+    reviewers: {users: [alice, watcher]}
+  steps:
+    - name: each
+      forEach:
+        items: ${{ input.items }}
+        concurrency: 50
+        steps: [{name: work, agent: {agentRef: {name: coder}, message: Work., policy: reviewers}}]
+`), wf))
+	wf.Namespace, wf.Name = "team-a", p.working.Name
+	def, err := compiler.Compile(wf, 0)
+	require.NoError(t, err)
+	def.Steps[0].ForEach.Concurrency = agents // twice what a Workflow may ask for
+	p.working = *def
+	run := p.begins("many", map[string]any{"items": make([]int, agents)})
+	first := p.threadOf(run.GetID())
+	answered := map[string]bool{}
+	began := time.Now()
+	for len(answered) < agents {
+		p.eventually(fmt.Sprintf("another question after %d", len(answered)), func() bool {
+			for _, q := range p.in(first.ts, "Which, ") {
+				if !answered[q.ts] {
+					return true
+				}
+			}
+			return false
+		})
+		for _, q := range p.in(first.ts, "Which, ") {
+			if !answered[q.ts] {
+				answered[q.ts] = true
+				p.press(q, "A")
+			}
+		}
+	}
+	require.NoError(t, run.Get(t.Context(), nil))
+	p.soon("the end", func() bool { return len(p.in(first.ts, "I'm done.")) > 0 })
+	require.Len(t, p.in(first.ts, "Which, "), agents)
+	signals := 0
+	history := p.client.GetWorkflowHistory(t.Context(), engine.OpenerID(run.GetID()), "", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+	for history.HasNext() {
+		e, err := history.Next()
+		require.NoError(t, err)
+		if e.GetWorkflowExecutionSignaledEventAttributes() != nil {
+			signals++
+		}
+	}
+	require.LessOrEqual(t, signals, 2*agents+20, "one for each question and one for each answer, and those of the run")
+	t.Logf("%d questions were asked and answered with %d signals in %s", agents, signals, time.Since(began).Round(time.Second))
+}

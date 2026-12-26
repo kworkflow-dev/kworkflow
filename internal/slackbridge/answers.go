@@ -239,7 +239,7 @@ const (
 )
 
 // quote is the first line of a message, with names in place of mentions, or "" for one without text.
-func (b *Bridge) quote(text string) string {
+func (b *apis) quote(text string) string {
 	if me := b.me.Load(); me != nil {
 		text = b.withNames(me.TeamID, strings.ReplaceAll(text, "<@"+me.UserID+">", ""))
 	}

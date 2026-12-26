@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -309,17 +307,19 @@ func (c Config) namespaces(channel string) []string {
 	return out
 }
 
+// serves says whether the config names channel, or its direct messages. DirectMessages itself is no channel.
+func (c Config) serves(channel string) bool {
+	_, agent := c.agent(channel)
+	return channel != DirectMessages && (agent || len(c.namespaces(channel)) > 0)
+}
+
 // requests are the phrases of the Workflows in namespace that person may start.
-func (b *Bridge) requests(ctx context.Context, namespace string, person Person) ([]inbox.RequestItem, error) {
-	var out struct{ Requests []inbox.RequestItem }
-	err := b.untilConfirmed(ctx, func() error {
-		return b.inbox.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
+func (b *Bridge) requests(ctx context.Context, namespace string, person Person) (out []inbox.RequestItem, err error) {
+	err = b.untilConfirmed(ctx, func() error {
+		out, err = b.inbox.requests(ctx, namespace, person)
+		return err
 	})
-	if status := statusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
-		// The person may not read the namespace, so they may start nothing there.
-		return nil, nil
-	}
-	return out.Requests, err
+	return out, err
 }
 
 // which asks a person to choose between Workflows that take the same words. It has no buttons,
@@ -353,9 +353,10 @@ func (b *Bridge) start(ctx context.Context, r request, at place, person Person) 
 	thread := at.channel + "/" + at.ts
 	at.about = r.about()
 	var started inbox.Started
-	body := map[string]any{"input": r.Input, "id": r.Key, "version": r.Version, "thread": at.String()}
-	path := "/v1/runs/" + url.PathEscape(r.Namespace) + "/" + url.PathEscape(r.Workflow)
-	err = b.untilConfirmed(ctx, func() error { return b.inbox.call(ctx, http.MethodPost, path, person, body, &started) })
+	err = b.untilConfirmed(ctx, func() error {
+		started, err = b.inbox.start(ctx, r, at, person)
+		return err
+	})
 	b.mu.Lock()
 	began := err == nil && !started.AlreadyOpen
 	ask := b.asks[thread]

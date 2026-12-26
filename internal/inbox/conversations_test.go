@@ -249,6 +249,15 @@ func TestARefusedMessageStartsNoConversation(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, withContext("alice", fmt.Sprintf(`, "files": [%q]`, strings.Repeat("x", engine.MaxContextSize))), "context over 32 KiB")
 	require.Equal(t, http.StatusAccepted, withContext("alice", ""))
 	require.Equal(t, 1, f.sends)
+	inThread := `{"text": "hi", "place": {"service": "slack", "workspace": "T1", "channel": "C1", "thread": %q}}`
+	bridged := func(thread string) int {
+		return callAs(routes(b), http.MethodPost, "/v1/conversations/team-a/coder/k/messages", "bridge", fmt.Sprintf(inThread, thread), "alice").Code
+	}
+	require.Equal(t, http.StatusForbidden, send("coder", fmt.Sprintf(inThread, "17.1")), "a place from a person")
+	require.Equal(t, http.StatusUnprocessableEntity, bridged(""), "a place without a thread")
+	require.Equal(t, http.StatusUnprocessableEntity, bridged(strings.Repeat("%", 400)), "a place that Temporal has no ID for")
+	require.Equal(t, http.StatusAccepted, bridged("17.1"))
+	require.Equal(t, 2, f.sends)
 	f.sends = 0
 	require.Equal(t, http.StatusNotFound, send("gone", `{"text": "hi"}`), "an agent that doesn't exist")
 	require.Equal(t, http.StatusNotFound, send("helper", `{"text": "hi"}`), "an agent that exists only in another namespace")

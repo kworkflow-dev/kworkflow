@@ -105,7 +105,7 @@ func TestAnOpeningCutOffAfterABusyRefusalCancelsItsTask(t *testing.T) {
 // A step whose session has another turn waits for it in the workflow. A stop or the step's timeout ends
 // the wait, and nothing lands in the session once it is free. The wait goes on after a worker restart.
 func TestAStepThatWaitsForABusySession(t *testing.T) {
-	t.Parallel()
+	// Not parallel, because PurgeStickyWorkflowCache takes the runs of every test out of the cache.
 	for name, tt := range map[string]struct {
 		timeout time.Duration
 		// during happens while the step waits.

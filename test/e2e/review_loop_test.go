@@ -481,8 +481,8 @@ func TestReviewLoopThroughTheBinaries(t *testing.T) {
 			Links: []ir.Link{{Text: "View the branch", URL: "https://github.com/o/r/tree/kw/issue-8"}}}); !reflect.DeepEqual(v.Result, &want) {
 			t.Errorf("the canceled run leaves %+v, want %+v", v.Result, want)
 		}
-		if status, body := alice.Cancel(run.GetID()); status != http.StatusConflict {
-			t.Errorf("cancel the closed run: %d %s, want 409", status, body)
+		if status, body := alice.Cancel(run.GetID()); status != http.StatusAccepted {
+			t.Errorf("cancel the closed run again: %d %s, want the 202 of the first time", status, body)
 		}
 	})
 

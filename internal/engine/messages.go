@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -64,6 +65,9 @@ type Message struct {
 	System string `json:"system,omitempty"`
 	// Context is what was said around a message to a conversation. A run ignores it.
 	Context *MessageContext `json:"context,omitempty"`
+	// Place is the chat thread that a bridge says a message to a conversation came from. The thread hears
+	// when the message's turn changes. A run ignores it.
+	Place *ChatPlace `json:"place,omitempty"`
 	// KeepApproval makes a run refuse the message when it would end an open approval
 	// (TestAMessageCanKeepTheApprovalOpen).
 	KeepApproval bool `json:"keepApproval,omitempty"`
@@ -97,10 +101,14 @@ type MessageReceipt struct {
 	Number int `json:"number"`
 }
 
-// Size is the length of m's JSON, which MaxMessageSize limits.
+// Size is the length of m's JSON, which MaxMessageSize limits. A <, a > and an & count as one byte each,
+// though Temporal stores six.
 func (m QueuedMessage) Size() int {
-	b, _ := json.Marshal(m)
-	return len(b)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(m)
+	return b.Len() - len("\n")
 }
 
 // OpenApproval is the Visit of the approval for which a run refused a message with KeepApproval, or
@@ -214,6 +222,7 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 			queued := m.queued(ctx)
 			queued.number = r.messages.accepted
 			r.messages.queued = append(r.messages.queued, queued)
+			r.changed(true)
 			return MessageReceipt{Number: r.messages.accepted}, nil
 		},
 		workflow.UpdateHandlerOptions{Validator: func(vctx workflow.Context, m Message) error {
@@ -298,6 +307,7 @@ func (r *runner) takeMessages(ctx workflow.Context, data map[string]any) map[str
 	earlier, _ := data[ir.MessagesKey].([]QueuedMessage)
 	out[ir.MessagesKey] = slices.Concat(earlier, r.messages.queued)
 	r.messages.queued = nil
+	r.changed(true)
 	return out
 }
 

@@ -176,6 +176,8 @@ func TestStartupRefusesAnIncompleteConfiguration(t *testing.T) {
 		{"worker with no response key", "worker", []string{"--response-keys-dir", t.TempDir()}, "no PEM PUBLIC KEY"},
 		{"worker with a file that isn't a key", "worker", []string{"--response-keys-dir", dir}, "agent-tokens.json: holds text that isn't a PEM block"},
 		{"negative sticky cache", "worker", []string{"--sticky-cache-size", "-1"}, "--sticky-cache-size"},
+		{"a bridge without a service", "worker", []string{"--chat-bridges", "http://kworkflow-slack:8080"}, "is not key=value"},
+		{"bridges without a token", "worker", []string{"--chat-bridges", "slack=http://kworkflow-slack:8080"}, "--chat-bridges needs --chat-token-file"},
 		{"authoring without a namespace", "authoring", without(direct, "--namespace"), "--namespace"},
 		{"authoring without approvers", "authoring", without(direct, "--approvers"), "--approvers"},
 		{"authoring without an identity", "authoring", without(direct, "--agent-tokens"), "exactly one of --agent-tokens and --actor-jwt-issuer"},

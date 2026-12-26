@@ -489,7 +489,8 @@ Test: `TestTheThreadOfAnIssueToPRRun`.
 
 **What the run did.** At each poll, the bridge puts all that is new in one message, oldest first
 (`TestQuickStepsMakeOnePost`). More than 3,000 characters become several messages, because Slack splits a
-text of more than 4,000 (`TestTheNewsOfALongRun`). It can hold these:
+text of more than 4,000 (`TestTheNewsOfALongRun`). When Slack limits a post, the later ones wait for the
+next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can hold these:
 
 - **What came out of a step**, which is its whole [`report`](stages.md#report-what-came-out) as a
   quote. A step without a report gets only "*Write the fix* is done.", together with the next step. A
@@ -1129,10 +1130,13 @@ trace of their own:
   thread. The bridge reads only its own bot's messages, so another app can't take over a
   run's thread.
   - A run with [`whenNeeded`](#runs-that-start-without-a-thread) that failed at most 15 minutes before the
-    bridge started gets its thread then (`TestAFailureWhileNoBridgeRan`). The bridge reads each such run
-    once, so it posts nothing when the inbox fails that read (`TestOldRunsCostNoReads`). An older failure
-    gets no thread, and neither does a run that a person's no ended while no bridge ran. The bridge can't
-    tell a restart from its first start ever, which posts the failures of the last 15 minutes too.
+    bridge started gets its thread then (`TestAFailureWhileNoBridgeRan`). While the inbox can't answer, the
+    bridge tries to read one of these runs for each channel at each poll, until the failure is 15 minutes old
+    (`TestFailuresDuringTheRestart`). An older failure gets no thread, and neither does a run that a
+    person's no ended while no bridge ran. The bridge can't tell a restart from its first start ever,
+    which posts the failures of the last 15 minutes too.
+  - When a run fails while the bridge runs, a read that fails doesn't lose it. The bridge tries again at
+    each poll until the thread has the failure (`TestAFailedReadHidesNoFailure`).
   - When someone deletes a thread's first message, a restarted bridge doesn't find that thread, and gives
     an open run a new one. To find the old one, it would have to read every thread in the channel whose
     first message someone deleted, and new runs would wait for that (`TestDeletedMessagesHideNoQuestion`).

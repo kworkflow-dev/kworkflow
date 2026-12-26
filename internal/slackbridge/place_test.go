@@ -3,6 +3,7 @@ package slackbridge
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,20 +88,39 @@ func TestAThreadStartsWhenItsRunNeedsAPerson(t *testing.T) {
 	}
 }
 
-// TestTheNewsOfALongRun has 50 steps with reports of 500 characters before a run needs a person. Slack
-// splits a text of more than 4,000 characters, and has a limit for blocks and metadata too that it
-// doesn't name, so this one refuses them all at 4,000.
+// longRun waits for a person after 49 steps with a report of 498 characters each, numbered.
+func longRun(report string) inbox.RunDetail {
+	run := waitsForAPerson()
+	run.Steps = nil
+	for i := range 49 {
+		at := clock(9, i)
+		run.Steps = append(run.Steps, engine.StepState{Name: fmt.Sprintf("%s-%02d", strings.Repeat("s", 60), i), Kind: ir.KindAgent,
+			Status: engine.StatusSucceeded, Times: 1, Since: at, Ended: at, Report: fmt.Sprintf("%02d ", i) + strings.Repeat(report, 495)})
+	}
+	run.Steps = append(run.Steps, engine.StepState{Name: "approve_plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Times: 1, Since: clock(10, 0)})
+	return run
+}
+
+// tellsAll wants each report of run in fs once and in order, and the question after them.
+func tellsAll(t *testing.T, fs *fakeSlack, run inbox.RunDetail) {
+	t.Helper()
+	posts := visible(fs)
+	require.Equal(t, "*Shall I go ahead?* [Approve] [Reject]", posts[len(posts)-1])
+	all, last := strings.Join(posts, "\n"), -1
+	for _, step := range run.Steps[:49] {
+		require.Equal(t, 1, strings.Count(all, step.Report), step.Name)
+		require.Greater(t, strings.Index(all, step.Report), last, step.Name)
+		last = strings.Index(all, step.Report)
+	}
+}
+
+// TestTheNewsOfALongRun has a run that did much before it needs a person. Slack splits a text of more than
+// 4,000 characters, and has a limit for blocks and metadata too that it doesn't name, so this one refuses
+// them all at 4,000.
 func TestTheNewsOfALongRun(t *testing.T) {
-	for name, report := range map[string]string{"letters": strings.Repeat("a", 495), "escaped": strings.Repeat("&", 495)} {
-		t.Run(name, func(t *testing.T) {
-			run := waitsForAPerson()
-			run.Steps, run.Tasks = nil, []inbox.TaskItem{approval(gateTask(1), "Shall I go ahead?")}
-			for i := range 49 {
-				step := fmt.Sprintf("%s-%02d", strings.Repeat("s", 60), i)
-				at := clock(9, i)
-				run.Steps = append(run.Steps, engine.StepState{Name: step, Kind: ir.KindAgent, Status: engine.StatusSucceeded, Times: 1, Since: at, Ended: at, Report: fmt.Sprintf("%02d ", i) + report})
-			}
-			run.Steps = append(run.Steps, engine.StepState{Name: "approve_plan", Kind: ir.KindApproval, Status: engine.StatusRunning, Times: 1, Since: clock(10, 0)})
+	for _, report := range []string{"a", "&"} {
+		t.Run(report, func(t *testing.T) {
+			run := longRun(report)
 			s, b, fs, _ := newStub(t)
 			fs.refusal = func(p post) string {
 				meta, err := json.Marshal(p.metadata)
@@ -121,14 +141,45 @@ func TestTheNewsOfALongRun(t *testing.T) {
 				b.pollOnce(t.Context())
 			}
 			require.Len(t, bridgeThreads(fs), 1)
-			posts := visible(fs)
-			require.Equal(t, "*Shall I go ahead?* [Approve] [Reject]", posts[len(posts)-1])
-			all := strings.Join(posts, "\n")
-			for _, step := range run.Steps[:49] {
-				require.Equal(t, 1, strings.Count(all, step.Report), step.Name)
-			}
+			tellsAll(t, fs, run)
 		})
 	}
+}
+
+// TestALimitedPostKeepsTheOrder has Slack limit one message of several about what a run did.
+func TestALimitedPostKeepsTheOrder(t *testing.T) {
+	run := longRun("a")
+	s, b, fs, _ := newStub(t)
+	n := 0
+	fs.limited = func(p post) bool {
+		if p.method == "chat.postMessage" && p.thread != "" {
+			n++
+		}
+		return p.method == "chat.postMessage" && n == 3
+	}
+	s.open(run)
+	b.pollOnce(t.Context())
+	require.Len(t, visible(fs), 2)
+	b.pollOnce(t.Context())
+	tellsAll(t, fs, run)
+}
+
+// TestTheEndWaitsForALimitedPost has Slack limit the news before a run's end, at every poll.
+func TestTheEndWaitsForALimitedPost(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	run := runs(issueToPR(), "plan", clock(9, 0))
+	s.open(run)
+	b.pollOnce(t.Context())
+	fs.limited = func(p post) bool {
+		return p.method == "chat.postMessage" && p.metadata.EventPayload["key"] != closedKey
+	}
+	s.open(closedAs(moves(run, "plan", planned, "implement"), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
+	for range maxCloseTries - 1 {
+		b.pollOnce(t.Context())
+	}
+	require.Empty(t, threadTexts(fs))
+	b.pollOnce(t.Context())
+	require.Len(t, threadTexts(fs), 1)
 }
 
 func TestWhichRunsGetAThread(t *testing.T) {
@@ -266,21 +317,103 @@ func TestAFailureWhileNoBridgeRan(t *testing.T) {
 	}
 }
 
-// TestOldRunsCostNoReads has an inbox that can't read the runs that failed before the bridge started. Each
-// read would log an error.
-func TestOldRunsCostNoReads(t *testing.T) {
-	s, b, _, logs := newStub(t)
+// failsAt is a whenNeeded run that worked alone and then failed at closed.
+func failsAt(s *stubInbox, id string, closed time.Time) {
+	status := engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED)
 	s.update(func() {
-		s.unreadable = true
-		for i, ago := range []time.Duration{time.Minute, 2 * restartGap, 3 * restartGap} {
-			s.list = append(s.list, inbox.RunItem{ID: fmt.Sprint("run/team-a/w/old", i), Start: oldStart,
-				Status: engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_FAILED), Close: b.started.Add(-ago).UTC().Format(startLayout)})
-		}
+		s.list = slices.DeleteFunc(s.list, func(r inbox.RunItem) bool { return r.ID == id })
+		s.list = append(s.list, inbox.RunItem{ID: id, Start: oldStart, Status: status, Close: closed.UTC().Format(startLayout)})
+		s.details[id] = placed(ir.PlaceWhenNeeded, closedAs(runs(issueToPR(), "plan", clock(9, 0)), enumspb.WORKFLOW_EXECUTION_STATUS_FAILED))
 	})
-	for range 3 {
+}
+
+// TestFailuresDuringTheRestart has an inbox that can't read runs that failed before the bridge started,
+// and one of them never. Each failed read logs an error.
+func TestFailuresDuringTheRestart(t *testing.T) {
+	s, b, fs, logs := newStub(t)
+	reads := func() int { return strings.Count(logs.String(), `msg="read run"`) }
+	never := "run/team-a/w/never"
+	failsAt(s, never, b.started.Add(-time.Minute))
+	s.update(func() { delete(s.details, never) })
+	for i := range 3 {
+		failsAt(s, fmt.Sprint("run/team-a/w/recent", i), b.started.Add(-time.Minute))
+		failsAt(s, fmt.Sprint("run/team-a/w/old", i), b.started.Add(-restartGap))
+	}
+	s.update(func() { s.unreadable = true })
+	for i := range 6 {
+		b.pollOnce(t.Context())
+		require.Equal(t, i+1, reads(), "one read a poll while the inbox can't answer")
+	}
+	s.update(func() { s.unreadable = false })
+	for range 2 {
 		b.pollOnce(t.Context())
 	}
-	require.Equal(t, 1, strings.Count(logs.String(), `msg="read run"`), "one read of the run that failed during the restart")
+	require.Len(t, bridgeThreads(fs), 3, "the recent ones, whichever else can't be read")
+	before := reads()
+	s.update(func() {
+		for i := range s.list {
+			s.list[i].Close = time.Now().Add(-restartGap).UTC().Format(startLayout)
+		}
+	})
+	b.pollOnce(t.Context())
+	require.Equal(t, before, reads(), "no read once the failure is old")
+	s.update(func() { s.list = nil })
+	b.pollOnce(t.Context())
+	require.Empty(t, b.tried)
+}
+
+// TestAFailedReadHidesNoFailure has a run that was open when the bridge started. The inbox can't read it
+// after it failed, and in one case Slack limited its first message before that.
+func TestAFailedReadHidesNoFailure(t *testing.T) {
+	for name, limited := range map[string]bool{"a failed read": false, "a limited thread and a failed read": true} {
+		t.Run(name, func(t *testing.T) {
+			s, b, fs, _ := newStub(t)
+			s.open(placed(ir.PlaceWhenNeeded, runs(issueToPR(), "plan", clock(9, 0))))
+			b.pollOnce(t.Context())
+			failsAt(s, stubRun, time.Now())
+			if limited {
+				fs.limited = func(p post) bool { return p.method == "chat.postMessage" }
+				b.pollOnce(t.Context())
+				fs.limited = nil
+			}
+			s.update(func() { s.unreadable = true })
+			for range 3 {
+				b.pollOnce(t.Context())
+			}
+			s.update(func() { s.unreadable = false })
+			for range 2 {
+				b.pollOnce(t.Context())
+			}
+			require.Len(t, bridgeThreads(fs), 1)
+			require.Len(t, threadTexts(fs), 1)
+			require.Empty(t, b.pending)
+		})
+	}
+}
+
+// TestAFailureTheBridgeNeverReadOpen has a run from before the bridge started that closes before the
+// inbox could read it once.
+func TestAFailureTheBridgeNeverReadOpen(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	b.started = time.Now().Add(-2 * restartGap)
+	failsAt(s, stubRun, time.Now().Add(-restartGap-time.Minute))
+	s.update(func() { s.unreadable = true })
+	b.pollOnce(t.Context())
+	s.update(func() { s.unreadable = false })
+	b.pollOnce(t.Context())
+	require.Len(t, bridgeThreads(fs), 1, "it failed after the bridge started, however long ago")
+}
+
+// TestAFailureDuringTheRestartWaitsForSlack has Slack limit the thread until the failure is old.
+func TestAFailureDuringTheRestartWaitsForSlack(t *testing.T) {
+	s, b, fs, _ := newStub(t)
+	failsAt(s, stubRun, b.started.Add(-time.Minute))
+	fs.limited = func(p post) bool { return p.method == "chat.postMessage" }
+	b.pollOnce(t.Context())
+	fs.limited = nil
+	failsAt(s, stubRun, b.started.Add(-restartGap))
+	b.pollOnce(t.Context())
+	require.Len(t, bridgeThreads(fs), 1)
 }
 
 // TestARunPastTheListStillAsks has more quiet runs than a poll reads, which the inbox's cut-short list

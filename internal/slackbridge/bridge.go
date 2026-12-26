@@ -89,10 +89,12 @@ type Bridge struct {
 	found    map[string]place
 	// gone are the runs whose place Slack no longer has.
 	gone map[string]bool
-	// pending are the open runs that get a thread when they need a person, and quiet the listed
-	// runs that get none any more.
+	// pending are the runs that the bridge reads until they have a thread or need none, and quiet the
+	// listed runs that the inbox said get none any more.
 	pending map[string]inbox.RunItem
 	quiet   map[string]bool
+	// tried is when the bridge last read each run that failed during the restart.
+	tried map[string]time.Time
 	// cutShort marks the readers whose last list left runs out.
 	cutShort map[string]bool
 }
@@ -174,7 +176,7 @@ func (p *taskPosts) at(ts string) {
 func New(api *slack.Client, ib *Inbox, config Config, interval time.Duration, logger *slog.Logger) *Bridge {
 	b := &Bridge{slack: api, inbox: ib, config: config, interval: interval, logger: logger, started: time.Now(), statuses: newStatuses(api, interval, logger),
 		threads: map[string]*thread{}, runs: map[string]string{}, owed: map[string][]reply{}, answering: map[string]int{},
-		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, polls: make(wake, 1)}
+		talks: map[string]*talk{}, lines: map[string]chan struct{}{}, asides: map[string]string{}, relisted: map[string]bool{}, searched: map[string]bool{}, cutShort: map[string]bool{}, found: map[string]place{}, begun: map[string]place{}, asks: map[string]threadAsk{}, gone: map[string]bool{}, pending: map[string]inbox.RunItem{}, quiet: map[string]bool{}, tried: map[string]time.Time{}, polls: make(wake, 1)}
 	b.updates = newUpdates(b.update)
 	return b
 }
@@ -268,6 +270,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 				}
 			}
 		}
+		var restarted []inbox.RunItem
 		for _, run := range list.Runs {
 			if !b.owns(ch, run.ID) {
 				continue
@@ -277,18 +280,33 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			t := b.threads[run.ID]
 			closed := t != nil && t.posted[closedKey]
 			b.mu.Unlock()
-			// Runs that closed before the bridge started get no thread, so a restart doesn't
-			// post a day of finished runs. A run whose thread the scan found gets its end, and one that
-			// failed while the bridge restarted may have to post it (TestAFailureWhileNoBridgeRan).
 			_, found := b.found[run.ID]
 			_, waits := b.pending[run.ID]
 			if scanErr != nil && t == nil && !found && !b.searched[run.ID] {
 				continue
 			}
-			if closed || b.quiet[run.ID] || t == nil && !found && !waits && b.missed(run) && !b.failedInRestart(run) {
+			if closed || b.quiet[run.ID] {
 				continue
 			}
-			b.read(ctx, ch, run, t)
+			// Runs that closed before the bridge started get no thread, so a restart doesn't
+			// post a day of finished runs. A run whose thread the scan found gets its end, and one that
+			// failed during the restart may have to post it.
+			if t == nil && !found && !waits && b.missed(run) && !failedSince(run, b.started) {
+				if failedSince(run, time.Now().Add(-restartGap)) {
+					restarted = append(restarted, run)
+				}
+				continue
+			}
+			_ = b.read(ctx, ch, run, t)
+		}
+		// The inbox may be restarting too, so the first read that fails leaves the others for the next
+		// poll, which starts with the run it tried longest ago (TestFailuresDuringTheRestart).
+		slices.SortStableFunc(restarted, func(x, y inbox.RunItem) int { return b.tried[x.ID].Compare(b.tried[y.ID]) })
+		for _, run := range restarted {
+			b.tried[run.ID] = time.Now()
+			if b.read(ctx, ch, run, nil) != nil {
+				break
+			}
 		}
 	}
 	for run := range b.searched {
@@ -296,6 +314,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 			delete(b.searched, run)
 			delete(b.gone, run)
 			delete(b.quiet, run)
+			delete(b.tried, run)
 		}
 	}
 	// A run no list showed may be past the end of a page, or closed, or gone. A run whose
@@ -315,7 +334,7 @@ func (b *Bridge) pollOnce(ctx context.Context) {
 	b.mu.Unlock()
 	for run, t := range unlisted {
 		ch, _ := b.config.channel(run)
-		b.read(ctx, ch, inbox.RunItem{ID: run}, t)
+		_ = b.read(ctx, ch, inbox.RunItem{ID: run}, t)
 	}
 	// A closed run isn't read again, so its notes are posted here, as
 	// TestPollPostsANoteAfterTheRunCloses shows.
@@ -365,14 +384,14 @@ func (b *Bridge) missed(run inbox.RunItem) bool {
 	return run.Status != engine.ExecutionRunning && !b.startedSince(run.Start)
 }
 
-// restartGap is how long before its start the bridge takes a run's failure for one that a restart hid.
+// restartGap is how old a failure from before the bridge started may be for people to still hear of it.
 // The bridge can't tell a restart from the first time it ever runs.
 const restartGap = 15 * time.Minute
 
-// failedInRestart says whether run went wrong just before the bridge started, or later.
-func (b *Bridge) failedInRestart(run inbox.RunItem) bool {
-	at, err := time.Parse(startLayout, run.Close)
-	return err == nil && wentWrongAs(run.Status) && at.After(b.started.Add(-restartGap))
+// failedSince says whether run went wrong after at.
+func failedSince(run inbox.RunItem, at time.Time) bool {
+	closed, err := time.Parse(startLayout, run.Close)
+	return err == nil && wentWrongAs(run.Status) && closed.After(at)
 }
 
 // loadWait is how long an open run may go without a place before the bridge opens its thread.
@@ -396,8 +415,11 @@ func (b *Bridge) starts(item inbox.RunItem, run inbox.RunDetail) bool {
 	case run.Place == ir.PlaceNone:
 	case loads(item, run):
 		return false
-	case run.Place != ir.PlaceWhenNeeded && !b.missed(item),
-		run.Place == ir.PlaceWhenNeeded && needsPeople(run):
+	case run.Place == ir.PlaceWhenNeeded && needsPeople(run):
+		// Slack may refuse the thread for now.
+		b.pending[item.ID] = item
+		return true
+	case run.Place != ir.PlaceWhenNeeded && !b.missed(item):
 		return true
 	case run.Close == nil:
 		b.pending[item.ID] = item
@@ -416,8 +438,9 @@ func needsPeople(run inbox.RunDetail) bool {
 	return !run.Stopping && (len(run.Tasks) > 0 || run.Elsewhere)
 }
 
-// read reads item as ch's reader and syncs its thread t, which may be nil.
-func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *thread) {
+// read reads item as ch's reader and syncs its thread t, which may be nil. It returns the error of
+// the read.
+func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *thread) error {
 	run := item.ID
 	var detail inbox.RunDetail
 	err := b.inbox.call(ctx, http.MethodGet, runPath(run), ch.Reader, nil, &detail)
@@ -426,11 +449,6 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 		span := trace.SpanFromContext(ctx)
 		span.AddEvent("read run failed", trace.WithAttributes(attribute.String("kworkflow.run", run)))
 		fail(span, causeOf(err))
-		if _, found := b.found[run]; t == nil && !found && b.missed(item) {
-			// It was over before the bridge started, so it isn't worth a read at each poll
-			// (TestOldRunsCostNoReads).
-			b.quiet[run] = true
-		}
 		if status := statusOf(err); status == http.StatusNotFound || status == http.StatusForbidden {
 			if t == nil {
 				delete(b.pending, run)
@@ -443,7 +461,7 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 					b.mu.Unlock()
 					delete(b.found, run)
 				}
-				return
+				return err
 			}
 			b.mu.Lock()
 			if t.misses++; t.misses >= maxMisses {
@@ -456,16 +474,17 @@ func (b *Bridge) read(ctx context.Context, ch Channel, item inbox.RunItem, t *th
 			}
 			b.mu.Unlock()
 		}
-		return
+		return err
 	}
 	if t != nil {
 		b.mu.Lock()
 		t.misses = 0
 		b.mu.Unlock()
 	} else if !b.starts(item, detail) {
-		return
+		return nil
 	}
 	b.sync(ctx, ch.Channel, run, t, detail)
+	return nil
 }
 
 // forget drops run's thread t, and logs the notes it never posted. The caller holds b.mu.
@@ -1238,7 +1257,12 @@ func (b *Bridge) sendAs(ctx context.Context, t *thread, p threadPost, blocks []s
 // post posts each of posts that t hasn't posted, and returns the errors of those that failed.
 func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error {
 	var failed error
+	limited := false
 	for _, p := range posts {
+		if limited && p.key != closedKey {
+			// The next poll posts the rest in order (TestALimitedPostKeepsTheOrder).
+			continue
+		}
 		task, isTask := strings.CutPrefix(p.key, "task/")
 		// A person can click a task as soon as Slack has it, before the post returns, so the
 		// thread holds it first, as TestModelClickBeforeTheTaskIsRecorded shows. The inbox
@@ -1279,6 +1303,7 @@ func (b *Bridge) post(ctx context.Context, t *thread, posts []threadPost) error 
 			continue
 		}
 		failed = errors.Join(failed, err)
+		_, limited = errors.AsType[*slack.RateLimitedError](err)
 		b.logger.ErrorContext(ctx, "post to thread", "run", t.run, "key", p.key, "error", err)
 		b.mu.Lock()
 		delete(t.posted, p.key)

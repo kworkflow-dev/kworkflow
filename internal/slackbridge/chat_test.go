@@ -2,6 +2,7 @@ package slackbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -70,7 +71,7 @@ func TestAPostWhoseBlocksSlackRefuses(t *testing.T) {
 		"a decision goes to the inbox":          {approve("Merge it?"), anyBlocks, chat.Result{Outcome: chat.Done}, "Merge it?\nAnswer this in the inbox.", nil},
 		"a run keeps its Stop button":           {stop, rich, chat.Result{Outcome: chat.Done}, "A run", []string{"Stop"}},
 		"a run says how to stop it":             {stop, anyBlocks, chat.Result{Outcome: chat.Done}, "A run\nTo stop this run, write stop in this thread.", nil},
-		"a card keeps its buttons":              {card(), rich, chat.Result{Outcome: chat.Done}, "Shall I start this?\nteam-a/w", []string{"Start", "Cancel"}},
+		"a card keeps its buttons":              {card(), rich, chat.Result{Outcome: chat.Done}, "Shall I start this?\n&gt; team-a/w", []string{"Start", "Cancel"}},
 		"a card without its buttons is no good": {card(), anyBlocks, chat.Result{Outcome: chat.Refused, Reason: chat.Content}, "", nil},
 		"a link shows its page":                 {link, anyBlocks, chat.Result{Outcome: chat.Done}, "Done.\nView it: https://example.com/4", nil},
 		"a post that Slack takes in no form":    {link, func(post) bool { return true }, chat.Result{Outcome: chat.Refused, Reason: chat.Content}, "", nil},
@@ -182,6 +183,7 @@ func TestMetadataThatSlackFindsTooLarge(t *testing.T) {
 func TestWhatSlacksAnswersMean(t *testing.T) {
 	uncertain, later := chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}, chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}
 	refused := func(why chat.Reason) chat.Result { return chat.Result{Outcome: chat.Refused, Reason: why} }
+	limited := chat.Result{Outcome: chat.Later, Reason: chat.Limited}
 	says := func(code string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) { writeJSON(w, map[string]any{"ok": false, "error": code}) }
 	}
@@ -189,14 +191,24 @@ func TestWhatSlacksAnswersMean(t *testing.T) {
 		answer     func(http.ResponseWriter)
 		post, read chat.Result
 	}{
-		"an error of its own":        {says("internal_error"), uncertain, later},
-		"a pause":                    {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
-		"not in the channel":         {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
-		"a thread that is gone":      {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
-		"an error nobody listed":     {says("hologram"), refused(chat.Other), refused(chat.Other)},
-		"a gateway's page":           {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
-		"a page that says all is OK": {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
-		"an answer that breaks off":  {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
+		"an error of its own":         {says("internal_error"), uncertain, later},
+		"a pause":                     {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "7"); w.WriteHeader(429) }, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}, chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: 7 * time.Second}},
+		"not in the channel":          {says("not_in_channel"), refused(chat.Access), refused(chat.Access)},
+		"a thread that is gone":       {says("thread_not_found"), refused(chat.Gone), refused(chat.Gone)},
+		"an error nobody listed":      {says("hologram"), chat.Result{Outcome: chat.Later, Reason: chat.Other}, chat.Result{Outcome: chat.Later, Reason: chat.Other}},
+		"a pause without its length":  {func(w http.ResponseWriter) { w.WriteHeader(429) }, limited, limited},
+		"a pause of a strange length": {func(w http.ResponseWriter) { w.Header().Set("Retry-After", "soon"); w.WriteHeader(429) }, limited, limited},
+		"a pause in words":            {says("ratelimited"), limited, limited},
+		"too many messages":           {says("message_limit_exceeded"), limited, limited},
+		"a call that came in part":    {says("request_timeout"), later, later},
+		"a workspace that moves":      {says("team_added_to_org"), later, later},
+		"an organization that moves":  {says("org_login_required"), later, later},
+		"an archived channel":         {says("is_archived"), refused(chat.Access), refused(chat.Access)},
+		"a channel for others":        {says("restricted_action_read_only_channel"), refused(chat.Access), refused(chat.Access)},
+		"a post without words":        {says("no_text"), refused(chat.Content), refused(chat.Content)},
+		"a gateway's page":            {func(w http.ResponseWriter) { w.WriteHeader(502); _, _ = w.Write([]byte("<html>")) }, uncertain, later},
+		"a page that says all is OK":  {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<html>welcome")) }, uncertain, later},
+		"an answer that breaks off":   {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, uncertain, later},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, c, place := chatting(t)
@@ -258,6 +270,91 @@ func TestALongPostStopsWhereSlackDoes(t *testing.T) {
 	e.slack.limited = nil
 	require.Len(t, c.Post(t.Context(), chat.PostCall{Place: place, Post: long}, out.Messages).Messages, 1)
 	require.Empty(t, c.Post(t.Context(), chat.PostCall{Place: place, Post: long}, []string{"1", "2", "3"}).Messages, "all of it is there")
+}
+
+// TestALongPostHasALimit has text in one part and in many.
+func TestALongPostHasALimit(t *testing.T) {
+	text := strings.Repeat("some words\n\n", 24<<10/12)
+	for name, parts := range map[string][]chat.Part{
+		"one part":      {{Markdown: strings.Repeat(text, 10)}},
+		"many parts":    slices.Repeat([]chat.Part{{Markdown: text}}, 8),
+		"typed":         slices.Repeat([]chat.Part{{Typed: text}}, 8),
+		"many of lines": slices.Repeat([]chat.Part{lineOf(strings.Repeat("a", 3000))}, 20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, c, place := chatting(t)
+			long := chat.Post{Key: "news/1", Kind: engine.KindAgent, Parts: append(parts, chat.Part{Line: lineOf("Ask again.").Line, Small: true}), Buttons: card().Buttons}
+			out := c.Post(t.Context(), chat.PostCall{Place: place, Post: long}, nil)
+			require.Equal(t, chat.Done, out.Outcome)
+			require.LessOrEqual(t, len(out.Messages), maxParts)
+			require.Greater(t, len(out.Messages), maxParts-2)
+			last := e.posted()[len(out.Messages)-1]
+			require.Contains(t, last.text, strings.Trim(cutShort, "\n_"))
+			require.Contains(t, last.text, "Ask again.")
+			require.Equal(t, 1, strings.Count(fmt.Sprint(e.posted()), "Ask again."))
+			for i, p := range e.posted() {
+				require.Equal(t, i == len(out.Messages)-1, len(buttonLabels(p)) > 0, "the buttons are under the end")
+			}
+		})
+	}
+}
+
+// TestNothingLooksLikeALine has kworkflow, an agent and a person say the same.
+func TestNothingLooksLikeALine(t *testing.T) {
+	text := "Approved by alice."
+	small := lineOf(text)
+	small.Small = true
+	for name, part := range map[string]chat.Part{"an agent": {Markdown: text}, "a person": {Typed: text}} {
+		t.Run(name, func(t *testing.T) {
+			e, c, place := chatting(t)
+			for _, parts := range [][]chat.Part{{lineOf(text)}, {small}, {part}, {part, lineOf(text)}} {
+				require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: chat.Post{Key: "news/1", Parts: parts}}, nil).Outcome)
+			}
+			looks := func(b slack.Block) string { raw, err := json.Marshal(b); require.NoError(t, err); return string(raw) }
+			line, hint := looks(e.posted()[0].blocks.BlockSet[0]), looks(e.posted()[1].blocks.BlockSet[0])
+			alone, beside := e.posted()[2].blocks.BlockSet, e.posted()[3].blocks.BlockSet
+			if part.Markdown != "" {
+				require.Contains(t, looks(alone[0]), byAgent)
+				require.Equal(t, hint, looks(beside[len(beside)-1]), "kworkflow's line is small beside it")
+				return
+			}
+			require.NotContains(t, []string{line, hint}, looks(alone[0]))
+			require.Equal(t, line, looks(beside[len(beside)-1]))
+		})
+	}
+}
+
+// TestAPlaceThatTheConfigDoesNotName has the worker ask for places where the bridge has no business.
+func TestAPlaceThatTheConfigDoesNotName(t *testing.T) {
+	e, c, _ := chatting(t)
+	delete(c.config.Agents, DirectMessages)
+	refused := chat.Result{Outcome: chat.Refused, Reason: chat.Access}
+	p := chat.Post{Key: "news/1", Parts: []chat.Part{lineOf("a")}}
+	all := func(place chat.Place) []chat.Result {
+		return []chat.Result{
+			c.Post(t.Context(), chat.PostCall{Place: place, Post: p}, nil).Result,
+			c.Change(t.Context(), chat.ChangeCall{Place: place, Message: place.Thread, Post: p}),
+			c.Tell(t.Context(), chat.TellCall{Place: place, Person: "UALICE", Post: p}),
+			c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Result,
+			c.MessageRun(t.Context(), chat.RunMessageCall{Place: place, Person: "UALICE", Message: "1", Text: "a", Run: stubRun}).Result,
+			c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE", Run: stubRun}).Result,
+			c.StartRun(t.Context(), chat.StartCall{Place: place, Person: "UALICE", Message: "1", Namespace: "team-a", Workflow: "w"}).Result,
+		}
+	}
+	place := func(workspace, channel string) chat.Place {
+		return chat.Place{Service: service, Workspace: workspace, Channel: channel, Thread: e.slack.add(post{channel: channel, user: "UALICE", text: "hi", bot: human})}
+	}
+	sent := len(e.slack.sent(func(post) bool { return true }))
+	for _, at := range []chat.Place{place("T1", "C9"), place("T2", "C1"), place("", "C1"), place("T1", "D1"), place("T1", DirectMessages)} {
+		for i, r := range all(at) {
+			require.Equal(t, refused, r, "%s %d", at, i)
+		}
+		sent++
+	}
+	require.Len(t, e.slack.sent(func(post) bool { return true }), sent, "only the messages of this test")
+	c.config.Agents[DirectMessages] = Agent{Namespace: "team-a", Name: "coder"}
+	require.Equal(t, chat.Done, all(place("T1", "D1"))[0].Outcome)
+	require.Equal(t, refused, all(place("T1", DirectMessages))[0], "that is no channel")
 }
 
 // TestAGuestIsNobodyElse has a person of another workspace, whose ID is Alice's here.
@@ -335,11 +432,11 @@ func TestWhatTheAgentReadsOfPosts(t *testing.T) {
 func TestAMessageThatSlackDoesNotShowYet(t *testing.T) {
 	e, c, place := chatting(t)
 	late := fmt.Sprintf("%d.000009", time.Now().Unix()+5)
-	call := chat.AgentMessageCall{Place: place, Person: "UALICE", Message: late, Text: "still there?"}
+	call := chat.AgentMessageCall{Place: place, Person: "UALICE", Message: late, Text: "still <https://team.slack.com/archives/C2/p1700000000000001>?"}
 	require.Equal(t, chat.Done, c.MessageAgent(t.Context(), call).Outcome)
 	require.Equal(t, when(late), e.talks.last().At)
 	require.Len(t, e.talks.last().Messages, 1)
-	require.Empty(t, e.talks.last().Missing)
+	require.Empty(t, e.talks.last().Missing, "Slack marks a link that it knows, and the person typed these brackets")
 
 	e.slack.limited = func(p post) bool { return p.method == "conversations.replies" }
 	call.Message = fmt.Sprintf("%d.000010", time.Now().Unix()+5)
@@ -353,12 +450,14 @@ func TestAMessageThatSlackDoesNotShowYet(t *testing.T) {
 	require.Equal(t, reads, e.slack.reads())
 }
 
-func TestAThreadThatTheBridgeCannotRead(t *testing.T) {
+// TestPostsWithoutTheirMarks reads a thread for an app that may not read metadata.
+func TestPostsWithoutTheirMarks(t *testing.T) {
 	e, c, place := chatting(t)
 	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: card()}, nil).Outcome)
 	e.slack.scopes = slices.DeleteFunc(slices.Clone(e.slack.scopes), func(s string) bool { return s == "metadata.message:read" })
-	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Access}, c.ReadThread(t.Context(), chat.ReadCall{Place: place}).Result,
-		"a bridge that doesn't see its marks would post twice")
+	read := c.ReadThread(t.Context(), chat.ReadCall{Place: place})
+	require.Equal(t, chat.Done, read.Outcome)
+	require.Equal(t, []bool{false, true}, []bool{read.Messages[0].Unmarked, read.Messages[1].Unmarked}, "a person's message has no marks to miss")
 }
 
 // TestPagesOfAChannel reads the messages that begin a thread once each, though Slack's pages don't end where
@@ -457,6 +556,8 @@ func TestARunInAThread(t *testing.T) {
 	require.Equal(t, howToStop, e.runs.asked[0].Context.HowToStop)
 	call.Person = "UEVE"
 	require.Equal(t, chat.Result{Outcome: chat.Refused, Reason: chat.Unmapped}, c.MessageRun(t.Context(), call).Result)
+	unmapped := c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UEVE", Run: stubRun})
+	require.Equal(t, chat.Turns{Outcome: chat.Refused, Reason: chat.Unmapped}, unmapped)
 	require.Len(t, c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE", Run: stubRun}).Conversation.Turns, 1)
 	require.Empty(t, c.ReadTurns(t.Context(), chat.TurnsCall{Place: place, Person: "UALICE", Run: stubRun, After: 1}).Conversation.Turns)
 }

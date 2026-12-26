@@ -165,14 +165,66 @@ func TestARefusedClickIsNoEvent(t *testing.T) {
 	require.Empty(t, e.runs.canceled)
 
 	// Somebody else stopped it.
+	e.runs.stoppedBy = "bob"
+	var got told
+	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[1], "UALICE", "Stop"), &got))
+	require.Empty(t, got.events)
+	require.Equal(t, "I'm stopping. "+keepsOn, toldTo(e.slack, "UALICE")[4].text)
+}
+
+// TestAClickThatComesAgain has the server miss a click that the inbox took.
+func TestAClickThatComesAgain(t *testing.T) {
+	e, c, place := chatting(t)
+	e.runs.open(running("review"))
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: chat.Post{Key: "open", Parts: []chat.Part{lineOf("A run")}, Buttons: []chat.Button{{Action: chat.Stop, Label: "Stop", Value: stubRun}}}}, nil).Outcome)
+	click := pressed(t, e.posted()[0], "UALICE", "Stop")
+	require.Error(t, c.TakeClick(t.Context(), click, &told{err: errors.New("down")}))
+	e.runs.stoppedBy = "alice"
 	stopping := running("review")
 	stopping.Stopping = true
 	e.runs.open(stopping)
 	var got told
-	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[1], "UALICE", "Stop"), &got))
+	require.NoError(t, c.TakeClick(t.Context(), click, &got))
+	require.Equal(t, "alice", only(t, got.events).Click.Person.User)
+	require.Empty(t, toldTo(e.slack, "UALICE"))
+}
+
+func TestAnAnswerButtonWithoutItsTask(t *testing.T) {
+	e, c, place := chatting(t)
+	question := approve("Merge it?")
+	question.Buttons[0].Answer = &chat.TaskAnswer{Approved: true}
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: question}, nil).Outcome)
+	var got told
+	require.NoError(t, c.TakeClick(t.Context(), pressed(t, e.posted()[0], "UALICE", question.Buttons[0].Label), &got))
 	require.Empty(t, got.events)
-	require.Empty(t, e.runs.canceled)
-	require.Equal(t, standing(stopping, ""), toldTo(e.slack, "UALICE")[4].text)
+	require.Empty(t, toldTo(e.slack, "UALICE"), "nothing went to the inbox")
+}
+
+// TestAGuestsClickAndEdit has a person of another workspace, whose ID is Alice's here.
+func TestAGuestsClickAndEdit(t *testing.T) {
+	e, c, place := chatting(t)
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: card()}, nil).Outcome)
+	click := pressed(t, e.posted()[0], "UALICE", "Start")
+	click.User.TeamID = "T2"
+	var got told
+	require.NoError(t, c.TakeClick(t.Context(), click, &got))
+	require.Equal(t, chat.Person{ID: "T2/UALICE"}, only(t, got.events).Click.Person)
+
+	was := map[string]any{"user": "UALICE", "team": "T2", "ts": "1700000000.000100", "text": "hi"}
+	edited := newRoom(t).event(map[string]any{"subtype": "message_changed", "channel": "C1", "previous_message": was,
+		"message": map[string]any{"user": "UALICE", "team": "T2", "ts": "1700000000.000100", "text": "bye", "edited": map[string]any{"ts": "1700000001.000000"}}})
+	require.Equal(t, &chat.Person{ID: "T2/UALICE"}, only(t, edited).Message.Person)
+}
+
+// TestAClickOnAnotherMessage has a callback whose message isn't the one that its container names.
+func TestAClickOnAnotherMessage(t *testing.T) {
+	e, c, place := chatting(t)
+	require.Equal(t, chat.Done, c.Post(t.Context(), chat.PostCall{Place: place, Post: card()}, nil).Outcome)
+	click := pressed(t, e.posted()[0], "UALICE", "Start")
+	click.Container.MessageTs = "1700000000.000200"
+	var got told
+	require.NoError(t, c.TakeClick(t.Context(), click, &got))
+	require.Equal(t, chat.Message{ID: "1700000000.000200", At: when("1700000000.000200")}, only(t, got.events).Message)
 }
 
 // TestAnEventThatNobodyTook is an error, so that whoever has the event can deliver it again.

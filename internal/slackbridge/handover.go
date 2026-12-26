@@ -28,7 +28,7 @@ func (c *Chat) Deliver(ctx context.Context, e chat.Event) error {
 	because := func(reason string) {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("slack.reason", reason))
 	}
-	if _, agent := c.config.agent(e.Place.Channel); !agent && len(c.config.namespaces(e.Place.Channel)) == 0 {
+	if !c.config.serves(e.Place.Channel) {
 		because("not_served")
 		return nil
 	}

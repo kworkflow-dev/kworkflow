@@ -408,6 +408,39 @@ func TestWhatPeopleDoInSlackIsNotLost(t *testing.T) {
 		require.Never(t, func() bool { return p.fs.acked(click) }, 200*time.Millisecond, 20*time.Millisecond)
 	})
 
+	p.run("a click whose event comes late", func(t *testing.T) {
+		for _, label := range []string{"Approve", "Stop"} {
+			m := p.ask()
+			p.untilAcked(m)
+			on := p.shown(m)
+			if label == "Stop" {
+				on = p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0]
+			}
+			_, id, _ := strings.Cut(p.fs.sent(func(q post) bool { return q.thread == m.ts && strings.Contains(q.text, "Run ID: ") })[0].text, "Run ID: ")
+			raw, err := json.Marshal(pressed(t, on, "UALICE", label))
+			require.NoError(t, err)
+			p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != intake.EventsPath {
+					return false
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return true
+			}))
+			click := p.fs.send("interactive", json.RawMessage(raw))
+			p.eventually("the end of the run", func() bool {
+				run, err := p.client.DescribeWorkflow(t.Context(), strings.Fields(id)[0], "")
+				return err == nil && run.RawResponse.GetWorkflowExecutionInfo().GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+			})
+			require.Never(t, func() bool { return p.fs.acked(click) }, ackWithin, 20*time.Millisecond)
+			p.broken.Store(nil)
+			p.fs.mu.Lock()
+			p.fs.push(p.fs.conn, click, "interactive", json.RawMessage(raw))
+			p.fs.mu.Unlock()
+			p.eventually("an acknowledged click", func() bool { return p.fs.acked(click) })
+			require.Equal(t, 2, p.taken(m), "the message and the click on "+label)
+		}
+	})
+
 	p.run("an event that the server refuses", func(t *testing.T) {
 		before := series(t, "kw_slack_gave_up_total", "kind", lostEvent)
 		p.broken.Store(new(func(w http.ResponseWriter, r *http.Request) bool {

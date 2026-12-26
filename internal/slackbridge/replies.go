@@ -260,7 +260,7 @@ func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user str
 		b.tell(ctx, channel, thread, user, line)
 		return
 	}
-	if !b.stop(ctx, spot{run, channel, thread}, user, person) {
+	if !b.stop(ctx, spot{run, channel, thread}, user, person, nil) {
 		return
 	}
 	conclude(ctx, accepted, "")
@@ -272,9 +272,10 @@ func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user str
 	}
 }
 
-// stop has the inbox stop at.run for person, who clicked as user, and tells them when it doesn't.
-func (b *apis) stop(ctx context.Context, at spot, user string, person Person) bool {
-	err := b.inbox.call(ctx, http.MethodPost, runPath(at.run)+"/cancel", person, nil, nil)
+// stop has the inbox stop at.run for person, who clicked as user, and tells them when it doesn't. What the
+// inbox says goes into out.
+func (b *apis) stop(ctx context.Context, at spot, user string, person Person, out any) bool {
+	err := b.inbox.call(ctx, http.MethodPost, runPath(at.run)+"/cancel", person, nil, out)
 	if err != nil {
 		b.refusedBy(ctx, "stop a run", user, err)
 		b.tell(ctx, at.channel, at.ts, user, stopRefusal(err))

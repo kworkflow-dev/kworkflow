@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // Events takes what people do in Slack to the thread where they did it. After an error, it has to be
@@ -135,18 +136,18 @@ func (c *Chat) TakeClick(ctx context.Context, cb slack.InteractionCallback, to E
 	return deliver(ctx, to, e)
 }
 
-// stopOnce stops at.run, unless it is over or stopping already. Then this click isn't what stops it.
+// stopOnce stops at.run. When someone else did, this click isn't what stops it, and the person hears that. The
+// same person's click counts each time that Slack sends it (TestAClickThatComesAgain).
 func (c *Chat) stopOnce(ctx context.Context, at spot, user string, person Person) bool {
-	if run, err := c.readRun(ctx, at.run); err == nil && (run.Close != nil || run.Stopping) {
-		conclude(ctx, ignored, "already_stopping")
-		line := standing(run, "")
-		if run.Close != nil {
-			line = ending(run, nil, "")
-		}
-		c.tell(ctx, at.channel, at.ts, user, line)
+	var out inbox.Canceled
+	if !c.stop(ctx, at, user, person, &out) {
 		return false
 	}
-	return c.stop(ctx, at, user, person)
+	if out.AlreadyStopping {
+		conclude(ctx, ignored, "already_stopping")
+		c.tell(ctx, at.channel, at.ts, user, standing(inbox.RunDetail{Stopping: true}, ""))
+	}
+	return !out.AlreadyStopping
 }
 
 // clickOf is what a button does, as buttonsOf wrote it. The person isn't in it. ok is false for a button

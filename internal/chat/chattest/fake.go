@@ -346,7 +346,7 @@ func (f *Fake) Post(ctx context.Context, call chat.PostCall, have []string) (out
 	}
 	f.mu.Unlock()
 	out.Outcome = chat.Done
-	for _, part := range parts[min(len(have), len(parts)):] {
+	for i := len(have); i < len(parts); i++ {
 		fault, r, stop := f.begin(ctx, "Post")
 		if stop {
 			out.Result = r
@@ -354,8 +354,8 @@ func (f *Fake) Post(ctx context.Context, call chat.PostCall, have []string) (out
 		}
 		f.mu.Lock()
 		shown := call.Post
-		shown.Parts = part
-		m := f.store(call.Place, Message{Key: call.Post.Key, Run: call.Post.Run, Answers: call.Post.Answers, Post: shown}, fault.Late)
+		shown.Parts = parts[i]
+		m := f.store(call.Place, Message{Key: call.Post.Key, Run: call.Post.Run, Answers: call.Post.Answers, Part: i, Post: shown}, fault.Late)
 		f.mu.Unlock()
 		if out.Result = fault.end(); out.Outcome != chat.Done {
 			return out
@@ -404,6 +404,20 @@ func (f *Fake) Forge(id, key, run string) {
 	defer f.mu.Unlock()
 	m := f.find(id)
 	m.Key, m.Run = key, run
+}
+
+// Unmark takes the marks off a post, as a service that shows them late does, until show.
+func (f *Fake) Unmark(id string) (show func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := f.find(id)
+	marked := m.Message
+	m.Message = chat.Message{ID: m.ID, At: m.At, Text: m.Text, Unmarked: true}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		m.Message = marked
+	}
 }
 
 func (f *Fake) ReadThread(ctx context.Context, call chat.ReadCall) (out chat.Thread) {

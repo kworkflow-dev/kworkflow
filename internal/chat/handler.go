@@ -30,7 +30,10 @@ import (
 //   - Two bridges that get one post at once stay apart by the Attempts' times alone, so each try has to
 //     name the one before (TestTwoBridgesGetOneKey). Two tries that don't know of each other both post,
 //     so one workflow owns a post and makes one try at a time.
-//   - A post that somebody deleted before the look goes out again.
+//   - Of a post in several messages, those before the last one that shows went out, so the ones that are
+//     missing stay deleted (TestADeletedPartStaysDeleted). A post that shows none goes out again.
+//   - A message that the bot posted since the try before began, and that has no marks, can be the post. It
+//     holds up the next try (TestAMessageWithoutMarks).
 type Handler struct {
 	Bridge Bridge
 	// Tokens checks a token for the audience that only this bridge takes. *gateway.Callers does.
@@ -143,18 +146,20 @@ func (h *Handler) post(ctx context.Context, call PostCall) Posted {
 	if may.Outcome != Done {
 		return Posted{Result: may}
 	}
-	var have []string
+	var have, found []string
 	if !call.Unsure.IsZero() {
 		var read Result
-		if have, read = h.find(ctx, call); read.Outcome != Done {
+		if have, found, read = h.find(ctx, call); read.Outcome != Done {
 			return Posted{Result: read}
 		}
 	}
 	out := h.Bridge.Post(ctx, call, have)
-	out.Messages = slices.Concat(have, out.Messages)
+	posted := len(out.Messages) > 0
+	out.Messages = slices.Concat(found, out.Messages)
 	switch {
-	case out.Outcome != Done && len(out.Messages) > 0:
-		// Part of it is there, so the next try has to look (TestALongPostGoesOn).
+	case out.Outcome != Done && posted:
+		// The next try has to look (TestALongPostGoesOn). After a try that posted nothing, it looks for what
+		// the ones before posted anyway (TestALongPostThatIsRefused).
 		out.Outcome = Uncertain
 	case out.Outcome == Done && len(out.Messages) == 0:
 		out.Result = Result{Outcome: Uncertain, Reason: NoAnswer}
@@ -174,26 +179,38 @@ func (h *Handler) end(a Attempt, r *Result) {
 // begins a thread.
 const lookBack = time.Hour
 
-// find returns the messages at call.Place that show its post, oldest first.
-func (h *Handler) find(ctx context.Context, call PostCall) ([]string, Result) {
+const (
+	// longestTry is more than a workflow gives a try until its SendBy.
+	longestTry = time.Minute
+	// marksWait is how long a post waits when a message without marks can be it.
+	marksWait = 5 * time.Minute
+)
+
+// find looks for the messages at call.Place that show its post. have is what Bridge.Post gets, and found
+// has all of them, oldest first.
+func (h *Handler) find(ctx context.Context, call PostCall) (have, found []string, r Result) {
 	read := ReadCall{Place: call.Place}
 	if call.Place.Thread == "" {
 		read.Since = call.Unsure.Add(-lookBack)
 	}
-	var found []Message
+	var shown []Message
 	for {
 		page := h.Bridge.ReadThread(ctx, read)
 		page.bound()
 		switch page.Outcome {
 		case Done:
 		case Refused:
-			return nil, page.Result
+			return nil, nil, page.Result
 		default:
-			return nil, Result{Outcome: Later, Reason: Unreadable, Wait: page.Wait}
+			return nil, nil, Result{Outcome: Later, Reason: Unreadable, Wait: page.Wait}
 		}
 		for _, m := range page.Messages {
+			if m.Unmarked && !m.At.Before(call.Unsure.Add(-longestTry-h.Bridge.Settle())) {
+				h.Logger.WarnContext(ctx, "a message of the bot without marks holds up a post", "channel", call.Place.Channel, "thread", call.Place.Thread, "message", m.ID, "post", call.Post.Key)
+				return nil, nil, Result{Outcome: Later, Reason: Unreadable, Wait: marksWait}
+			}
 			if m.Person == nil && m.Key == call.Post.Key && m.Run == call.Post.Run {
-				found = append(found, m)
+				shown = append(shown, m)
 			}
 		}
 		if page.Next == "" {
@@ -201,12 +218,15 @@ func (h *Handler) find(ctx context.Context, call PostCall) ([]string, Result) {
 		}
 		read.Cursor = page.Next
 	}
-	slices.SortStableFunc(found, func(a, b Message) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID)) })
-	var ids []string
-	for _, m := range found {
-		ids = append(ids, m.ID)
+	slices.SortStableFunc(shown, func(a, b Message) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID)) })
+	for _, m := range shown {
+		found = append(found, m.ID)
+		for len(have) <= m.Part {
+			have = append(have, "")
+		}
+		have[m.Part] = m.ID
 	}
-	return ids, Result{Outcome: Done}
+	return have, found, Result{Outcome: Done}
 }
 
 func (h *Handler) change(ctx context.Context, call ChangeCall) Result {

@@ -22,6 +22,8 @@ const (
 	maxConfirmLabel = 30
 	maxContext      = 3000
 
+	// byAgent goes above an agent's Markdown.
+	byAgent  = "From the agent:"
 	notWhole = "Slack can't show all of this. Read the rest in the inbox, and answer it there."
 	// textStop goes with a Stop button that Slack doesn't take.
 	textStop = "To stop this run, write " + stopWord + " in this thread."
@@ -33,13 +35,15 @@ type marks struct {
 	// top and bottom are how many lines of the message's text above and below the rest an agent that reads
 	// the thread doesn't need, such as a hint. In a post of engine.KindAgent that is all but the Markdown.
 	top, bottom int
+	// part is which of the post's messages it is, from 0.
+	part int
 	// over says that the last line is chat.Post.Note, and lost that the post has more than Slack shows.
 	over, lost bool
 }
 
 func (m *marks) put(payload map[string]any) {
 	if m != nil {
-		payload["kind"], payload["top"], payload["bottom"], payload["over"], payload["lost"] = m.kind, m.top, m.bottom, m.over, m.lost
+		payload["kind"], payload["top"], payload["bottom"], payload["part"], payload["over"], payload["lost"] = m.kind, m.top, m.bottom, m.part, m.over, m.lost
 	}
 }
 
@@ -51,7 +55,7 @@ func marksOf(msg slack.Message) *marks {
 		return nil
 	}
 	count := func(key string) int { n, _ := said[key].(float64); return int(n) }
-	m := &marks{kind: kind, top: count("top"), bottom: count("bottom")}
+	m := &marks{kind: kind, top: count("top"), bottom: count("bottom"), part: count("part")}
 	m.over, _ = said["over"].(bool)
 	m.lost, _ = said["lost"].(bool)
 	return m
@@ -116,9 +120,12 @@ func (b *apis) line(pieces []chat.Piece) bits {
 	return out
 }
 
-// chunks are the parts of a post. whole is false when a part lost its end.
+// chunks are the parts of a post. whole is false when a part lost its end. Only kworkflow's lines are plain:
+// a quote bar marks a Typed, and byAgent an agent's Markdown, with which each line is small
+// (TestNothingLooksLikeALine).
 func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whole bool) {
 	whole = true
+	agent := slices.ContainsFunc(parts, func(p chat.Part) bool { return strings.TrimSpace(p.Markdown) != "" })
 	var lines []bits
 	size := 0
 	flush := func() {
@@ -151,9 +158,9 @@ func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whol
 			others(true, posts, all)
 		case strings.TrimSpace(p.Typed) != "":
 			flush()
-			posts, all := showTyped(p.Typed, p.Quote)
+			posts, all := showTyped(p.Typed)
 			others(false, posts, all)
-		case p.Small && strings.TrimSpace(l.typed()) != "":
+		case (p.Small || agent) && strings.TrimSpace(l.typed()) != "":
 			flush()
 			out = append(out, smallLine(l))
 		case !p.Small:
@@ -175,12 +182,8 @@ func (b *apis) chunks(ctx context.Context, parts []chat.Part) (out []chunk, whol
 }
 
 // showTyped is text that nobody at kworkflow wrote, in which Slack formats nothing.
-func showTyped(text string, quoted bool) (posts []replyPost, whole bool) {
-	p := piece{spans: typed(text), first: true}
-	if quoted {
-		p.kind = quote
-	}
-	parts, whole := split([][]piece{{p}})
+func showTyped(text string) (posts []replyPost, whole bool) {
+	parts, whole := split([][]piece{{{kind: quote, spans: typed(text), first: true}}})
 	for _, part := range parts {
 		posts = append(posts, replyPost{written(part), rendered(part)})
 	}
@@ -191,9 +194,45 @@ func showTyped(text string, quoted bool) (posts []replyPost, whole bool) {
 // from those that are there. one keeps it to a single message, which loses its end when it has to.
 func (b *apis) layout(ctx context.Context, post chat.Post, one bool) []threadPost {
 	asks := slices.ContainsFunc(post.Buttons, func(b chat.Button) bool { return b.Action == chat.Answer })
-	one = one || asks
 	chunks, whole := b.chunks(ctx, post.Parts)
-	messages := [][]chunk{nil}
+	messages, all := pack(chunks, one || asks)
+	whole = whole && all
+	cut := smallLine(bits{raw(strings.Trim(cutShort, "\n_"))})
+	for len(messages) > maxParts {
+		// kworkflow's lines stay while anything else can go, because they can say what to do next.
+		last := len(chunks) - 1
+		other := func(c chunk) bool { return !c.ours && !c.small }
+		if !slices.ContainsFunc(chunks, other) {
+			other = func(c chunk) bool { return !c.small }
+		}
+		for i, c := range chunks {
+			if other(c) {
+				last = i
+			}
+		}
+		chunks, whole = slices.Delete(chunks, last, last+1), false
+		rest := chunks
+		if last == len(chunks) || chunks[last].text != cut.text {
+			rest = slices.Insert(slices.Clone(chunks), last, cut)
+		}
+		messages, _ = pack(rest, false)
+	}
+	var out []threadPost
+	for i, chunks := range messages {
+		m := post
+		if i < len(messages)-1 {
+			m.Buttons, m.Note = nil, nil
+		}
+		p := b.message(m, chunks, whole || i < len(messages)-1)
+		p.marks.part = i
+		out = append(out, p)
+	}
+	return out
+}
+
+// pack puts chunks into messages that Slack takes. whole is false when one message can't hold all of them.
+func pack(chunks []chunk, one bool) (messages [][]chunk, whole bool) {
+	messages, whole = [][]chunk{nil}, true
 	most := maxPart
 	if one {
 		most = maxUpdate
@@ -214,21 +253,16 @@ func (b *apis) layout(ctx context.Context, post chat.Post, one bool) []threadPos
 		*last = append(*last, c)
 		room, blocks = room-c.size, blocks-len(c.blocks)
 	}
-	var out []threadPost
-	for i, chunks := range messages {
-		m := post
-		if i < len(messages)-1 {
-			m.Buttons, m.Note = nil, nil
-		}
-		out = append(out, b.message(m, chunks, whole || i < len(messages)-1))
-	}
-	return out
+	return messages, whole
 }
 
 // message is chunks as one message, with post's buttons and its note. When people can't see all that
 // they would answer, it has no buttons (TestNobodyAnswersWhatTheyCannotSee).
 func (b *apis) message(post chat.Post, chunks []chunk, whole bool) threadPost {
 	m := &marks{kind: post.Kind, over: len(post.Note) > 0, lost: !whole}
+	if i := slices.IndexFunc(chunks, func(c chunk) bool { return c.words }); i >= 0 {
+		chunks = slices.Insert(chunks, i, smallLine(bits{raw(byAgent)}))
+	}
 	buttons, instead, shown := buttonsOf(post.Buttons)
 	if asks := slices.ContainsFunc(post.Buttons, func(b chat.Button) bool { return b.Action == chat.Answer }); asks && (!whole || !shown) {
 		buttons, instead, m.lost = nil, nil, true

@@ -213,6 +213,71 @@ func TestALongPostGoesOn(t *testing.T) {
 	require.Equal(t, []string{"a", "b", "c"}, th.shown())
 }
 
+func TestALongPostThatIsRefused(t *testing.T) {
+	th := newThread(t)
+	th.fake.Split(1)
+	long := chat.Post{Key: "reply/1", Parts: append(says("a").Parts, says("b").Parts...)}
+	th.fake.Fail("Post", chattest.Fault{}, chattest.Refused, chattest.Refused)
+	first, unsure := th.try(th.client, long, time.Time{})
+	require.Equal(t, chat.Uncertain, first.Outcome, "the next try has to look")
+	th.pass(first.Wait)
+	second, _ := th.try(th.client, long, unsure)
+	require.Equal(t, chattest.Refused.Result, second.Result)
+	require.Len(t, second.Messages, 1)
+	again, _ := th.try(th.client, long, unsure)
+	require.Equal(t, chat.Done, again.Outcome)
+	require.Equal(t, []string{"a", "b"}, th.shown())
+}
+
+func TestADeletedPartStaysDeleted(t *testing.T) {
+	for name, tt := range map[string]struct {
+		deleted int
+		want    []string
+	}{"the first": {0, []string{"b", "c"}}, "the last": {1, []string{"a", "b", "c"}}} {
+		t.Run(name, func(t *testing.T) {
+			th := newThread(t)
+			th.fake.Split(1)
+			long := chat.Post{Key: "reply/1", Parts: append(append(says("a").Parts, says("b").Parts...), says("c").Parts...)}
+			th.fake.Fail("Post", chattest.Fault{}, chattest.Fault{}, chattest.Refused)
+			first, unsure := th.try(th.client, long, time.Time{})
+			th.pass(first.Wait)
+			th.fake.Delete(th.place, first.Messages[tt.deleted])
+			again, _ := th.try(th.client, long, unsure)
+			require.Equal(t, chat.Done, again.Outcome)
+			require.Equal(t, tt.want, th.shown())
+			require.Len(t, again.Messages, len(tt.want), "Done names what is there")
+		})
+	}
+}
+
+// TestAMessageWithoutMarks has one from before the post, which can't be it, and one that can.
+func TestAMessageWithoutMarks(t *testing.T) {
+	th := newThread(t)
+	old, _ := th.try(th.client, chat.Post{Key: "news/0", Parts: says("old").Parts}, time.Time{})
+	th.fake.Unmark(old.Messages[0])
+	th.pass(time.Hour)
+	th.fake.Fail("Post", chattest.Fault{Lost: true})
+	first, unsure := th.try(th.client, says("a"), time.Time{})
+	show := th.fake.Unmark(th.fake.Posts()[1].ID)
+	th.pass(first.Wait)
+	held, _ := th.try(th.client, says("a"), unsure)
+	require.Equal(t, chat.Result{Outcome: chat.Later, Reason: chat.Unreadable, Wait: 5 * time.Minute}, held.Result)
+	require.Equal(t, []string{"old", "a"}, th.shown())
+	show()
+	again, _ := th.try(th.client, says("a"), unsure)
+	require.Equal(t, chat.Done, again.Outcome)
+	require.Equal(t, []string{"old", "a"}, th.shown())
+
+	th.fake.Fail("Post", chattest.Fault{Result: chat.Result{Outcome: chat.Uncertain, Reason: chat.NoAnswer}})
+	second := chat.Post{Key: "news/2", Parts: says("b").Parts}
+	th.pass(time.Hour)
+	first, unsure = th.try(th.client, second, time.Time{})
+	th.pass(first.Wait)
+	again, _ = th.try(th.client, second, unsure)
+	require.Equal(t, chat.Done, again.Outcome, "an old message holds up nothing")
+	require.Equal(t, []string{"old", "a", "b"}, th.shown())
+}
+
 func TestAnOlderChangeDoesNotWin(t *testing.T) {
 	th := newThread(t)
 	posted, _ := th.try(th.client, says("running"), time.Time{})

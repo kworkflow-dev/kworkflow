@@ -81,10 +81,15 @@ type Message struct {
 	Key     string   `json:"key,omitempty"`
 	Run     string   `json:"run,omitempty"`
 	Answers []string `json:"answers,omitempty"`
+	// Part is which of the messages of that Post it is, from 0.
+	Part int `json:"part,omitempty"`
+	// Unmarked says that the bot posted the message and that it has none of those marks. They can be late,
+	// or the bot may not read them, or something else posts as the bot.
+	Unmarked bool `json:"unmarked,omitempty"`
 }
 
-// Post is a message from the bot. The bridge keeps Key, Run, Kind and Answers with the message in the
-// chat service.
+// Post is a message from the bot. The bridge keeps Key, Run, Kind, Answers and each message's Part with
+// the message in the chat service.
 type Post struct {
 	// Key names the post among those of its Run at its Place. Both stay the same in every try.
 	Key string `json:"key"`
@@ -360,8 +365,9 @@ type Bridge interface {
 	// Settle is how long after the last moment to send a message the chat service may still store it,
 	// and then not show it yet, with room for clocks that differ.
 	Settle() time.Duration
-	// Post posts call.Post but for its first messages, which the thread has already as have. It
-	// answers with the IDs of those it stored, also when a later one failed.
+	// Post posts call.Post but for its first messages, which went out already. have has their IDs by
+	// Message.Part, with "" for one that somebody deleted. Post answers with the IDs of those it stored,
+	// also when a later one failed.
 	Post(ctx context.Context, call PostCall, have []string) Posted
 	Change(ctx context.Context, call ChangeCall) Result
 	Tell(ctx context.Context, call TellCall) Result

@@ -73,11 +73,14 @@ func Suite(t *testing.T, newRoom func(t *testing.T) Room) {
 		"a long post goes on from what is there": func(t *testing.T, r *room) {
 			place := r.Say(r.Channel(), alice, "hello").Place
 			long := chat.Post{Key: "reply/1"}
-			for _, letter := range "abcdefghijkl" {
+			for _, letter := range "abcdefgh" {
 				long.Parts = append(long.Parts, chat.Part{Markdown: "begin-" + string(letter) + " " + strings.Repeat("word ", 400) + "end-" + string(letter)})
 			}
 			ids := r.post(place, long)
 			r.showsOnce(ids, long)
+			for i, m := range r.read(place)[1:] {
+				require.Equal(t, i, m.Part)
+			}
 			for _, id := range ids[1:] {
 				r.Delete(place, id)
 			}

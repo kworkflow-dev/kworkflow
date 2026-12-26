@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,26 +56,22 @@ func resultOf(err error, acts bool) chat.Result {
 	if errors.Is(err, errOver) {
 		return chat.Result{Outcome: chat.Later, Reason: chat.Expired}
 	}
-	if errors.Is(err, errNoMetadata) {
-		return refused(chat.Access)
-	}
 	if limited, ok := errors.AsType[*slack.RateLimitedError](err); ok {
 		return chat.Result{Outcome: chat.Later, Reason: chat.Limited, Wait: limited.RetryAfter}
 	}
+	// slack-go gives these for a 429 without a Retry-After that it can read.
+	_, garbled := errors.AsType[*strconv.NumError](err)
+	if e, ok := errors.AsType[slack.StatusCodeError](err); garbled || ok && e.Code == http.StatusTooManyRequests {
+		return chat.Result{Outcome: chat.Later, Reason: chat.Limited}
+	}
 	if e, ok := errors.AsType[slack.SlackErrorResponse](err); ok {
-		switch {
-		case slices.Contains(unsureCodes, e.Err):
+		if slices.Contains(unsureCodes, e.Err) {
 			return unanswered
-		case e.Err == "ratelimited":
-			return chat.Result{Outcome: chat.Later, Reason: chat.Limited}
-		case slices.Contains(accessCodes, e.Err):
-			return refused(chat.Access)
-		case slices.Contains(contentRefusals, e.Err), e.Err == metadataTooLarge:
-			return refused(chat.Content)
-		case e.Err == "message_not_found", e.Err == "thread_not_found":
-			return refused(chat.Gone)
 		}
-		return refused(chat.Other)
+		if r, ok := slackResults[e.Err]; ok {
+			return r
+		}
+		return chat.Result{Outcome: chat.Later, Reason: chat.Other}
 	}
 	// The bridge reads its own token before it calls the inbox.
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
@@ -89,6 +86,31 @@ func resultOf(err error, acts bool) chat.Result {
 		return refused(cmp.Or(inboxReasons[status], chat.Invalid))
 	}
 }
+
+// slackResults are what Slack's errors mean, but for unsureCodes. The refusals here last until somebody changes
+// something. Any other error can pass, so that no post is lost to one that this list lacks.
+var slackResults = func() map[string]chat.Result {
+	out := map[string]chat.Result{}
+	put := func(r chat.Result, codes ...string) {
+		for _, code := range codes {
+			out[code] = r
+		}
+	}
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Access}, accessCodes...)
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Access}, "accesslimited", "app_access_restricted", "cant_update_message", "edit_window_closed",
+		"enterprise_is_restricted", "is_inactive", "messages_tab_disabled", "restricted_action_non_threadable_channel", "restricted_action_read_only_channel",
+		"restricted_action_thread_locked", "restricted_action_thread_only_channel", "team_not_found", "two_factor_setup_required")
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Content}, contentRefusals...)
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Content}, metadataTooLarge, "invalid_metadata_format", "invalid_metadata_schema", "no_text",
+		"slack_connect_canvas_sharing_blocked", "slack_connect_file_link_sharing_blocked", "slack_connect_lists_sharing_blocked")
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Gone}, "message_not_found", "thread_not_found")
+	put(chat.Result{Outcome: chat.Refused, Reason: chat.Other}, "cannot_reply_to_message", "user_not_in_channel")
+	put(chat.Result{Outcome: chat.Later, Reason: chat.Limited}, "message_limit_exceeded", "rate_limited", "ratelimited")
+	// Slack answers these while it moves a workspace or a channel, or when a call reached it in part. The first
+	// table has one of them.
+	put(chat.Result{Outcome: chat.Later, Reason: chat.Unavailable}, "external_channel_migrating", "org_login_required", "request_timeout", "team_added_to_org")
+	return out
+}()
 
 // inboxReasons are what the inbox's refusals mean.
 var inboxReasons = map[int]chat.Reason{
@@ -113,6 +135,18 @@ func (c *Chat) ended(ctx context.Context, what string, at spot, err error, acts 
 func (c *Chat) refuse(ctx context.Context, what string, at spot, why chat.Reason) chat.Result {
 	c.logger.InfoContext(ctx, "a thread's call", "call", what, "run", at.run, "channel", at.channel, "thread", at.ts, "outcome", chat.Refused, "reason", why)
 	return chat.Result{Outcome: chat.Refused, Reason: why}
+}
+
+// serves refuses a call in a workspace or a channel that isn't the config's (TestAPlaceThatTheConfigDoesNotName).
+func (c *Chat) serves(ctx context.Context, what string, at spot, place chat.Place) (chat.Result, bool) {
+	me, err := c.self(ctx)
+	switch {
+	case err != nil:
+		return c.ended(ctx, what, at, err, false), false
+	case place.Workspace != me.TeamID || !c.config.serves(place.Channel):
+		return c.refuse(ctx, what, at, chat.Access), false
+	}
+	return chat.Result{}, true
 }
 
 func spotOf(place chat.Place, run string) spot {
@@ -158,8 +192,8 @@ func (c *Chat) trying(ctx context.Context, p threadPost, call func(p threadPost,
 
 func (c *Chat) Post(ctx context.Context, call chat.PostCall, have []string) (out chat.Posted) {
 	at := spotOf(call.Place, call.Post.Run)
-	if _, err := c.self(ctx); err != nil {
-		return chat.Posted{Result: c.ended(ctx, "post", at, err, false)}
+	if r, ok := c.serves(ctx, "post", at, call.Place); !ok {
+		return chat.Posted{Result: r}
 	}
 	messages := c.layout(ctx, call.Post, at.ts == "")
 	for _, p := range messages[min(len(have), len(messages)):] {
@@ -197,8 +231,8 @@ func (c *Chat) unmark(ctx context.Context, call chat.PostCall) {
 
 func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 	at := spotOf(call.Place, call.Post.Run)
-	if _, err := c.self(ctx); err != nil {
-		return c.ended(ctx, "change", at, err, false)
+	if r, ok := c.serves(ctx, "change", at, call.Place); !ok {
+		return r
 	}
 	p := c.layout(ctx, call.Post, true)[0]
 	_, err := c.show(ctx, at, p, c.trying(ctx, p, func(p threadPost, blocks []slack.Block) error {
@@ -209,8 +243,8 @@ func (c *Chat) Change(ctx context.Context, call chat.ChangeCall) chat.Result {
 
 func (c *Chat) Tell(ctx context.Context, call chat.TellCall) chat.Result {
 	at := spotOf(call.Place, call.Post.Run)
-	if _, err := c.self(ctx); err != nil {
-		return c.ended(ctx, "tell", at, err, false)
+	if r, ok := c.serves(ctx, "tell", at, call.Place); !ok {
+		return r
 	}
 	for _, p := range c.layout(ctx, call.Post, false) {
 		// A person who gets no button would wait for one.
@@ -236,6 +270,9 @@ func (c *Chat) messageOf(place chat.Place, team string, m slack.Msg) chat.Messag
 	if !byPerson(m.BotID, m.User, m.SubType) {
 		msg := slack.Message{Msg: m}
 		if out.Run, out.Key, _ = c.ours(msg); out.Key != "" {
+			if marks := marksOf(msg); marks != nil {
+				out.Part = marks.part
+			}
 			for _, r := range repliesTo(msg) {
 				out.Answers = append(out.Answers, r.ts)
 			}
@@ -267,8 +304,8 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		since := call.Since.Add(-time.Microsecond)
 		oldest = fmt.Sprintf("%d.%06d", since.Unix(), since.Nanosecond()/1000)
 	}
-	if _, err := c.self(ctx); err != nil {
-		return chat.Thread{Result: c.ended(ctx, "read_thread", at, err, false)}
+	if r, ok := c.serves(ctx, "read_thread", at, call.Place); !ok {
+		return chat.Thread{Result: r}
 	}
 	msgs, next, err := c.page(ctx, at, oldest, cursor)
 	if err != nil {
@@ -290,11 +327,8 @@ func (c *Chat) ReadThread(ctx context.Context, call chat.ReadCall) chat.Thread {
 		case at.ts == "" && last != "" && m.Timestamp >= last:
 			continue
 		}
-		if m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType {
-			// A post that the bridge can't tell from a person's would go out twice.
-			return chat.Thread{Result: c.ended(ctx, "read_thread", at, errNoMetadata, false)}
-		}
 		message := c.messageOf(call.Place, cmp.Or(m.Team, call.Place.Workspace), m.Msg)
+		message.Unmarked = m.BotID != "" && m.BotID == c.me.Load().BotID && m.Metadata.EventType != metaType
 		encoded, _ := json.Marshal(message)
 		if size += len(encoded) + 1; size > chat.MaxPage {
 			out.Next = cursor + "|" + out.Messages[len(out.Messages)-1].ID
@@ -326,6 +360,9 @@ func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.R
 		out.Result = c.refuse(ctx, "requests", at, chat.NotShown)
 		return out
 	}
+	if r, ok := c.serves(ctx, "requests", at, call.Place); !ok {
+		return chat.Requests{Result: r}
+	}
 	person, ok := c.config.who(call.Place, call.Person)
 	if !ok {
 		out.Result = c.refuse(ctx, "requests", at, chat.Unmapped)
@@ -348,6 +385,9 @@ func (c *Chat) Requests(ctx context.Context, call chat.RequestsCall) (out chat.R
 
 func (c *Chat) StartRun(ctx context.Context, call chat.StartCall) (out chat.Started) {
 	at := spotOf(call.Place, "")
+	if r, ok := c.serves(ctx, "start_run", at, call.Place); !ok {
+		return chat.Started{Result: r}
+	}
 	person, ok := c.config.who(call.Place, call.Person)
 	switch {
 	case !ok:
@@ -378,15 +418,15 @@ func (c *Chat) contextOf(ctx context.Context, at chat.Place, message, text strin
 
 func (c *Chat) MessageRun(ctx context.Context, call chat.RunMessageCall) (out chat.RunMessaged) {
 	at := spotOf(call.Place, call.Run)
+	if r, ok := c.serves(ctx, "message_run", at, call.Place); !ok {
+		return chat.RunMessaged{Result: r}
+	}
 	person, ok := c.config.who(call.Place, call.Person)
 	if !ok {
 		return chat.RunMessaged{Result: c.refuse(ctx, "message_run", at, chat.Unmapped)}
 	}
 	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message, "answer": call.Answer, "approval": call.Approval}
 	if call.Context {
-		if _, err := c.self(ctx); err != nil {
-			return chat.RunMessaged{Result: c.ended(ctx, "message_run", at, err, false)}
-		}
 		around, _ := c.contextOf(ctx, call.Place, call.Message, call.Text, nil)
 		around.HowToStop = howToStop
 		body["context"] = around
@@ -402,15 +442,15 @@ func (c *Chat) MessageAgent(ctx context.Context, call chat.AgentMessageCall) (ou
 	if !ok {
 		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.NoAgent)}
 	}
+	if r, ok := c.serves(ctx, "message_agent", at, call.Place); !ok {
+		return chat.AgentMessaged{Result: r}
+	}
 	person, ok := c.config.who(call.Place, call.Person)
 	if !ok {
 		return chat.AgentMessaged{Result: c.refuse(ctx, "message_agent", at, chat.Unmapped)}
 	}
 	body := map[string]any{"text": call.Text, "id": at.channel + "/" + call.Message}
 	if out.Alone = agent.Context == contextNone; !out.Alone {
-		if _, err := c.self(ctx); err != nil {
-			return chat.AgentMessaged{Result: c.ended(ctx, "message_agent", at, err, false)}
-		}
 		body["context"], out.Elsewhere = c.contextOf(ctx, call.Place, call.Message, call.Text, call.Requests)
 	}
 	var sent struct{ Turn int }
@@ -438,6 +478,9 @@ func (c *Chat) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 			return chat.Turns{Result: c.refuse(ctx, "read_turns", at, chat.NoAgent)}
 		}
 		path = agent.talk(at)
+	}
+	if r, ok := c.serves(ctx, "read_turns", at, call.Place); !ok {
+		return chat.Turns{Result: r}
 	}
 	person, ok := c.config.who(call.Place, call.Person)
 	if !ok {

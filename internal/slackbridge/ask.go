@@ -307,6 +307,12 @@ func (c Config) namespaces(channel string) []string {
 	return out
 }
 
+// serves says whether the config names channel, or its direct messages. DirectMessages itself is no channel.
+func (c Config) serves(channel string) bool {
+	_, agent := c.agent(channel)
+	return channel != DirectMessages && (agent || len(c.namespaces(channel)) > 0)
+}
+
 // requests are the phrases of the Workflows in namespace that person may start.
 func (b *Bridge) requests(ctx context.Context, namespace string, person Person) (out []inbox.RequestItem, err error) {
 	err = b.untilConfirmed(ctx, func() error {

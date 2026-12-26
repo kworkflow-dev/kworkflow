@@ -148,16 +148,6 @@ func TestALostSignal(t *testing.T) {
 	require.Equal(t, "I'm done.", w.shown()[1])
 }
 
-// TestTheOpenerRepeatsTheRun when it couldn't pass a signal on, and the thread reads the run again.
-func TestTheOpenerRepeatsTheRun(t *testing.T) {
-	w := newWorld(t, fixing())
-	w.begins()
-	w.then(func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.hearsOfItsRun() })
-	w.after(5*time.Second, func() { require.Len(t, w.shown(), 1) })
-	w.then(w.close)
-	w.lives()
-}
-
 // TestASignalDuringARead makes another read, because the first may have missed what it was for. Model:
 // no-lastRead.
 func TestASignalDuringARead(t *testing.T) {
@@ -327,4 +317,29 @@ func TestAnAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 	require.Equal(t, 1, names["chat thread message run"])
 	require.Contains(t, logs.String(), "trace_id="+spanContext(cause).TraceID().String())
 	require.NotContains(t, logs.String(), "SECRET")
+}
+
+// TestNothingIsLeftWhenAThreadEnds has messages come so close together that one meets each moment in which the
+// thread could end. Whatever it took, it answered.
+func TestNothingIsLeftWhenAThreadEnds(t *testing.T) {
+	w, _ := newTalk(t, "the build is red")
+	for range 400 {
+		w.after(200*time.Microsecond, func() { w.say(bob, "ok") })
+	}
+	require.Empty(t, w.lives().Queue)
+}
+
+// TestAnOlderReadComesLast and changes nothing, because a status read the run after it began.
+func TestAnOlderReadComesLast(t *testing.T) {
+	w := newWorld(t, fixing())
+	run := fixing()
+	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(RunSeen{Result: chat.Result{Outcome: chat.Done}, Run: &run, Digest: digestOf(run)}, nil).After(20 * time.Second).Once()
+	w.env.OnActivity(w.activities.ReadRun, mock.Anything, mock.Anything).Return(w.activities.ReadRun)
+	w.begins()
+	w.after(5*time.Second, func() { w.SetRun(moves(fixing(), "implement", "", "review")); w.say(bob, "status") })
+	newest := func() { require.Equal(t, drawn(firstMessage(w.Run(stubRun), nil)), w.first()) }
+	w.after(5*time.Second, newest)
+	w.after(20*time.Second, newest)
+	w.then(w.close)
+	w.lives()
 }

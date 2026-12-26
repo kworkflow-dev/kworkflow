@@ -155,6 +155,9 @@ func (t *thread) trim() {
 		t.Heard = slices.Clone(t.Heard[extra:])
 	}
 	t.Unplaced = t.Unplaced[max(0, len(t.Unplaced)-maxUnplaced):]
+	for sizeOf(t.Unplaced) > maxQueued {
+		t.Unplaced = t.Unplaced[1:]
+	}
 	t.Decided = t.Decided[max(0, len(t.Decided)-maxDecided):]
 	t.Cards = t.Cards[max(0, len(t.Cards)-maxCards):]
 	size := 0

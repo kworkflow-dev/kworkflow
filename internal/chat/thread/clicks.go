@@ -114,6 +114,10 @@ func (t *thread) cardClicked(ctx workflow.Context, q Queued) string {
 		return tell(line{raw("Only "), person(c.Person), raw(" can answer this.")}, "not_the_asker")
 	case c.Gone:
 		return tell(words(cardGone), "message_deleted")
+	case t.began(c.ID):
+		settle(line{person(who), raw(" started this.")})
+		t.Starting = nil
+		return "started"
 	case t.Run != "":
 		settle(words("This thread has a run."))
 		return tell(words(askTaken), "thread_of_a_run")

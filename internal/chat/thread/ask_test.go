@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"go.temporal.io/sdk/testsuite"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -139,7 +138,7 @@ func TestARunThatShowsBeforeItsStart(t *testing.T) {
 	w, e := newAsk(t, bot+"fix issue 78")
 	w.after(0, func() { w.Always("StartRun", chattest.Fault{Lost: true}); w.deliver(e) })
 	w.after(10*time.Second, func() {
-		w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}}, Shows{Run: w.Started()[0]})
+		w.opened(Shows{Run: w.Started()[0]})
 	})
 	w.after(10*time.Second, func() { require.Len(t, w.shown(), 1); w.say(bob, "use a channel") })
 	w.after(10*time.Second, func() { w.Always("StartRun", chattest.Fault{}) })

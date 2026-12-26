@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/testsuite"
 
@@ -116,14 +117,25 @@ func (w *world) lives() State {
 	return out
 }
 
+// again starts the thread's next execution after d, which knows what the last one did.
+func (w *world) again(last State, d time.Duration) {
+	w.starts(&testsuite.WorkflowTestSuite{}, w.env.Now().Add(d))
+	w.env.OnActivity(w.activities.LoadThread, mock.Anything, mock.Anything, mock.Anything).Return(last, nil)
+	w.env.OnActivity(w.activities.OpenRun, mock.Anything, mock.Anything).Return(nil)
+}
+
 // begins has the opener give the thread its run.
 func (w *world) begins() {
 	w.after(0, w.hearsOfItsRun)
 }
 
 func (w *world) hearsOfItsRun() {
-	w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}},
-		Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
+	w.opened(Shows{Run: stubRun, First: w.place.Thread, Digest: digestOf(firstMessage(w.Run(stubRun), nil))})
+}
+
+// opened has an opener tell the thread of a run.
+func (w *world) opened(run Shows) {
+	w.env.UpdateWorkflow(showUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { w.t.Error(err) }, OnComplete: func(any, error) {}}, run)
 }
 
 // posts are the bot's messages after the first, that everyone sees.

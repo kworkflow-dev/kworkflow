@@ -38,7 +38,12 @@ func (t *thread) urgent(q Queued) bool {
 // takeUrgent acts on each urgent event by itself, so that none holds up another.
 func (t *thread) takeUrgent(ctx workflow.Context) {
 	at := -1
-	for t.begin(ctx, func() bool { at = slices.IndexFunc(t.Queue, t.urgent); return at >= 0 }) {
+	// A thread that is about to continue as new can wait for a slow activity, and nobody who writes stop
+	// waits with it (TestAStopWhileTheThreadContinues).
+	for t.beginWhen(ctx, func() bool {
+		at = slices.IndexFunc(t.Queue, t.urgent)
+		return at >= 0 && (!t.stopping || t.busy > 0)
+	}) {
 		q := t.Queue[at]
 		t.Queue = slices.Delete(t.Queue, at, at+1)
 		workflow.Go(ctx, func(ctx workflow.Context) {
@@ -86,7 +91,11 @@ func (t *thread) pauseFor(ctx workflow.Context, q Queued) error {
 		return err
 	}
 	if len(t.Queue) > 0 && t.Queue[0].Message.ID == q.Message.ID && t.Queue[0].Kind == q.Kind {
-		t.queue(ctx, linePost(lateKey+q.Message.ID, line{person(q.person()), raw(late)}), q.Cause)
+		why := late
+		if q.Click != nil {
+			why = lateClick
+		}
+		t.queue(ctx, linePost(lateKey+q.Message.ID, line{person(q.person()), raw(why)}), q.Cause)
 	}
 	return nil
 }
@@ -160,7 +169,8 @@ func (t *thread) catchUp(ctx workflow.Context) {
 				reason = chat.Unreadable
 			}
 			giveUp(ctx, t.in.Place, unordered, reason, "", first.Cause)
-			t.Blind = !t.Rooted
+			// It stays so until a read works, or the opener tells the run (TestAThreadThatStaysUnread).
+			t.Blind = t.Blind || !t.Rooted
 			t.Rooted = true
 			return
 		}
@@ -272,6 +282,9 @@ func (t *thread) take(ctx workflow.Context, q Queued) string {
 		return t.changed(ctx, q)
 	case q.Kind == chat.Clicked:
 		return t.clicked(ctx, q)
+	case t.began(m.ID):
+		t.Starting = nil
+		return "started"
 	case t.Run == "":
 		return t.ask(ctx, q)
 	case m.At.Before(t.Since):

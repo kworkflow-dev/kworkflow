@@ -19,7 +19,7 @@ import (
 func TestReplayRecordedThreads(t *testing.T) {
 	files, err := filepath.Glob("testdata/*.json")
 	require.NoError(t, err)
-	require.Len(t, files, 7)
+	require.Len(t, files, 8)
 	events := func() float64 { return metricstest.Value(t, "kw_chat_thread_events_total", nil) }
 	before := events()
 	replayer := worker.NewWorkflowReplayer()

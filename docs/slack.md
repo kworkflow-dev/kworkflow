@@ -7,7 +7,8 @@ by default.
 
 What the bridge does:
 
-- **Threads.** It opens one thread per run in the run's channel. The first message says what
+- **Threads.** It opens one thread per run in the run's channel, unless the Workflow says that the run
+  [starts quiet or stays out of Slack](#runs-that-start-without-a-thread). The first message says what
   the run is about, what it does now, and which steps are done and which are left. The bridge
   changes that message as the run goes on, and posts a short message when the run moves on. While an
   agent works, the thread also shows Slack's own status line, such as "kworkflow is working:
@@ -487,7 +488,9 @@ Read the pull request and merge it on GitHub.
 Test: `TestTheThreadOfAnIssueToPRRun`.
 
 **What the run did.** At each poll, the bridge puts all that is new in one message, oldest first
-(`TestQuickStepsMakeOnePost`). It can hold these:
+(`TestQuickStepsMakeOnePost`). More than 3,000 characters become several messages, because Slack splits a
+text of more than 4,000 (`TestTheNewsOfALongRun`). When Slack limits a post, the later ones wait for the
+next poll, so the question stays last (`TestALimitedPostKeepsTheOrder`). It can hold these:
 
 - **What came out of a step**, which is its whole [`report`](stages.md#report-what-came-out) as a
   quote. A step without a report gets only "*Write the fix* is done.", together with the next step. A
@@ -691,6 +694,33 @@ run's ID and not its Workflow. Reading the Workflow behind a trigger would need 
 to read WorkflowTriggers in every namespace. A channel per trigger also lets one Workflow
 post its scheduled runs and its runs from GitHub to different channels.
 
+### Runs that start without a thread
+
+A Workflow's author sets [`conversation.place`](runtime.md#where-people-see-a-run) for work that
+people needn't follow. The config still says which channel a thread goes to.
+
+- **`whenNeeded`** posts nothing while the run works alone. The thread starts at the first of these:
+  - The run waits for a person, also for someone who can answer only in the inbox.
+  - The run fails, runs out of time as a whole or is terminated, or a person's no ends it.
+
+  The thread begins with the checklist as it is then. Below it is what the run did so far,
+  with every report in full, and then come the task's buttons or the end. From then on, it is a thread
+  like any other. A run that ends well before that posts nothing, and neither does one that someone
+  cancels. A question that [another agent answers](runtime.md#when-the-agent-asks-a-question) starts no
+  thread. A thread that starts later says who answered (`TestAnAgentsAnswerNeedsNoThread`). Other
+  tests: `TestAThreadStartsWhenItsRunNeedsAPerson` and `TestWhichRunsGetAThread`.
+- **`none`** posts nothing, whatever happens. A task waits in the inbox and nobody hears of it in
+  Slack. If nobody looks there, the run waits until the policy's `deadline` or the step's `timeout`
+  passes. So use `whenNeeded` for a Workflow that asks a person anything, or give the
+  policy a `deadline` and a [`remind`](runtime.md#reminders). The Workflow's
+  [`conversation.agent`](#an-agent-that-answers) then answers only [messages](runtime.md#messages-to-a-run)
+  sent through the inbox API.
+- **Asking in Slack.** A run with `whenNeeded` that someone [asks for](#ask-for-a-run) shows its checklist
+  in their thread at once, because they wait for it (`TestWhoeverAsksSeesTheRun`). The compiler refuses
+  `none` together with `allowedStarters.requests`.
+- **`/kw`.** `/kw start` says in its answer when the run gets no thread, or gets one only if it needs a
+  person or fails (`TestTheCommandSaysThatARunIsQuiet`). `/kw runs` lists these runs like any other.
+
 ### Runs that another run called
 
 Each run that [another run called](runtime.md#calling-another-workflow) gets a thread of its
@@ -701,7 +731,10 @@ stages.
 
 The bridge opens threads for the 50 newest called runs that are open and that the channel's
 reader may read, counted across every calling run. A run past the 50 gets no thread until newer
-ones close. Its tasks are in the inbox all along. To keep every run in reach, keep the
+ones close. Its tasks are in the inbox all along. Runs that
+[start without a thread](#runs-that-start-without-a-thread) count toward the 50 too, because the inbox's
+list doesn't have their place. The bridge goes on reading a run with `whenNeeded` that newer ones pushed
+out, until the bridge restarts (`TestARunPastTheListStillAsks`). To keep every run in reach, keep the
 `concurrency` of the waves that are open at once under 50 together.
 
 ### The status line
@@ -1055,9 +1088,11 @@ timestamp.
 | The bridge stopped trying something | `{ name = "slack give up" }` |
 
 In the trace, `slack.outcome` and `slack.reason` on the first span say how it ended.
-[Traces](operations.md#traces) lists the spans and what each value means. Three things leave no
+[Traces](operations.md#traces) lists the spans and what each value means. Four things leave no
 trace of their own:
 
+- A run whose Workflow sets [`conversation.place`](#runs-that-start-without-a-thread) and that needed
+  nobody so far.
 - A run that closed before the bridge started and has no thread. The bridge skips it at each
   poll.
 - A run that no channel in `slack.channels` takes. The bridge never reads it.
@@ -1089,7 +1124,7 @@ trace of their own:
   poll, just after a restart, both runs can use the thread. Replies go to one of them. If the
   message that asked is deleted before the run's first message is posted, the run opens its own
   thread (`TestTheAskIsDeleted`).
-- **Restarts.** The bridge keps each run's thread in memory and in Slack. Each message it
+- **Restarts.** The bridge keeps each run's thread in memory and in Slack. Each message it
   posts in a thread carries [message metadata](https://docs.slack.dev/messaging/message-metadata)
   of type `kworkflow_post` that names the run and what the message is. The chart restarts the
   bridge when its config changes. Before the bridge opens a thread for a run, it looks for
@@ -1100,6 +1135,17 @@ trace of their own:
   thread who decided. A run that closed while the bridge was down gets its end in its
   thread. The bridge reads only its own bot's messages, so another app can't take over a
   run's thread.
+  - A run with [`whenNeeded`](#runs-that-start-without-a-thread) that failed at most 15 minutes before the
+    bridge started gets its thread then (`TestAFailureWhileNoBridgeRan`). While the inbox can't answer, the
+    bridge tries to read one of these runs for each channel at each poll, until the failure is 15 minutes old
+    (`TestFailuresDuringTheRestart`). An older failure gets no thread, and neither does a run that a
+    person's no ended while no bridge ran. The bridge can't tell a restart from its first start ever,
+    which posts the failures of the last 15 minutes too.
+  - When a run fails while the bridge runs, a read that fails doesn't lose it. The bridge tries again at
+    each poll until the thread has the failure (`TestAFailedReadHidesNoFailure`).
+  - When someone deletes a thread's first message, a restarted bridge doesn't find that thread, and gives
+    an open run a new one. To find the old one, it would have to read every thread in the channel whose
+    first message someone deleted, and new runs would wait for that (`TestDeletedMessagesHideNoQuestion`).
   - The bridge polls once before it connects to Slack. It opens no thread for a run until
     it has read the channel's history for it, and it tries again at each poll. If the inbox
     or Slack fails during that first poll, the bridge connects without the thread. A reply in

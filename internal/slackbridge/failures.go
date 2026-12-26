@@ -20,6 +20,11 @@ var (
 	statusCanceled  = engine.StatusOf(enumspb.WORKFLOW_EXECUTION_STATUS_CANCELED)
 )
 
+// wentWrongAs says whether a run that closed with status neither completed nor was canceled.
+func wentWrongAs(status engine.ExecutionStatus) bool {
+	return status != engine.ExecutionRunning && string(status) != statusCompleted && status != statusCanceled
+}
+
 // unknownFailure is the reason for a failure that failureReasons lacks.
 const unknownFailure = "something went wrong that I can't explain here"
 

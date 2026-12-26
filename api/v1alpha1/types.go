@@ -460,6 +460,14 @@ type WorkflowSpec struct {
 
 // Conversation configures a run's thread and the messages people send to the run.
 type Conversation struct {
+	// Place says where people see the run's work. thread, the default, gives the run a thread when it
+	// starts. whenNeeded gives it one when it first waits for a person, or when it fails, and none if it
+	// ends well before that. none gives it no thread, so its human tasks show only in the inbox. When
+	// someone asks for the run in a chat, whenNeeded uses their thread at once, and none can't go with
+	// allowedStarters.requests. With none, conversation.agent answers only messages sent through the
+	// inbox API.
+	// +optional
+	Place ConversationPlace `json:"place,omitempty"`
 	// Title says what a run is about, such as "issue #12: Fix the login page". The run's Slack
 	// thread opens with it. May contain ${{ }} expressions over input, run and event, evaluated
 	// once when the run starts. The engine drops invisible format characters, folds the title to
@@ -497,6 +505,16 @@ type Conversation struct {
 	// +optional
 	AllowedSenders *Senders `json:"allowedSenders,omitempty"`
 }
+
+// ConversationPlace is where people see a run's work.
+// +kubebuilder:validation:Enum=thread;whenNeeded;none
+type ConversationPlace string
+
+const (
+	PlaceThread     ConversationPlace = "thread"
+	PlaceWhenNeeded ConversationPlace = "whenNeeded"
+	PlaceNone       ConversationPlace = "none"
+)
 
 // ConversationResult says what a run leaves for a person. The engine evaluates it once, after the
 // last step, also when the run failed or was cancelled. A step that never ran has the status pending

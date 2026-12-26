@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	commonpb "go.temporal.io/api/common/v1"
@@ -1371,7 +1372,7 @@ func TestACalledRunAnswersQueriesWhileItLoads(t *testing.T) {
 	t.Parallel()
 	l := newCallLab(t, succeeds)
 	child := callable("child", leaf(), "wave")
-	child.Senders = &ir.Senders{Users: []string{"bob"}}
+	child.Senders, child.Place = &ir.Senders{Users: []string{"bob"}}, ir.PlaceNone
 	hold := make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
 	t.Cleanup(release)
@@ -1385,6 +1386,8 @@ func TestACalledRunAnswersQueriesWhileItLoads(t *testing.T) {
 	if err != nil || v.Status != string(engine.ExecutionRunning) {
 		t.Errorf("ReadRun = %+v, %v", v, err)
 	}
+	require.Empty(t, v.Steps, "a reader waits for the steps before it trusts that there is no place")
+	require.Empty(t, v.Place)
 	// alice started the root, and only the definition says that she may not send messages.
 	may := func() (bool, error) {
 		q, err := l.QueryWorkflow(t.Context(), id, "", engine.MaySendQuery, engine.Sender{User: "alice"})
@@ -1402,6 +1405,10 @@ func TestACalledRunAnswersQueriesWhileItLoads(t *testing.T) {
 	if ok, err := may(); ok || err != nil {
 		t.Errorf("maySend = %v, %v once loaded, want false", ok, err)
 	}
+	v, err = engine.ReadRun(t.Context(), l.Client, id, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, v.Steps, 1)
+	require.Equal(t, ir.PlaceNone, v.Place)
 	l.replay(id)
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/sdk/client"
@@ -49,6 +50,13 @@ func statusWhileApproving(t *testing.T, env *testsuite.TestWorkflowEnvironment, 
 		t.Fatal(err)
 	}
 	return *got
+}
+
+func TestAStatusHasThePlace(t *testing.T) {
+	def := definition(approvalStep(false))
+	def.Place = ir.PlaceWhenNeeded
+	env := newEnv(t, fakea2a.New(nil))
+	require.Equal(t, ir.PlaceWhenNeeded, statusWhileApproving(t, env, def).Place)
 }
 
 // TestAStatusHasTheDescriptions wants the text of steps the run hasn't reached and of steps

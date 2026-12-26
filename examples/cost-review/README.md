@@ -63,6 +63,9 @@ temporal schedule trigger --schedule-id "$id" \
 
 - If last week's spend is at or below the threshold, or the agent answers in prose instead
   of JSON, the run skips the sign-off and completes. The output's `review` is `skipped`.
+- `conversation.place` is `whenNeeded`, so with the [Slack bridge](../../docs/slack.md) such a
+  week posts nothing. A rise that needs a sign-off opens a thread with the checklist and the
+  buttons, and so does a run that fails.
 - If spend rose by more than the threshold, the inbox shows a task to the `finance` group
   with both totals in its title. Approve it, and `review` is `succeeded`.
 - If someone rejects the task or nobody answers within 48 hours, `review` is `rejected` and

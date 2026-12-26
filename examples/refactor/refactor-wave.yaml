@@ -8,6 +8,9 @@ metadata:
 spec:
   allowedStarters:
     workflows: [refactor]
+  # Nobody decides anything in a wave. The refactor and each repository have threads.
+  conversation:
+    place: whenNeeded
   steps:
     - name: units
       description: Change each repository of the wave

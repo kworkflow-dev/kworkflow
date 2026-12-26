@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 
@@ -15,6 +16,9 @@ import (
 
 // newsKey starts the key of a post about what a run did.
 const newsKey = "news/"
+
+// maxNews bounds a post about what a run did. Slack splits a text of more than 4,000 characters.
+const maxNews = 3000
 
 // minRepeat is the shortest report that counts as said when a title has it. A count or a "yes" can be
 // there by chance.
@@ -34,14 +38,14 @@ type happening struct {
 func cameOut(visit string) string        { return "out/" + visit }
 func isOn(step *engine.StepState) string { return "on/" + step.Visit() }
 
-// news is a post with all that run did after since and the thread hasn't told, oldest first. It has no
-// key when that is nothing.
-func news(run inbox.RunDetail, since time.Time, told map[string]bool) threadPost {
+// news are posts with all that run did after since and the thread hasn't told, oldest first. They are
+// one post up to maxNews characters (TestTheNewsOfALongRun).
+func news(run inbox.RunDetail, since time.Time, told map[string]bool) []threadPost {
 	now := run.Current()
 	// Between two steps, the next poll knows what comes next. An open decision's own post can say what
 	// came out of the step before it, so the news waits for that post.
 	if run.Close == nil && (now == nil || now.Kind == ir.KindApproval && len(run.Tasks) == 0 && !run.Elsewhere) {
-		return threadPost{}
+		return nil
 	}
 	var all []happening
 	add := func(at *time.Time, says string, line bits, quote string) {
@@ -96,7 +100,15 @@ func news(run inbox.RunDetail, since time.Time, told map[string]bool) threadPost
 	}
 	all = append(all, moved...)
 	slices.SortStableFunc(all, func(a, b happening) int { return a.at.Compare(b.at) })
-	return newsPost(all)
+	var posts []threadPost
+	from, size := 0, 0
+	for i, h := range all {
+		long := utf8.RuneCountInString(h.line.typed() + escape(h.quote))
+		if size += long; size > maxNews && h.says != "" && i > from {
+			posts, from, size = append(posts, newsPost(all[from:i])), i, long
+		}
+	}
+	return slices.DeleteFunc(append(posts, newsPost(all[from:])), func(p threadPost) bool { return p.key == "" })
 }
 
 // movedOn says what run is on, after what brought it there that no report says. It is nothing for a
@@ -180,8 +192,7 @@ func titleSays(run inbox.RunDetail, task inbox.TaskItem) []string {
 	return out
 }
 
-// newsPost is all in one post.
-// shortcut: it has no bound, so Slack can refuse it when the bridge was down for 40 steps or more. Split it then.
+// newsPost is all in one post. It has no key when nothing in all goes without another.
 func newsPost(all []happening) threadPost {
 	var says, text []string
 	var elements []slack.RichTextElement

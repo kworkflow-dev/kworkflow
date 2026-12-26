@@ -1194,6 +1194,28 @@ results are old (tests `TestAReturnMakesTheLaterStepsPending` and
 `TestANewRoundDropsOldReportsInAnyOrder`). A run that calls another shows the
 call as one step. The called run has its own list.
 
+### Where people see a run
+
+`spec.conversation.place` on a Workflow says when a run gets a thread, in Slack or in another client that
+shows runs:
+
+| Value | The run gets a thread | Fits |
+|---|---|---|
+| `thread`, the default | When it starts | Work that people follow |
+| `whenNeeded` | When it first waits for a person, or when it fails | A scheduled check, or a called run that nobody watches |
+| `none` | Never | A step of other work that people see elsewhere |
+
+`GET /v1/runs/{namespace}/{id}` returns it as `place`, and so does the answer to the request that
+started the run. A retry of that request leaves it out. The field changes nothing in the run itself: its
+tasks are in the inbox, and `/v1/runs` lists it. With `none`, only the inbox shows a task, so people
+can miss it until the policy's `deadline` passes. [Runs that start without a
+thread](slack.md#runs-that-start-without-a-thread) says what the Slack bridge does with each.
+
+A run that an older worker answers for has no `place`, and shows as `thread`. A called run has none until
+it has loaded its Workflow (test `TestACalledRunAnswersQueriesWhileItLoads`). The Slack bridge waits a
+minute for that and then opens a thread. A run that ends before it has loaded its Workflow gets a thread
+too, because nothing says its place.
+
 ### A run's title
 
 `spec.conversation.title` on a Workflow says what a run is about, such as

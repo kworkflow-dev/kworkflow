@@ -215,10 +215,10 @@ func inThread(channel, thread string) []attribute.KeyValue {
 	return []attribute.KeyValue{attribute.String("slack.channel", channel), attribute.String("slack.thread", thread)}
 }
 
-func (t *thread) attributes() []attribute.KeyValue {
-	attrs := inThread(t.channel, t.ts)
-	if strings.HasPrefix(t.run, "run/") {
-		attrs = append(attrs, attribute.String("kworkflow.run", t.run))
+func (s spot) attributes() []attribute.KeyValue {
+	attrs := inThread(s.channel, s.ts)
+	if strings.HasPrefix(s.run, "run/") {
+		attrs = append(attrs, attribute.String("kworkflow.run", s.run))
 	}
 	return attrs
 }

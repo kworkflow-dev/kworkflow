@@ -165,7 +165,7 @@ func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
 }
 
 // unmentioned is text without its mentions of the bot.
-func (b *Bridge) unmentioned(text string) string {
+func (b *apis) unmentioned(text string) string {
 	if me := b.me.Load(); me != nil {
 		text = strings.ReplaceAll(text, "<@"+me.UserID+">", "")
 	}

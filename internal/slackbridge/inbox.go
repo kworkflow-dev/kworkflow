@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 )
 
 // Inbox calls the inbox API as the bridge, acting for a person.
@@ -53,6 +56,17 @@ func (c *Inbox) read(ctx context.Context, path string, ch Channel, out any) erro
 	err := c.send(ctx, http.MethodGet, path, ch.Reader, nil, out)
 	countCall(ctx, inboxCalls, err, attribute.String("acting_for", "reader"))
 	return err
+}
+
+// requests are the phrases of the Workflows in namespace that person may start. There are none in a
+// namespace that the person may not read.
+func (c *Inbox) requests(ctx context.Context, namespace string, person Person) ([]inbox.RequestItem, error) {
+	var out struct{ Requests []inbox.RequestItem }
+	err := c.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
+	if status := statusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
+		return nil, nil
+	}
+	return out.Requests, err
 }
 
 func (c *Inbox) send(ctx context.Context, method, path string, as Person, body, out any) error {

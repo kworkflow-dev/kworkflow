@@ -115,7 +115,7 @@ func TestTheFirstMessageOfAnIssueToPRRun(t *testing.T) {
 		{"the second tests", retesting, "Now: {b:Wait for the tests} (2nd time), until <13:40, or Jan 2 13:40 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n◷ Wait for the tests · 2nd time\n○ Review the fix"},
 		{"the review", reviewing, "Now: {b:Review the fix}, since <11:00, or Jan 2 11:00 UTC>.\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n▸ Review the fix"},
 		{"a question", asking, "Waiting for an answer: {b:Review the fix}, until <12:00, or Jan 2 12:00 UTC>. <Answer here: LINK>\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n◷ Review the fix"},
-		{"the end", finished, fmt.Sprintf("Done, <%s, or %s>.", finished.Close.UTC().Format("15:04"), bit{at: *finished.Close}.fallback()) +
+		{"the end", finished, fmt.Sprintf("Done, <%s, or %s>.", finished.Close.UTC().Format("15:04"), fallback(*finished.Close)) +
 			"\n\n✓ Write a plan\n✓ Approve the plan\n✓ Write the fix · ran 2 times\n✓ Wait for the tests\n✓ Review the fix"},
 	}
 	for _, restarts := range []bool{false, true} {
@@ -338,7 +338,7 @@ func TestAStoppingRunAsksNothing(t *testing.T) {
 
 // TestTheLinkAsText has the link to a decision as a notification gets it.
 func TestTheLinkAsText(t *testing.T) {
-	text := bits{raw("x "), {text: "Answer here", url: "https://team.slack.com/archives/C1/p11?thread_ts=1.0&cid=C1"}}.mrkdwn()
+	text := bits{raw("x "), {Text: "Answer here", URL: "https://team.slack.com/archives/C1/p11?thread_ts=1.0&cid=C1"}}.mrkdwn()
 	require.Equal(t, "x <https://team.slack.com/archives/C1/p11?thread_ts=1.0&amp;cid=C1|Answer here>", text)
 }
 
@@ -398,7 +398,7 @@ func TestTheChecklistOfAClosedRun(t *testing.T) {
 		tt.end(&run)
 		var got strings.Builder
 		for _, b := range howClosed(run)[:len(howClosed(run))-2] {
-			got.WriteString(b.text)
+			got.WriteString(b.Text)
 		}
 		for _, row := range checklist(run) {
 			got.WriteString("|" + row.mrkdwn())

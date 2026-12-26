@@ -310,16 +310,12 @@ func (c Config) namespaces(channel string) []string {
 }
 
 // requests are the phrases of the Workflows in namespace that person may start.
-func (b *Bridge) requests(ctx context.Context, namespace string, person Person) ([]inbox.RequestItem, error) {
-	var out struct{ Requests []inbox.RequestItem }
-	err := b.untilConfirmed(ctx, func() error {
-		return b.inbox.call(ctx, http.MethodGet, "/v1/requests/"+url.PathEscape(namespace), person, nil, &out)
+func (b *Bridge) requests(ctx context.Context, namespace string, person Person) (out []inbox.RequestItem, err error) {
+	err = b.untilConfirmed(ctx, func() error {
+		out, err = b.inbox.requests(ctx, namespace, person)
+		return err
 	})
-	if status := statusOf(err); status == http.StatusForbidden || status == http.StatusNotFound {
-		// The person may not read the namespace, so they may start nothing there.
-		return nil, nil
-	}
-	return out.Requests, err
+	return out, err
 }
 
 // which asks a person to choose between Workflows that take the same words. It has no buttons,

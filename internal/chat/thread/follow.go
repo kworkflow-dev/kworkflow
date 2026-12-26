@@ -73,10 +73,10 @@ func (t *thread) refused(ctx workflow.Context, why chat.Reason, at time.Time) {
 // slowly without either.
 func (t *thread) followTurns(ctx workflow.Context) {
 	var a *Activities
-	for t.begin(ctx, func() bool { return t.readTurns }) {
+	for t.begin(ctx, func() bool { return t.readTurns && t.firstTurn() != nil }) {
 		t.readTurns = false
 		began := workflow.Now(ctx)
-		if first := t.firstTurn(); first != nil && t.Closed.IsZero() {
+		if first := t.firstTurn(); t.Closed.IsZero() {
 			call := chat.TurnsCall{Place: t.in.Place, Person: first.Person, Run: t.Run, After: first.Turn - 1}
 			var out chat.Turns
 			err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, retried), a.ReadTurns, Call[chat.TurnsCall]{Place: t.in.Place, Call: call, Cause: first.Cause}).Get(ctx, &out)
@@ -119,7 +119,10 @@ func (t *thread) expect(ctx workflow.Context, r Reply) {
 func (t *thread) say(ctx workflow.Context) {
 	for workflow.Await(ctx, func() bool { return t.decide }) == nil {
 		t.decide = false
+		t.endTurnTasks(ctx)
 		if t.run == nil {
+			t.showEnded(ctx)
+			t.sayTalk(ctx)
 			continue
 		}
 		run := *t.run
@@ -127,6 +130,8 @@ func (t *thread) say(ctx workflow.Context) {
 		run.Stopping = run.Close == nil && (run.Stopping || t.Stopper != "")
 		t.revise(ctx, run)
 		t.endTasks(ctx, run)
+		t.showEnded(ctx)
+		t.sayTalk(ctx)
 		// While a post waits, what the run does meanwhile gathers, so that one post tells it all.
 		if len(t.Posts) == 0 {
 			t.tell(ctx, run)
@@ -173,11 +178,11 @@ func (t *thread) comes(ctx workflow.Context, what string) bool {
 	return now.Before(t.clicks[what])
 }
 
-// endTasks shows on each task that run no longer lists how it ended.
+// endTasks notes on each task that run no longer lists how it ended.
 func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 	for i := range t.Tasks {
 		task := &t.Tasks[i]
-		if len(task.Note) > 0 {
+		if task.Turn > 0 || len(task.Note) > 0 {
 			continue
 		}
 		if run.Close == nil && (run.Truncated || slices.ContainsFunc(run.Tasks, func(open inbox.TaskItem) bool { return open.ID == task.ID })) {
@@ -204,6 +209,10 @@ func (t *thread) endTasks(ctx workflow.Context, run inbox.RunDetail) {
 		}
 		task.Note = words(how)
 	}
+}
+
+// showEnded has the message of each task that is over say so.
+func (t *thread) showEnded(ctx workflow.Context) {
 	t.Tasks = slices.DeleteFunc(t.Tasks, func(task Task) bool {
 		if len(task.Note) == 0 {
 			return false
@@ -239,7 +248,7 @@ func (t *thread) tell(ctx workflow.Context, run inbox.RunDetail) {
 	}
 	if run.Close != nil && !over {
 		// The last line names who said no or stopped the run.
-		unknown := slices.ContainsFunc(t.Tasks, func(task Task) bool { return len(task.Note) == 0 })
+		unknown := slices.ContainsFunc(t.Tasks, func(task Task) bool { return task.Turn == 0 && len(task.Note) == 0 })
 		if unknown || t.Stopper == "" && engine.ExecutionStatus(run.Status) == statusCanceled && t.comes(ctx, stopKey) {
 			return
 		}

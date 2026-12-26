@@ -23,6 +23,8 @@ var (
 		metric.WithDescription("What people did in chat threads, by kind and by what became of it."))
 	answers, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_run_answers_total",
 		metric.WithDescription("Messages in runs' chat threads that a run's agent was asked to answer, by outcome."))
+	replies, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_agent_replies_total",
+		metric.WithDescription("Messages to the agent of a channel that a chat thread answered, by outcome."))
 	gaveUp, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_chat_gave_up_total",
 		metric.WithDescription("What a chat thread stopped trying to do, by kind."))
 )
@@ -33,6 +35,8 @@ const (
 	lostChange = "change"
 	// lostRun is a run that the thread may no longer read, so it stands still.
 	lostRun = "run"
+	// lostReply is the answer of a channel's agent that the thread can't read.
+	lostReply = "reply"
 	// unordered is a message that the thread took without a read of those before it.
 	unordered = "order"
 )

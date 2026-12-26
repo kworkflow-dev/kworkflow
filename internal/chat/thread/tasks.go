@@ -27,6 +27,8 @@ type Task struct {
 	Body []chat.Part
 	// Message is the post's, once it is there.
 	Message string `json:",omitempty"`
+	// Turn is the turn of the channel's agent that opened the task, or 0 for a task of the run.
+	Turn int `json:",omitempty"`
 	// Note says how the task ended, By whose click ended it, and Cause is the trace of that.
 	Note  []chat.Piece `json:",omitempty"`
 	By    string       `json:",omitempty"`

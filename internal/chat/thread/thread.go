@@ -25,10 +25,11 @@ const (
 	// eventUpdate gives a thread something that a person did, and showUpdate the run it shows.
 	eventUpdate = "event"
 	showUpdate  = "show"
-	// RunChangedSignal says that the thread's run changed, and TurnEndedSignal that an agent ended a
-	// turn. They carry nothing, because the thread reads what is new.
-	RunChangedSignal = "run-changed"
-	TurnEndedSignal  = "turn-ended"
+	// RunChangedSignal says that the thread's run changed. TurnChangedSignal says that an agent ended a
+	// turn, or asked a person something in it, or got the answer. They carry nothing, because the thread
+	// reads what is new.
+	RunChangedSignal  = "run-changed"
+	TurnChangedSignal = "turn-changed"
 )
 
 const (
@@ -113,9 +114,10 @@ type State struct {
 	About  string    `json:",omitempty"`
 	Since  time.Time `json:",omitzero"`
 	Shared bool      `json:",omitempty"`
-	// Called says that the thread's first message mentions the bot, and Rootless that somebody deleted it.
-	Called   bool `json:",omitempty"`
-	Rootless bool `json:",omitempty"`
+	// Called is since when the thread's first message mentions the bot, or zero, and Rootless says that
+	// somebody deleted that message.
+	Called   time.Time `json:",omitzero"`
+	Rootless bool      `json:",omitempty"`
 	// Cards are the questions whether to start a run.
 	Cards []Card `json:",omitempty"`
 	// Told has the keys of what the thread posted or is about to.
@@ -132,6 +134,10 @@ type State struct {
 	Owed    []Reply  `json:",omitempty"`
 	Answers []Answer `json:",omitempty"`
 	Kept    []string `json:",omitempty"`
+	// Asked are the messages that the channel's agent has, in the order of their turns, and Turn is the
+	// last one's that the thread knows.
+	Asked []Ask `json:",omitempty"`
+	Turn  int   `json:",omitempty"`
 	// Latest is when somebody last wrote in the thread, the bot included.
 	Latest time.Time `json:",omitzero"`
 
@@ -158,10 +164,13 @@ type thread struct {
 
 	run   *inbox.RunDetail
 	turns map[int]engine.Turn
+	// talk is what the last read of the conversation with the channel's agent found.
+	talk TalkSeen
 	// loaded says that the thread has what the execution before it knew.
 	loaded bool
-	// readRun and readTurns ask for a read, and decide for a look at what to say.
-	readRun, readTurns, decide bool
+	// readRun, readTurns and readTalk ask for a read, and decide for a look at what to say. A read that a
+	// signal asked for sets talkSignaled.
+	readRun, readTurns, readTalk, decide, talkSignaled bool
 	// runAt and turnsAt are when the last read began that worked, and refusedAt is when the first of
 	// those in a row that were refused did.
 	runAt, turnsAt, refusedAt time.Time
@@ -181,7 +190,7 @@ type thread struct {
 
 // Workflow is a chat thread. It ends when its run is over and it owes nothing.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
-	t := &thread{in: in, readRun: true, readTurns: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
+	t := &thread{in: in, readRun: true, turns: map[int]engine.Turn{}, clicks: map[string]time.Time{}}
 	if in.Carried != nil {
 		t.State, t.loaded = *in.Carried, true
 	}
@@ -201,7 +210,8 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	for _, r := range t.Owed {
 		t.expect(ctx, r)
 	}
-	for _, loop := range []func(workflow.Context){t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.say, t.post, t.change, t.tick} {
+	t.readWhatIsOwed()
+	for _, loop := range []func(workflow.Context){t.takeAll, t.takeUrgent, t.followRun, t.followTurns, t.followTalk, t.say, t.post, t.change, t.tick} {
 		workflow.Go(ctx, loop)
 	}
 	// Nothing may come between the look at the queue and the end, so finished is the last thing that
@@ -236,7 +246,7 @@ func (t *thread) fill() {
 // finished says that the thread owes nothing and that nothing more can come of its run.
 func (t *thread) finished() bool {
 	return t.loaded && t.busy == 0 && len(t.Queue) == 0 && len(t.Posts) == 0 && len(t.Changes) == 0 && !t.decide &&
-		(t.Run == "" || t.over() && len(t.Owed) == 0 && len(t.Tasks) == 0)
+		len(t.Asked) == 0 && len(t.Tasks) == 0 && (t.Run == "" || t.over() && len(t.Owed) == 0)
 }
 
 // over says that the thread told how its run ended, or gave up on that.
@@ -265,10 +275,13 @@ func (t *thread) load(ctx workflow.Context) error {
 // listen notes each signal at once. A read forgets the signal before it begins, so one that comes
 // meanwhile makes another read (TestASignalDuringARead).
 func (t *thread) listen(ctx workflow.Context) {
-	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnEndedSignal)
+	runs, turns := workflow.GetSignalChannel(ctx, RunChangedSignal), workflow.GetSignalChannel(ctx, TurnChangedSignal)
 	s := workflow.NewSelector(ctx)
 	s.AddReceive(runs, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readRun, t.stirred = true, true })
-	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil); t.readTurns, t.stirred = true, true })
+	s.AddReceive(turns, func(c workflow.ReceiveChannel, _ bool) {
+		c.Receive(ctx, nil)
+		t.readTurns, t.readTalk, t.talkSignaled, t.stirred = true, true, true, true
+	})
 	for ctx.Err() == nil {
 		s.Select(ctx)
 	}
@@ -286,9 +299,17 @@ func (t *thread) tick(ctx workflow.Context) {
 		}
 		t.stirred = false
 		if !sooner {
-			t.readRun, t.readTurns = true, true
+			t.readWhatIsOwed()
 		}
 	}
+}
+
+// readWhatIsOwed asks for each read that can bring something. An agent's turns are only read while a
+// message waits for one.
+func (t *thread) readWhatIsOwed() {
+	t.readRun = true
+	t.readTurns = t.readTurns || t.firstTurn() != nil
+	t.readTalk = t.readTalk || len(t.Asked) > 0
 }
 
 // begin waits until due says that there is work, and counts it as busy. It returns false when the

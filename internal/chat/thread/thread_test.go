@@ -91,7 +91,7 @@ func (w *world) show(run inbox.RunDetail) {
 // reply has the run's agent answer its turn n, and signal it.
 func (w *world) reply(n int, text string) {
 	w.Reply(w.place, stubRun, n, text)
-	w.env.SignalWorkflow(TurnEndedSignal, nil)
+	w.env.SignalWorkflow(TurnChangedSignal, nil)
 }
 
 func (w *world) click(on chattest.Message, who chat.Person, label string) {

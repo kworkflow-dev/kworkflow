@@ -86,8 +86,8 @@ func (c Card) post() chat.Post {
 // ask does what a message says in a thread that has no run.
 func (t *thread) ask(ctx workflow.Context, q Queued) string {
 	m := q.Message
-	if m.ID == t.in.Place.Thread {
-		t.Called = m.Mention
+	if m.ID == t.in.Place.Thread && m.Mention {
+		t.Called = m.At
 	}
 	forBot := q.Direct || m.Mention
 	switch {
@@ -99,27 +99,31 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 		return "unplaced"
 	case m.Others:
 		return "mentions_others"
-	case !t.Called || m.Person.User == "":
+	case t.Called.IsZero() || m.At.Before(t.Called) || m.Person.User == "":
 		// Only a thread that began with a mention of the bot is a conversation with it.
 		return "not_mentioned"
 	}
 	asked := t.request(ctx, m, q)
+	noAccount, noThread := unmapped, askNoThread
+	if asked.Agent {
+		noAccount, noThread = agentUnmapped, agentUnread
+	}
 	switch {
 	case waits(ctx, asked.Result, q):
 		return notYet
 	case asked.Reason == chat.NotShown || !forBot && !asked.Agent:
 		return "ignored"
 	case asked.Reason == chat.Unmapped || m.Person.User == "":
-		t.tellOne(ctx, m.Person.ID, words(unmapped), q.Cause)
+		t.tellOne(ctx, m.Person.ID, words(noAccount), q.Cause)
 		return "unmapped"
 	case asked.Outcome != chat.Done:
 		t.tellOne(ctx, m.Person.ID, words(askUnread), q.Cause)
 		return "refused"
 	case t.Blind:
 		// It can be a run's.
-		t.tellOne(ctx, m.Person.ID, words(askNoThread), q.Cause)
+		t.tellOne(ctx, m.Person.ID, words(noThread), q.Cause)
 		return "unreadable"
-	case t.Rootless:
+	case t.Rootless && !t.talked():
 		// It can have been a run's.
 		t.tellOne(ctx, m.Person.ID, words(threadGone), q.Cause)
 		return "no_first_message"
@@ -148,7 +152,9 @@ func (t *thread) ask(ctx workflow.Context, q Queued) string {
 		return t.propose(ctx, q, f, attached)
 	case asked.Need != "":
 		return refuse(line{raw("I need " + asked.Need + ", so I started nothing. Write it like this: "), code(asked.Phrase)}, "lacks_a_value")
-	case asked.Agent || len(asked.Phrases) == 0:
+	case asked.Agent:
+		return t.converse(ctx, q, asked)
+	case len(asked.Phrases) == 0:
 		return "no_agent"
 	}
 	said := words("I don't know what to start for that. You can ask me one of these:")

@@ -24,6 +24,7 @@ type AgentAsk struct {
 // ones, both by talk. barred are the people who may not read.
 type agent struct {
 	answers, alone bool
+	truncated      bool
 	asks           []AgentAsk
 	over           map[string]bool
 	tasks          map[string][]inbox.TaskItem
@@ -77,6 +78,13 @@ func (f *Fake) MayNotRead(person string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.agent.barred[person] = true
+}
+
+// HideTasks has the inbox leave out open tasks and say so.
+func (f *Fake) HideTasks() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agent.truncated = true
 }
 
 // AskPerson has turn n at place wait for its sender's answer to task, whose ID this returns.
@@ -144,6 +152,10 @@ func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	}
 	out.Result = fault.end()
 	out.Conversation.Turns = slices.Clone(turns[min(call.After, len(turns)):])
+	if f.agent.truncated {
+		out.Conversation.Truncated = true
+		return out
+	}
 	for _, task := range f.agent.tasks[key] {
 		if slices.ContainsFunc(turns, func(t engine.Turn) bool {
 			return t.From == call.Person && strings.Contains(task.ID, fmt.Sprintf("/t%d/", t.N))

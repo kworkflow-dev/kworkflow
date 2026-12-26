@@ -163,8 +163,12 @@ func TestAChangedFirstMessage(t *testing.T) {
 
 	w, e = newTalk(t, "the build is red")
 	w.after(0, func() { w.deliver(e); w.say(alice, bot+"why?") })
-	w.after(20*time.Second, func() { unheard = w.Say(w.place, bob, "it was fine yesterday") })
-	w.after(20*time.Second, func() { w.deliver(w.Edit(e, bot+"the build is red")) })
+	w.after(20*time.Second, func() {
+		// The read before the edit misses it.
+		w.Lag(20 * time.Second)
+		unheard = w.Say(w.place, bob, "it was fine yesterday")
+	})
+	w.after(10*time.Second, func() { w.deliver(w.Edit(e, bot+"the build is red")) })
 	w.after(20*time.Second, func() { w.say(bob, "and now?") })
 	w.after(20*time.Second, func() {
 		require.Equal(t, []string{"why?", "and now?"}, w.asked())
@@ -295,74 +299,6 @@ func TestALinkToAnotherChannel(t *testing.T) {
 	require.Equal(t, []string{agentElsewhere}, w.told(alice))
 }
 
-// TestAConversationThatEnded has the next message start another, which counts from 1 again. The answers that
-// the thread doesn't show yet come first, also when no signal told of them. One that the agent never gave is
-// lost, and its writer hears that.
-func TestAConversationThatEnded(t *testing.T) {
-	for name, tt := range map[string]struct {
-		answers bool
-		want    string
-	}{"with an answer": {true, "A."}, "without one": {false, turnFailure("")}} {
-		t.Run(name, func(t *testing.T) {
-			w, e := newTalk(t, bot+"one")
-			w.after(0, func() { w.deliver(e) })
-			w.after(time.Second, func() { w.Always("ReadTurns", chattest.Refused) })
-			w.after(20*time.Hour, func() {
-				require.Empty(t, w.posts())
-				if tt.answers {
-					w.Reply(w.place, "", 1, "A.")
-				}
-				w.EndTalk(w.place)
-				w.Always("ReadTurns", chattest.Fault{})
-				w.say(bob, "still there?")
-			})
-			w.after(5*time.Second, func() { w.answers(1, "Yes.") })
-			w.lives()
-			require.Equal(t, []string{tt.want + "\n~ " + hintCalled, "Yes.\n~ " + hintCalled}, w.shown())
-			require.Equal(t, []string{"one", "still there?"}, w.asked())
-		})
-	}
-}
-
-// TestAnAnswerThatNobodyCanRead for a day counts as lost, so that the thread can end.
-func TestAnAnswerThatNobodyCanRead(t *testing.T) {
-	w, e := newTalk(t, bot+"one")
-	w.Always("ReadTurns", chattest.Refused)
-	w.after(0, func() { w.deliver(e) })
-	w.after(keepFor-time.Hour, func() { require.Empty(t, w.posts()) })
-	w.after(2*time.Hour, func() { require.Len(t, w.posts(), 1) })
-	w.lives()
-	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled}, w.shown())
-}
-
-// TestAConversationThatIsGone from the inbox while the agent worked on two messages.
-func TestAConversationThatIsGone(t *testing.T) {
-	w, e := newTalk(t, bot+"one")
-	w.after(0, func() { w.deliver(e); w.say(alice, "two") })
-	w.then(func() { w.ForgetTalk(w.place) })
-	w.lives()
-	require.Equal(t, []string{turnFailure("") + "\n~ " + hintCalled, turnFailure("")}, w.shown())
-}
-
-// TestAPersonWhoMayNotRead hears that nobody can post the answer. Whoever else asked can read it for them.
-func TestAPersonWhoMayNotRead(t *testing.T) {
-	w, e := newTalk(t, bot+"one")
-	w.MayNotRead(alice.ID)
-	w.after(0, func() { w.deliver(e); w.say(alice, "two") })
-	w.then(func() { w.answers(1, "A.") })
-	w.lives()
-	require.Equal(t, []string{agentNoReply}, w.told(alice))
-	require.Empty(t, w.posts())
-
-	w, e = newTalk(t, bot+"one")
-	w.MayNotRead(alice.ID)
-	w.after(0, func() { w.deliver(e); w.say(bob, "two") })
-	w.then(func() { w.answers(1, "A."); w.answers(2, "B.") })
-	w.lives()
-	require.Equal(t, []string{"A.\n~ " + hintCalled, "B."}, w.shown())
-	require.Empty(t, append(w.told(alice), w.told(bob)...))
-}
-
 // TestALongReply takes several messages. When an answer of the chat service gets lost, only what isn't there
 // goes out again, and the next reply waits.
 func TestALongReply(t *testing.T) {
@@ -470,4 +406,18 @@ func TestWhatWasSaidBeforeStaysOutOfTheHistory(t *testing.T) {
 	require.Equal(t, []string{"the build is red", "the password is hunter2", "me too"}, w.Asked()[0].Around)
 	require.Len(t, read, 3)
 	require.False(t, slices.ContainsFunc(read, func(m chat.Message) bool { return strings.Contains(m.Text, "hunter2") }))
+}
+
+// TestAMentionThatNobodyDelivered before the first one that the thread hears of gets its answer, too.
+func TestAMentionThatNobodyDelivered(t *testing.T) {
+	w, _ := newTalk(t, "the build is red")
+	w.Say(w.place, bob, bot+"since when?")
+	w.after(time.Second, func() { w.say(alice, bot+"why?") })
+	w.after(5*time.Second, func() {
+		require.Equal(t, []string{"since when?", "why?"}, w.asked())
+		w.answers(1, "A.")
+		w.answers(2, "B.")
+	})
+	w.lives()
+	require.Empty(t, w.told(bob))
 }

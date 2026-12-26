@@ -24,11 +24,12 @@ type AgentAsk struct {
 // ones, both by talk. barred are the people who may not read.
 type agent struct {
 	answers, alone bool
-	truncated      bool
-	asks           []AgentAsk
-	over           map[string]bool
-	tasks          map[string][]inbox.TaskItem
-	barred         map[string]bool
+	// truncated leaves out open tasks, and single all turns but the first of a read.
+	truncated, single bool
+	asks              []AgentAsk
+	over              map[string]bool
+	tasks             map[string][]inbox.TaskItem
+	barred            map[string]bool
 }
 
 // AgentAnswers has an agent answer in every channel.
@@ -85,6 +86,13 @@ func (f *Fake) HideTasks() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.agent.truncated = true
+}
+
+// OneTurnARead has a read return one turn, as if the next were too large for it.
+func (f *Fake) OneTurnARead() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.agent.single = true
 }
 
 // AskPerson has turn n at place wait for its sender's answer to task, whose ID this returns.
@@ -152,6 +160,9 @@ func (f *Fake) ReadTurns(ctx context.Context, call chat.TurnsCall) (out chat.Tur
 	}
 	out.Result = fault.end()
 	out.Conversation.Turns = slices.Clone(turns[min(call.After, len(turns)):])
+	if f.agent.single && len(out.Conversation.Turns) > 1 {
+		out.Conversation.Turns = out.Conversation.Turns[:1]
+	}
 	if f.agent.truncated {
 		out.Conversation.Truncated = true
 		return out

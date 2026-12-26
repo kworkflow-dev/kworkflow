@@ -88,7 +88,7 @@ func GroupsPrefix(flag string) string {
 // (TestOIDCIdentifiesFromTheConfiguredClaims).
 const maxOIDCToken = 16 << 10
 
-var errSystemName = errors.New("the token names a user or group that starts with system:")
+var errSystemName = errors.New("the token names a user or group that starts with system: and is reserved")
 
 // identify is the person whose ID token r carries, or why it carries none. An error quotes no part
 // of the token but its signed claims.

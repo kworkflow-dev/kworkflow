@@ -48,6 +48,6 @@ func (b *Inbox) CancelRun(ctx context.Context, c Caller, ns, runID string) error
 		b.refused(ctx, "run not cancelled", c, err, "run", runID)
 		return err
 	}
-	b.Logger.InfoContext(ctx, "run cancel requested", "audit", true, "run", runID, "person", c.name(), "via", c.via, "workflowRunID", run.RunID)
+	b.Logger.InfoContext(ctx, "run cancel requested", "audit", true, "run", runID, "person", c.name(), "via", c.via, "workflow_run_id", run.RunID)
 	return nil
 }

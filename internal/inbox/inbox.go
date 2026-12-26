@@ -365,7 +365,7 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 
 // refused logs what c asked for and didn't get, and why. about says what it was about.
 func (b *Inbox) refused(ctx context.Context, msg string, c Caller, err error, about ...any) {
-	b.Logger.InfoContext(ctx, msg, append(about, "audit", true, "person", c.name(), "via", c.via, "error", err)...)
+	b.Logger.InfoContext(ctx, msg, append(about, "audit", true, "person", c.name(), "via", c.via, "error", err)...) //nolint:sloglint // each caller passes a literal
 }
 
 // person is the caller, refused when it is a ServiceAccount.

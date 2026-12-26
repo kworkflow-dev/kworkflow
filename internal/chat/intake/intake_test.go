@@ -207,6 +207,39 @@ func TestAThreadGetsWhatHappensInIt(t *testing.T) {
 	more()
 }
 
+// TestAConversationGoesOnWithoutAMention has the thread's workflow end after the agent's first answer, as it
+// does whenever nobody waits.
+func TestAConversationGoesOnWithoutAMention(t *testing.T) {
+	r, fake, threads := serve(t)
+	fake.AgentAnswers()
+	asked := func(n int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return len(fake.Asked()) == n }, testutil.Scale(30*time.Second), 20*time.Millisecond)
+	}
+	say := func(place chat.Place, text string) (chat.Event, Outcome) {
+		e := fake.Say(place, alice, text)
+		_, out := r.send(EventsPath, e)
+		return e, out
+	}
+	top := r.place
+	top.Thread = ""
+	first, out := say(top, chattest.Bot+" hi")
+	require.True(t, out.Stored)
+	asked(1)
+	id := thread.ID(first.Place)
+	require.True(t, has(t, threads.Client, id))
+	fake.Reply(first.Place, "", 1, "Hello.")
+	require.NoError(t, threads.Client.SignalWorkflow(t.Context(), id, "", thread.TurnChangedSignal, nil))
+	require.NoError(t, threads.Client.GetWorkflow(t.Context(), id, "").Get(t.Context(), nil))
+
+	_, out = say(first.Place, "and then?")
+	require.True(t, out.Stored)
+	asked(2)
+	_, out = say(top, "lunch?")
+	require.Equal(t, "not_for_the_bot", out.Reason)
+	require.Len(t, fake.Asked(), 2)
+}
+
 // TestOtherPeoplesMessagesWriteNothing gives the server a Temporal that takes no write.
 func TestOtherPeoplesMessagesWriteNothing(t *testing.T) {
 	r := newRoom(t, thread.Threads{Client: temporalOnly{err: serviceerror.NewNotFound("none")}})

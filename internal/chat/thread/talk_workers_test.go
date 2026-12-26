@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
@@ -49,7 +50,7 @@ func (s *service) replays(place chat.Place) (continued int) {
 // TestTwoWorkersOfOneTalk have a bridge each. One stops midway and another starts. The thread continues as new
 // every few messages, and each of its histories replays.
 func TestTwoWorkersOfOneTalk(t *testing.T) {
-	s := newIdleService(t, 3)
+	s := newIdleService(t, 40)
 	s.AgentAnswers()
 	stop := s.work()
 	t.Cleanup(s.work())
@@ -60,7 +61,7 @@ func TestTwoWorkersOfOneTalk(t *testing.T) {
 // TestManyLongAnswers wait while the chat service takes no post, and the thread continues as new meanwhile. All of
 // them together are more than Temporal lets a workflow carry.
 func TestManyLongAnswers(t *testing.T) {
-	s := newService(t, 3)
+	s := newService(t, 40)
 	s.AgentAnswers()
 	s.OneTurnARead()
 	s.Always("Post", chattest.Limited(time.Second))
@@ -89,17 +90,22 @@ func TestManyLongAnswers(t *testing.T) {
 	}
 }
 
-// workerProcess has the URL of a bridge, the file with its token and the task queue of the worker.
+// workerProcess has the URL of a bridge, the file with its token, the task queue of the worker, and "hangs" for one that
+// never takes an event.
 const workerProcess = "KW_TEST_CHAT_WORKER"
 
-// TestAWorkerProcess is the worker that TestAKilledWorker kills.
+// TestAWorkerProcess is the worker that TestAKilledWorker and TestAWorkerKilledBeforeItTakesAnEvent kill.
 func TestAWorkerProcess(t *testing.T) {
 	args := strings.Split(os.Getenv(workerProcess), "|")
-	if len(args) != 3 {
-		t.Skip("TestAKilledWorker runs it")
+	if len(args) != 4 {
+		t.Skip("the tests that kill it run it")
+	}
+	var options worker.Options
+	if args[3] == "hangs" {
+		options.Interceptors, options.DeadlockDetectionTimeout = []interceptor.WorkerInterceptor{&hangs{}}, time.Hour
 	}
 	c := testutil.Temporal(t, client.Options{Namespace: "kworkflow-test-chat", Identity: "killed"})
-	w := worker.New(c, args[2], worker.Options{})
+	w := worker.New(c, args[2], options)
 	Register(w, &Activities{Bridges: map[string]*chat.Client{"fake": chat.NewClient(args[0], args[1], time.Minute)}, Threads: Threads{Client: c, Queue: args[2]}, Retention: 24 * time.Hour})
 	require.NoError(t, w.Run(nil))
 }
@@ -130,7 +136,7 @@ func TestAKilledWorker(t *testing.T) {
 			bridge := httptest.NewServer(proxy)
 			t.Cleanup(bridge.Close)
 			doomed := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestAWorkerProcess$")
-			doomed.Env = append(os.Environ(), workerProcess+"="+strings.Join([]string{bridge.URL, chattest.Token(t), s.Queue}, "|"))
+			doomed.Env = append(os.Environ(), workerProcess+"="+strings.Join([]string{bridge.URL, chattest.Token(t), s.Queue, ""}, "|"))
 			require.NoError(t, doomed.Start())
 			kill := sync.OnceFunc(func() { _ = doomed.Process.Kill(); _ = doomed.Wait(); close(dead) })
 			t.Cleanup(kill)
@@ -139,7 +145,11 @@ func TestAKilledWorker(t *testing.T) {
 			events := []chat.Event{e, s.Say(e.Place, bob, "two"), s.Say(e.Place, bob, bot)}
 			var delivered sync.WaitGroup
 			delivered.Go(func() {
-				for _, event := range events {
+				for i, event := range events {
+					if i == 2 && step != "tell" {
+						// A note that the kill cuts off goes out twice, which only the last step is about.
+						<-dead
+					}
 					// The bridge gives a delivery that got no answer again.
 					for s.Deliver(t.Context(), event) != nil && t.Context().Err() == nil {
 						time.Sleep(100 * time.Millisecond)

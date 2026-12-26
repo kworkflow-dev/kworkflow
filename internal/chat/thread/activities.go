@@ -241,21 +241,25 @@ func (a *Activities) ReadThread(ctx context.Context, c Call[ThreadCall]) (Thread
 	}
 }
 
-// LoadThread returns what the execution previous of the calling thread knew, or the one that it continued
-// as. When there is none, or Temporal has deleted it, the messages from longer before now than Temporal's
-// retention count as taken (TestAThreadWhoseRecordIsGone).
-func (a *Activities) LoadThread(ctx context.Context, previous string, now time.Time) (State, error) {
-	none := State{Cut: now.Add(-a.Retention)}
-	if previous == "" {
+// LoadThread returns what the execution in.Previous of the calling thread knew, or the one that it continued
+// as. When Temporal has deleted it, the messages from before it ended count as taken. When nobody knows of one, those
+// from longer before started than Temporal's retention do (TestAThreadWhoseRecordIsGone). Neither depends on
+// when a worker calls this, because an event can wait longer than that for one (TestAnEventOlderThanTheRetention).
+func (a *Activities) LoadThread(ctx context.Context, in Input, started time.Time) (State, error) {
+	none := State{Cut: started.Add(-a.Retention)}
+	if in.Previous == "" {
 		return none, nil
 	}
 	var out State
-	err := a.Threads.Client.GetWorkflow(ctx, activity.GetInfo(ctx).WorkflowExecution.ID, previous).Get(ctx, &out)
+	err := a.Threads.Client.GetWorkflow(ctx, activity.GetInfo(ctx).WorkflowExecution.ID, in.Previous).Get(ctx, &out)
 	if _, gone := errors.AsType[*serviceerror.NotFound](err); gone {
+		if in.Ended.After(none.Cut) {
+			none.Cut = in.Ended
+		}
 		return none, nil
 	}
 	if e, ok := errors.AsType[*temporal.WorkflowExecutionError](err); ok {
-		activity.GetLogger(ctx).Error("the last execution of a chat thread left no record", "previous", previous, "error", e.Unwrap())
+		activity.GetLogger(ctx).Error("the last execution of a chat thread left no record", "previous", in.Previous, "error", e.Unwrap())
 		return none, nil
 	}
 	return out, err
@@ -263,10 +267,7 @@ func (a *Activities) LoadThread(ctx context.Context, previous string, now time.T
 
 // ShowRun gives the thread at c.Place its run.
 func (a *Activities) ShowRun(ctx context.Context, c Call[Shows]) error {
-	// Temporal drops an update whose ID the thread had. Only another try of this activity may have the same
-	// (TestTheOpenerRepeatsTheRunOnTheDevServer).
-	info := activity.GetInfo(ctx)
-	return a.Threads.update(ctx, c.Place, showUpdate, "show/"+info.WorkflowExecution.RunID+"/"+info.ActivityID, c.Call)
+	return a.Threads.signal(ctx, c.Place, showSignal, c.Call)
 }
 
 // OpenRun gives run c.Call an opener for the thread at c.Place, where somebody asked for it.

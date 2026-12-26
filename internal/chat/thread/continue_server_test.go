@@ -4,6 +4,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,19 +35,23 @@ func TestTheOpenerRepeatsTheRunOnTheDevServer(t *testing.T) {
 // TestAStopWhileTheThreadContinues gets its question at once, though a message to the run hangs and the thread
 // waits for that before it continues as new. A status whose read of the run hangs doesn't hold it up either.
 func TestAStopWhileTheThreadContinues(t *testing.T) {
-	s := newService(t, 3)
+	s := newService(t, 40)
 	place := s.begin(fixing())
 	s.eventually(func() bool { return s.Calls("ReadRun") >= 2 })
 	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	s.Fail("MessageRun", chattest.Fault{Hold: hold})
 	s.say(place, "use a channel")
 	s.eventually(func() bool { return s.Calls("MessageRun") == 1 })
 	s.Fail("ReadRun", chattest.Fault{Hold: hold})
+	reads := s.Calls("ReadRun")
 	s.say(place, "status")
+	s.eventually(func() bool { return s.Calls("ReadRun") == reads+1 })
 	s.say(place, "stop")
 	s.eventually(func() bool { return slices.Contains(s.told(alice), askStop+"\n[Stop]") })
 	require.Len(t, s.told(alice), 1, "the status waits for its read")
-	close(hold)
+	release()
 	s.eventually(func() bool { return len(s.told(alice)) == 2 && s.answered() == 1 })
 	s.close(place)
 	s.ends(place)
@@ -59,7 +64,7 @@ func TestAStartThatWaitsOnTheDevServer(t *testing.T) {
 	if os.Getenv("KW_E2E_RECORD_DIR") == "" {
 		t.Skip("it takes over two minutes, and only its history is of use")
 	}
-	s := newIdleService(t, 5)
+	s := newIdleService(t, 115)
 	s.Offer(offers...)
 	t.Cleanup(s.work())
 	// An activity doesn't wait for longer than it may take, so each try ends at once.

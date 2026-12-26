@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/testsuite"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/chat/chattest"
@@ -216,8 +215,7 @@ func TestAnAgentsAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 		}
 	})
 	w.after(0, func() {
-		w.env.UpdateWorkflow(eventUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},
-			Delivered{Event: e, Cause: cause})
+		w.env.SignalWorkflow(eventSignal, Delivered{Event: e, Cause: cause})
 	})
 	w.after(5*time.Second, func() { w.answers(1, "A.") })
 	w.lives()

@@ -7,17 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/chat"
-)
-
-// The types of the errors with which a thread refuses an update.
-const (
-	errKnown   = "Known"
-	errInvalid = "Invalid"
-	errFull    = "Full"
 )
 
 // Heard is a message as the thread last heard of it.
@@ -43,40 +35,37 @@ type Delivered struct {
 	Cause string `json:",omitempty"`
 }
 
-func (t *thread) validate(_ workflow.Context, d Delivered) error {
-	e := d.Event
-	place := e.Place
-	size := sizeOf(e)
-	queued := 0
-	for _, q := range t.Queue {
-		queued += sizeOf(q.Event)
-	}
-	switch {
-	case place != t.in.Place || e.Message.ID == "" || !slices.Contains([]chat.Kind{chat.Written, chat.Edited, chat.Deleted, chat.Clicked}, e.Kind) || (e.Kind == chat.Clicked) != (e.Click != nil):
-		return refuse(errInvalid, "the event isn't one of this thread")
-	case size > maxEvent:
-		return refuse(errInvalid, "the event is too large")
-	case t.knows(e):
-		// A refused update costs no history, and a bridge that reads the thread again repeats them all.
-		return refuse(errKnown, "the thread has the event")
-	case len(t.Queue) >= maxQueue || queued+size > maxQueued:
-		return refuse(errFull, "too many events wait")
-	}
-	return nil
-}
-
-func refuse(kind, why string) error { return temporal.NewApplicationError(why, kind) }
-
 func sizeOf(v any) int {
 	b, _ := json.Marshal(v)
 	return len(b)
 }
 
-func (t *thread) accept(ctx workflow.Context, d Delivered) error {
-	t.updates++
-	t.stirred = true
-	t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause})
-	return nil
+// room says whether what waits is small enough to be carried to another run of the workflow.
+func (t *thread) room() bool {
+	size := 0
+	for _, q := range t.Queue {
+		size += sizeOf(q.Event)
+	}
+	return len(t.Queue) <= maxQueue && size <= maxQueued
+}
+
+// hearAll takes each event and each run to show from its signal. It doesn't wait in a Receive, because Workflow looks at
+// the length of the channel before it ends, and a signal that a Receive just got no longer counts there.
+func (t *thread) hearAll(ctx workflow.Context) {
+	for workflow.Await(ctx, func() bool { return t.events.Len() > 0 || t.shown.Len() > 0 }) == nil {
+		for t.events.Len() > 0 {
+			var d Delivered
+			if t.events.ReceiveAsync(&d) && t.hear(Queued{Event: d.Event, Came: workflow.Now(ctx), Cause: d.Cause}) {
+				t.stirred = true
+			}
+		}
+		for t.shown.Len() > 0 {
+			var s Shows
+			if t.shown.ReceiveAsync(&s) {
+				t.shows(ctx, s)
+			}
+		}
+	}
 }
 
 // clickID starts the ID of a click.
@@ -103,8 +92,6 @@ func (t *thread) heard(id string) *Heard {
 func (t *thread) knows(e chat.Event) bool {
 	h := t.heard(idOf(e))
 	switch {
-	case !t.loaded:
-		return false
 	case h == nil:
 		return e.Kind == chat.Written && e.Message.At.Before(t.Cut)
 	case h.Deleted, e.Kind == chat.Written, e.Kind == chat.Clicked:
@@ -113,14 +100,10 @@ func (t *thread) knows(e chat.Event) bool {
 	return e.Kind == chat.Edited && !e.Message.Edited.After(h.Edited)
 }
 
-// hear puts q in the queue, unless the thread has it.
-func (t *thread) hear(q Queued) {
-	if !t.loaded {
-		t.Queue = append(t.Queue, q)
-		return
-	}
+// hear puts q in the queue, and returns false when the thread has it.
+func (t *thread) hear(q Queued) bool {
 	if t.knows(q.Event) {
-		return
+		return false
 	}
 	id := idOf(q.Event)
 	h := t.heard(id)
@@ -143,14 +126,15 @@ func (t *thread) hear(q Queued) {
 	default:
 		t.Queue = append(t.Queue, q)
 	}
+	return true
 }
 
 // trim forgets what a long thread can do without. The messages it forgets count as taken.
 func (t *thread) trim() {
 	if extra := len(t.Heard) - maxHeard; extra > 0 {
 		for _, h := range t.Heard[:extra] {
-			if h.At.After(t.Cut) {
-				t.Cut = h.At
+			if !h.At.Before(t.Cut) {
+				t.Cut = h.At.Add(1)
 			}
 			for _, about := range []string{replyKey, heardKey, lateKey, cardKey, overKey} {
 				delete(t.Told, about+h.ID)

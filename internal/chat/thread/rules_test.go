@@ -42,7 +42,6 @@ func TestAMessageComesTwice(t *testing.T) {
 	w.then(w.close)
 	w.lives()
 	require.Equal(t, []string{"first", "second", "third"}, w.Sent(stubRun))
-	require.Len(t, w.refused, 3)
 }
 
 // TestAReplyThatNobodyDelivered comes before one that somebody did, while reads fail. Model: design-order.
@@ -299,8 +298,7 @@ func TestAnAnswerIsInTheTraceOfItsMessage(t *testing.T) {
 	w.begins()
 	const cause = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 	w.then(func() {
-		w.env.UpdateWorkflow(eventUpdate, "", &testsuite.TestUpdateCallback{OnAccept: func() {}, OnReject: func(err error) { t.Error(err) }, OnComplete: func(any, error) {}},
-			Delivered{Event: w.Say(w.place, alice, "xoxb-SECRET"), Cause: cause})
+		w.env.SignalWorkflow(eventSignal, Delivered{Event: w.Say(w.place, alice, "xoxb-SECRET"), Cause: cause})
 	})
 	w.after(5*time.Second, func() { w.Fail("Post", chattest.Refused); w.reply(1, "xoxb-SECRET too") })
 	w.after(20*time.Minute, w.close)

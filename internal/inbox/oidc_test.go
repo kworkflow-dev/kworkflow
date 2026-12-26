@@ -349,7 +349,7 @@ func TestEachRoutesUnavailableCountStartsAtZero(t *testing.T) {
 			}
 		}
 	}
-	require.ElementsMatch(t, []string{"tasks", "task", "respond", "runs", "run", "requests", "start", "message", "cancel", "none", "converse", "conversations", "conversation"}, routes)
+	require.ElementsMatch(t, []string{"tasks", "task", "respond", "runs", "run", "requests", "start", "message", "cancel", "interrupt", "none", "converse", "conversations", "conversation"}, routes)
 }
 
 // Each request a person or a bridge isn't allowed names who asked, for what, and why not.
@@ -373,6 +373,7 @@ func TestARefusedRequestLeavesAnAuditLine(t *testing.T) {
 		{http.MethodPost, "/v1/runs/team-a/w", `{"input":{}}`, "", "start", "not_found", "run not started", http.StatusNotFound, map[string]string{"namespace": "team-a", "workflow": "w"}},
 		{http.MethodPost, "/v1/runs/team-a/w/1/messages", `{"text":"hi"}`, "", "message", "not_found", "message refused", http.StatusNotFound, map[string]string{"run": "run/team-a/w/1"}},
 		{http.MethodPost, "/v1/runs/team-a/w/1/cancel", ``, "", "cancel", "not_found", "run not cancelled", http.StatusNotFound, map[string]string{"run": "run/team-a/w/1"}},
+		{http.MethodPost, "/v1/runs/team-a/w/1/interrupt", `{"message":1}`, "", "interrupt", "not_found", "agent not interrupted", http.StatusNotFound, map[string]string{"run": "run/team-a/w/1"}},
 	} {
 		t.Run(tt.msg, func(t *testing.T) {
 			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))

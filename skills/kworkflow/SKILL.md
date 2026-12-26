@@ -331,7 +331,7 @@ Each rule prevents a failure that the schema alone does not catch.
    Messages people send a run reach the next agent step to start in `data.messages`,
    as `{from, via, at, text}`, so they are content too. When a step should act on them,
    say so in its `message`, for example "Follow any requests in the data's messages
-   that fit the task." A message sent while an agent works doesn't interrupt it. When the
+   that fit the task." A message sent while an agent works doesn't interrupt it by itself. When the
    agent's turn ends, it gets the message as another turn in its session. It gets up to five
    such turns in each attempt, and none with under five minutes of the step's `timeout` left,
    or a tenth of a shorter one. The step already has its result by then, and such a turn
@@ -343,6 +343,10 @@ Each rule prevents a failure that the schema alone does not catch.
    for a turn or while an agent in a `parallel` worked. Read the last entry's keys with `.?`, or the
    run fails. When a step starts with messages and its agent's first reply is blank, the next agent
    step gets them. In a loop or a `forEach`, that can be the same agent again. So ask an agent that only acts, such as one that deploys, to say what it did.
+   A person can also end the agent's turn at once with `POST /v1/runs/{namespace}/{id}/interrupt`. The agent
+   then gets the message, its task and its `data` again in the same session, and its reply to that is
+   the step's result. The tool call that was running is cut off, and the agent can skip that part of its
+   task afterwards. When a part has to happen, check it in a later step, such as a wait for CI.
    Read `output.data`, never `json.parse(output.text)`, and put a `data` key in an approval's
    `title`. An agent that does new work and answers only in prose leaves the old `data`, such as the SHA of its first commit, so
    take such a fact from its source, such as a CI event, when you can. A reviewer that answers "X is

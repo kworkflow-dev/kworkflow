@@ -175,6 +175,8 @@ type queue struct {
 	// discussed is the number of the last message that the run had when a message closed an approval.
 	// Those up to it close no other (TestAMessageClosesOneApproval).
 	discussed int
+	// pressed says that somebody interrupted the agent at work for a waiting message.
+	pressed bool
 }
 
 // numbers are those of the waiting messages, in the order the run accepted them.
@@ -214,6 +216,9 @@ func (r *runner) setMessageHandlers(ctx workflow.Context) error {
 		}
 		return r.maySend(s), nil
 	}); err != nil {
+		return err
+	}
+	if err := r.setInterruptHandler(ctx); err != nil {
 		return err
 	}
 	return workflow.SetUpdateHandlerWithOptions(ctx, MessageUpdate,

@@ -208,6 +208,8 @@ const (
 	ErrApprovalOver = "ApprovalOver"
 	// ErrQueueFull refuses a message that doesn't fit beside those that wait for an agent step.
 	ErrQueueFull = "QueueFull"
+	// ErrNothingToInterrupt refuses an interrupt for a message that no agent would get when its turn ends.
+	ErrNothingToInterrupt = "NothingToInterrupt"
 	// ErrUnsigned refuses a response without the inbox's signature by a key the worker
 	// trusts.
 	ErrUnsigned = "Unsigned"
@@ -334,11 +336,12 @@ type AgentStepInput struct {
 	AskedBy string `json:",omitempty"`
 }
 
-// AgentStepResult is a completed agent task. Asked is how many questions went to the agent of
-// AskFirst, and Answered how many of them it answered.
+// AgentStepResult is a completed agent task, or with Interrupted one that an interrupt cut off. Asked is
+// how many questions went to the agent of AskFirst, and Answered how many of them it answered.
 type AgentStepResult struct {
-	Asked    int `json:",omitempty"`
-	Answered int `json:",omitempty"`
+	Asked       int  `json:",omitempty"`
+	Answered    int  `json:",omitempty"`
+	Interrupted bool `json:",omitempty"`
 
 	TaskID    string
 	ContextID string

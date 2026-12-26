@@ -20,17 +20,18 @@ import (
 const tracerName = "github.com/kworkflow-dev/kworkflow/internal/engine"
 
 const (
-	namespaceAttr = attribute.Key("kworkflow.namespace")
-	workflowAttr  = attribute.Key("kworkflow.workflow")
-	runAttr       = attribute.Key("kworkflow.run")
-	stepAttr      = attribute.Key("kworkflow.step")
-	visitAttr     = attribute.Key("kworkflow.visit")
-	attemptAttr   = attribute.Key("kworkflow.attempt")
-	turnAttr      = attribute.Key("kworkflow.turn")
-	askedByAttr   = attribute.Key("kworkflow.asked_by")
-	failureAttr   = attribute.Key("kworkflow.failure.type")
-	contextAttr   = attribute.Key("kworkflow.agent.context_id")
-	agentAttr     = attribute.Key("kworkflow.agent.trace_id")
+	namespaceAttr   = attribute.Key("kworkflow.namespace")
+	workflowAttr    = attribute.Key("kworkflow.workflow")
+	runAttr         = attribute.Key("kworkflow.run")
+	stepAttr        = attribute.Key("kworkflow.step")
+	visitAttr       = attribute.Key("kworkflow.visit")
+	attemptAttr     = attribute.Key("kworkflow.attempt")
+	turnAttr        = attribute.Key("kworkflow.turn")
+	askedByAttr     = attribute.Key("kworkflow.asked_by")
+	interruptedAttr = attribute.Key("kworkflow.interrupted")
+	failureAttr     = attribute.Key("kworkflow.failure.type")
+	contextAttr     = attribute.Key("kworkflow.agent.context_id")
+	agentAttr       = attribute.Key("kworkflow.agent.trace_id")
 )
 
 // traceSpanKey is the workflow context key of the workflow's span.

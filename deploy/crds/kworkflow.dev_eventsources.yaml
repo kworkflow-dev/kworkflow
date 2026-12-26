@@ -270,8 +270,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  Conditions holds Ready on a nats or kafka source: True while the server consumes it,
-                  False with the reason it could not start or lost its broker.
+                  Conditions holds Ready on a nats or kafka source: True once the server consumes it,
+                  False with the reason it could not start.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

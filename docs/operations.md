@@ -1294,7 +1294,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `kw_events_total` | counter | `namespace`, `source`, `outcome`, `reason` | Events by outcome. See [Event outcomes](#event-outcomes) for the values. For an HTTP delivery, `namespace` and `source` stay empty until the gateway finds the source, because anyone can post to any path. A failure after the lookup keeps them. A JetStream or Kafka delivery counts once. |
-| `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. The server checks every 15 seconds. The source's `Ready` condition gives the reason, and so does the log line `source not consumed`. |
+| `kw_consumer_up` | gauge | `namespace`, `source` | 1 while the server consumes a `nats` or `kafka` source, and 0 while it can't start the consumer or reach the broker. The server checks every 15 seconds, and the log line `source not consumed` gives the reason. The source's `Ready` condition says only whether the last start of its consumer worked, so it stays `True` when the broker goes away later. |
 | `kw_trigger_skips_total` | counter | `namespace`, `source`, `reason` | Triggers on the source that an event started no run for, other than because their filter said no or failed. `reason` is `deadline` (the trigger's filter, inputs or concurrency key ran past its share of the event's 4 seconds of expression time) or `error` (an input or concurrency key failed, or the Workflow is missing or doesn't compile). The gateway logs `trigger skipped` at ERROR with the trigger's name, and the other triggers still start. When the request's 8 seconds run out, no run starts and the sender gets a 503. The gateway counts no skip for the trigger it was on then, but the triggers it skipped before that stay counted. |
 | `kw_event_accept_seconds` | histogram | `namespace`, `source` | Time from the start of a delivery to the durable start, for `accepted` and `duplicate` events. |
 | `kw_runs_total` | counter | `namespace`, `workflow`, `status` | Runs that ended. `status` is `completed`, `failed` or `canceled`. |
@@ -1311,7 +1311,7 @@ The metric names and labels are a contract. No label carries a run, task, event 
 | `kw_kagent_calls_total` | counter | `method`, `reason` | Calls to kagent. `method` is `SendOpening`, `GetTask`, `SendAnswer` or `CancelTask`. `reason` is `ok`, an error reason (`TASK_NOT_FOUND`, `KAGENT_SEND_NOT_ACCEPTED`, `UNSUPPORTED_OPERATION`, `SESSION_LOCKED`, `conflict`, `KAGENT_RUNTIME_CRASHED` or `MESSAGE_ID_REUSED`), or `unknown`. |
 | `kw_agent_lost_replies_total` | counter | `namespace`, `agent`, `outcome` | Agent tasks that failed before their last reply arrived, where the step or conversation turn [asked the agent to finish](runtime.md#when-the-last-reply-is-lost). `outcome` is `recovered`, `failed` or `canceled`. |
 | `kw_kubernetes_tokens_total` | counter | `audience`, `outcome` | Checks of Kubernetes bearer tokens at the gateway and the inbox. A request that waits on another request's review of the same token counts nothing. `audience` is `server.eventTokenAudience` or `server.inboxTokenReview.audience`. `outcome` is `kept` (a kept answer), `invalid` (over 8 KiB, not signed by a loaded key for the audience, or expired, refused with 401 and no API call), `unknownKey` (503 with no API call, for an unexpired token for the audience whose key ID the last read of the signing keys didn't have), `noKeys` (503 before the first read of the keys), `throttled` (503 because the review budget is spent) or `reviewed`. |
-| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx) or `unavailable` (503, as when Temporal or the OIDC issuer's keys can't be reached). |
+| `kw_inbox_requests_total` | counter | `route`, `outcome` | Requests to the inbox, those it refuses included. `route` is `tasks`, `task`, `respond`, `runs`, `run`, `requests`, `start`, `message`, `cancel`, `converse`, `conversations`, `conversation` or `none` (a `POST` under `/v1/runs/` that is no action). `outcome` is `ok`, `unauthenticated` (401, or a 503 for a Kubernetes token whose key ID isn't loaded or that comes when the review budget is spent), `forbidden`, `not_found`, `conflict` (the task or run was already over, or changed), `limited` (429), `invalid` (any other 4xx), `canceled` (the caller hung up before the inbox had an answer) or `unavailable` (any other 503, as when Temporal or the OIDC issuer's keys can't be reached). |
 | `kw_inbox_impersonation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check whether a caller may act for someone with `Impersonate-User` and `Impersonate-Group`. `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. A rise in `error` means the API server fails or throttles the reviews, and the bridge gets 503. |
 | `kw_inbox_conversation_reviews_total` | counter | `outcome` | SubjectAccessReviews the inbox sent to check who may [talk to an agent](auth.md#who-may-talk-to-an-agent). `outcome` is `allowed`, `denied` or `error`. A kept answer sends none. While reviews fail, the conversation routes answer 503. |
 | `kw_slack_conversation_messages_total` | counter | `outcome` | Slack messages people sent to an [agent](slack.md#talk-to-an-agent). `outcome` is `accepted`, `refused`, `unmapped` (the person isn't in `slack.people`) or `unconfirmed` (the inbox didn't confirm it in three tries). |
@@ -1344,7 +1344,7 @@ counted or logged appears twice.
 | `accepted` | The event's dispatch started. |
 | `duplicate` | The event's dispatch had already started. |
 | `noMatch` | No trigger matched and no correlation key had a value. The log line `event matched no trigger` names the source's triggers whose filter said no (`filtered`), that failed (`failed`) or that are suspended (`suspended`), up to 20 of each. It names the correlation keys that had no value as `correlation_keys`. |
-| `rejected` | The sender got a 4xx, or a 503 for a Kubernetes token whose key ID isn't loaded. |
+| `rejected` | The sender got a 4xx, or a 503 with the reason `unknown_key`, `limited` or `canceled`. |
 | `unavailable` | The sender got any other 503. For a broker's message, the gateway left it for another delivery. |
 | `dead_lettered` | The gateway sent a broker's message to the dead-letter subject or topic. |
 | `dropped` | The gateway gave up on a broker's message whose source has no dead-letter subject or topic. The event is lost. |
@@ -1357,11 +1357,13 @@ counted or logged appears twice.
 | `forbidden` | The caller may not send to this source |
 | `unknown_source` | No `EventSource` has this name, or the one that does has another kind of route |
 | `unknown_key` | The Kubernetes token's key ID isn't loaded |
+| `canceled` | The sender hung up before the gateway had an answer |
+| `limited` | The budget for reviews of new Kubernetes tokens is spent |
 | `too_large` | The body is over the source's limit |
 | `timeout` | The sender took too long to send the body |
 | `invalid` | The body or a header isn't what the source's profile expects |
 | `outage` | Temporal or Kubernetes couldn't be reached, was overloaded or timed out |
-| `error` | Any other failure, such as a missing Secret or a start that Temporal refused |
+| `error` | Any other failure, such as a missing Secret, a start that Temporal refused or a panic |
 
 Failed runs in the last hour, and the steps that failed them:
 
@@ -1750,20 +1752,21 @@ Logs are JSON on stdout, and each line has a `source` location. Errors are under
 |---|---|
 | Activity lines, including the audit line (`"audit":true`) | Temporal's `WorkflowID`, `RunID`, `ActivityType` and `Attempt` |
 | Gateway | `namespace`, `event_source` (the EventSource's name) and `event` |
-| `event refused`, for an event the sender got a 4xx or a planned 503 for | `event_source`, `path`, `reason` and `error`. INFO for `rejected` and WARN for `unavailable` |
+| `event refused`, for an HTTP event that wasn't accepted | `event_source`, `path`, `reason` and `error`. INFO for `rejected`, ERROR for a failure whose cause the sender doesn't see, and WARN for any other `unavailable` |
 | `source not consumed`, each time the server can't start or reach a `nats` or `kafka` source | `event_source`, `reason` and `error` |
 | Controller lines from controller-runtime, such as `Reconciler error` | `controller`, the object, `reconcileID` and `error` |
 | Inbox | `task` and `responder` |
 | What the inbox refused: `answer refused`, `run not started`, `message refused`, `run not cancelled` and `caller may not act` (impersonation) | `audit`, `person`, `via`, `error` and the `task`, `run` or `workflow` |
-| `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token |
-| `caller refused` at the authoring server | `error`. The caller learns only that its token is invalid |
+| `caller not identified`, for an inbox request with no valid token | `route`, `error`, and under `oidc` why it isn't a valid ID token. ERROR when the OIDC issuer or the Kubernetes API server couldn't be asked |
+| `caller refused` at the authoring server, and `caller not identified` when kagent or the token issuer couldn't be asked | `error`. The caller learns only that its token is invalid, or gets a 503 |
 | `request failed`, `panic` | `error`, and the `stack` of a panic. The sender got a 503 that doesn't say why |
 | `shutdown cut off requests` | `requests`, the number still open after 10 seconds |
 | Mailbox | `WorkflowID=mbx/...`, `event` and the target `run` |
 | Lane | `WorkflowID=lane/...`, the event's `run`, the `running` run and the `policy` |
 
-Anyone who reaches the port can cause `event refused`, `caller not identified` and `caller refused`.
-After the first 10, each process logs at most one of each a second. The counters count them all.
+Anyone who reaches the port can cause `event refused`, `caller not identified`, `caller refused` and
+`codec refused`. For each reason, each process logs the first 10 and then at most one a second, so a
+flood of one kind of refusal doesn't hide another. The counters count them all.
 
 A run's workflow ID is `run/<namespace>/<trigger>/<hash>`, where the hash covers the EventSource
 and the event ID. A run started through the inbox has `run/<namespace>/<workflow>/api<hash>`. The IDs of its steps and human tasks extend it, as in

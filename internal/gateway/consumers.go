@@ -23,6 +23,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
+	"github.com/kworkflow-dev/kworkflow/internal/httpx"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
@@ -106,7 +107,8 @@ func (s *Consumers) Run(ctx context.Context) error {
 // reconcile stops the consumers whose source is gone, changed or closed, and starts one for
 // every source without one. A source that fails to start is retried on the next tick. A
 // source that needs no consumer loses its Ready condition. A running consumer's connection is
-// checked each time (TestAConsumerReportsALostBroker).
+// checked each time, for kw_consumer_up alone (TestAConsumerReportsALostBroker). Ready is one per
+// source, and servers that disagree about the broker would each keep changing it.
 func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.ObjectKey]running) {
 	want := map[ctrlclient.ObjectKey]*v1alpha1.EventSource{}
 	for _, ns := range s.Namespaces {
@@ -144,7 +146,7 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 	defer checks.Wait()
 	for key, src := range want {
 		if c, ok := current[key]; ok {
-			checks.Go(func() { s.report(ctx, src, "BrokerUnreachable", c.check(ctx)) })
+			checks.Go(func() { s.consuming(ctx, src, "BrokerUnreachable", c.check(ctx)) })
 			continue
 		}
 		var c consumer
@@ -154,7 +156,7 @@ func (s *Consumers) reconcile(ctx context.Context, current map[ctrlclient.Object
 		} else {
 			c, err = s.Gateway.newNATSConsumer(ctx, src)
 		}
-		s.report(ctx, src, "StartFailed", err)
+		s.report(ctx, src, err)
 		if err != nil {
 			continue
 		}
@@ -191,23 +193,31 @@ func settledAs(deadLetters string) Outcome {
 	return OutcomeDeadLettered
 }
 
-// report sets kw_consumer_up and src's Ready condition. An err is why the server doesn't consume src,
-// and it is logged with its reason.
-func (s *Consumers) report(ctx context.Context, src *v1alpha1.EventSource, reason string, err error) {
+// consuming sets kw_consumer_up for src. An err is why the server doesn't consume it, and it is
+// logged with reason.
+func (s *Consumers) consuming(ctx context.Context, src *v1alpha1.EventSource, reason string, err error) {
 	if ctx.Err() != nil {
 		return // the server is stopping, which fails every check
 	}
 	up := 1.0
-	ready := metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Consuming", Message: "consuming", ObservedGeneration: src.Generation}
 	if err != nil {
-		if errors.Is(err, errNotShared) {
-			reason = "SecretNotShared"
-		}
 		up = 0
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, err.Error()
 		s.Gateway.Logger.ErrorContext(ctx, "source not consumed", "namespace", src.Namespace, "source", src.Name, "reason", reason, "error", err)
 	}
 	consumerUp.WithLabelValues(src.Namespace, src.Name).Set(up)
+}
+
+// report sets kw_consumer_up and src's Ready condition from the outcome of starting it, when that
+// changed it.
+func (s *Consumers) report(ctx context.Context, src *v1alpha1.EventSource, err error) {
+	ready := metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Consuming", Message: "consuming", ObservedGeneration: src.Generation}
+	if err != nil {
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "StartFailed", err.Error()
+		if errors.Is(err, errNotShared) {
+			ready.Reason = "SecretNotShared"
+		}
+	}
+	s.consuming(ctx, src, ready.Reason, err)
 	// The started consumer reads src, and Patch writes the response into what it patches.
 	after := src.DeepCopy()
 	if meta.SetStatusCondition(&after.Status.Conditions, ready) {
@@ -242,16 +252,18 @@ func (g *Gateway) credentials(ctx context.Context, src *v1alpha1.EventSource, na
 // deadLetterDue reports whether a failed message goes to the dead letters. A rejected event
 // goes at once, and any other failure after maxDeliver attempts. An outage failure goes
 // as soon as expiring reports true, and otherwise waits until the delays between its
-// attempts add up to outageRetry (TestDeadLetterDue, TestJetStreamDeadLettersAnOutageInTime).
+// attempts add up to outageRetry (TestDeadLetterDue, TestJetStreamDeadLettersAnOutageInTime). A
+// panic waits as an outage does, because it is a bug here that an upgrade can fix.
 func deadLetterDue(err error, attempts, maxDeliver int, expiring func() bool) bool {
+	outage := outage(err) || errors.Is(err, httpx.ErrPanic)
 	switch {
 	case outcomeLabel(nil, err) == OutcomeRejected:
 		return true
-	case outage(err) && expiring != nil && expiring():
+	case outage && expiring != nil && expiring():
 		return true
 	case attempts < cmp.Or(maxDeliver, defaultMaxDeliver):
 		return false
-	case !outage(err):
+	case !outage:
 		return true
 	}
 	var waited time.Duration

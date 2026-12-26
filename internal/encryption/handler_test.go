@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/sdk/converter"
@@ -70,6 +71,19 @@ func TestHandler(t *testing.T) {
 				t.Errorf("%v: %d %s", header, w.Code, w.Body)
 			}
 		}
+	})
+
+	t.Run("a flood of refusals writes few lines", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			audit.Reset()
+			h := handler(ir.Policy{})
+			for range 200 {
+				call(h, "/codec/decode", body)
+			}
+			if n := strings.Count(audit.String(), "codec refused"); n != 10 {
+				t.Errorf("wrote %d lines, want 10", n)
+			}
+		})
 	})
 
 	t.Run("a caller outside the allow-list is forbidden, and the refusal is logged", func(t *testing.T) {

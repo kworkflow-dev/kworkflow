@@ -32,7 +32,6 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
-	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -215,9 +214,8 @@ type Inbox struct {
 	SigningKey ed25519.PrivateKey
 	Logger     *slog.Logger
 
-	// strangers bounds the log lines about callers the inbox can't identify, because anyone can
-	// cause one. It is nil before Routes, and then a caller of Authorize logs the refusal itself.
-	strangers *rate.Sometimes
+	// strangers bounds the log lines about callers the inbox can't identify, once Routes sets it.
+	strangers *httpx.Lines
 }
 
 // tokenReview says who a Kubernetes token belongs to, or returns an *httpx.StatusError
@@ -233,7 +231,7 @@ type namespaceAccess interface {
 
 // Routes registers the inbox handlers.
 func (b *Inbox) Routes(mux *http.ServeMux) {
-	b.strangers = &rate.Sometimes{First: 10, Interval: time.Second}
+	b.strangers = &httpx.Lines{}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(page)
@@ -306,15 +304,15 @@ func (c waitingCollector) Collect(ch chan<- prometheus.Metric) {
 
 // outcomeOf names how a request ended for kw_inbox_requests_total.
 func outcomeOf(err error) string {
-	if err == nil {
+	switch {
+	case err == nil:
 		return "ok"
-	}
-	se, ok := errors.AsType[*httpx.StatusError](err)
-	if !ok || se.Status >= 500 {
+	case httpx.Unavailable(err):
 		return "unavailable"
 	}
+	se, _ := errors.AsType[*httpx.StatusError](err)
 	switch se.Status {
-	case http.StatusUnauthorized:
+	case http.StatusUnauthorized, http.StatusServiceUnavailable:
 		return "unauthenticated"
 	case http.StatusForbidden:
 		return "forbidden"
@@ -329,7 +327,7 @@ func outcomeOf(err error) string {
 }
 
 var (
-	errUnavailable     = httpx.Error(http.StatusServiceUnavailable, "temporarily unavailable")
+	errUnavailable     = httpx.ErrUnavailable
 	errUnauthenticated = httpx.Error(http.StatusUnauthorized, "unauthenticated")
 	errServiceAccount  = httpx.Error(http.StatusForbidden, "a ServiceAccount may only act for a person, named by Impersonate-User")
 )
@@ -357,6 +355,9 @@ func (b *Inbox) actingFor(route string, next func(http.ResponseWriter, *http.Req
 			return next(w, r, person, via)
 		})
 		outcome := outcomeOf(err)
+		if outcome == "unavailable" && errors.Is(ctx.Err(), context.Canceled) {
+			outcome = "canceled" // the caller hung up, which fails whatever waits on ctx
+		}
 		count(ctx, 1, outcome)
 		trace.SpanFromContext(ctx).SetAttributes(attribute.String("kworkflow.outcome", outcome))
 		return err
@@ -392,18 +393,30 @@ func (b *Inbox) identify(r *http.Request) (Identity, error) {
 			return id, nil
 		}
 	}
+	id, err := b.serviceAccount(r)
+	if err == nil {
+		return id, nil
+	}
+	ctx := r.Context()
 	// A ServiceAccount's token fails the issuer's check first, so an issuer that is down counts only
 	// once the token isn't a ServiceAccount's either (TestAnIssuerOutageIsNotABadToken).
-	id, err := b.serviceAccount(r)
+	reason, level := err.Error(), slog.LevelInfo
 	switch {
-	case err == errUnauthenticated && httpx.IssuerDown(oidcErr) && r.Context().Err() == nil:
-		return Identity{}, oidcErr
-	case err == errUnauthenticated && b.strangers != nil:
-		b.strangers.Do(func() {
-			b.Logger.InfoContext(r.Context(), "caller not identified", "route", r.Pattern, "error", err, "oidc", oidcErr)
-		})
+	case r.Header.Get("Authorization") == "":
+		reason = "no token"
+	case err == errUnauthenticated && httpx.IssuerDown(oidcErr) && !errors.Is(ctx.Err(), context.Canceled):
+		reason, level, err = "issuer", slog.LevelError, oidcErr
+	case httpx.Unavailable(err):
+		reason, level = "review", slog.LevelError
 	}
-	return id, err
+	b.strangers.Do(reason, func() {
+		b.Logger.Log(ctx, level, "caller not identified", "route", r.Pattern, "error", err, "oidc", oidcErr)
+	})
+	if _, isStatus := errors.AsType[*httpx.StatusError](err); !isStatus {
+		trace.SpanFromContext(ctx).RecordError(err)
+		err = errUnavailable
+	}
+	return Identity{}, err
 }
 
 // serviceAccount is the ServiceAccount whose token r carries.
@@ -415,15 +428,11 @@ func (b *Inbox) serviceAccount(r *http.Request) (Identity, error) {
 		return Identity{}, errUnauthenticated
 	}
 	user, err := b.TokenReview.Review(r.Context(), token)
-	if se, ok := errors.AsType[*httpx.StatusError](err); ok {
-		if se.Status == http.StatusUnauthorized {
-			return Identity{}, errUnauthenticated
-		}
-		return Identity{}, se
+	if se, ok := errors.AsType[*httpx.StatusError](err); ok && se.Status == http.StatusUnauthorized {
+		return Identity{}, errUnauthenticated
 	}
 	if err != nil {
-		b.Logger.ErrorContext(r.Context(), "review a Kubernetes token", "error", err)
-		return Identity{}, errUnavailable
+		return Identity{}, err
 	}
 	// A TokenReview can also pass a person's token from the API server's own OIDC issuer.
 	if !isServiceAccount(user.Username) {

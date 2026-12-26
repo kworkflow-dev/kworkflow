@@ -293,7 +293,7 @@
           "legendFormat": "{{namespace}}/{{source}} {{outcome}}"
         }
       ],
-      "description": "rejected is a 4xx. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again.",
+      "description": "rejected is a 4xx, or a 503 that callers alone can cause. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps"

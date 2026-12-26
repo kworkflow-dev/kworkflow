@@ -2,14 +2,22 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 
 	"github.com/nats-io/nats-server/v2/server"
 	natstest "github.com/nats-io/nats-server/v2/test"
@@ -27,6 +35,7 @@ import (
 
 	"github.com/kworkflow-dev/kworkflow/api/v1alpha1"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
+	"github.com/kworkflow-dev/kworkflow/internal/expr"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
@@ -77,6 +86,13 @@ func wantReason(t *testing.T, span sdktrace.ReadOnlySpan, reason string) {
 	t.Errorf("no reason on the span, want %s", reason)
 }
 
+// refusedCaller answers every Kubernetes token with err, or with errBadToken.
+type refusedCaller struct{ err error }
+
+func (c refusedCaller) authorize(context.Context, string, *v1alpha1.EventSource) (string, error) {
+	return "", cmp.Or(c.err, error(errBadToken))
+}
+
 func TestAnEventThatIsNotAcceptedSaysWhy(t *testing.T) {
 	webhookTo := func(path, key, body string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -86,6 +102,15 @@ func TestAnEventThatIsNotAcceptedSaysWhy(t *testing.T) {
 		return r
 	}
 	github := "/hooks/" + ns + "/github"
+	late := webhookTo(github, "new-key", "")
+	late.Body = io.NopCloser(iotest.ErrReader(os.ErrDeadlineExceeded))
+	ctx, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	account := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/v1/events/"+ns+"/api", strings.NewReader(ce))
+		r.Header.Set("Authorization", "Bearer an.account.token")
+		return r
+	}
 	for _, tt := range []struct {
 		name            string
 		request         *http.Request
@@ -94,18 +119,25 @@ func TestAnEventThatIsNotAcceptedSaysWhy(t *testing.T) {
 		outcome         Outcome
 		reason          string
 		msg, level, err string
+		callers         refusedCaller
 	}{
-		{"a bad signature", webhookTo(github, "wrong", prBody), &fakeStarter{}, "github", OutcomeRejected, "unauthenticated", "event refused", "INFO", "401"},
-		{"a body that isn't JSON", webhookTo(github, "new-key", "{"), &fakeStarter{}, "github", OutcomeRejected, "invalid", "event refused", "INFO", "400"},
-		{"a source that doesn't exist", webhookTo("/hooks/"+ns+"/gone"+strings.Repeat("x", 500), "wrong", prBody), &fakeStarter{}, "", OutcomeRejected, "unknown_source", "event refused", "INFO", "404"},
-		{"Temporal is down", webhookTo(github, "new-key", prBody), &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, "github", OutcomeUnavailable, "outage", "request failed", "ERROR", "frontend down"},
-		{"Temporal refuses the start", webhookTo(github, "new-key", prBody), &fakeStarter{err: errors.New("start refused")}, "github", OutcomeUnavailable, "error", "request failed", "ERROR", "start refused"},
-		{"a panic", webhookTo(github, "new-key", prBody), &fakeStarter{refuse: func(engine.DispatchInput) error { panic("a nil map") }}, "github", OutcomeUnavailable, "error", "panic", "ERROR", "a nil map"},
+		{"a bad signature", webhookTo(github, "wrong", prBody), &fakeStarter{}, "github", OutcomeRejected, "unauthenticated", "event refused", "INFO", "bad signature", refusedCaller{}},
+		{"a body that isn't JSON", webhookTo(github, "new-key", "{"), &fakeStarter{}, "github", OutcomeRejected, "invalid", "event refused", "INFO", "", refusedCaller{}},
+		{"a source that doesn't exist", webhookTo("/hooks/"+ns+"/gone"+strings.Repeat("x", 500), "wrong", prBody), &fakeStarter{}, "", OutcomeRejected, "unknown_source", "event refused", "INFO", "unknown event source", refusedCaller{}},
+		{"Temporal is down", webhookTo(github, "new-key", prBody), &fakeStarter{err: serviceerror.NewUnavailable("frontend down")}, "github", OutcomeUnavailable, "outage", "event refused", "ERROR", "frontend down", refusedCaller{}},
+		{"Temporal refuses the start", webhookTo(github, "new-key", prBody), &fakeStarter{err: errors.New("start refused")}, "github", OutcomeUnavailable, "error", "event refused", "ERROR", "start refused", refusedCaller{}},
+		{"a panic", webhookTo(github, "new-key", prBody), &fakeStarter{refuse: func(engine.DispatchInput) error { panic("a nil map") }}, "github", OutcomeUnavailable, "error", "panic", "ERROR", "a nil map", refusedCaller{}},
+		{"a sender who hangs up", webhookTo(github, "new-key", prBody).WithContext(ctx), &fakeStarter{err: context.Canceled}, "github", OutcomeRejected, "canceled", "event refused", "INFO", "hung up", refusedCaller{}},
+		{"a body over the limit", webhookTo(github, "new-key", strings.Repeat("x", 5000)), &fakeStarter{}, "github", OutcomeRejected, "too_large", "event refused", "INFO", "body too large", refusedCaller{}},
+		{"a body that comes too late", late, &fakeStarter{}, "github", OutcomeRejected, "timeout", "event refused", "INFO", "too long", refusedCaller{}},
+		{"no signing key loaded", account(), &fakeStarter{}, "api", OutcomeUnavailable, "error", "event refused", "WARN", "aren't loaded yet", refusedCaller{errNoKeys}},
+		{"an unknown signing key", account(), &fakeStarter{}, "api", OutcomeRejected, "unknown_key", "event refused", "INFO", "isn't loaded", refusedCaller{errUnknownKey}},
+		{"too many new tokens", account(), &fakeStarter{}, "api", OutcomeRejected, "limited", "event refused", "INFO", "too many new tokens", refusedCaller{errReviewsSpent}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs logBuffer
 			mux := http.NewServeMux()
-			(&Gateway{Kube: newKube(t, trigger("on-pr", "github", "review")), Temporal: tt.starter, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
+			(&Gateway{Kube: newKube(t, trigger("on-pr", "github", "review")), Temporal: tt.starter, Callers: tt.callers, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
 			rec := tracetest.NewSpanRecorder()
 			added := countedAs(t, tt.source, tt.outcome, tt.reason)
 			w := httptest.NewRecorder()
@@ -115,37 +147,69 @@ func TestAnEventThatIsNotAcceptedSaysWhy(t *testing.T) {
 			line := logs.line(t, tt.msg)
 			require.NotNil(t, line)
 			require.Equal(t, tt.level, line["level"])
-			if tt.outcome == OutcomeRejected {
+			require.Contains(t, line["error"], tt.err)
+			if tt.msg == "event refused" {
 				require.Equal(t, [2]any{tt.source, tt.reason}, [2]any{line["source"], line["reason"]})
 				require.LessOrEqual(t, len(line["path"].(string)), 200)
-			} else {
-				require.Contains(t, line["error"], tt.err)
 			}
 			span := rec.Ended()[0]
 			wantReason(t, span, tt.reason)
-			if tt.outcome == OutcomeUnavailable {
-				require.Equal(t, codes.Error, span.Status().Code)
+			require.Equal(t, w.Code >= 500, span.Status().Code == codes.Error)
+			if tt.level == "ERROR" {
 				require.Len(t, span.Events(), 1, "the cause, once")
-			} else {
-				require.Equal(t, codes.Unset, span.Status().Code)
 			}
 		})
 	}
 }
 
+// Anyone can post to a path that names no source, or to a source whose Secret is missing.
+func TestAStrangersFloodLeavesTheOtherRefusalsTheirLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs logBuffer
+		mux := http.NewServeMux()
+		(&Gateway{Kube: newKube(t, &v1alpha1.EventSource{Namespace: ns, Name: "broken", Spec: v1alpha1.EventSourceSpec{Webhook: &v1alpha1.WebhookSource{
+			Profile: v1alpha1.ProfileGitHub, SecretRef: &v1alpha1.SecretRef{Name: "missing", Keys: []string{"key"}},
+		}}}), Temporal: &fakeStarter{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
+		for range 200 {
+			for _, source := range []string{"nowhere", "broken"} {
+				mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/hooks/"+ns+"/"+source, strings.NewReader("{}")))
+			}
+		}
+		webhook(mux, "d-1", "wrong", prBody)
+		require.Equal(t, [4]int{21, 10, 10, 1}, [4]int{strings.Count(logs.b.String(), "\n"), strings.Count(logs.b.String(), `"unknown_source"`),
+			strings.Count(logs.b.String(), `"source":"broken"`), strings.Count(logs.b.String(), `"source":"github"`)})
+	})
+}
+
 func TestAnUnmatchedEventNamesTheTriggers(t *testing.T) {
 	var logs logBuffer
+	var suspended []ctrlclient.Object
+	for i := range 25 {
+		suspended = append(suspended, trigger(fmt.Sprintf("off-%02d", i), "github", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Suspend = true }))
+	}
 	mux := http.NewServeMux()
-	(&Gateway{Kube: newKube(t,
+	(&Gateway{Kube: newKube(t, append(suspended,
 		trigger("no", "github", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "false" }),
 		trigger("breaks", "github", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "event.data.nope == 1" }),
-		trigger("off", "github", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Suspend = true }),
+		trigger("lost", "github", "no-such-workflow"),
 		trigger("elsewhere", "api", "review"),
-	), Temporal: &fakeStarter{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
+	)...), Temporal: &fakeStarter{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
 	require.Equal(t, OutcomeNoMatch, outcome(t, webhook(mux, "d-1", "new-key", prBody)).Outcome)
 	line := logs.line(t, "event matched no trigger")
-	require.Equal(t, [3]any{[]any{"no"}, []any{"breaks"}, []any{"off"}}, [3]any{line["filtered"], line["failed"], line["suspended"]})
+	require.Equal(t, [2]any{[]any{"no"}, []any{"breaks", "lost"}}, [2]any{line["filtered"], line["failed"]})
+	require.Len(t, line["suspended"], 20, "the line stays short")
 	require.Equal(t, ns, logs.line(t, "trigger filter failed")["namespace"])
+}
+
+func TestAnUnmatchedEventNamesTheTriggerThatRanOutOfTime(t *testing.T) {
+	expr.Stall = 2 * expr.EvalTimeout
+	t.Cleanup(func() { expr.Stall = 0 })
+	var logs logBuffer
+	mux := http.NewServeMux()
+	(&Gateway{Kube: newKube(t, trigger("slow", "github", "review", func(s *v1alpha1.WorkflowTriggerSpec) { s.Filter = "true" })),
+		Temporal: &fakeStarter{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).Routes(mux)
+	require.Equal(t, OutcomeNoMatch, outcome(t, webhook(mux, "d-1", "new-key", prBody)).Outcome)
+	require.Equal(t, []any{"slow"}, logs.line(t, "event matched no trigger")["failed"])
 }
 
 // tracedMessages records the spans of the messages a consumer receives in the test.
@@ -178,17 +242,21 @@ func TestADroppedMessageSaysWhy(t *testing.T) {
 	wantEventAttributes(t, rec.Ended()[0], busName(t), OutcomeDropped)
 }
 
-func TestAPanicOnAMessageIsAnError(t *testing.T) {
+// A panic is a bug here and not the message's fault, so it costs no message, even without dead letters
+// and past maxDeliver.
+func TestAPanicOnAMessageRedeliversIt(t *testing.T) {
 	rec := tracedMessages(t)
-	lettered := countedAs(t, busName(t), OutcomeDeadLettered, "error")
-	b := newBus(t, &fakeStarter{refuse: func(engine.DispatchInput) error { panic("a nil map") }},
-		func(s *v1alpha1.NATSSource) { s.MaxDeliver = 1 }, trigger("on-bus", busName(t), "review"))
+	panicked, accepted := countedAs(t, busName(t), OutcomeUnavailable, "error"), counted(t, busName(t), "accepted")
+	var tried atomic.Bool
+	b := newBus(t, &fakeStarter{refuse: func(engine.DispatchInput) error {
+		if !tried.Swap(true) {
+			panic("a nil map")
+		}
+		return nil
+	}}, func(s *v1alpha1.NATSSource) { s.MaxDeliver, s.DeadLetterSubject = 1, "" }, trigger("on-bus", busName(t), "review"))
 	b.publish("events.created", `{}`)
-	b.settled(1)
-	recorded(t, lettered, 1)
-	dead := b.deadLetters()
-	require.Len(t, dead, 1)
-	require.Contains(t, dead[0].Header.Get("Kw-Error"), "a nil map")
+	recorded(t, accepted, 1)
+	require.EqualValues(t, 1, panicked())
 	require.Eventually(t, func() bool {
 		for _, span := range rec.Ended() {
 			if span.Name() == "nats message" {
@@ -232,10 +300,13 @@ func TestAConsumerReportsALostBroker(t *testing.T) {
 	srv.Shutdown()
 	key := ctrlclient.ObjectKeyFromObject(src)
 	require.Eventually(t, func() bool { return current[key].check(t.Context()) != nil }, wait, tick)
+	stopping, stop := context.WithCancel(t.Context())
+	stop()
+	s.reconcile(stopping, current)
+	require.EqualValues(t, 1, up(), "a server that stops says nothing about the broker")
 	s.reconcile(t.Context(), current)
 	require.Zero(t, up())
-	ready := readyOf(t, kube)
-	require.Equal(t, [2]any{metav1.ConditionFalse, "BrokerUnreachable"}, [2]any{ready.Status, ready.Reason})
+	require.Equal(t, metav1.ConditionTrue, readyOf(t, kube).Status, "another server may consume the source")
 	line := logs.line(t, "source not consumed")
 	require.Equal(t, [4]any{"ERROR", ns, "bus", "BrokerUnreachable"}, [4]any{line["level"], line["namespace"], line["source"], line["reason"]})
 

@@ -402,32 +402,49 @@ func TestAPanicIsAnErrorOnEverySignal(t *testing.T) {
 	Handler(slog.New(slog.DiscardHandler), func(http.ResponseWriter, *http.Request) error { panic(http.ErrAbortHandler) })(w, httptest.NewRequest(http.MethodGet, "/", nil))
 }
 
-// A panic outside Handler, as in a handler of the MCP SDK, reaches net/http, which logs it.
+// A panic outside Handler reaches net/http, which logs it.
 func TestNetHTTPLogsAWarning(t *testing.T) {
-	logs, out := io.Pipe()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, stop := context.WithCancel(t.Context())
-	served := make(chan error, 1)
-	go func() {
-		served <- serve(ctx, slog.New(slog.NewJSONHandler(out, nil)), l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
-	}()
-	go func() {
-		if resp, err := http.Get("http://" + l.Addr().String()); err == nil {
-			resp.Body.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		l := make(pipes)
+		served := make(chan error, 1)
+		var logs bytes.Buffer
+		go func() {
+			served <- serve(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), l, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+		}()
+		client, server := net.Pipe()
+		defer client.Close()
+		l <- server
+		if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+			t.Fatal(err)
 		}
-	}()
-	var line struct{ Level, Msg string }
-	if err := json.NewDecoder(logs).Decode(&line); err != nil || line.Level != "WARN" || !strings.Contains(line.Msg, "boom") {
-		t.Errorf("log = %+v, %v, want a warning with the panic", line, err)
-	}
-	_ = logs.Close()
-	stop()
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
+		synctest.Wait()
+		stop()
+		if err := <-served; err != nil {
+			t.Fatal(err)
+		}
+		var line struct{ Level, Msg string }
+		if err := json.Unmarshal(logs.Bytes(), &line); err != nil || line.Level != "WARN" || !strings.Contains(line.Msg, "boom") {
+			t.Errorf("log = %s, %v, want a warning with the panic", logs.String(), err)
+		}
+	})
+}
+
+func TestAFloodOfOneReasonLeavesTheOthersTheirLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var lines Lines
+		got := map[string]int{}
+		log := func(reason string) { lines.Do(reason, func() { got[reason]++ }) }
+		for range 500 {
+			log("flood")
+		}
+		log("rare")
+		time.Sleep(time.Second)
+		log("flood")
+		if got["flood"] != 11 || got["rare"] != 1 {
+			t.Errorf("lines = %v, want 10 of the flood, one more a second later, and the rare one", got)
+		}
+	})
 }
 
 func TestReadBody(t *testing.T) {

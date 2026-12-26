@@ -862,8 +862,8 @@ type EventSourceSpec struct {
 
 // EventSourceStatus reports whether the server consumes a nats or kafka source.
 type EventSourceStatus struct {
-	// Conditions holds Ready on a nats or kafka source: True while the server consumes it,
-	// False with the reason it could not start or lost its broker.
+	// Conditions holds Ready on a nats or kafka source: True once the server consumes it,
+	// False with the reason it could not start.
 	// +listType=map
 	// +listMapKey=type
 	// +optional

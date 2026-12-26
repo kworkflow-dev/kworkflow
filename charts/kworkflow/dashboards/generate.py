@@ -253,7 +253,7 @@ gateway = dashboard("kw-gateway", "kworkflow / Gateway", [
            "noMatch means no trigger matched and no correlation key had a value."),
     series("Refused events by source", 12, 5, 12, 8,
            [target(f'sum by (namespace, source, outcome) (rate(kw_events_total{{{S}, outcome=~"rejected|unavailable|dead_lettered|dropped"}}[5m]))', "{{namespace}}/{{source}} {{outcome}}")], "reqps",
-           "rejected is a 4xx. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."),
+           "rejected is a 4xx, or a 503 that callers alone can cause. unavailable is a 503, or a broker message left for redelivery. dead_lettered and dropped are broker messages that start nothing and are not delivered again."),
     row("Latency", 13),
     series("Accept latency p95 by source", 0, 14, 12, 8,
            [target(f"histogram_quantile(0.95, sum by (le, namespace, source) (rate(kw_event_accept_seconds_bucket{{{S}}}[5m])))", "{{namespace}}/{{source}}")], "s",

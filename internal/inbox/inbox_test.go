@@ -785,6 +785,8 @@ func TestRespond(t *testing.T) {
 			{"invalid", nil, nil, temporal.NewApplicationError("bad", engine.ErrInvalidResponse), http.StatusUnprocessableEntity, "bad", "invalid"},
 			// The worker doesn't trust the inbox's key, which no responder can fix.
 			{"unsigned", nil, nil, temporal.NewApplicationError("unsigned", engine.ErrUnsigned), http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
+			{"over", nil, nil, temporal.NewApplicationError("over", engine.ErrApprovalOver), http.StatusPreconditionFailed, "over", "conflict"},
+			{"too many at once", nil, nil, temporal.NewApplicationError("full", engine.ErrQueueFull), http.StatusTooManyRequests, "full", "limited"},
 			{"no such task", serviceerror.NewNotFound("gone"), nil, nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"closed task", nil, serviceerror.NewNotFound("gone"), nil, http.StatusConflict, "this is already over, or it doesn't exist", "conflict"},
 			{"outage", nil, errors.New("connection refused"), nil, http.StatusServiceUnavailable, "temporarily unavailable", "unavailable"},
@@ -804,6 +806,15 @@ func TestRespond(t *testing.T) {
 					t.Errorf("outcome %s was not counted", tt.outcome)
 				}
 			})
+		}
+	})
+	// Temporal refuses an ID over 1,000 bytes with an error that would count as an outage.
+	t.Run("asks Temporal about no ID it can't hold", func(t *testing.T) {
+		f := &fakeTemporal{}
+		conflict := counted(t, "respond", "conflict")
+		w := call(newMux(f), http.MethodPost, "/v1/tasks/respond", "alice-token", `{"id":"`+strings.Repeat("x", 1001)+`"}`)
+		if w.Code != http.StatusConflict || conflict() != 1 || len(f.updates) != 0 {
+			t.Errorf("status = %d, conflicts = %v, updates = %d", w.Code, conflict(), len(f.updates))
 		}
 	})
 	t.Run("requires an id", func(t *testing.T) {
@@ -887,7 +898,7 @@ func TestAScrapeOutlivesATemporalOutage(t *testing.T) {
 		for name, got := range waitingNow(t, &Inbox{Temporal: &silentTemporal{}, Logger: slog.New(slog.DiscardHandler)}) {
 			require.True(t, math.IsNaN(got), "%s = %v, want NaN", name, got)
 		}
-		require.Equal(t, countTimeout, time.Since(start))
+		require.Equal(t, 3*time.Second, time.Since(start), "Prometheus gives a scrape 10 seconds")
 	})
 }
 

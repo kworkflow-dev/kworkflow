@@ -287,7 +287,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds Ready on a nats or kafka source: True while the server consumes it,<br />False with the reason it could not start or lost its broker. |  | Optional: \{\} <br /> |
+| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) array_ | Conditions holds Ready on a nats or kafka source: True once the server consumes it,<br />False with the reason it could not start. |  | Optional: \{\} <br /> |
 
 
 #### ForEachStep

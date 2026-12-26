@@ -136,6 +136,7 @@ func (c *Codec) Decode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error
 // caller or returns the error to send, and each call is logged with its caller. A browser
 // may call it only from origin.
 func Handler(c *Codec, authorize func(*http.Request) (string, error), origin string, logger *slog.Logger) http.Handler {
+	var refusals httpx.Lines
 	h := httpx.Handler(logger, func(w http.ResponseWriter, r *http.Request) error {
 		if r.Method != http.MethodPost {
 			return httpx.Error(http.StatusMethodNotAllowed, "POST only")
@@ -147,7 +148,9 @@ func Handler(c *Codec, authorize func(*http.Request) (string, error), origin str
 		}
 		user, err := authorize(r)
 		if err != nil {
-			logger.InfoContext(r.Context(), "codec refused", "path", r.URL.Path, "error", err)
+			refusals.Do(err.Error(), func() {
+				logger.InfoContext(r.Context(), "codec refused", "path", r.URL.Path, "error", err)
+			})
 			return err
 		}
 		var transform func([]*commonpb.Payload) ([]*commonpb.Payload, error)

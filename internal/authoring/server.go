@@ -17,7 +17,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/converter"
-	"golang.org/x/time/rate"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
@@ -27,10 +26,7 @@ import (
 	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
-var (
-	errNoAgent = errors.New("no authenticated agent")
-	errNoToken = errors.New("no bearer token")
-)
+var errNoAgent = errors.New("no authenticated agent")
 
 var calls, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_authoring_calls_total", metric.WithDescription("Authoring tool calls by outcome."))
 
@@ -118,42 +114,43 @@ func (s *Server) Handler(verify auth.TokenVerifier) http.Handler {
 	return s.authenticated(verify, h)
 }
 
-var errUnavailable = errors.New("temporarily unavailable")
-
 // authenticated passes h the requests whose token verify accepts. It logs and counts the others,
 // and their senders learn only whether to retry (TestACallerLearnsNothingAboutARefusal). The SDK
-// sends a verifier's error to the sender as it is.
+// would answer an outage with a 500, so it only hands h what verify said.
 func (s *Server) authenticated(verify auth.TokenVerifier, h http.Handler) http.Handler {
 	count := func(ctx context.Context, n int64, outcome string) {
 		calls.Add(ctx, n, metric.WithAttributes(attribute.String("tool", ""), attribute.String("outcome", outcome)))
 	}
 	count(context.Background(), 0, "refused") // so that increase() sees the first of each
 	count(context.Background(), 0, "unavailable")
-	lines := rate.Sometimes{First: 10, Interval: time.Second} // anyone who reaches the port can cause one
-	refused := func(ctx context.Context, err error) {
-		count(ctx, 1, "refused")
-		lines.Do(func() { s.logger.WarnContext(ctx, "caller refused", "error", err) })
-	}
-	next := auth.RequireBearerToken(func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
+	var lines httpx.Lines
+	return httpx.Handler(s.logger, func(w http.ResponseWriter, r *http.Request) error {
+		ctx, token := r.Context(), httpx.BearerToken(r.Header)
+		reason := "invalid token"
+		if token == "" {
+			reason = "no bearer token"
+		}
 		info, err := verify(ctx, token, r)
 		switch {
 		case err == nil:
-			return info, nil
+			next := auth.RequireBearerToken(func(context.Context, string, *http.Request) (*auth.TokenInfo, error) { return info, nil },
+				&auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
+			next(h).ServeHTTP(w, r)
+			return nil
 		case errors.Is(err, auth.ErrInvalidToken):
-			refused(ctx, err)
-			return nil, auth.ErrInvalidToken
-		case ctx.Err() == nil:
-			count(ctx, 1, "unavailable")
-			s.logger.ErrorContext(ctx, "identify the caller", "error", err)
-			trace.SpanFromContext(ctx).RecordError(err)
+			count(ctx, 1, "refused")
+			lines.Do(reason, func() { s.logger.WarnContext(ctx, "caller refused", "reason", reason, "error", err) })
+			if token != "" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			}
+			return httpx.Error(http.StatusUnauthorized, reason)
+		case errors.Is(ctx.Err(), context.Canceled):
+			return httpx.ErrUnavailable // the caller hung up
 		}
-		return nil, errUnavailable
-	}, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if httpx.BearerToken(r.Header) == "" {
-			refused(r.Context(), errNoToken)
-		}
-		next.ServeHTTP(w, r)
+		count(ctx, 1, "unavailable")
+		lines.Do("unavailable", func() { s.logger.ErrorContext(ctx, "caller not identified", "error", err) })
+		trace.SpanFromContext(ctx).RecordError(err)
+		return httpx.ErrUnavailable
 	})
 }
 
@@ -180,6 +177,9 @@ func tool[In, Out any](s *Server, name string, f func(context.Context, string, I
 			outcome = "error"
 			span.SetStatus(codes.Error, err.Error())
 			s.logger.WarnContext(ctx, "tool call failed", "tool", name, "agent", agent, "error", err)
+			if errors.Is(err, httpx.ErrPanic) {
+				err = httpx.ErrUnavailable
+			}
 		}
 		calls.Add(ctx, 1, metric.WithAttributes(attribute.String("tool", name), attribute.String("outcome", outcome)))
 		return nil, out, err

@@ -345,6 +345,8 @@ func TestDeadLetterDue(t *testing.T) {
 		{"lane overfill on attempt maxDeliver", httpx.Error(http.StatusServiceUnavailable, "lane"), 5, true},
 		{"invalid argument on attempt maxDeliver", serviceerror.NewInvalidArgument("too large"), 5, true},
 		{"plain error before maxDeliver", errors.New("boom"), 4, false},
+		{"panic, 59 minutes of delays", fmt.Errorf("start: %w", httpx.ErrPanic), 66, false},
+		{"panic, an hour of delays", fmt.Errorf("start: %w", httpx.ErrPanic), 67, true},
 		{"API server unavailable, 59 minutes of delays", apierrors.NewServiceUnavailable("etcd down"), 66, false},
 		{"API server timeout, 59 minutes of delays", apierrors.NewTimeoutError("etcd timed out", 1), 66, false},
 		{"API server server timeout, 59 minutes of delays", apierrors.NewServerTimeout(schema.GroupResource{Resource: "workflowtriggers"}, "list", 1), 66, false},

@@ -135,12 +135,11 @@ Core NATS isn't supported. The CRD requires a stream, and the server never falls
 plain subscription.
 
 The server writes each `nats` and `kafka` source's `Ready` condition when it tries to start
-the source, and checks it again every 15 seconds. It is `True` with reason `Consuming` while
-the server consumes the source. It is `False` with reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
-`BrokerUnreachable` when a source that started has lost its broker, and `StartFailed`
-otherwise. The message holds the error. A source that fails to start is tried again on
-the next pass, and a lost connection comes back by itself. When a source no longer
-needs a consumer, as when it is edited into a `webhook` source, the server stops the consumer and removes `Ready`.
+the source. It is `True` with reason `Consuming` once the source starts. It is `False` with
+reason `SecretNotShared` when the credentials Secret's annotation doesn't list the source,
+and `StartFailed` with the error otherwise. A source that fails to start is tried again on
+the next pass. When a source no longer needs a consumer, as when it is edited into a
+`webhook` source, the server stops the consumer and removes `Ready`.
 
 A `credentialsRef` Secret must list the source by name in its `kworkflow.dev/event-sources`
 annotation, with names separated by commas, spaces or new lines. A name matches exactly,
@@ -159,8 +158,8 @@ server settles it the way it would answer an HTTP sender:
 | A malformed CloudEvent, or any other failure on delivery `maxDeliver` (default 5) that isn't an outage | Published to `deadLetterSubject` with `Kw-Error`, `Kw-Stream`, `Kw-Sequence` and `Kw-Subject` headers, then terminated. Without a dead-letter subject, the message is dropped. |
 
 An outage is a call to Temporal or Kubernetes that can't connect, times out or is
-throttled, as while Temporal restarts, or the server shutting down. The server redelivers a message that fails
-that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
+throttled, as while Temporal restarts, or the server shutting down. A panic in the server counts as one
+(test `TestAPanicOnAMessageRedeliversIt`). The server redelivers a message that fails that way until the delays between its deliveries add up to an hour, about 67 deliveries, and
 it has had at least `maxDeliver` deliveries. Then it dead-letters the message.
 
 A stream with a `MaxAge` deletes a message that waits too long. When the source has a
@@ -241,7 +240,8 @@ answer an HTTP sender:
 | A malformed CloudEvent, or any other failure on attempt `maxDeliver` (default 5) that isn't an outage | Produced to `deadLetterTopic` with the original key and headers, plus `kw-error`, `kw-topic`, `kw-partition` and `kw-offset` headers, then committed. Without a dead-letter topic, the message is dropped and committed. |
 
 An outage is a call to Temporal or Kubernetes that can't connect, times out or is
-throttled, or the server shutting down. The server retries a message that fails that way until the delays
+throttled, or the server shutting down. A panic in the server counts as one. The server retries a
+message that fails that way until the delays
 between its attempts add up to an hour, about 67 attempts, and it has had at least
 `maxDeliver` attempts. Then the server dead-letters it. For that hour, the later messages on
 its partition wait. The server counts the hour from the attempts and never reads the record

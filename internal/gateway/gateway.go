@@ -21,7 +21,6 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"golang.org/x/sync/singleflight"
-	"golang.org/x/time/rate"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +75,7 @@ type Gateway struct {
 	SessionIdleBudget time.Duration
 
 	// refusals bounds the log lines about refused events, because anyone can send one.
-	refusals rate.Sometimes
+	refusals httpx.Lines
 
 	once sync.Once
 	// keys holds each source's Secret data, or the error that says the Secret is missing or
@@ -96,7 +95,6 @@ const (
 
 // Routes registers the gateway's handlers.
 func (g *Gateway) Routes(mux *http.ServeMux) {
-	g.refusals = rate.Sometimes{First: 10, Interval: time.Second}
 	mux.HandleFunc("POST /hooks/{namespace}/{source}", g.handle(webhookSource))
 	mux.HandleFunc("POST /v1/events/{namespace}/{source}", g.handle(directSource))
 }
@@ -139,54 +137,76 @@ func (g *Gateway) handle(kind sourceKind) http.HandlerFunc {
 			if apierrors.IsNotFound(err) {
 				err = httpx.Error(http.StatusNotFound, "unknown event source")
 			}
+			err = unlessHungUp(r.Context(), err)
 			// Anyone can post to any path, so a path names a series only once its source is found.
 			record(r.Context(), "", "", outcomeLabel(nil, err), err, start)
-			g.logRefused(r, "", "", err)
-			return err
+			return g.refused(r, "", "", err)
 		}
 		var result *Result
 		err := httpx.Recover(r.Context(), g.Logger, func() (err error) {
 			result, err = g.accept(w, r, &src, kind)
-			return err
+			return unlessHungUp(r.Context(), err)
 		})
 		record(r.Context(), src.Namespace, src.Name, outcomeLabel(result, err), err, start)
 		if err != nil {
-			g.logRefused(r, src.Namespace, src.Name, err)
-			return err
+			return g.refused(r, src.Namespace, src.Name, err)
 		}
 		httpx.WriteJSON(w, result.Outcome.status(), result)
 		return nil
 	})
 }
 
-// logRefused logs why the sender got the status err holds. httpx.Handler logs any other error.
-func (g *Gateway) logRefused(r *http.Request, ns, source string, err error) {
-	if _, isStatus := errors.AsType[*httpx.StatusError](err); !isStatus {
-		return
+var errHungUp = httpx.TryLater("the sender hung up")
+
+// unlessHungUp returns err, or errHungUp for a failure after the sender hung up. Anyone can hang up,
+// and an unavailable event fires an alert (TestAnEventThatIsNotAcceptedSaysWhy).
+func unlessHungUp(ctx context.Context, err error) error {
+	if httpx.Unavailable(err) && errors.Is(ctx.Err(), context.Canceled) {
+		return errHungUp
 	}
+	return err
+}
+
+// refused logs why an event wasn't accepted and returns the answer for its sender. httpx.Recover
+// logged a panic.
+func (g *Gateway) refused(r *http.Request, ns, source string, err error) error {
+	if errors.Is(err, httpx.ErrPanic) {
+		return err
+	}
+	_, isStatus := errors.AsType[*httpx.StatusError](err)
 	level := slog.LevelInfo
-	if outcomeLabel(nil, err) == OutcomeUnavailable {
+	switch {
+	case !isStatus:
+		level = slog.LevelError
+	case httpx.Unavailable(err):
 		level = slog.LevelWarn
 	}
-	path := r.URL.Path
-	g.refusals.Do(func() {
-		g.Logger.Log(r.Context(), level, "event refused", "namespace", ns, "source", source, "path", path[:min(len(path), 200)], "reason", reasonOf(err), "error", err)
+	path, reason := r.URL.Path, reasonOf(err)
+	g.refusals.Do(reason, func() {
+		g.Logger.Log(r.Context(), level, "event refused", "namespace", ns, "source", source, "path", path[:min(len(path), 200)], "reason", reason, "error", err)
 	})
+	if !isStatus {
+		trace.SpanFromContext(r.Context()).RecordError(err)
+		return httpx.ErrUnavailable
+	}
+	return err
 }
 
 // reasonOf is why an event wasn't accepted, for kw_events_total and the event's span.
 func reasonOf(err error) string {
-	se, isStatus := errors.AsType[*httpx.StatusError](err)
 	switch {
 	case err == nil:
 		return ""
 	case err == errUnknownKey:
 		return "unknown_key"
+	case err == errHungUp:
+		return "canceled"
 	case outage(err):
 		return "outage"
-	case !isStatus || se.Status >= 500:
+	case httpx.Unavailable(err):
 		return "error"
 	}
+	se, _ := errors.AsType[*httpx.StatusError](err)
 	switch se.Status {
 	case http.StatusUnauthorized:
 		return "unauthenticated"
@@ -198,6 +218,8 @@ func reasonOf(err error) string {
 		return "timeout"
 	case http.StatusRequestEntityTooLarge:
 		return "too_large"
+	case http.StatusServiceUnavailable:
+		return "limited"
 	}
 	return "invalid"
 }
@@ -225,18 +247,16 @@ func count(ctx context.Context, n int64, ns, source string, outcome Outcome, rea
 }
 
 // outcomeLabel is what kw_events_total records for an event: its Outcome, or rejected
-// and unavailable by the status the sender gets. errUnknownKey is rejected despite its 503,
-// because anyone can cause one and unavailable fires an alert
-// (TestAnUnknownKeyIDGetsA503WithoutAnAlert).
+// and unavailable by the status the sender gets. A 503 that callers alone can cause is rejected,
+// because unavailable fires an alert (TestAnUnknownKeyIDGetsA503WithoutAnAlert).
 func outcomeLabel(result *Result, err error) Outcome {
-	se, isStatus := errors.AsType[*httpx.StatusError](err)
 	switch {
 	case err == nil:
 		return result.Outcome
-	case err == errUnknownKey, isStatus && se.Status < 500:
-		return OutcomeRejected
+	case httpx.Unavailable(err):
+		return OutcomeUnavailable
 	}
-	return OutcomeUnavailable
+	return OutcomeRejected
 }
 
 // Result tells the sender what happened to an event. Targets are the runs it starts, and
@@ -315,7 +335,7 @@ func (g *Gateway) accept(w http.ResponseWriter, r *http.Request, src *v1alpha1.E
 }
 
 // consume parses and dispatches one message from a broker. A panic is an error of that message, so
-// it doesn't stop the server (TestAPanicOnAMessageIsAnError).
+// it doesn't stop the server (TestAPanicOnAMessageRedeliversIt).
 func (g *Gateway) consume(ctx context.Context, logger *slog.Logger, src *v1alpha1.EventSource, parse func() (Event, error)) (result *Result, err error) {
 	ctx, cancel := context.WithTimeout(ctx, acceptTimeout)
 	defer cancel()

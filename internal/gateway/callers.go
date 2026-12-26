@@ -58,7 +58,7 @@ const (
 
 var tokenChecks, _ = meter.Int64Counter("kw_kubernetes_tokens_total", metric.WithDescription("Kubernetes bearer tokens checked, by audience and outcome."))
 
-var errReviewsSpent = httpx.Error(http.StatusServiceUnavailable, "too many new tokens")
+var errReviewsSpent = httpx.TryLater("too many new tokens")
 
 type answer struct {
 	user authenticationv1.UserInfo

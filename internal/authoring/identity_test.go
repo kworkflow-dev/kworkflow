@@ -10,20 +10,24 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -34,7 +38,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/kworkflow-dev/kworkflow/internal/authoring"
+	"github.com/kworkflow-dev/kworkflow/internal/ir"
 	"github.com/kworkflow-dev/kworkflow/internal/kagent/apiv1"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 	"github.com/kworkflow-dev/kworkflow/internal/metrics/metricstest"
 )
 
@@ -140,6 +146,7 @@ func TestActorJWTNamesTheAgentKagentResolves(t *testing.T) {
 // span's events and how much the counter rose for outcome.
 type refusal struct {
 	status int
+	retry  string
 	body   string
 	logs   string
 	events int
@@ -159,7 +166,7 @@ func refuse(t *testing.T, verify auth.TokenVerifier, authorization, outcome stri
 	r.Header.Set("Authorization", authorization)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	return refusal{w.Code, strings.TrimSpace(w.Body.String()), logs.String(), len(rec.Ended()[0].Events()), metricstest.Value(t, "kw_authoring_calls_total", labels) - before}
+	return refusal{w.Code, w.Header().Get("Retry-After"), strings.TrimSpace(w.Body.String()), logs.String(), len(rec.Ended()[0].Events()), metricstest.Value(t, "kw_authoring_calls_total", labels) - before}
 }
 
 func TestACallerLearnsNothingAboutARefusal(t *testing.T) {
@@ -170,11 +177,18 @@ func TestACallerLearnsNothingAboutARefusal(t *testing.T) {
 	for authorization, reason := range map[string]string{
 		"Bearer " + issuer.token(t, []string{"someone-else"}, time.Now().Add(time.Hour)):     "expected audience",
 		"Bearer " + issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour)): "not the token kagent expects",
-		"": "no bearer token",
+		"":              "no bearer token",
+		"Bearer":        "no bearer token",
+		"Bearer ":       "no bearer token",
+		"Bearer  ":      "invalid token",
+		"Bearer a b":    "invalid token",
+		"Bearer\ttoken": "no bearer token",
+		"Basic abc":     "no bearer token",
 	} {
 		got := refuse(t, verify.Verify, authorization, "refused")
 		require.Equal(t, http.StatusUnauthorized, got.status)
-		require.Contains(t, []string{"invalid token", "no bearer token"}, got.body)
+		require.Contains(t, []string{`{"error":"invalid token"}`, `{"error":"no bearer token"}`}, got.body)
+		require.Equal(t, 1, strings.Count(got.logs, "\n"), got.logs)
 		require.Contains(t, got.logs, "level=WARN")
 		require.Contains(t, got.logs, reason)
 		require.EqualValues(t, 1, got.count, reason)
@@ -190,8 +204,9 @@ func TestAnIssuerOutageIsNotABadToken(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { verify.Close() })
 		got := refuse(t, verify.Verify, "Bearer "+token, "unavailable")
-		require.Equal(t, http.StatusInternalServerError, got.status)
-		require.Equal(t, "temporarily unavailable", got.body)
+		require.Equal(t, http.StatusServiceUnavailable, got.status)
+		require.Equal(t, "30", got.retry)
+		require.Equal(t, `{"error":"temporarily unavailable"}`, got.body)
 		require.Contains(t, got.logs, "level=ERROR")
 		require.Contains(t, got.logs, reason)
 		require.Equal(t, 1, got.events, "the span holds the cause")
@@ -203,6 +218,102 @@ func TestAnIssuerOutageIsNotABadToken(t *testing.T) {
 	check(closed.Addr().String(), "ask kagent for the agent")
 	issuer.down.Store(true)
 	check(closed.Addr().String(), "fetching keys")
+}
+
+func TestACallerWhoHangsUpIsNoOutage(t *testing.T) {
+	ctx, hangUp := context.WithCancel(t.Context())
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	labels := map[string]string{"tool": "", "outcome": "unavailable"}
+	before := metricstest.Value(t, "kw_authoring_calls_total", labels)
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer token")
+	srv.Handler(func(ctx context.Context, _ string, _ *http.Request) (*auth.TokenInfo, error) {
+		hangUp()
+		return nil, ctx.Err()
+	}).ServeHTTP(httptest.NewRecorder(), r)
+	require.Equal(t, before, metricstest.Value(t, "kw_authoring_calls_total", labels))
+}
+
+// A code that kagent v1.1.0 never answers ResolveAgentIdentity with says nothing about its health.
+func TestOnlyAFailureThatKagentNamesIsAnOutage(t *testing.T) {
+	issuer, ca := newIDP(t, ecKey(t, elliptic.P256()), jose.ES256)
+	token := issuer.token(t, []string{authoring.Audience}, time.Now().Add(time.Hour))
+	for code, outcome := range map[codes.Code]string{
+		codes.Unauthenticated: "refused", codes.PermissionDenied: "refused", codes.NotFound: "refused",
+		codes.InvalidArgument: "refused", codes.FailedPrecondition: "refused", codes.ResourceExhausted: "refused",
+		codes.Unknown: "refused", codes.Unimplemented: "refused",
+		codes.Internal: "unavailable", codes.Unavailable: "unavailable", codes.DeadlineExceeded: "unavailable", codes.Canceled: "unavailable",
+	} {
+		t.Run(code.String(), func(t *testing.T) {
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			srv := grpc.NewServer(grpc.UnknownServiceHandler(func(any, grpc.ServerStream) error { return status.Error(code, "no") }))
+			go func() { _ = srv.Serve(lis) }()
+			t.Cleanup(srv.Stop)
+			verify, err := authoring.NewActorJWT(t.Context(), issuer.url, ca, lis.Addr().String(), "kagent")
+			require.NoError(t, err)
+			t.Cleanup(func() { verify.Close() })
+			require.EqualValues(t, 1, refuse(t, verify.Verify, "Bearer "+token, outcome).count)
+		})
+	}
+}
+
+func TestAStrangersFloodWritesFewLines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		srv, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.New(slog.NewTextHandler(&logs, nil)))
+		require.NoError(t, err)
+		h := srv.Handler(func(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+			if token == "during-an-outage" {
+				return nil, errors.New("the issuer is down")
+			}
+			return nil, auth.ErrInvalidToken
+		})
+		for authorization, line := range map[string]string{
+			"": "no bearer token", "Bearer junk": `reason="invalid token"`, "Bearer during-an-outage": "level=ERROR .*the issuer is down",
+		} {
+			logs.Reset()
+			for range 200 {
+				r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+				r.Header.Set("Authorization", authorization)
+				h.ServeHTTP(httptest.NewRecorder(), r)
+			}
+			require.Equal(t, 10, strings.Count(logs.String(), "\n"), logs.String())
+			require.Regexp(t, line, logs.String())
+		}
+	})
+}
+
+// The test runs itself again as a process where nothing has been refused yet.
+func TestTheRefusalCountsStartAtZero(t *testing.T) {
+	if os.Getenv("KW_TEST_COUNTS") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), "KW_TEST_COUNTS=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return
+	}
+	srv, err := authoring.NewGitOps(authoring.GitHub{API: "https://api.github.com/"}, nil, testNS, nil, 0, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	srv.Handler(authoring.Tokens{}.Verify)
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, outcome := range []string{"refused", "unavailable"} {
+		require.Regexp(t, `kw_authoring_calls_total\{.*outcome="`+outcome+`".*tool="".*\} 0\n`, w.Body.String())
+	}
+}
+
+func TestAPanicInAToolStaysInTheLog(t *testing.T) {
+	var logs bytes.Buffer
+	// Without a Kubernetes client, its tools panic.
+	srv := authoring.NewDirect(nil, nil, testNS, ir.Policy{}, nil, nil, 0, slog.New(slog.NewTextHandler(&logs, nil)))
+	web := httptest.NewServer(srv.Handler(authoring.Tokens{"assistant-token": "assistant"}.Verify))
+	_, msg := call(t, connect(t, web.URL, "assistant-token"), "listMine", nil)
+	require.Equal(t, "temporarily unavailable", msg)
+	web.Close()
+	require.Contains(t, logs.String(), "level=ERROR msg=panic")
+	require.Contains(t, logs.String(), "nil pointer")
 }
 
 func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {

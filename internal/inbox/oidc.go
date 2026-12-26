@@ -2,12 +2,9 @@ package inbox
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -39,18 +36,11 @@ type OIDC struct {
 // NewVerifier reads the issuer's discovery document. caFile, if set, is the only CA the
 // issuer is trusted under.
 func NewVerifier(ctx context.Context, issuer, clientID, caFile string) (*oidc.IDTokenVerifier, error) {
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, err
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s holds no certificate", caFile)
-		}
-		ctx = oidc.ClientContext(ctx, &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}})
+	client, err := httpx.IssuerClient(caFile)
+	if err != nil {
+		return nil, err
 	}
-	provider, err := oidc.NewProvider(ctx, issuer)
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc issuer %s: %w", issuer, err)
 	}

@@ -58,7 +58,7 @@ var (
 	// errUnknownKey is a 503, so a sender such as Alertmanager, which retries only a 5xx,
 	// sends again after the next read picks up a new key
 	// (TestAnUnknownKeyIDGetsA503WithoutAnAlert).
-	errUnknownKey = httpx.Error(http.StatusServiceUnavailable, "the token's signing key isn't loaded")
+	errUnknownKey = httpx.TryLater("the token's signing key isn't loaded")
 )
 
 // NewServiceAccountKeys reads keys from the API server cfg names. The server's

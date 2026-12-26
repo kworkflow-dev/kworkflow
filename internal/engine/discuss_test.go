@@ -549,7 +549,7 @@ func (c liveTemporal) replays(id string) {
 
 // The worker restarts while the approval waits, and the message is sent twice with one ID.
 func TestADiscussionOnTheDevServer(t *testing.T) {
-	t.Parallel()
+	// Not parallel, because PurgeStickyWorkflowCache takes the runs of every test out of the cache.
 	c := dialTemporal(t)
 	queue := testutil.Queue(t)
 	fake := planner()

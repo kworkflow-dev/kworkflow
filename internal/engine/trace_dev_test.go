@@ -213,7 +213,7 @@ func TestAFailedStepIsInTheTraceWithItsReason(t *testing.T) {
 
 // A worker that takes over a run replays it, and must not add the span again.
 func TestAReplayAddsNoFailedStep(t *testing.T) {
-	t.Parallel()
+	// Not parallel, because PurgeStickyWorkflowCache takes the runs of every test out of the cache.
 	l := newCallLab(t, nil)
 	var ready atomic.Bool
 	l.fake.PlanText, l.fake.Plan = nil, func(i int) []fakea2a.Stage {

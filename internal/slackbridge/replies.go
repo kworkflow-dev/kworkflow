@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/kworkflow-dev/kworkflow/internal/chat"
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/inbox"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
@@ -143,9 +144,8 @@ func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
 	if !strings.HasPrefix(run, "run/"+f.Namespace+"/") {
 		return false
 	}
-	ch, _ := b.config.channel(run)
-	var detail inbox.RunDetail
-	if err := b.inbox.read(ctx, runPath(run), ch, &detail); err != nil {
+	detail, err := b.readRun(ctx, run)
+	if err != nil {
 		b.logger.WarnContext(ctx, "read run", "run", run, "error", err)
 		return true
 	}
@@ -165,7 +165,7 @@ func (b *Bridge) titled(ctx context.Context, run string, f fit) bool {
 }
 
 // unmentioned is text without its mentions of the bot.
-func (b *Bridge) unmentioned(text string) string {
+func (b *apis) unmentioned(text string) string {
 	if me := b.me.Load(); me != nil {
 		text = strings.ReplaceAll(text, "<@"+me.UserID+">", "")
 	}
@@ -174,9 +174,8 @@ func (b *Bridge) unmentioned(text string) string {
 
 // status is where run is, as its channel's reader sees it, and whether it is over or stopping.
 func (b *Bridge) status(ctx context.Context, run string) (line string, ends bool, err error) {
-	ch, _ := b.config.channel(run)
-	var detail inbox.RunDetail
-	if err := b.inbox.read(ctx, runPath(run), ch, &detail); err != nil {
+	detail, err := b.readRun(ctx, run)
+	if err != nil {
 		b.logger.ErrorContext(ctx, "read run", "run", run, "error", err)
 		return noStatus, false, err
 	}
@@ -187,6 +186,13 @@ func (b *Bridge) status(ctx context.Context, run string) (line string, ends bool
 		return ending(detail, t.rejecters, t.stopper), true, nil
 	}
 	return standing(detail, t.stopper), detail.Stopping || t.stopper != "", nil
+}
+
+// readRun is run as its channel's reader sees it.
+func (b *apis) readRun(ctx context.Context, run string) (detail inbox.RunDetail, err error) {
+	ch, _ := b.config.channel(run)
+	err = b.inbox.read(ctx, runPath(run), ch, &detail)
+	return detail, err
 }
 
 // note answers r with where run is, which only its writer sees. When Slack doesn't take that, the
@@ -255,9 +261,7 @@ func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user str
 		b.tell(ctx, channel, thread, user, line)
 		return
 	}
-	if err := b.inbox.call(ctx, http.MethodPost, runPath(run)+"/cancel", person, nil, nil); err != nil {
-		b.refusedBy(ctx, "stop a run", user, err)
-		b.tell(ctx, channel, thread, user, stopRefusal(err))
+	if !b.stop(ctx, spot{run, channel, thread}, user, person, nil) {
 		return
 	}
 	conclude(ctx, accepted, "")
@@ -267,6 +271,17 @@ func (b *Bridge) stopClicked(ctx context.Context, run, channel, thread, user str
 	if t := b.threads[run]; t != nil && t.stopper == "" {
 		t.stopper = user
 	}
+}
+
+// stop has the inbox stop at.run for person, who clicked as user, and tells them when it doesn't. What the
+// inbox says goes into out.
+func (b *apis) stop(ctx context.Context, at spot, user string, person Person, out any) bool {
+	err := b.inbox.call(ctx, http.MethodPost, runPath(at.run)+"/cancel", person, nil, out)
+	if err != nil {
+		b.refusedBy(ctx, "stop a run", user, err)
+		b.tell(ctx, at.channel, at.ts, user, stopRefusal(err))
+	}
+	return err == nil
 }
 
 // messageRefusal says why a run didn't get a message. The inbox's own words can name the person,
@@ -407,9 +422,9 @@ func standing(run inbox.RunDetail, stopper string) string {
 		return line + " A reply here doesn't decide it."
 	case step.Kind == ir.KindWaitEvent:
 		return "I'm waiting for an event: " + on + "."
-	case triesAgain(*step):
-		return "I'm on " + on + ". That failed, and I'll try again soon."
-	case asks(*step) || len(run.Tasks) > 0:
+	case step.TriesAgain():
+		return "I'm on " + on + chat.TriesSoon
+	case step.AsksSomeone() || len(run.Tasks) > 0:
 		return "I'm on " + on + ", and I'm waiting for an answer. A reply here doesn't give it."
 	}
 	return "I'm on " + on + "."

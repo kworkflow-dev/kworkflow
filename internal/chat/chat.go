@@ -33,17 +33,30 @@ const (
 	Written Kind = "message"
 	Edited  Kind = "edited"
 	Deleted Kind = "deleted"
+	// Clicked is a click on a button of the message. The bridge has the inbox take an Answer or a Stop
+	// first, and tells of it once the inbox did.
+	Clicked Kind = "clicked"
 )
 
 // Event is something that a person did in a thread. Its Kind, its channel, Message.ID and
-// Message.Edited are its identity. A delivery's ID isn't, because a bridge that reads the thread again
-// finds messages and no deliveries.
+// Message.Edited are its identity, and for a click also who clicked and when. A delivery's ID isn't,
+// because a bridge that reads the thread again finds messages and no deliveries.
 type Event struct {
 	Kind  Kind  `json:"kind"`
 	Place Place `json:"place"`
 	// Direct says that the channel is a person's direct messages with the bot.
 	Direct  bool    `json:"direct,omitempty"`
 	Message Message `json:"message"`
+	// Click is set when Kind is Clicked.
+	Click *Click `json:"click,omitempty"`
+}
+
+// Click is what a person did with a button that has Action and Value.
+type Click struct {
+	Person Person    `json:"person"`
+	At     time.Time `json:"at"`
+	Action Action    `json:"action"`
+	Value  string    `json:"value"`
 }
 
 // Message is a message in a thread as the chat service has it now.

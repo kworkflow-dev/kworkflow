@@ -2,6 +2,7 @@
 package chattest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -80,6 +81,7 @@ type Fake struct {
 	runs     map[string]inbox.RunDetail
 	started  map[string]string
 	sent     map[string][]string
+	texts    map[string]string
 	turns    map[string][]engine.Turn
 }
 
@@ -88,7 +90,7 @@ var _ chat.Bridge = (*Fake)(nil)
 // New returns an empty service whose clock is now, such as the Now of Temporal's test environment.
 func New(now func() time.Time) *Fake {
 	return &Fake{now: now, once: map[string][]Fault{}, always: map[string]Fault{}, calls: map[string]int{}, runs: map[string]inbox.RunDetail{},
-		started: map[string]string{}, sent: map[string][]string{}, turns: map[string][]engine.Turn{}}
+		started: map[string]string{}, sent: map[string][]string{}, texts: map[string]string{}, turns: map[string][]engine.Turn{}}
 }
 
 type anyone struct{}
@@ -156,6 +158,24 @@ func (f *Fake) SetRun(run inbox.RunDetail) {
 	f.runs[run.ID] = run
 }
 
+// Run is run as the inbox shows it.
+func (f *Fake) Run(run string) inbox.RunDetail {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runs[run]
+}
+
+// Sent are the texts of the messages that run took, in order.
+func (f *Fake) Sent(run string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, id := range f.sent[run] {
+		out = append(out, f.texts[id])
+	}
+	return out
+}
+
 // Reply ends turn n of the agent in run, or in place's thread when run is "".
 func (f *Fake) Reply(place chat.Place, run string, n int, text string) {
 	f.mu.Lock()
@@ -194,6 +214,19 @@ func (f *Fake) Delete(place chat.Place, id string) chat.Event {
 	defer f.mu.Unlock()
 	f.messages = slices.DeleteFunc(f.messages, func(m *Message) bool { return m.ID == id })
 	return chat.Event{Kind: chat.Deleted, Place: place, Message: chat.Message{ID: id, At: f.now()}}
+}
+
+// Click has person press the button of on that says label. As a bridge does, it has the inbox take a
+// Stop first.
+func (f *Fake) Click(on Message, person chat.Person, label string) chat.Event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	button := on.Post.Buttons[slices.IndexFunc(on.Post.Buttons, func(b chat.Button) bool { return b.Label == label })]
+	if run, ok := f.runs[button.Value]; ok && button.Action == chat.Stop {
+		run.Stopping = true
+		f.runs[run.ID] = run
+	}
+	return chat.Event{Kind: chat.Clicked, Place: on.Place, Message: on.Message, Click: &chat.Click{Person: person, At: f.now(), Action: button.Action, Value: button.Value}}
 }
 
 // Posts are the bot's messages that the service has stored by now, oldest first.
@@ -427,8 +460,27 @@ func (f *Fake) MessageRun(ctx context.Context, call chat.RunMessageCall) (out ch
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out.Result = fault.end()
-	out.Sent.ID, out.Sent.Number = call.Message, f.send(call.Run, call.Message)
-	if call.Answer && f.runs[call.Run].Agent != "" {
+	out.Sent.ID = call.Message
+	run := f.runs[call.Run]
+	open := run.Current().Discussed()
+	switch {
+	case slices.Contains(f.sent[call.Run], call.Message):
+	case run.Close != nil || run.Stopping:
+		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.Over}
+	case call.Approval != "" && call.Approval != open:
+		return chat.RunMessaged{Outcome: chat.Refused, Reason: chat.ApprovalOver}
+	case call.Answer && run.Agent != "" && open != "":
+		out.Sent.Held = open
+	default:
+		run.Messages++
+		run.Unread++
+		f.runs[call.Run] = run
+	}
+	if out.Sent.Held == "" {
+		out.Sent.Number = f.send(call.Run, call.Message)
+		f.texts[call.Message] = cmp.Or(f.texts[call.Message], call.Text)
+	}
+	if call.Answer && run.Agent != "" {
 		out.Sent.Turn = f.ask(call.Place, call.Run, call.Person, call.Message, call.Text)
 	}
 	return out

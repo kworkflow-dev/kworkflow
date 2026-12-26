@@ -307,6 +307,18 @@ func TestCallsForAPerson(t *testing.T) {
 	require.Len(t, th.read(th.place), 1, "a private note leaves no trace")
 }
 
+func TestAClick(t *testing.T) {
+	th := newThread(t)
+	started := th.client.StartRun(t.Context(), chat.StartCall{Place: th.place, Person: alice.ID, Message: "m1", Namespace: "ns", Workflow: "review"})
+	post := says("a")
+	post.Buttons = []chat.Button{{Action: chat.Stop, Label: "Stop", Value: started.Run.ID}}
+	_, _ = th.try(th.client, post, time.Time{})
+	e := th.fake.Click(th.fake.Posts()[0], alice, "Stop")
+	require.Equal(t, chat.Event{Kind: chat.Clicked, Place: th.place, Message: th.fake.Posts()[0].Message,
+		Click: &chat.Click{Person: alice, At: th.now(), Action: chat.Stop, Value: started.Run.ID}}, e)
+	require.True(t, th.fake.Run(started.Run.ID).Stopping, "the inbox has it before the thread")
+}
+
 func clientOf(t *testing.T, url string) *chat.Client {
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte("secret\n"), 0o600))

@@ -28,14 +28,27 @@ var Provider = sync.OnceValue(func() *sdkmetric.MeterProvider {
 		panic(err)
 	}
 	// OpenTelemetry's default buckets are sized for milliseconds. Every histogram here is
-	// in seconds, Temporal's timers included, so they get buckets from 5ms to a minute.
+	// in seconds, Temporal's timers included, so they get buckets from 5ms to a minute. A step can
+	// wait days for a person, so its buckets go from a second to a week.
+	steps := sdkmetric.NewView(sdkmetric.Instrument{Name: "kw_step_seconds"}, sdkmetric.Stream{
+		Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+			Boundaries: []float64{1, 10, 30, 60, 300, 900, 1800, 3600, 4 * 3600, 24 * 3600, 7 * 24 * 3600},
+		},
+	})
 	seconds := sdkmetric.NewView(
 		sdkmetric.Instrument{Kind: sdkmetric.InstrumentKindHistogram, Unit: "s"},
 		sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
 			Boundaries: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
 		}},
 	)
-	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter), sdkmetric.WithView(seconds))
+	// One view, because an instrument that two match gets a stream from each.
+	view := func(i sdkmetric.Instrument) (sdkmetric.Stream, bool) {
+		if s, ok := steps(i); ok {
+			return s, ok
+		}
+		return seconds(i)
+	}
+	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter), sdkmetric.WithView(view))
 })
 
 // Serve exposes the registry and the health checks until ctx ends. /readyz reports 503

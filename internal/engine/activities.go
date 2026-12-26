@@ -141,13 +141,15 @@ func (a *Activities) kagent(tenant bool) *kagent.Client {
 	return a.Kagent
 }
 
-// counted records one kagent call under kw_kagent_calls_total and returns its error.
-func counted(ctx context.Context, method string, err error) error {
+// counted records one kagent call that began at start and ended in err, and returns err.
+func counted(ctx context.Context, method string, start time.Time, err error) error {
+	handler := activity.GetMetricsHandler(ctx).WithTags(map[string]string{"method": method})
+	handler.Timer("kw_kagent_call_seconds").Record(time.Since(start))
 	reason := "ok"
 	if err != nil {
 		reason = cmp.Or(string(kagent.ReasonOf(err)), "unknown")
 	}
-	activity.GetMetricsHandler(ctx).WithTags(map[string]string{"method": method, "reason": reason}).Counter("kw_kagent_calls_total").Inc(1)
+	handler.WithTags(map[string]string{"reason": reason}).Counter("kw_kagent_calls_total").Inc(1)
 	return err
 }
 
@@ -163,11 +165,12 @@ func (a *Activities) SendOpening(ctx context.Context, in SendOpeningInput) (*Tas
 	case in.ContextID != "":
 		tenant = in.Tenant && tenant
 	}
+	start := time.Now()
 	task, err := a.kagent(tenant).SendOpening(ctx, in.Namespace, in.Agent, kagent.Turn{MessageID: in.MessageID, ContextID: in.ContextID}, in.Text, in.Data)
 	if errors.Is(err, kagent.ErrBlankMessage) {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrExpression, err)
 	}
-	if err := counted(ctx, "SendOpening", err); err != nil {
+	if err := counted(ctx, "SendOpening", start, err); err != nil {
 		if _, ok := errors.AsType[*kagent.ForwardsTokenError](err); ok {
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrForwardsToken, err)
 		}
@@ -212,16 +215,21 @@ const (
 // TaskSnapshot is a task state the workflow must act on.
 type TaskSnapshot struct {
 	Outcome TaskOutcome
-	// Text is the agent's output, for OutcomeCompleted.
+	// Text is the agent's output, for OutcomeCompleted. For OutcomeEnded it is what the agent said
+	// about why, which stays in this payload, because a failure's message reaches logs and spans
+	// (TestTheAgentsReasonStaysOutOfTelemetry).
 	Text string
+	// State is the state the task ended in, for OutcomeEnded.
+	State kagent.State `json:",omitempty"`
 	// Request is the pending request, for OutcomeNeedsHuman.
 	Request *kagent.Request
 }
 
 // getTask reads a task. A task kagent can't find means the session is gone.
 func (a *Activities) getTask(ctx context.Context, tenant bool, namespace, agent, taskID string) (*kagent.Task, error) {
+	start := time.Now()
 	task, err := a.kagent(tenant).GetTask(ctx, namespace, agent, taskID)
-	err = counted(ctx, "GetTask", err)
+	err = counted(ctx, "GetTask", start, err)
 	if kagent.ReasonOf(err) == kagent.ReasonTaskNotFound {
 		return nil, temporal.NewNonRetryableApplicationError("session is gone: expired, hidden or deleted", ErrSessionLost, err)
 	}
@@ -234,7 +242,7 @@ func classify(task *kagent.Task) (TaskSnapshot, error) {
 	case state == kagent.StateCompleted:
 		return TaskSnapshot{Outcome: OutcomeCompleted, Text: task.FinalText()}, nil
 	case state.IsTerminal():
-		return TaskSnapshot{Outcome: OutcomeEnded}, nil
+		return TaskSnapshot{Outcome: OutcomeEnded, Text: task.StatusText(), State: state}, nil
 	case state == kagent.StateAuthRequired:
 		return TaskSnapshot{}, finalError(ErrUnanswerable, "agent task needs %s, which workflows can't provide", state)
 	case state == kagent.StateInputRequired:
@@ -316,9 +324,7 @@ func (a *Activities) AwaitTask(ctx context.Context, in AwaitTaskInput) (*TaskSna
 	case task.ReplyLost():
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("kworkflow.agent.reply_lost", true))
 		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("agent task ended in %s, and its last reply may be lost", task.Status.State), ErrAgentFailed, nil, true)
-	case snap.Outcome == OutcomeEnded:
-		return nil, finalError(ErrAgentFailed, "agent task ended in %s", task.Status.State)
-	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:
+	case snap.Outcome == OutcomeCompleted, snap.Outcome == OutcomeEnded, snap.Outcome == OutcomeNeedsHuman && snap.Request.Key() != in.LastKey:
 		return &snap, nil
 	}
 	// Benign: the SDK logs it at debug and leaves it out of failure metrics, so a
@@ -423,7 +429,7 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 	case snap.Request.Key() != in.RequestKey:
 		return finalError(ErrRequestChanged, "the pending request changed before the answer arrived")
 	}
-	err = counted(ctx, "SendAnswer", a.kagent(in.Tenant).SendAnswer(ctx, in.Namespace, in.Agent, in.TaskID, in.ContextID, in.MessageID, in.Answer))
+	err = counted(ctx, "SendAnswer", time.Now(), a.kagent(in.Tenant).SendAnswer(ctx, in.Namespace, in.Agent, in.TaskID, in.ContextID, in.MessageID, in.Answer))
 	if _, ok := errors.AsType[*kagent.ForwardsTokenError](err); ok {
 		return temporal.NewNonRetryableApplicationError(err.Error(), ErrForwardsToken, err)
 	}
@@ -450,7 +456,7 @@ func (a *Activities) deliverAnswer(ctx context.Context, in DeliverInput) error {
 // CancelTask cancels an agent task. A task that is already gone is fine. tenant is the
 // TaskRef's.
 func (a *Activities) CancelTask(ctx context.Context, namespace, agent, taskID string, tenant bool) error {
-	err := counted(ctx, "CancelTask", a.kagent(tenant).CancelTask(ctx, namespace, agent, taskID))
+	err := counted(ctx, "CancelTask", time.Now(), a.kagent(tenant).CancelTask(ctx, namespace, agent, taskID))
 	switch kagent.ReasonOf(err) {
 	case kagent.ReasonTaskNotFound, kagent.ReasonTerminal:
 		return nil
@@ -547,7 +553,7 @@ func (a *Activities) startRun(ctx context.Context, t DispatchTarget) error {
 // running. A repeated delivery is a duplicate the mailbox drops.
 func (a *Activities) DeliverAll(ctx context.Context, in DispatchInput) error {
 	return each(ctx, len(in.Mailboxes), func(ctx context.Context, i int) error {
-		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention})
+		return a.signalMailbox(ctx, in.Mailboxes[i], in.Retention, EventSignal, MailboxEvent{Event: in.Event, Retention: in.Retention, Traceparent: traceparent(trace.SpanContextFromContext(ctx))})
 	})
 }
 

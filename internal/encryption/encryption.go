@@ -4,6 +4,7 @@
 package encryption
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -14,14 +15,18 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rs/cors"
+	"go.opentelemetry.io/otel/metric"
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/sdk/converter"
+	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/kworkflow-dev/kworkflow/internal/httpx"
+	"github.com/kworkflow-dev/kworkflow/internal/metrics"
 )
 
 const (
@@ -36,16 +41,26 @@ const (
 type Codec struct {
 	current string
 	keys    map[string]cipher.AEAD
+	logger  *slog.Logger
+	// failures bounds the log lines about payloads it can't decrypt, because Temporal retries a
+	// workflow task that meets one.
+	failures rate.Sometimes
 }
+
+var undecryptable, _ = metrics.Provider().Meter("kworkflow").Int64Counter("kw_payload_decrypt_failures_total",
+	metric.WithDescription("Payloads this process could not decrypt."))
 
 // Load reads a key ring from dir, such as a mounted Secret: one file per key ID holding 32
 // random bytes in base64, and an optional file named current holding the ID that encrypts.
-func Load(dir string) (*Codec, error) {
+// The Codec logs and counts each payload it can't decrypt, because otherwise only the history of the
+// workflow that needed it shows why it is stuck (TestAPayloadItCannotDecryptIsLoggedAndCounted).
+func Load(dir string, logger *slog.Logger) (*Codec, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	c := &Codec{keys: map[string]cipher.AEAD{}}
+	undecryptable.Add(context.Background(), 0) // so that increase() sees the first one
+	c := &Codec{keys: map[string]cipher.AEAD{}, logger: logger, failures: rate.Sometimes{First: 10, Interval: time.Second}}
 	for _, e := range entries {
 		// A mounted Secret also holds Kubernetes' own ..data entries.
 		if strings.HasPrefix(e.Name(), "..") {
@@ -113,21 +128,28 @@ func (c *Codec) Decode(payloads []*commonpb.Payload) ([]*commonpb.Payload, error
 			out[i] = p
 			continue
 		}
-		id := string(p.GetMetadata()[keyID])
-		aead, ok := c.keys[id]
-		if !ok {
-			return nil, fmt.Errorf("payload encrypted with key %q, which is not in the key ring", id)
-		}
-		plain, err := aead.Open(nil, nil, p.GetData(), nil)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt payload with key %q: %w", id, err)
-		}
-		out[i] = &commonpb.Payload{}
-		if err := proto.Unmarshal(plain, out[i]); err != nil {
+		var err error
+		if out[i], err = c.decrypt(p); err != nil {
+			undecryptable.Add(context.Background(), 1)
+			c.failures.Do(func() { c.logger.Error("payload not decrypted", "error", err) })
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+func (c *Codec) decrypt(p *commonpb.Payload) (*commonpb.Payload, error) {
+	id := string(p.GetMetadata()[keyID])
+	aead, ok := c.keys[id]
+	if !ok {
+		return nil, fmt.Errorf("payload encrypted with key %.100q, which is not in the key ring", id)
+	}
+	plain, err := aead.Open(nil, nil, p.GetData(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt payload with key %q: %w", id, err)
+	}
+	out := &commonpb.Payload{}
+	return out, proto.Unmarshal(plain, out)
 }
 
 // Handler serves Temporal's codec endpoints, /decode and /encode, under any prefix. It

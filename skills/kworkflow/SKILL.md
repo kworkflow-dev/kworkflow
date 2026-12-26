@@ -455,8 +455,9 @@ Each rule prevents a failure that the schema alone does not catch.
    policy without `excludeInitiator` needs no accounts.
 8. **Choose `onReject` deliberately.** The default, `fail`, ends the run on a
    rejection. `continue` records the step as `rejected`, with `output.approved` false,
-   and runs the remaining steps. A missed approval deadline counts as a rejection unless
-   the policy sets `onDeadline: fail`.
+   and runs the remaining steps. With `continue`, a missed approval deadline counts as a
+   rejection unless the policy sets `onDeadline: fail`. Without it, the run fails with
+   `HumanDeadlineExceeded`, so a rejection and an unanswered approval read differently.
 9. **Filter on every event field the input reads.** When an `input` expression fails,
    the trigger starts no run for that event and the server logs `trigger skipped` at
    ERROR level. A filter with `has(event.data.field)` turns that into a quiet non-match.

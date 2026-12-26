@@ -479,8 +479,8 @@ data:
     'A maintainer rejected the change: ' + steps.approve.output.reason }}
 ```
 
-With a policy `deadline` and `onDeadline: reject`, a task that times out also counts as a
-rejection, with the reason `deadline exceeded` and `output.timedOut` true.
+With a policy `deadline`, `onDeadline: reject` and `onReject: continue`, a task that times out
+also counts as a rejection, with the reason `deadline exceeded` and `output.timedOut` true.
 
 ## Discuss an approval with an agent
 

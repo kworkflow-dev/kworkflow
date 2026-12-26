@@ -21,7 +21,7 @@ const origin = "https://temporal.example.com"
 
 func TestHandler(t *testing.T) {
 	dir := ring(t, "k1", map[string][]byte{"k1": newKey()})
-	codec, err := encryption.Load(dir)
+	codec, err := encryption.Load(dir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

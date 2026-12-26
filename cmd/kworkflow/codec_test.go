@@ -85,7 +85,7 @@ func TestCodecEndpointNeverReachesStorage(t *testing.T) {
 		t.Fatalf("%v: %s", err, w.Body)
 	}
 
-	codec, err := encryption.Load(keys)
+	codec, err := encryption.Load(keys, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -569,7 +569,7 @@ func TestListTasksDecryptsTheMemo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	codec, err := encryption.Load(keys)
+	codec, err := encryption.Load(keys, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -120,6 +120,8 @@ const (
 	// ReasonInvalidSession means a send named a contextId that is not a session ID. This
 	// value is ours: kagent sends it as INVALID_REQUEST.
 	ReasonInvalidSession Reason = "INVALID_SESSION"
+	// ReasonUnauthorized means kagent's gateway answered 401 or 403. This value is ours.
+	ReasonUnauthorized Reason = "UNAUTHORIZED"
 )
 
 // Error is a JSON-RPC error from the gateway.
@@ -195,6 +197,9 @@ func (e *Error) reason(r string) bool {
 func ReasonOf(err error) Reason {
 	if e, ok := errors.AsType[*Error](err); ok {
 		return e.Reason
+	}
+	if _, ok := errors.AsType[*refusedError](err); ok {
+		return ReasonUnauthorized
 	}
 	return ReasonUnknown
 }
@@ -430,6 +435,22 @@ func (t *Task) FinalText() string {
 		}
 	}
 	return ""
+}
+
+// maxStatusText bounds a StatusText.
+const maxStatusText = 4 << 10
+
+// StatusText is the text of the task's status message, such as why it failed, cut to maxStatusText.
+func (t *Task) StatusText() string {
+	if t.Status.Message == nil {
+		return ""
+	}
+	var text strings.Builder
+	for _, p := range t.Status.Message.Parts {
+		text.WriteString(p.answer())
+	}
+	s := text.String()
+	return strings.ToValidUTF8(s[:min(len(s), maxStatusText)], "")
 }
 
 // ToolCalls is how many tool calls the task has saved, and when the latest was made. It leaves out

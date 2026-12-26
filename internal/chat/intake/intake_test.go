@@ -264,6 +264,14 @@ func TestWhatABridgeMayNotSay(t *testing.T) {
 	require.NotContains(t, r.log.String(), "floodflood")
 }
 
+// TestAGrantForDirectMessagesIsForThose has a bridge that serves no channel.
+func TestAGrantForDirectMessagesIsForThose(t *testing.T) {
+	r := newRoom(t, thread.Threads{})
+	r.rights = []string{"fake/direct", "alice"}
+	code, _ := r.send(EventsPath, r.written(alice, "100.0", true))
+	require.Equal(t, http.StatusForbidden, code)
+}
+
 func TestABridgeThatCallsTooOften(t *testing.T) {
 	r := newRoom(t, thread.Threads{})
 	var codes []int

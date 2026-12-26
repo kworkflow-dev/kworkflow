@@ -87,6 +87,8 @@ func (a *asks) askColleague(ctx workflow.Context, id string, in AgentStepInput, 
 	})
 	// A person needs time too.
 	timeout := min(c.Timeout, stepDeadline.Sub(workflow.Now(ctx))/2)
+	// The turn counts its timeout from its own start, which can be late
+	// (TestAQuestionThatStartsAfterItsTimeoutHasNoTurn).
 	turnCtx, cancel := workflow.WithCancel(ctx)
 	defer cancel()
 	turn := workflow.ExecuteChildWorkflow(turnCtx, AgentStepWorkflowName, AgentStepInput{

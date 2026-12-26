@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
@@ -630,6 +631,45 @@ func TestAnAgentOutOfTimeForAColleagueGoesToAPerson(t *testing.T) {
 	l.replay(side)
 	if got := len(sideTurns(l.fake)); got != 1 {
 		t.Errorf("the colleague had %d turns, want only the question of a", got)
+	}
+}
+
+// lateQuestions starts each question to a colleague late, as when no worker has room for it.
+type lateQuestions struct {
+	interceptor.WorkerInterceptorBase
+	late time.Duration
+}
+
+func (q *lateQuestions) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
+	return &lateQuestion{interceptor.WorkflowInboundInterceptorBase{Next: next}, q.late}
+}
+
+type lateQuestion struct {
+	interceptor.WorkflowInboundInterceptorBase
+	late time.Duration
+}
+
+func (q *lateQuestion) ExecuteWorkflow(ctx workflow.Context, in *interceptor.ExecuteWorkflowInput) (any, error) {
+	if strings.Contains(workflow.GetInfo(ctx).WorkflowExecution.ID, "/q/") {
+		_ = workflow.Sleep(ctx, q.late)
+	}
+	return q.Next.ExecuteWorkflow(ctx, in)
+}
+
+func TestAQuestionThatStartsAfterItsTimeoutHasNoTurn(t *testing.T) {
+	fake := fakea2a.New(nil)
+	talks(fake, []fakea2a.Stage{asks("r1", "A", "B"), reply("done")}, []fakea2a.Stage{reply(`{"answer": "B"}`)})
+	env := newEnv(t, fake)
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: deadlockTimeout, Interceptors: []interceptor.WorkerInterceptor{&lateQuestions{late: 6 * time.Minute}}})
+	env.OnWorkflow(engine.HumanTaskWorkflowName, mock.Anything, mock.Anything).Return(func(ctx workflow.Context, _ engine.TaskInput) (*engine.Decision, error) {
+		return &engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}}, workflow.Sleep(ctx, 20*time.Minute)
+	})
+	if _, err := run(t, env, definition(planStep(), askingStep("work", "plan")), nil); err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "answers", answers(t, fake), []string{"task-1 A"})
+	if got := len(sideTurns(fake)); got != 0 {
+		t.Errorf("the colleague had %d turns after a person got the question, want none", got)
 	}
 }
 

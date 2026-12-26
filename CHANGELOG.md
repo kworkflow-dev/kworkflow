@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.39.0-alpha.3](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.2...v0.39.0-alpha.3) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gateway:** the API server refuses a new or changed maxBodyBytes over 26214400 on an EventSource. A stored one still applies while its value stays the same, and takes bodies up to 26214400 bytes. On every HTTP port, a body has 10 seconds to arrive, and a connection may idle for 2 minutes.
+
+### Features
+
+* **engine:** tell the agent in a thread how the work goes ([8e8155e](https://github.com/kworkflow-dev/kworkflow/commit/8e8155e4460a98f727c4286e311f16f9aa3a9a87))
+* **slackbridge:** show that an agent is still working ([b781782](https://github.com/kworkflow-dev/kworkflow/commit/b781782c2e2ab0f806c3cbd9f1631d7024ff46df))
+
+
+### Bug Fixes
+
+* **gateway:** bound the size of a request body and the time it takes ([14e048e](https://github.com/kworkflow-dev/kworkflow/commit/14e048e89518b28ced9142d2a09a1727c923d763))
+* **httpx:** finish open requests before a server exits ([9b8f624](https://github.com/kworkflow-dev/kworkflow/commit/9b8f6246b2fb0d2b25735859b09c8ca78435a928))
+* **inbox:** read the agents' tool calls at the same time ([fc3636b](https://github.com/kworkflow-dev/kworkflow/commit/fc3636b763cdcf5a5c31c036d5374bffe00ece93))
+* **slack:** drop the tool calls of an earlier turn at once ([2b49582](https://github.com/kworkflow-dev/kworkflow/commit/2b4958267803ffe425d9ef709e0dc24622be9f19))
+* **slack:** let other changes go before tool calls ([b3122ff](https://github.com/kworkflow-dev/kworkflow/commit/b3122fff5ab8dadb4fa887f80120c39cf8a77a89))
+
 ## [0.39.0-alpha.2](https://github.com/kworkflow-dev/kworkflow/compare/v0.39.0-alpha.1...v0.39.0-alpha.2) (2026-12-25)
 
 

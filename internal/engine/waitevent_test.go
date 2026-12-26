@@ -581,7 +581,7 @@ func TestWaitsInParallelBranchesEachGetTheirEvent(t *testing.T) {
 }
 
 // An early wait subscribes when the run starts, so the subscription must outlast every
-// attempt of an agent step before it: each extra attempt keeps it one step timeout longer.
+// attempt of an agent step before it, and the longest wait before each.
 func TestAnEarlyWaitOutlastsTheAttemptsBeforeIt(t *testing.T) {
 	until := func(attempts int) time.Duration {
 		env, calls := waitEnv(t)
@@ -594,8 +594,10 @@ func TestAnEarlyWaitOutlastsTheAttemptsBeforeIt(t *testing.T) {
 		}
 		return calls.until(0)
 	}
-	if got, want := until(3)-until(1), 2*time.Hour; got != want {
-		t.Errorf("two more attempts of a one-hour step kept the subscription %s longer, want %s", got, want)
+	for attempts, waits := range map[int]time.Duration{2: 10 * time.Second, 3: 40 * time.Second, 8: 18*time.Minute + 40*time.Second} {
+		if got, want := until(attempts)-until(1), time.Duration(attempts-1)*time.Hour+waits; got != want {
+			t.Errorf("with %d attempts of a one-hour step, the subscription lasts %s longer than with one, want %s", attempts, got, want)
+		}
 	}
 }
 

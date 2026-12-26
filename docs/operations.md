@@ -1164,6 +1164,10 @@ asked another agent finish or cancel them. The older release can't replay the op
 with `[TMPRL1100]`. The same goes for an open step that waited for [a busy session](runtime.md#stages), also
 in a Workflow without `askFirst`.
 
+The first release after 0.39.0-alpha.4 makes a step [wait before it tries again](runtime.md#when-the-step-tries-again).
+An open run in which a step already started a second attempt can't replay, so it stays `Running` with
+`[TMPRL1100]`. Let such runs finish or cancel them first. The same goes for a rollback.
+
 **From an older release.** If you run a release older than 0.28.0, first upgrade to 0.28.0,
 as [that release's notes](https://github.com/kworkflow-dev/kworkflow/blob/v0.28.0/docs/operations.md#upgrading)
 describe.
@@ -1858,6 +1862,12 @@ kagent      the agent's spans
   `kworkflow.attempt`. A step whose failure lets the run go on has one too. A step in a
   `parallel` or `forEach` has one, and so does the fan-out when it fails. Tests:
   `TestAFailedStepIsInTheTraceWithItsReason` and `TestAReplayAddsNoFailedStep`.
+- `wait to try again` is the time between a failed attempt and the next one
+  ([how long](runtime.md#when-the-step-tries-again)). It carries the same attributes as `step failed`,
+  and the failed attempt's number as `kworkflow.attempt`. It isn't marked as an error. The log line
+  `agent step attempt failed` gives the same time as `wait`. When no time is left for another attempt,
+  the line is `no time is left for another attempt of an agent step`, and there is no such span. Test:
+  `TestAFailedStepIsInTheTraceWithItsReason`.
 - `messages not handled` marks a [turn for messages](runtime.md#a-message-while-an-agent-works) that
   failed, with the same attributes. The step itself succeeded, so `kw_steps_total` doesn't count it.
   Test: `TestAFailedTurnForMessagesIsInTheTrace`.

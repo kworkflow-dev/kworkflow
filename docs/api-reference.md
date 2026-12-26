@@ -617,7 +617,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `maxAttempts` _integer_ |  |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `maxAttempts` _integer_ | MaxAttempts is how many attempts the step has in all. The step waits before each new one,<br />about 10 seconds after the first failure and up to 5 minutes after later ones. Defaults to 1. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### SASLMechanism

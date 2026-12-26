@@ -606,6 +606,8 @@ func TestTheThreadCountsToolCalls(t *testing.T) {
 	}
 	shows("the agent works", "▸", true)
 	failed.Store(true)
+	shows("the step waits to try again", "◷", false)
+	require.Contains(t, bridgeThreads(fs)[0].text, "\nTrying again after a failure: *Write the fix*, <!date^")
 	shows("the second attempt works", "▸", false)
 	done.Store(true)
 	shows("the run ended", "✓", false)

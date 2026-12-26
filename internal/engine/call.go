@@ -239,6 +239,7 @@ func (r *runner) call(ctx workflow.Context, sc *scope, step ir.Step, input map[s
 			Ancestors:          append(slices.Clone(ancestors), def.Name),
 			CallerAgentWritten: def.AgentWritten,
 			Timeout:            step.Timeout,
+			EndsBy:             r.endsBy(sc),
 			MaxOutput:          sc.calls.maxOutput,
 		},
 	})
@@ -313,6 +314,9 @@ func (r *runner) called(ctx workflow.Context) (*RunResult, error) {
 	call := r.in.Call
 	deadline := workflow.GetInfo(ctx).WorkflowStartTime.Add(call.Timeout)
 	left := func() time.Duration { return max(time.Millisecond, deadline.Sub(workflow.Now(ctx))) }
+	if r.deadline = deadline; !call.EndsBy.IsZero() && call.EndsBy.Before(deadline) {
+		r.deadline = call.EndsBy
+	}
 	if err := r.load(ctx, min(loadBound, left())); err != nil {
 		return nil, err
 	}

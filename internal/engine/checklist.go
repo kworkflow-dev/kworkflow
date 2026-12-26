@@ -30,6 +30,8 @@ type StepState struct {
 	// Agents is how many agents work on the step now. ReadRun counts one that waits for a
 	// person, and Asked takes it off.
 	Agents int `json:"agents,omitempty"`
+	// Retries are the agents that failed and start again after a wait.
+	Retries *Retries `json:"retries,omitempty"`
 	// ToolCalls are those of the agents at work. Only ReadToolCalls sets it.
 	ToolCalls *ToolCalls `json:"toolCalls,omitempty"`
 	// Of is how many branches or items a parallel or a forEach has, Done how many of them ended
@@ -52,6 +54,12 @@ type StepState struct {
 	Report string `json:"report,omitempty"`
 	// Unlisted says that conversation.checklist is set and leaves the step out.
 	Unlisted bool `json:"unlisted,omitempty"`
+}
+
+// Retries is how many agents of a step wait to start again after a failure, and when the next does.
+type Retries struct {
+	Count int       `json:"count"`
+	Next  time.Time `json:"next"`
 }
 
 // Visit names the step's latest start, such as "approve_plan/2".

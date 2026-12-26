@@ -220,7 +220,8 @@ A forward is `SignalExternalWorkflow` with the signal name `kw-wait-event` and t
 `{step, event}`. A forward fails to a closed run, or to a run that has taken Temporal's
 limit of signals per execution, 10000 by default. The mailbox then drops that subscriber. It
 also drops a subscriber past its `Until`, which is the subscription time plus the timeouts of
-the steps up to and including the wait, each agent step's timeout counted once per attempt,
+the steps up to and including the wait, each agent step's timeout counted once per attempt
+with the longest waits between them,
 plus the `Subscribe` activity's 24-hour schedule-to-close timeout. `waitBound` in
 `internal/engine/waitevent.go` sums the step timeouts from the definition, and `subscribe`
 adds the 24 hours. Inside a fan-out, the bound is the fan-out's deadline instead.

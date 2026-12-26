@@ -244,15 +244,14 @@ func TestAReplayAddsNoFailedStep(t *testing.T) {
 	}
 }
 
-// refusalTypes refuse one answer or message and fail no step.
-var refusalTypes = []string{engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrApprovalOpen, engine.ErrApprovalOver, engine.ErrQueueFull, engine.ErrUnsigned}
-
 // Without its entry in failures, a type would read as StepFailed in Grafana.
 func TestFailureTypesAreListed(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "types.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// These refuse one answer or message and fail no step.
+	refusals := []string{engine.ErrIneligible, engine.ErrAlreadyDecided, engine.ErrInvalidResponse, engine.ErrNoMoreMessages, engine.ErrApprovalOpen, engine.ErrApprovalOver, engine.ErrQueueFull, engine.ErrUnsigned}
 	seen := 0
 	ast.Inspect(f, func(n ast.Node) bool {
 		c, ok := n.(*ast.ValueSpec)
@@ -263,7 +262,7 @@ func TestFailureTypesAreListed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen++; !slices.Contains(refusalTypes, kind) && engine.KnownFailure(kind) != kind {
+		if seen++; !slices.Contains(refusals, kind) && engine.KnownFailure(kind) != kind {
 			t.Errorf("%s is not in failures", c.Names[0].Name)
 		}
 		return true

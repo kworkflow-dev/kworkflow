@@ -141,7 +141,11 @@ func AgentStep(ctx workflow.Context, in AgentStepInput) (res *AgentStepResult, e
 				outcome = "canceled"
 			case err != nil:
 				outcome = "failed"
-				err = finalError(cmp.Or(ErrorType(err), ErrAgentFailed), "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
+				kind := ErrorType(err)
+				if _, listed := failures[kind]; !listed {
+					kind = ErrAgentFailed
+				}
+				err = finalError(kind, "the agent's runtime failed before its last reply arrived, and the message that asked the agent to finish failed: %s", failureText(err))
 			}
 			count(ctx, "kw_agent_lost_replies_total", map[string]string{"namespace": in.Namespace, "agent": in.Agent, "outcome": outcome})
 		}

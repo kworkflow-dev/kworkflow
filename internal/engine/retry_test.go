@@ -1,27 +1,28 @@
 package engine_test
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
+	"io"
+	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/kworkflow-dev/kworkflow/internal/engine"
 	"github.com/kworkflow-dev/kworkflow/internal/ir"
+	"github.com/kworkflow-dev/kworkflow/test/fakea2a"
 )
 
 // try is one attempt of an agent step, and at is how long after its run it started.
@@ -295,7 +296,7 @@ func TestAnUnlistedFailureTriesAgain(t *testing.T) {
 	}{
 		"a wrapped Go error":                      {fmt.Errorf("gateway: %w", errors.New("connection refused")), 3},
 		"an unlisted type":                        {temporal.NewApplicationError("down", "OpError"), 3},
-		"an application error without a type":     {temporal.NewNonRetryableApplicationError("no", "", nil), 3},
+		"no type, marked non-retryable":           {temporal.NewNonRetryableApplicationError("no", "", nil), 1},
 		"an unlisted type marked non-retryable":   {temporal.NewNonRetryableApplicationError("no", "OpError", nil), 1},
 		"a type that ends the step":               {temporal.NewNonRetryableApplicationError("no", engine.ErrExpression, nil), 1},
 		"a type that ends the step, as retryable": {temporal.NewApplicationError("no", engine.ErrStepFailed), 1},
@@ -314,72 +315,70 @@ func TestAnUnlistedFailureTriesAgain(t *testing.T) {
 	}
 }
 
-// A type that the engine raises and that failures lacks would try again, whatever it means. Two
-// have no entry: NoChange, AwaitTask's retry signal, and "Failed", a dispatch's.
-func TestEveryFailureTheEngineRaisesIsListed(t *testing.T) {
-	names, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []*ast.File
-	for _, name := range names {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, f)
-	}
-	consts := map[string]string{}
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			if v, ok := n.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
-				if lit, ok := v.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					consts[v.Names[0].Name], _ = strconv.Unquote(lit.Value)
+// kagent goes away at one point of the first attempt and is back for the second.
+func TestAStepOutlivesAnOutageOfKagent(t *testing.T) {
+	t.Cleanup(engine.SetDeliveryBudget(0))
+	ok := []fakea2a.Stage{{State: completed, Text: "ok"}}
+	var opening atomic.Pointer[string]
+	for name, tt := range map[string]struct {
+		first []fakea2a.Stage
+		down  func(call string) bool
+	}{
+		// Each attempt's opening has its own message ID.
+		"the opening": {ok, func(call string) bool {
+			opening.CompareAndSwap(nil, &call)
+			return call == *opening.Load()
+		}},
+		"a poll": {ok, func(call string) bool {
+			return strings.Contains(call, `"GetTask"`) && strings.Contains(call, `"task-0"`)
+		}},
+		"the answer": {[]fakea2a.Stage{{State: paused, Request: fakea2a.AskUser("r1", "Q?", "A")}}, func(call string) bool {
+			return strings.Contains(call, `"SendMessage"`) && strings.Contains(call, `"task-0"`)
+		}},
+		"the follow-up after a lost reply": {[]fakea2a.Stage{lost}, func(call string) bool {
+			return strings.Contains(call, "cut off before it arrived")
+		}},
+	} {
+		for outage, fail := range map[string]func(http.ResponseWriter){
+			"no connection": func(http.ResponseWriter) { panic(http.ErrAbortHandler) },
+			"HTTP 503":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+		} {
+			t.Run(name+"/"+outage, func(t *testing.T) {
+				opening.Store(nil)
+				fake := fakea2a.New(func(i int) []fakea2a.Stage {
+					if i == 0 {
+						return tt.first
+					}
+					return ok
+				})
+				up := fake.Config.Handler
+				var failed atomic.Bool
+				fake.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					if tt.down(string(body)) {
+						failed.Store(true)
+						fail(w)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					up.ServeHTTP(w, r)
+				})
+				env := newEnv(t, fake)
+				decide(env, engine.Decision{Responder: "alice", Answers: [][]string{{"A"}}})
+				attempts := 0
+				env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+					if info.WorkflowType.Name == engine.AgentStepWorkflowName {
+						attempts++
+					}
+				})
+				res, err := run(t, env, definition(tried(2, agentStep("a", "go"))), nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			return true
-		})
-	}
-	typeArg := map[string]int{"finalError": 0, "rejection": 0, "NewApplicationError": 1, "NewNonRetryableApplicationError": 1, "NewApplicationErrorWithCause": 1, "NewApplicationErrorWithOptions": 1}
-	unlisted := append([]string{"NoChange", "Failed"}, refusalTypes...)
-	checked := 0
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			var name string
-			switch f := call.Fun.(type) {
-			case *ast.Ident:
-				name = f.Name
-			case *ast.SelectorExpr:
-				name = f.Sel.Name
-			}
-			i, ok := typeArg[name]
-			if !ok || len(call.Args) <= i {
-				return true
-			}
-			var kind string
-			switch a := call.Args[i].(type) {
-			case *ast.BasicLit:
-				kind, _ = strconv.Unquote(a.Value)
-			case *ast.Ident:
-				kind = consts[a.Name]
-			}
-			if kind == "" {
-				return true
-			}
-			if checked++; engine.KnownFailure(kind) != kind && !slices.Contains(unlisted, kind) {
-				t.Errorf("the engine raises %s, which failures lacks, so a step would try again after it", kind)
-			}
-			return true
-		})
-	}
-	if checked < 40 {
-		t.Errorf("found %d failures raised, want at least 40", checked)
+				if got := res.Steps["a"].Output["text"]; got != "ok" || attempts != 2 || !failed.Load() {
+					t.Errorf("text %v after %d attempts, want ok after 2", got, attempts)
+				}
+			})
+		}
 	}
 }

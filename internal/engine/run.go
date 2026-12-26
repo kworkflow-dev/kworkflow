@@ -1090,16 +1090,15 @@ func (r *runner) turn(ctx workflow.Context, id string, in AgentStepInput) (res A
 	return res, err
 }
 
-// retryable is whether a step with attempts left tries again after err. A type in failures says so
-// itself. Any other type is one that nothing in the engine raises, such as a wrapped Go error or a
-// transport error, and it tries again unless its author marked it non-retryable
+// retryable is whether a step with attempts left tries again after err. An error whose type isn't in
+// failures, such as a transport error, tries again unless it is marked non-retryable
 // (TestAnUnlistedFailureTriesAgain).
 func retryable(err error) bool {
 	if f, listed := failures[ErrorType(err)]; listed {
 		return f.retry
 	}
 	app, ok := errors.AsType[*temporal.ApplicationError](err)
-	return !ok || app.Type() == "" || !app.NonRetryable()
+	return !ok || !app.NonRetryable()
 }
 
 // retryWaits are how long a step waits after its first failed attempt, its second, and so on. The

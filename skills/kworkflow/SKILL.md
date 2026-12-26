@@ -470,9 +470,8 @@ Each rule prevents a failure that the schema alone does not catch.
 12. **Retry only agent steps whose work is safe to repeat.** `retry.maxAttempts` starts a
     new session for each attempt after `AgentFailed`, `SessionLost`, `SessionLocked`,
     `SessionBusy`, `TaskEnded`, `RequestChanged`, `OpeningRefused`, `OutputTooLarge` or
-    `StepTimedOut`, and after a failure with no name of its own, such as a kagent that can't be
-    reached. The step waits before each new attempt, about 10 seconds, then 30 seconds, 1, 2
-    and 5 minutes, except after `OutputTooLarge`. No field changes that, and the waits don't count
+    `StepTimedOut`, and after an attempt that couldn't reach kagent. The step waits
+    before each new attempt, about 10 seconds, then 30 seconds, 1, 2 and 5 minutes, except after `OutputTooLarge`. No field changes that, and the waits don't count
     toward the step's own `timeout`. Two or three attempts get past a short failure, not a long
     outage. Around the step, give a `parallel`, `forEach` or `workflow` step a `timeout` with
     room for the attempts and the waits, because no attempt starts after it. A

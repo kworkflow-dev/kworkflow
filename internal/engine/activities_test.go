@@ -389,6 +389,21 @@ func TestASessionKeepsTheIdentityThatOpenedIt(t *testing.T) {
 	require.Empty(t, seen())
 }
 
+func TestNotifyErrorsLeaveOutTheURL(t *testing.T) {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	for _, base := range []string{closed.URL, "http://bad host"} {
+		a := &engine.Activities{NotifyURL: base + "/services/hunter2"}
+		_, err := activityEnv(a).ExecuteActivity(a.Notify, engine.TaskInput{Kind: engine.KindApproval}, "task-id")
+		if err == nil {
+			t.Fatalf("a notifier at %s: no error", base)
+		}
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error has the webhook's URL: %v", err)
+		}
+	}
+}
+
 // A notifier that refuses the post fails the activity, so Temporal tries it again.
 func TestNotifyFailsWhenTheNotifierRefuses(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

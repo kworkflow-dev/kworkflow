@@ -1590,7 +1590,7 @@ When events start no runs:
 | `KworkflowDispatchDropped` | The sender got a 202, and a run never started or a waiting run never got the event | Read `event dropped`, which has the run or the mailbox as `target`. Check whether the run exists, since a start can land and its answer get lost. If it doesn't, [send the event again](#send-an-event-again). When only the kind `event` fires, there is no such line, and the command below lists the dispatches | 15 minutes. Nothing tries that event again, so it's over when each lost event has its run |
 | `KworkflowLaneEventAbandoned` | An event with a [concurrency key](runtime.md#concurrency-keys) never ran | Read `run abandoned`, which has the `run`. Then [send the event again](#send-an-event-again) | The same |
 | `KworkflowMailboxEventDropped` | A run that waits for the event later doesn't see it. If no run ever does, nothing is lost | One value of the correlation key got over 100 events, or 1 MiB, with no run waiting. Use a narrower key, such as a pull request and not a repository | 15 minutes. It comes back with the next event over the limit |
-| `KworkflowScheduleMissed` | A scheduled run didn't start, because Temporal was away for over a minute | Start the run by hand. The commands below show which schedule counts a `MissedCatchupWindow`. A trigger with `at` has `Fired=False` with the reason `Missed`. Needs [Temporal's own metrics](#scrape-temporal-too) | 15 minutes. The schedule's next run starts |
+| `KworkflowScheduleMissed` | A scheduled run didn't start, because Temporal was away for over a minute | Start the run by hand with [`POST /v1/runs/{namespace}/{workflow}`](auth.md#who-may-start-a-run-in-the-inbox). The commands below show which schedule counts a `MissedCatchupWindow`. A trigger with `at` has `Fired=False` with the reason `Missed`. Needs [Temporal's own metrics](#scrape-temporal-too) | 15 minutes. The schedule's next run starts |
 
 The dispatches that failed, and the count of missed times of one schedule, in the Temporal namespace
 that `temporal.namespace` names:
@@ -1633,7 +1633,10 @@ takes the whole count of a new series. It needs the job name `kworkflow` for eve
 
 - A failure while Prometheus was away for over 15 minutes, when the container also restarted and has since counted
   no more than before.
-- A failure in the first 15 minutes after you load the rules, when it isn't the first of its kind.
+- A failure in the first 15 minutes after you load the rules, when its counter already has a series. That is so
+  after an earlier failure, and for a counter that starts at 0, such as the one of `KworkflowGatewayUnavailable`. The
+  alert comes late and ends after a minute or two, or doesn't come. A process that starts after you load the rules
+  isn't affected.
 - Every failure while Prometheus was away for over a day.
 
 So read the worker's ERROR lines after a long outage. `KworkflowScheduleMissed` reads Temporal's metrics and has
@@ -1684,6 +1687,7 @@ Temporal's own server exports. The chart's PodMonitor scrapes only kworkflow, so
 silent and empty. Scrape the metrics port of Temporal's matching service for `approximate_backlog_age_seconds` and
 of its worker service for `schedule_missed_catchup_window`. Leave `honor_labels` off for that job. Prometheus then
 stores Temporal's `namespace` label as `exported_namespace`, which the queries select.
+`KworkflowScheduleMissed` also needs that job's `up`, with the same `job`, `instance` and `pod` labels.
 
 ### The gateway dashboard
 
